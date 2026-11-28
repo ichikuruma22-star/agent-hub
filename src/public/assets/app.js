@@ -1201,8 +1201,7 @@ async function openKitchenInspector(agentId) {
     return;
   }
   state.inspectedAgentId = agentId;
-  state.threadSeq = null;
-  state.threadData = null;
+  closeThread();
   state.inspectedData = { runs: [], memory: [] };
   $('rosterMode').classList.add('hidden');
   $('threadMode').classList.add('hidden');
@@ -1506,13 +1505,31 @@ async function loadFindings() {
   renderFindings();
 }
 
-async function openThread(seq) {
-  const workspace = state.workspaceId;
+// A root sequence is unique across workspaces in this room. Keep unsent replies in this tab only.
+const threadDrafts = new Map();
+let threadRequest = 0;
+let requestedThread = null;
+
+function selectThreadDraft(nextSeq) {
+  if (state.threadSeq === nextSeq) return;
+  const input = $('threadReplyInput');
+  if (state.threadSeq != null && input.value) threadDrafts.set(state.threadSeq, input.value);
+  input.value = threadDrafts.get(nextSeq) || '';
+  threadDrafts.delete(nextSeq);
+  syncComposerRows(input, 2, 6);
+  clearScreenshot('thread');
+  state.threadSeq = nextSeq;
+}
+
+async function openThread(seq, { refresh = false } = {}) {
+  if (refresh && requestedThread !== seq) return;
+  requestedThread = seq;
+  const request = ++threadRequest;
   try {
     const data = await api(`/api/messages/${seq}/thread`);
-    if (workspace !== state.workspaceId) return;
-    if (state.threadData?.root?.seq !== data.root.seq) clearScreenshot('thread');
-    state.threadSeq = data.root.seq;
+    if (request !== threadRequest) return;
+    requestedThread = data.root.seq;
+    selectThreadDraft(data.root.seq);
     state.threadData = data;
     state.inspectedAgentId = null;
     $('rosterMode').classList.add('hidden');
@@ -1521,14 +1538,17 @@ async function openThread(seq) {
     renderThreadDrawer();
     if (window.innerWidth <= 1120) openRightDrawer();
   } catch (err) {
+    if (request !== threadRequest) return;
+    requestedThread = state.threadSeq;
     showToast(err.message, 'error');
   }
 }
 
 function closeThread() {
-  state.threadSeq = null;
+  ++threadRequest;
+  requestedThread = null;
+  selectThreadDraft(null);
   state.threadData = null;
-  clearScreenshot('thread');
   $('threadMode').classList.add('hidden');
   if (!state.inspectedAgentId) $('rosterMode').classList.remove('hidden');
 }
@@ -1652,7 +1672,7 @@ function connectSSE() {
       const parent = state.messages.find((m) => m.seq === msg.reply_to);
       if (parent) parent.reply_count = (parent.reply_count || 0) + 1;
       if (state.threadSeq && (msg.reply_to === state.threadSeq || msg.seq === state.threadSeq)) {
-        openThread(state.threadSeq);
+        openThread(state.threadSeq, { refresh: true });
       }
     }
 
@@ -1696,7 +1716,7 @@ function connectSSE() {
       if (state.view === 'board') renderBoard();
     }
     if (state.threadSeq && (updated.seq === state.threadSeq || updated.reply_to === state.threadSeq)) {
-      openThread(state.threadSeq);
+      openThread(state.threadSeq, { refresh: true });
     }
   });
 
@@ -3191,7 +3211,8 @@ function bindEvents() {
     if (sendingThread) return;
     const draft = screenshotDrafts.thread;
     if (draft?.items.some((item) => !item.url)) return showToast('Wait for the image previews before sending.', 'info');
-    const body = $('threadReplyInput').value.trim();
+    const submittedText = $('threadReplyInput').value;
+    const body = submittedText.trim();
     if ((!body && !draft) || !state.threadData) return;
     const root = state.threadData.root;
     sendingThread = true;
@@ -3208,9 +3229,11 @@ function bindEvents() {
           wake: true,
         }),
       });
-      if (state.threadData?.root?.seq === root.seq && $('threadReplyInput').value.trim() === body) {
+      if (state.threadSeq === root.seq && $('threadReplyInput').value === submittedText) {
         $('threadReplyInput').value = '';
         syncComposerRows($('threadReplyInput'), 2, 6);
+      } else if (threadDrafts.get(root.seq) === submittedText) {
+        threadDrafts.delete(root.seq);
       }
       if (draft && screenshotDrafts.thread === draft) clearScreenshot('thread');
     } catch (err) {
