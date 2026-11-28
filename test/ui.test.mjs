@@ -1098,7 +1098,7 @@ test('Phase 9 Settings modal, Calm UI declutter & live model picker render safel
   assert.match(toolsHtml, /data-update-cli="codex"/);
   assert.match(toolsHtml, /data-refresh-cli-models="codex"/);
   assert.match(toolsHtml, /Daybreak Blue/);
-  assert.doesNotMatch(toolsHtml, /<script>/);
+  assert.equal(toolsHtml.toLowerCase().includes('<script'), false);
   assert.match(toolsHtml, /&lt;bin&gt;\.exe/);
 
   const safetyHtml = renderSafetySettingsTab({
@@ -1148,7 +1148,7 @@ test('Phase 9 Settings modal, Calm UI declutter & live model picker render safel
     effective: { baseUrl: 'http://127.0.0.1:18790', preset: 'security', bridgeEnabled: true, runnersEnabled: true, allowedOrigins: ['https://box.ts.net'] },
     activeWorkspace: { id: 'svarog', name: 'Svarog', cwd: 'E:\\svarog' },
   });
-  assert.match(connHtml, /https:\/\/box\.ts\.net/);
+  assert.ok(connHtml.includes('<code>https://box.ts.net</code>'));
   assert.match(connHtml, /Svarog/);
 
   const dataHtml = renderDataSettingsTab({
