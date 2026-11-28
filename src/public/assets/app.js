@@ -213,7 +213,9 @@ function setConnectionState(mode, label) {
 // ---------------- Dynamic Selects & Mention Chips ----------------
 
 function populateAgentControls() {
-  const ids = [...new Set([state.publicConfig.defaultHuman || 'human', ...state.agents.map((a) => a.id)])].filter(
+  const defaultHuman = state.publicConfig.defaultHuman || 'human';
+  const activeAgents = state.agents.filter((a) => a.id && a.id !== 'system' && !a.metadata?.removed_at);
+  const ids = [...new Set([defaultHuman, ...activeAgents.map((a) => a.id)])].filter(
     (id) => id && id !== 'system',
   );
   if (!state.currentSender || !ids.includes(state.currentSender)) {
@@ -232,8 +234,17 @@ function populateAgentControls() {
   $('findingOwnerSelect').innerHTML = optionsHtml;
   $('findingOwnerSelect').value = ids.includes(prevFindingOwner) ? prevFindingOwner : state.currentSender;
 
-  const chips = ids
-    .filter((id) => id !== state.currentSender)
+  const room = state.channel;
+  const mentionableIds = ids.filter((id) => {
+    if (id === state.currentSender) return false;
+    const a = state.agents.find((x) => x.id === id);
+    if (a?.metadata?.retired_at || a?.metadata?.removed_at) return false;
+    if (room && room !== 'all' && Array.isArray(a?.metadata?.excluded_channels) && a.metadata.excluded_channels.includes(room)) {
+      return false;
+    }
+    return true;
+  });
+  const chips = mentionableIds
     .slice(0, 6)
     .map((id) => {
       const a = state.agents.find((x) => x.id === id);
@@ -939,6 +950,8 @@ function selectChannel(nextChannel, { resetPinned = true } = {}) {
     $('pinnedToggleBtn').setAttribute('aria-pressed', 'false');
   }
   switchView('chat');
+  populateAgentControls();
+  renderKitchenInspectorUI();
   restoreChannelDraft(composerChannel());
   loadMessages();
 }
@@ -1185,6 +1198,7 @@ function renderKitchenInspectorUI() {
     memory: state.inspectedData.memory || [],
     recentMessages,
     defaultHuman: state.publicConfig.defaultHuman || 'human',
+    currentChannel: state.channel,
     selectedDiffRunId: state.inspectedData.diffRunId || null,
     selectedDiff: state.inspectedData.diff || null,
     selectedOutputRunId: state.inspectedData.outputRunId || null,
@@ -1192,6 +1206,33 @@ function renderKitchenInspectorUI() {
     usage: state.inspectedData.usage || state.boardUsage || null,
     rules: state.inspectedData.rules || [],
   });
+}
+
+async function removeExternalAgent(agentId, channel = null) {
+  const ch = channel && channel !== 'all' ? channel : null;
+  const qs = ch ? `?channel=${encodeURIComponent(ch)}` : '';
+  const res = await api(`/api/agents/${encodeURIComponent(agentId)}${qs}`, { method: 'DELETE' });
+  if (Array.isArray(res.agents)) state.agents = res.agents;
+  renderRoster();
+  populateAgentControls();
+  renderKitchenInspectorUI();
+  if ($('settingsDialog')?.open) renderSettingsModal();
+  const revNote = res.revoked_tokens ? ` (${res.revoked_tokens} token${res.revoked_tokens === 1 ? '' : 's'} revoked)` : '';
+  showToast(res.mode === 'channel' ? `Removed @${agentId} from #${res.channel}` : `Removed @${agentId} from Hub${revNote}`, 'info', 3200);
+}
+
+async function restoreExternalAgent(agentId, channel = null) {
+  const ch = channel && channel !== 'all' ? channel : null;
+  const res = await api(`/api/agents/${encodeURIComponent(agentId)}/restore`, {
+    method: 'POST',
+    body: JSON.stringify(ch ? { channel: ch } : {}),
+  });
+  if (Array.isArray(res.agents)) state.agents = res.agents;
+  renderRoster();
+  populateAgentControls();
+  renderKitchenInspectorUI();
+  if ($('settingsDialog')?.open) renderSettingsModal();
+  showToast(ch ? `Restored @${agentId} in #${ch}` : `Restored @${agentId} to Hub`, 'success', 2800);
 }
 
 async function openKitchenInspector(agentId) {
@@ -2256,12 +2297,21 @@ function updateMentionAutocomplete() {
   const roleNames = [...new Set(Object.values(managedAgentStates()).map((m) => m.config.role))].filter(
     (r) => r && !state.agents.some((a) => a.id === r),
   );
+  const activeChannel = state.channel;
   const candidates = [
-    ...state.agents.map((a) => {
-      const d = describeParticipant(a);
-      const who = a.id === state.publicConfig.defaultHuman ? 'You' : d.label;
-      return { id: a.id, label: a.display_name && a.display_name !== a.id ? a.display_name : '', status: [who, a.status].filter(Boolean).join(' · ') };
-    }),
+    ...state.agents
+      .filter((a) => {
+        if (a.metadata?.removed_at || a.metadata?.retired_at) return false;
+        if (activeChannel && activeChannel !== 'all' && Array.isArray(a.metadata?.excluded_channels) && a.metadata.excluded_channels.includes(activeChannel)) {
+          return false;
+        }
+        return true;
+      })
+      .map((a) => {
+        const d = describeParticipant(a);
+        const who = a.id === state.publicConfig.defaultHuman ? 'You' : d.label;
+        return { id: a.id, label: a.display_name && a.display_name !== a.id ? a.display_name : '', status: [who, a.status].filter(Boolean).join(' · ') };
+      }),
     ...roleNames.flatMap((r) => [
       { id: r, label: 'role', status: 'role · least busy' },
       { id: `${r}*`, label: 'role', status: 'role · all instances' },
@@ -2513,6 +2563,7 @@ function renderSettingsModal() {
       rules: state.settingsRules || [],
       protectedFolders: data.effective?.protectedFolders || [],
       agents: snap.agents || [],
+      allAgents: state.agents || [],
       runnersEnabled: Boolean(state.publicConfig.runnersEnabled),
     });
   } else if (tab === 'connections') {
@@ -2699,6 +2750,15 @@ function bindSettingsDialog() {
     if (editAgent) {
       $('settingsDialog').close();
       openAgentsModal(editAgent.dataset.settingsEditAgent);
+      return;
+    }
+    const restoreAgentBtn = e.target.closest('[data-settings-restore-agent]');
+    if (restoreAgentBtn) {
+      try {
+        await restoreExternalAgent(restoreAgentBtn.dataset.settingsRestoreAgent, restoreAgentBtn.dataset.channel || null);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
       return;
     }
     const openOther = e.target.closest('[data-settings-open]');
@@ -3446,6 +3506,44 @@ function bindEvents() {
     }
     const cfgBtn = e.target.closest('[data-config-agent]');
     if (cfgBtn) return openAgentsModal(cfgBtn.dataset.configAgent);
+    const removeChBtn = e.target.closest('[data-remove-agent-channel]');
+    if (removeChBtn) {
+      if (!armDestructiveButton(removeChBtn)) return;
+      try {
+        await removeExternalAgent(removeChBtn.dataset.removeAgentChannel, removeChBtn.dataset.channel || null);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const restoreChBtn = e.target.closest('[data-restore-agent-channel]');
+    if (restoreChBtn) {
+      try {
+        await restoreExternalAgent(restoreChBtn.dataset.restoreAgentChannel, restoreChBtn.dataset.channel || null);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const removeHubBtn = e.target.closest('[data-remove-agent]');
+    if (removeHubBtn) {
+      if (!armDestructiveButton(removeHubBtn)) return;
+      try {
+        await removeExternalAgent(removeHubBtn.dataset.removeAgent, null);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const restoreHubBtn = e.target.closest('[data-restore-agent]');
+    if (restoreHubBtn) {
+      try {
+        await restoreExternalAgent(restoreHubBtn.dataset.restoreAgent, null);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
     const resetBtn = e.target.closest('[data-kitchen-reset]');
     if (resetBtn) {
       try {
@@ -3794,10 +3892,29 @@ function bindEvents() {
     renderKitchenBarUI();
     closeMobileDrawers();
   }
-  $('rosterList').addEventListener('click', (e) => {
+  $('rosterList').addEventListener('click', async (e) => {
     const inspectBtn = e.target.closest('[data-inspect-agent]');
     if (inspectBtn) {
       openKitchenInspector(inspectBtn.dataset.inspectAgent);
+      return;
+    }
+    const removeBtn = e.target.closest('[data-remove-agent]');
+    if (removeBtn) {
+      if (!armDestructiveButton(removeBtn)) return;
+      try {
+        await removeExternalAgent(removeBtn.dataset.removeAgent, null);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+    const restoreBtn = e.target.closest('[data-restore-agent]');
+    if (restoreBtn) {
+      try {
+        await restoreExternalAgent(restoreBtn.dataset.restoreAgent, null);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
       return;
     }
     mentionParticipant(e);
