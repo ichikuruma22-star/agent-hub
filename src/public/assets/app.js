@@ -460,11 +460,31 @@ function populateChannelAndProjectSelects() {
 
 // ---------------- Rendering ----------------
 
+function updateChatFilters() {
+  const toggle = $('chatFiltersToggle');
+  const bar = $('chatFilterBar');
+  const inChat = state.view === 'chat';
+  const labels = [];
+  for (const button of bar.querySelectorAll('[data-kind]')) {
+    const selected = button.dataset.kind === state.kindFilter;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+    if (selected && button.dataset.kind !== 'all') labels.push(button.textContent);
+  }
+  const mentions = $('mentionsOnlyBtn');
+  mentions.classList.toggle('active', state.mentionsOnly);
+  mentions.setAttribute('aria-pressed', String(state.mentionsOnly));
+  if (state.mentionsOnly) labels.push(mentions.textContent);
+  toggle.textContent = ['Filters', ...labels].join(' · ');
+  toggle.classList.toggle('hidden', !inChat);
+  bar.classList.toggle('hidden', !inChat || toggle.getAttribute('aria-expanded') !== 'true');
+}
+
 function updateHeader() {
   clearScreenshotForOtherChannel();
   const labels = state.publicConfig.labels || {};
   const isChat = state.view === 'chat';
-  $('chatFilterBar').classList.toggle('hidden', !isChat);
+  updateChatFilters();
   $('pinnedToggleBtn').classList.toggle('hidden', !isChat);
   $('postChannelSelect').classList.toggle('hidden', state.channel !== 'all');
 
@@ -911,13 +931,7 @@ function resetFeedFilters() {
   $('searchBox').value = '';
   $('clearSearchBtn').classList.add('hidden');
   $('pinnedToggleBtn').setAttribute('aria-pressed', 'false');
-  if ($('mentionsOnlyBtn')) {
-    $('mentionsOnlyBtn').setAttribute('aria-pressed', 'false');
-    $('mentionsOnlyBtn').classList.remove('active');
-  }
-  $('chatFilterBar')
-    .querySelectorAll('[data-kind]')
-    .forEach((p) => p.classList.toggle('active', p.dataset.kind === 'all'));
+  updateChatFilters();
   loadMessages();
 }
 
@@ -2256,10 +2270,7 @@ function buildPaletteItems(query) {
       hint: '@me',
       run: () => {
         state.mentionsOnly = !state.mentionsOnly;
-        if ($('mentionsOnlyBtn')) {
-          $('mentionsOnlyBtn').setAttribute('aria-pressed', String(state.mentionsOnly));
-          $('mentionsOnlyBtn').classList.toggle('active', state.mentionsOnly);
-        }
+        updateChatFilters();
         switchView('chat');
         loadMessages();
       },
@@ -2512,21 +2523,23 @@ function bindEvents() {
   });
 
   // Kind filter pills + @Mentions toggle
+  $('chatFiltersToggle').addEventListener('click', (event) => {
+    const toggle = event.currentTarget;
+    toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+    updateChatFilters();
+  });
   $('chatFilterBar').addEventListener('click', (e) => {
     const mentionsBtn = e.target.closest('#mentionsOnlyBtn');
     if (mentionsBtn) {
       state.mentionsOnly = !state.mentionsOnly;
-      mentionsBtn.setAttribute('aria-pressed', String(state.mentionsOnly));
-      mentionsBtn.classList.toggle('active', state.mentionsOnly);
+      updateChatFilters();
       loadMessages();
       return;
     }
     const pill = e.target.closest('[data-kind]');
     if (!pill) return;
     state.kindFilter = pill.dataset.kind;
-    $('chatFilterBar')
-      .querySelectorAll('[data-kind]')
-      .forEach((p) => p.classList.toggle('active', p === pill));
+    updateChatFilters();
     loadMessages();
   });
 

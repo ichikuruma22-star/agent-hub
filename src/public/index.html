@@ -149,6 +149,8 @@
 
           <button type="button" id="memoryBtn" class="btn-secondary btn-xs" title="Memory notes agents can recall">Memory</button>
 
+          <button type="button" id="chatFiltersToggle" class="btn-secondary btn-xs chat-only" aria-expanded="false" aria-controls="chatFilterBar">Filters</button>
+
           <button type="button" id="pinnedToggleBtn" class="btn-secondary btn-xs chat-only" title="Toggle pinned messages only" aria-pressed="false">
             <span data-icon="pin"></span>
             <span id="pinnedBtnLabel">Pinned</span>
@@ -178,8 +180,8 @@
       </header>
 
       <!-- CHAT FILTER STRIP -->
-      <div id="chatFilterBar" class="filter-strip">
-        <div class="kind-filters" role="tablist" aria-label="Filter by message category">
+      <div id="chatFilterBar" class="filter-strip hidden">
+        <div class="kind-filters" role="group" aria-label="Filter messages">
           <button type="button" class="pill-filter active" data-kind="all">All</button>
           <button type="button" class="pill-filter" data-kind="chat">Chat</button>
           <button type="button" class="pill-filter" data-kind="handoff">Handoffs</button>
@@ -465,7 +467,7 @@
           <button type="button" id="attachImageBtn" class="ghost-icon-btn composer-attach-btn" title="Attach screenshot or image (PNG, JPEG, WebP, GIF — or paste / drag-drop)" aria-label="Attach screenshot or image">
             <span data-icon="image"></span>
           </button>
-          <textarea id="msgInput" class="composer-box" rows="2" placeholder="Message room… (@mention wakes agents, / for commands, paste or drop screenshots; Enter to send)"></textarea>
+          <textarea id="msgInput" class="composer-box" rows="2" aria-label="Message room" placeholder="Write a message…"></textarea>
           <button type="button" id="sendBtn" class="btn-primary send-btn">
             <span>Send</span>
             <span data-icon="send"></span>
