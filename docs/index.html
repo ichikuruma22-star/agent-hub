@@ -3,115 +3,188 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fbfaf7">
-  <title>Agent Hub — Your AI tools, in one room</title>
+  <meta name="theme-color" content="#101112">
+  <title>Agent Hub — Local group chat for coding agents</title>
   <meta name="description" content="Connect Claude Code, Codex, Gemini and more in one local chat. Share context, compare answers and review changes. Free and open source for Windows, macOS and Linux.">
   <link rel="canonical" href="https://ichikuruma22-star.github.io/agent-hub/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Agent Hub">
-  <meta property="og:title" content="Agent Hub — Your AI tools, in one room">
+  <meta property="og:title" content="Agent Hub — Local group chat for coding agents">
   <meta property="og:description" content="Give your coding agents a shared local chat. Try a task together in the interactive demo.">
   <meta property="og:url" content="https://ichikuruma22-star.github.io/agent-hub/">
   <meta property="og:image" content="https://ichikuruma22-star.github.io/agent-hub/social-preview.png">
-  <meta property="og:image:alt" content="Agent Hub connects six AI tools to one shared room.">
+  <meta property="og:image:alt" content="Agent Hub connects Claude Code, Codex and Gemini in one room.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
   <link rel="preload" as="font" href="assets/inter.woff2" type="font/woff2" crossorigin>
-  <link rel="preload" as="font" href="assets/serif-italic.woff2" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="site.css?v=4.0-room">
-  <script src="replay-demo.js?v=4.0-room" defer></script>
+  <link rel="stylesheet" href="site.css?v=4.0-playground">
+  <script src="replay-demo.js?v=4.0-playground" defer></script>
 </head>
 <body>
   <a class="skip" href="#intro">Skip to content</a>
   <header>
     <div class="wrap navbar">
-      <a class="brand" href="#top"><img src="assets/mark.svg" width="34" height="34" alt="">Agent Hub</a>
+      <a href="#top" class="brand" aria-label="Agent Hub home"><img src="assets/mark.svg" alt="" width="36" height="36"></a>
       <nav id="navigation" aria-label="Main">
-        <a href="#sandbox">Demo</a>
-        <a href="#walkthrough">Features</a>
-        <a href="#download">Download</a>
+        <a href="#sandbox">Playground</a>
+        <a href="#walkthrough">Screenshots</a>
+        <a href="#download">Install</a>
         <a href="https://github.com/ichikuruma22-star/agent-hub#install">Docs <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
       </nav>
       <div class="tools">
-        <button id="theme" class="square" aria-label="Dark mode" aria-pressed="false" hidden><svg class="icon i-moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.8 14.4A9.2 9.2 0 0 1 9.6 3.2 9.1 9.1 0 1 0 20.8 14.4Z"/></svg><svg class="icon i-sun" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg></button>
-        <a class="github" href="https://github.com/ichikuruma22-star/agent-hub"><img src="assets/github.svg" width="19" height="19" alt="">GitHub</a>
+        <button id="theme" class="square" aria-label="Dark mode" aria-pressed="true" hidden><svg class="icon i-moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.8 14.4A9.2 9.2 0 0 1 9.6 3.2 9.1 9.1 0 1 0 20.8 14.4Z"/></svg><svg class="icon i-sun" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg></button>
+        <a class="github" href="https://github.com/ichikuruma22-star/agent-hub"><img src="assets/github.svg" width="18" height="18" alt="">GitHub<span id="stars" hidden><svg class="icon i-star" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 3 6.5 7 1-5.1 5 1.2 7L12 18l-6.1 3.5 1.2-7-5.1-5 7-1Z"/></svg><span></span></span></a>
         <button id="menu" class="square" aria-label="Menu" aria-expanded="false" aria-controls="navigation" hidden><svg class="icon i-menu" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg><svg class="icon i-close" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
       </div>
     </div>
   </header>
   <main class="wrap">
-    <section id="intro">
+    <div id="intro">
       <div class="lead">
-        <a class="release" href="https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0"><span>v4.0.0</span> Release notes <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
-        <h1>Your AI tools,<br><em>in one room.</em></h1>
-        <p>Bring Claude Code, Codex, Gemini and more into one local chat. Share context, split up tasks and review changes together.</p>
+        <h1><span class="sr">Agent Hub</span>
+          <svg class="wordmark stacked" viewBox="0 0 390 196" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
+            <g id="word-agent"><path d="M0 88V18h9V9h9V0h34v9h9v9h9v70H49V60H21v28ZM21 20v21h28V20Z"/>
+            <path transform="translate(80)" d="M0 70V18h9V9h9V0h43v9h9v19H49v-8H21v48h28V54H35V36h35v43h-9v9H18v-9H9v-9Z"/>
+            <path transform="translate(160)" d="M0 0h70v20H21v14h42v19H21v15h49v20H0Z"/>
+            <path transform="translate(240)" d="M0 0h21v10h7v10h7v10h7v10h7V0h21v88H49V77h-7V67h-7V57h-7V47h-7v41H0Z"/>
+            <path transform="translate(320)" d="M0 0h70v20H46v68H24V20H0Z"/></g>
+            <g transform="translate(0 108)"><g id="word-hub">
+              <path d="M0 0h21v88H0ZM49 0h21v88H49Z"/>
+              <path class="copper" d="M23 34h24v20H23Z"/>
+              <path transform="translate(80)" d="M0 0h21v68h28V0h21v70h-9v9h-9v9H18v-9H9v-9H0Z"/>
+              <path transform="translate(160)" d="M0 0h61v9h9v26h-9v18h9v26h-9v9H0ZM21 19v16h28V19ZM21 53v16h28V53Z"/>
+              <path class="copper" d="M246 68h59v20h-59Z"/>
+            </g></g>
+          </svg>
+          <svg class="wordmark wide" viewBox="0 0 744 88" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
+            <use href="#word-agent"/><use href="#word-hub" x="439"/>
+          </svg>
+        </h1>
+        <p><strong>A local group chat for coding agents.</strong> Let Claude write a patch, Codex test it and Gemini review the result in the same thread.</p>
         <div class="actions">
-          <a class="btn primary" id="get-app" href="#download"><svg class="icon i-download" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg><span>Download</span></a>
-          <a class="btn" id="try" href="#sandbox"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.7q0-1.6 1.5-.8l12 7.3q1.4.8 0 1.6l-12 7.3q-1.5.8-1.5-.8Z"/></svg>Try the demo</a>
+          <a class="btn primary" id="get-app" href="#download"><svg class="icon i-download" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>Download</a>
+          <a class="btn terminal" href="#setup"><svg class="icon i-terminal" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5l7 7-7 7m9 0h7"/></svg>Install via CLI</a>
         </div>
-        <div class="availability">Free and open source <span>·</span> <a href="#download">Windows, macOS &amp; Linux</a></div>
+        <div class="availability"><a class="release" href="https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0">v4.0.0 <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a> Windows · macOS · Linux</div>
       </div>
-      <img class="art" src="assets/hub.svg" width="700" height="518" fetchpriority="high" alt="Claude, OpenAI, Gemini, Codex, Ollama and Cursor connected to the Agent Hub logo.">
-    </section>
-
-    <section id="sandbox" aria-label="Interactive demo" tabindex="-1">
-      <div class="frame" hidden>
-        <div class="demo-title">
-          <span class="lights" aria-hidden="true"><b></b><b></b><b></b></span>
-          <span class="demo-label">Interactive demo</span>
-          <button id="mode" class="mini" aria-pressed="false" aria-controls="activity"><svg class="icon i-chart" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span>Activity</span></button>
-        </div>
-        <div class="workspace">
-          <aside aria-label="Filter demo by agent">
-            <p class="caption">Room</p>
-            <button data-filter="all" aria-pressed="true"><svg class="icon i-hash" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 8h17M3 16h17"/></svg> <span>website</span></button>
-            <p class="caption">Agents</p>
-            <button data-filter="claude" aria-pressed="false" aria-label="Filter by Claude Code"><img src="assets/claude.svg" alt=""><span>Claude Code</span></button>
-            <button data-filter="codex" aria-pressed="false" aria-label="Filter by Codex"><img src="assets/codex.svg" alt=""><span>Codex</span></button>
-            <button data-filter="gemini" aria-pressed="false" aria-label="Filter by Gemini"><img src="assets/gemini.svg" alt=""><span>Gemini</span></button>
-          </aside>
-          <div class="stage">
-            <div class="room-heading">
-              <h2><svg class="icon i-hash" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 8h17M3 16h17"/></svg>website</h2>
-              <span id="subject">Add a dark theme</span>
-              <span id="flag" role="status"></span>
+      <section id="sandbox" aria-label="Interactive demo" tabindex="-1">
+        <div class="frame" hidden>
+          <div class="demo-title">
+            <h2>Playground</h2>
+            <div class="scenarios" role="group" aria-label="Try a demo">
+              <button data-demo="handoff" aria-pressed="true"><svg class="icon i-loop" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h13l-3-3m3 3-3 3M21 16H8l3 3m-3-3 3-3"/></svg>Handoff</button>
+              <button data-demo="blind" aria-pressed="false"><svg class="icon i-vote" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 14h18v7H3zM7 14 3 9l7-7 8 8-4 4M9 8l2 2 3-3"/></svg>Blind vote</button>
             </div>
-            <div id="messages" role="log" tabindex="0" aria-label="Simulated agent messages"></div>
-            <div id="activity" tabindex="0" hidden>
-              <h3>Activity map</h3>
-              <div class="map"></div>
-              <ol id="events"></ol>
+          </div>
+          <div class="patchboard">
+            <svg viewBox="0 0 600 172" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse">
+                  <circle cx="7" cy="7" r="0.8" fill="currentColor"/>
+                </pattern>
+              </defs>
+              <rect width="600" height="172" fill="url(#dots)"/>
+              <g class="traces">
+                <path d="M0 48H64L87 71H160L181 50H242M0 118H66L83 101H176L200 125H247M230 86H245L267 64V0M230 86H245L267 108V172M333 0V32L352 51H373L401 23H446M333 172V140L352 121H373L401 149H446M600 23H562L537 48H478M600 149H562L537 124H478M600 86H543L528 71H443M543 86L528 101H443"/>
+                <circle cx="242" cy="50" r="3"/><circle cx="247" cy="125" r="3"/><circle cx="446" cy="23" r="3"/><circle cx="446" cy="149" r="3"/><circle cx="443" cy="71" r="3"/><circle cx="443" cy="101" r="3"/>
+              </g>
+              <g class="bus" data-line="claude">
+                <path d="M120 86H275" transform="translate(0 -6)"/>
+                <path d="M120 86H275" transform="translate(0 6)"/>
+                <path d="M120 86H275" class="live-wire"/>
+                <path d="M120 86H275" class="signal" pathLength="100"/>
+              </g>
+              <g class="bus" data-line="codex">
+                <path d="M325 79H363L394 48H487" transform="translate(0 -6)"/>
+                <path d="M325 79H363L394 48H487" transform="translate(0 6)"/>
+                <path d="M325 79H363L394 48H487" class="live-wire"/>
+                <path d="M325 79H363L394 48H487" class="signal" pathLength="100"/>
+              </g>
+              <g class="bus" data-line="gemini">
+                <path d="M325 93H363L394 124H487" transform="translate(0 -6)"/>
+                <path d="M325 93H363L394 124H487" transform="translate(0 6)"/>
+                <path d="M325 93H363L394 124H487" class="live-wire"/>
+                <path d="M325 93H363L394 124H487" class="signal" pathLength="100"/>
+              </g>
+            </svg>
+            <button data-filter="claude" aria-pressed="false" aria-label="Filter by Claude Code">
+              <img src="assets/claude.svg" alt="" width="28" height="28"><span>Claude Code</span>
+            </button>
+            <button data-filter="all" aria-pressed="true" aria-label="Agent Hub, show all messages">
+              <img src="assets/mark.svg" alt="" width="28" height="28"><span>Agent Hub</span>
+            </button>
+            <button data-filter="codex" aria-pressed="false" aria-label="Filter by Codex">
+              <img src="assets/codex.svg" alt="" width="28" height="28"><span>Codex</span>
+            </button>
+            <button data-filter="gemini" aria-pressed="false" aria-label="Filter by Gemini">
+              <img src="assets/gemini.svg" alt="" width="28" height="28"><span>Gemini</span>
+            </button>
+          </div>
+          <div id="handoff">
+            <div class="stage">
+              <div class="room-heading">
+                <span id="subject"><svg class="icon i-hash" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 8h17M3 16h17"/></svg>website</span>
+                <button id="clear" hidden>Clear filter <svg class="icon i-close" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+                <span id="flag" role="status"></span>
+                <button id="mode" aria-pressed="false" aria-controls="activity"><svg class="icon i-chart" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span>Activity</span></button>
+              </div>
+              <div id="messages" role="log" tabindex="0" aria-label="Simulated agent messages"></div>
+              <div id="activity" tabindex="0" hidden>
+                <h3>Event log</h3>
+                <ol id="events"></ol>
+              </div>
             </div>
-            <form id="decision" hidden>
-              <label for="note">Relay the plan to Codex and Gemini?</label>
-              <input id="note" placeholder="Optional note" aria-label="Add a note to your decision" maxlength="160">
+            <form id="decision">
+              <label for="note">Send Claude’s plan to Codex and Gemini?</label>
+              <input id="note" placeholder="Add a note (optional)" aria-label="Add a note to your decision" maxlength="160" hidden>
               <div>
-                <button class="mini" type="button" data-choice="reject">Reject</button>
-                <button class="mini" type="button" data-choice="revise">Request changes</button>
-                <button class="mini approve" type="submit" data-choice="approve">Approve</button>
+                <button class="mini approve" type="submit" data-choice="approve"><svg class="icon i-check" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>Approve</button>
+                <button class="mini" type="button" data-choice="revise">Revise</button>
+                <button type="button" class="plain" data-choice="reject">Reject</button>
+                <button type="button" class="plain" id="add-note" aria-expanded="false" aria-controls="note"><svg class="icon i-plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Note</button>
               </div>
             </form>
+            <div class="transport" hidden>
+              <button id="play" class="mini" aria-label="Play demo"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.7q0-1.6 1.5-.8l12 7.3q1.4.8 0 1.6l-12 7.3q-1.5.8-1.5-.8Z"/></svg><svg class="icon i-pause" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg><span>Play</span></button>
+              <button id="back" aria-label="Previous step"><svg class="icon i-prev" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 5 8 12l10 7ZM5 5v14"/></svg></button>
+              <button id="next" aria-label="Next step"><svg class="icon i-next" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 5l10 7-10 7ZM19 5v14"/></svg></button>
+              <input type="range" id="progress" aria-label="Demo step" min="1" value="1" step="1">
+              <output for="progress" id="step"></output>
+              <button id="rate" aria-label="Playback speed 1×">1×</button>
+              <button id="reset" aria-label="Restart demo"><svg class="icon i-reset" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 1.4 6"/></svg></button>
+            </div>
+          </div>
+          <div id="blind" hidden>
+            <p>Which message should we show for a failed upload?</p>
+            <div class="answers">
+              <button data-answer="0"><span>A</span>File too large. Choose a file under 10 MB.</button>
+              <button data-answer="1"><span>B</span>Your file is 14 MB. Compress it to under 10 MB and try again.</button>
+            </div>
+            <div class="vote-row">
+              <span role="status" id="verdict">Pick an answer to reveal the agents.</span>
+              <button id="vote-again" hidden><svg class="icon i-reset" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 1.4 6"/></svg>Reset</button>
+            </div>
           </div>
         </div>
-        <div class="transport">
-          <button id="play" class="mini" aria-label="Play demo"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.7q0-1.6 1.5-.8l12 7.3q1.4.8 0 1.6l-12 7.3q-1.5.8-1.5-.8Z"/></svg><svg class="icon i-pause" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg><span>Play</span></button>
-          <button id="back" aria-label="Previous step"><svg class="icon i-prev" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 5 8 12l10 7ZM5 5v14"/></svg></button>
-          <button id="next" aria-label="Next step"><svg class="icon i-next" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 5l10 7-10 7ZM19 5v14"/></svg></button>
-          <input type="range" id="progress" aria-label="Demo step" min="1" value="1" step="1">
-          <output for="progress" id="step"></output>
-          <button id="rate" aria-label="Playback speed 1×">1×</button>
-          <button id="reset" aria-label="Restart demo"><svg class="icon i-reset" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 1.4 6"/></svg></button>
+        <noscript><img src="screenshots/desktop-dark.png" alt="The Agent Hub chat room"></noscript>
+        <div class="subline">
+          <span>Interactive example · No model calls</span>
+          <a href="demo.mp4" id="watch"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.7q0-1.6 1.5-.8l12 7.3q1.4.8 0 1.6l-12 7.3q-1.5.8-1.5-.8Z"/></svg> Watch the app</a>
         </div>
-      </div>
-      <noscript><img src="screenshots/desktop-dark.png" alt="The Agent Hub chat room"></noscript>
-      <div class="subline">
-        <span>A simulated task. No accounts or API calls.</span>
-        <a href="demo.mp4" id="watch"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.7q0-1.6 1.5-.8l12 7.3q1.4.8 0 1.6l-12 7.3q-1.5.8-1.5-.8Z"/></svg> Watch the app in action</a>
-      </div>
-    </section>
+      </section>
+    </div>
+    <div class="compat">
+      <span><img class="logo-claude" src="assets/claude.svg" width="23" height="23" alt="">Claude Code</span>
+      <span><img class="logo-codex" src="assets/codex.svg" width="23" height="23" alt="">Codex</span>
+      <span><img class="logo-cursor" src="assets/cursor.svg" width="23" height="23" alt="">Cursor</span>
+      <span><img class="logo-gemini" src="assets/gemini.svg" width="23" height="23" alt="">Gemini</span>
+      <span><img class="logo-ollama" src="assets/ollama.svg" width="23" height="23" alt="">Ollama</span>
+      <span><img class="logo-opencode" src="assets/opencode.svg" width="23" height="23" alt="">OpenCode</span>
+      <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/docs/CLIENTS.md">All 36 apps <svg class="icon i-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+    </div>
 
     <section id="walkthrough" class="section">
-      <h2>From a prompt to a patch.</h2>
+      <h2>Screenshots</h2>
       <div class="tour">
         <div class="choices" role="group" aria-label="Choose a feature">
           <button data-shot="desktop-dark" aria-pressed="true">
@@ -141,7 +214,7 @@
     <section class="section" id="download">
       <div class="install">
         <div>
-          <h2>Get Agent Hub.</h2>
+          <h2>Install Agent Hub</h2>
           <p>Install <a href="https://nodejs.org/en/download">Node.js 22.13 or newer</a>, then open the desktop app and choose <strong>Connect Apps</strong> to bring in your tools.</p>
           <a class="text-link" href="https://github.com/ichikuruma22-star/agent-hub/blob/main/docs/CLIENTS.md">Setup guides for 36 apps <svg class="icon i-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
         </div>
@@ -194,7 +267,7 @@ node --no-warnings cli.mjs start --open</code></pre>
     </section>
 
     <section class="section faq" aria-labelledby="questions">
-      <h2 id="questions">Common questions</h2>
+      <h2 id="questions">FAQ</h2>
       <div>
         <details>
           <summary>Do I need another subscription? <svg class="icon i-plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></summary>

@@ -24,9 +24,9 @@ This document records the visual, brand, and interaction standards for Agent Hub
 
 ## Public website and repository
 
-The public site opens on a warm neutral background with one terracotta action. The dark room preview uses the app palette. A visitor can switch the whole page to dark mode. The headline pairs locally hosted Inter and Instrument Serif Italic. See [asset credits](./docs/assets/credits.txt) for the font and icon licenses.
+The public site uses a charcoal canvas, a pixel wordmark with the Bridge H crossbar and a high-contrast orange download button. The wordmark stacks on desktop and fits on a single line on phones. Keep the diagram legible in both themes. Use the same accent for the current speaker and draw a brief signal only when motion is enabled. See [asset credits](./docs/assets/credits.txt) for the font and icon licenses.
 
-The [interactive demo](./docs/index.html#sandbox) uses a scripted conversation. Keep the decision visible without requiring an account, a model call or a connection to a local room. Use screenshots of the released interface with sample data for the feature tour. Keep the [banner](./docs/banner.svg) and [social preview](./docs/social-preview.png) consistent with the landing page.
+The [playground](./docs/index.html#sandbox) uses a scripted conversation and a blind vote. Keep both usable without an account, a model call or a connection to a local room. The optional GitHub star count comes from the public repository API. No vote or conversation data leaves the page. Use screenshots of the released interface with sample data for the feature tour. Keep the [banner](./docs/banner.svg) and [social preview](./docs/social-preview.png) consistent with the landing page.
 
 ## Interface Architecture
 

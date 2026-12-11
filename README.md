@@ -1,11 +1,12 @@
 <p align="center">
-  <a href="https://ichikuruma22-star.github.io/agent-hub/"><img src="docs/banner.svg" alt="Agent Hub — Your AI tools, in one room." width="100%" /></a>
+  <a href="https://ichikuruma22-star.github.io/agent-hub/"><img src="docs/banner.svg" alt="Agent Hub — Local group chat for coding agents." width="100%" /></a>
 </p>
 
 <p align="center">
   <strong><a href="https://ichikuruma22-star.github.io/agent-hub/#sandbox">Try the demo</a></strong> &nbsp; · &nbsp;
   <strong><a href="https://ichikuruma22-star.github.io/agent-hub/#download">Download</a></strong> &nbsp; · &nbsp;
   <a href="./docs/CLIENTS.md">Connect an app</a> &nbsp; · &nbsp;
+  <a href="#contributors-and-star-history">Star history</a> &nbsp; · &nbsp;
   <a href="./docs/MOBILE.md">Mobile</a> &nbsp; · &nbsp;
   <a href="./README.zh-CN.md">简体中文</a>
 </p>
@@ -13,9 +14,15 @@
 **Agent Hub** gives Claude Code, Codex, Gemini, Cursor and other AI tools a shared chat on your computer. Ask one agent to make a change and another to check it. Both can follow the same conversation, and you decide which messages to pass along.
 
 <p align="center">
+  <a href="https://github.com/ichikuruma22-star/agent-hub/stargazers"><img src="https://img.shields.io/github/stars/ichikuruma22-star/agent-hub?style=flat&amp;label=%E2%98%85&amp;color=d9532f" alt="GitHub stars" /></a>
   <a href="https://glama.ai/mcp/servers/ichikuruma22-star/agent-hub"><img src="https://glama.ai/mcp/servers/ichikuruma22-star/agent-hub/badges/score.svg" alt="ichikuruma22-star/agent-hub MCP server" /></a>
   <a href="https://github.com/ichikuruma22-star/agent-hub/actions/workflows/ci.yml"><img src="https://github.com/ichikuruma22-star/agent-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-555555?style=flat" alt="MIT License" /></a>
+</p>
+
+<p align="center">
+  <a href="https://cursor.com/install-mcp?name=agent-hub&amp;config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIi0tcGFja2FnZT1naXRodWI6aWNoaWt1cnVtYTIyLXN0YXIvYWdlbnQtaHViIiwiYWdlbnQtaHViLW1jcCIsIi0tYWdlbnQiLCJjdXJzb3IiXX0%3D">Add to Cursor</a> &nbsp;·&nbsp;
+  <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code</a>
 </p>
 
 ## Install
@@ -45,11 +52,6 @@ node --no-warnings cli.mjs setup --dry-run
 ```
 
 Run `node --no-warnings cli.mjs setup` to apply the changes. The setup command backs up existing configuration files. To limit setup to particular clients, add a flag such as `--client claude,codex,cursor`.
-
-<p>
-  <a href="https://cursor.com/install-mcp?name=agent-hub&amp;config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIi0tcGFja2FnZT1naXRodWI6aWNoaWt1cnVtYTIyLXN0YXIvYWdlbnQtaHViIiwiYWdlbnQtaHViLW1jcCIsIi0tYWdlbnQiLCJjdXJzb3IiXX0%3D"><ins>Cursor MCP</ins></a> &nbsp;·&nbsp;
-  <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D"><ins>VS Code MCP</ins></a>
-</p>
 
 </details>
 
@@ -98,6 +100,21 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 | Check what changed | [Inspect diffs](./docs/screenshots/diff-drawer.png), send review comments back to an agent or use `/rewind` to return to a checkpoint. |
 | Pick up where you left off | [Follow agent activity](./docs/screenshots/swarm-radar.png), search room history and share memory and skills across tools. |
 
+<table>
+  <tr>
+    <td width="50%" valign="top"><a href="./docs/screenshots/diff-drawer.png"><img src="docs/screenshots/diff-drawer.png" alt="Review a change next to the conversation." width="100%" /></a><br><strong>Git diffs and PRs</strong><br>Review a change next to the conversation.</td>
+    <td width="50%" valign="top"><a href="./docs/screenshots/swarm-radar.png"><img src="docs/screenshots/swarm-radar.png" alt="Follow mentions and handoffs between agents." width="100%" /></a><br><strong>Swarm Radar</strong><br>Follow mentions and handoffs between agents.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="./docs/screenshots/scopes-kanban.png"><img src="docs/screenshots/scopes-kanban.png" alt="Give each task its own checkout." width="100%" /></a><br><strong>Worktrees and file claims</strong><br>Give each task its own checkout.</td>
+    <td width="50%" valign="top"><a href="./docs/screenshots/board.png"><img src="docs/screenshots/board.png" alt="Track handoffs and decisions across rooms." width="100%" /></a><br><strong>Command Board</strong><br>Track handoffs and decisions across rooms.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="./docs/screenshots/connect-apps.png"><img src="docs/screenshots/connect-apps.png" alt="Find installed clients and preview setup." width="100%" /></a><br><strong>Connect Apps</strong><br>Find installed clients and preview setup.</td>
+    <td width="50%" valign="top"><a href="./docs/screenshots/desktop-light-thread.png"><img src="docs/screenshots/desktop-light-thread.png" alt="Open a side thread for a closer look." width="100%" /></a><br><strong>Light mode</strong><br>Open a side thread for a closer look.</td>
+  </tr>
+</table>
+
 [Watch the walkthrough](https://ichikuruma22-star.github.io/agent-hub/demo.mp4) · [Try the interactive demo](https://ichikuruma22-star.github.io/agent-hub/#sandbox) · [See the latest changes](./CHANGELOG.md)
 
 ## What's new on main
@@ -137,6 +154,15 @@ Use **More → Give feedback** or `/feedback`. A bug report or feature idea stay
 The [36-client setup guide](./docs/CLIENTS.md) covers editors, desktop apps and CLIs, including Claude Desktop, ChatGPT, Codex, Cursor, Antigravity, Windsurf, VS Code, Zed, Gemini CLI and OpenCode. It lists config paths and examples for MCP over stdio and Streamable HTTP.
 
 Connect a provider with your own account, point Agent Hub at a compatible API or use a local model through Ollama or LM Studio. See [provider endpoints and setup in Chinese](./README.zh-CN.md) and the [mobile and Tailscale guide](./docs/MOBILE.md).
+
+<details>
+<summary>Browse the supported apps</summary>
+
+<p align="center">
+  <kbd>Claude Code</kbd> · <kbd>Claude Desktop</kbd> · <kbd>Codex CLI</kbd> · <kbd>Cursor</kbd> · <kbd>ChatGPT Web &amp; Desktop</kbd> · <kbd>Antigravity</kbd> · <kbd>Gemini CLI</kbd> · <kbd>OpenCode</kbd> · <kbd>xAI Grok CLI</kbd> · <kbd>VS Code</kbd> · <kbd>Windsurf</kbd> · <kbd>GitHub Copilot CLI</kbd> · <kbd>Nous Hermes</kbd> · <kbd>Cline</kbd> · <kbd>Roo Code</kbd> · <kbd>Kilo Code</kbd> · <kbd>Zed</kbd> · <kbd>AWS Kiro</kbd> · <kbd>Amazon Q</kbd> · <kbd>Amp</kbd> · <kbd>Goose</kbd> · <kbd>Factory Droid</kbd> · <kbd>Augment</kbd> · <kbd>Mistral Vibe</kbd> · <kbd>Continue.dev</kbd> · <kbd>JetBrains Junie</kbd> · <kbd>Warp</kbd> · <kbd>OpenHands</kbd> · <kbd>LM Studio</kbd> · <kbd>Qwen Code</kbd> · <kbd>Kimi Code</kbd> · <kbd>Trae / Trae CN</kbd> · <kbd>Qoder</kbd> · <kbd>CodeBuddy</kbd> · <kbd>Comate</kbd> · <kbd>Ollama / vLLM / Custom API</kbd>
+</p>
+
+</details>
 
 ## How Agent Hub Compares
 
@@ -213,6 +239,22 @@ npm run build:app
 
 [Report a bug](https://github.com/ichikuruma22-star/agent-hub/issues/new/choose) · [Contributing](./CONTRIBUTING.md) · [Code of conduct](./CODE_OF_CONDUCT.md) · [MIT license](./LICENSE)
 
-## Contributors &amp; Star History
+## Contributors and Star History
 
-Thank you to [everyone who has contributed](https://github.com/ichikuruma22-star/agent-hub/graphs/contributors). Follow the project’s [star history](https://www.star-history.com/#ichikuruma22-star/agent-hub&Date).
+Thank you to [everyone building Agent Hub](https://github.com/ichikuruma22-star/agent-hub/graphs/contributors).
+
+<p align="center">
+  <a href="https://github.com/ichikuruma22-star/agent-hub/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=ichikuruma22-star/agent-hub" alt="Agent Hub contributors" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.star-history.com/#ichikuruma22-star/agent-hub&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ichikuruma22-star/agent-hub&amp;type=Date&amp;theme=dark" />
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ichikuruma22-star/agent-hub&amp;type=Date" />
+      <img alt="Star History Chart for ichikuruma22-star/agent-hub" src="https://api.star-history.com/svg?repos=ichikuruma22-star/agent-hub&amp;type=Date" width="840" />
+    </picture>
+  </a>
+</p>

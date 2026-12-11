@@ -37,22 +37,37 @@
   function setTheme(dark) {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     theme.setAttribute('aria-pressed', dark);
-    $('meta[name="theme-color"]').content = dark ? '#151516' : '#fbfaf7';
+    $('meta[name="theme-color"]').content = dark ? '#101112' : '#f4f4ef';
   }
 
-  try { setTheme(localStorage.getItem('agent-hub-theme') === 'dark'); } catch { setTheme(false); }
+  try { setTheme(localStorage.getItem('agent-hub-theme') !== 'light'); } catch { setTheme(true); }
   theme.addEventListener('click', () => {
     setTheme(document.documentElement.dataset.theme !== 'dark');
     try { localStorage.setItem('agent-hub-theme', document.documentElement.dataset.theme); } catch { /* Private browsing */ }
   });
 
+  // A missing or rate-limited public count should never block the room.
+  async function showStarCount() {
+    try {
+      const response = await fetch('https://api.github.com/repos/ichikuruma22-star/agent-hub', {
+        credentials: 'omit', referrerPolicy: 'no-referrer'
+      });
+      if (!response.ok) return;
+      const { stargazers_count: stars } = await response.json();
+      if (Number.isSafeInteger(stars) && stars >= 0) {
+        $('#stars span').textContent = stars.toLocaleString();
+        $('#stars').hidden = false;
+      }
+    } catch { /* The GitHub link still works offline. */ }
+  }
+  showStarCount();
+
   // This is a sample conversation. Nothing is sent to a room or a model.
   const names = { you: 'You', claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' };
   const brief = [
-    ['you', 'Add a dark theme to the website. @Claude, can you take the lead?', 'Task assigned to Claude Code'],
-    ['claude', 'I’ll follow the system theme and add a switch in Settings.', 'Claude Code proposed a plan']
+    ['you', '@Claude, add a dark theme to our website.', 'Task assigned to Claude Code'],
+    ['claude', 'I’ll add the switch. Can @Codex test it and @Gemini update the guide?', 'Claude Code proposed a plan']
   ];
-  const handoff = ['claude', 'Can I ask @Codex to test the switch and @Gemini to update the guide?', 'Claude Code requested a handoff'];
   const endings = {
     approve: [
       ['claude', 'The theme switch is in Settings. I’ve shared the change with both agents.', 'Plan shared with Codex and Gemini'],
@@ -83,11 +98,11 @@
   let speed = 1;
 
   // The first frame shows the brief and the initial answer together.
-  const finalStep = () => 3 + endings[choice || 'approve'].length;
-  const waiting = () => step === 2 && !choice;
+  const finalStep = () => 2 + endings[choice || 'approve'].length;
+  const waiting = () => step === 1 && !choice;
 
   function conversation() {
-    const rows = [...brief, handoff];
+    const rows = [...brief];
     if (choice) {
       rows.push(['you', (responses[choice] + ' ' + note).trim(), responses[choice]], ...endings[choice]);
     }
@@ -120,32 +135,32 @@
     select('[data-filter]', $('[data-filter="' + filter + '"]'));
     log.replaceChildren();
     $('#events').replaceChildren();
-    $('.map').replaceChildren();
-    for (const id of ['claude', 'codex', 'gemini']) {
-      const active = rows.some(row => row[0] === id);
-      const person = element('span', active ? 'engaged' : '');
-      person.append(avatar(id), names[id]);
-      $('.map').append(person);
-    }
+    const last = rows[rows.length - 1][0];
+    const lit = filter === 'all' ? [last] : [filter];
+    if (filter === 'all' && choice === 'approve' && step === 2) lit.push('codex', 'gemini');
+    highlight(lit);
+    $('#clear').hidden = filter === 'all';
     rows.forEach((row, index) => {
       if (filter !== 'all' && row[0] !== filter) return;
       log.append(message(row, index));
       $('#events').append(element('li', '', row[2]));
     });
     if (!log.childElementCount) {
-      const empty = names[filter] + ' hasn’t replied. Choose #website to see the whole room.';
+      const empty = names[filter] + ' hasn’t replied. Select Agent Hub to see the whole room.';
       log.append(element('p', 'empty', empty));
       $('#events').append(element('li', '', empty));
     }
     log.hidden = !activity.hidden;
-    log.scrollTop = log.scrollHeight;
+    log.scrollTop = waiting() ? 0 : log.scrollHeight;
     activity.scrollTop = activity.scrollHeight;
   }
 
   function render() {
     const done = step === finalStep();
     decision.hidden = !waiting();
-    $('#flag').textContent = waiting() ? 'Your decision' : done ? 'Finished' : timer ? 'Playing' : 'Paused';
+    $('.frame').classList.toggle('playback', !waiting());
+    $('.transport').hidden = waiting();
+    $('#flag').textContent = waiting() ? 'Your turn' : done ? 'Finished' : timer ? 'Playing' : 'Paused';
     $('#back').disabled = step === 1;
     $('#next').disabled = done || waiting();
     range.max = finalStep();
@@ -166,12 +181,14 @@
 
   function seek(target, resume = false) {
     stop();
-    if (target <= 2) {
+    if (target <= 1) {
       choice = '';
       note = '';
       $('#note').value = '';
+      $('#note').hidden = true;
+      $('#add-note').setAttribute('aria-expanded', false);
     }
-    step = Math.max(1, Math.min(target, choice ? finalStep() : 2));
+    step = Math.max(1, Math.min(target, choice ? finalStep() : 1));
     if (waiting()) {
       filter = 'all';
       setActivity(false);
@@ -181,10 +198,10 @@
     render();
   }
 
-  function restart(autoplay) {
+  function restart() {
     filter = 'all';
     setActivity(false);
-    seek(1, autoplay);
+    seek(1);
   }
 
   function setActivity(show) {
@@ -204,13 +221,24 @@
     setActivity(activity.hidden);
     renderMessages(conversation());
   });
-  $('#try').addEventListener('click', () => restart(true));
-  $('#reset').addEventListener('click', () => restart(false));
+  $('#clear').addEventListener('click', () => {
+    filter = 'all';
+    renderMessages(conversation());
+    $('[data-filter="all"]').focus({ preventScroll: true });
+  });
+  $('#add-note').addEventListener('click', () => {
+    const input = $('#note');
+    input.hidden = !input.hidden;
+    $('#add-note').setAttribute('aria-expanded', !input.hidden);
+    if (input.hidden) input.value = '';
+    else input.focus();
+  });
+  $('#reset').addEventListener('click', () => restart());
   $('#back').addEventListener('click', () => seek(step - 1));
   $('#next').addEventListener('click', () => seek(step + 1));
   range.addEventListener('input', () => seek(Number(range.value)));
   play.addEventListener('click', () => {
-    if (step === finalStep()) restart(true);
+    if (step === finalStep()) restart();
     else seek(step, !timer);
   });
   $('#rate').addEventListener('click', () => {
@@ -228,18 +256,67 @@
     note = $('#note').value.trim();
     filter = 'all';
     setActivity(false);
-    seek(3, true);
+    seek(2, true);
     play.focus({ preventScroll: true });
   }
   decision.addEventListener('submit', event => {
     event.preventDefault();
     decide('approve');
   });
-  for (const button of all('#decision button[type="button"]')) {
+  for (const button of all('#decision button[type="button"][data-choice]')) {
     button.addEventListener('click', () => decide(button.dataset.choice));
   }
   $('.frame').hidden = false;
-  restart(false);
+  restart();
+
+  function highlight(active) {
+    for (const wire of all('[data-line]')) {
+      const id = wire.dataset.line;
+      const lit = active.includes(id);
+      wire.classList.toggle('lit', lit);
+      $('[data-filter="' + id + '"]').classList.toggle('working', lit);
+    }
+  }
+
+  // Sealed sample replies. Both are local examples and the vote is never recorded.
+  const answers = [...all('[data-answer]')];
+  const labels = ['A', 'B'];
+  const authors = ['gemini', 'codex'];
+  let selected = null;
+  function vote(pick) {
+    selected = pick;
+    answers.forEach((button, index) => {
+      button.disabled = pick !== null;
+      button.classList.toggle('picked', pick === index);
+      button.firstElementChild.textContent = pick === null ? labels[index] : names[authors[index]];
+    });
+    $('#vote-again').hidden = pick === null;
+    $('#verdict').textContent = pick === null
+      ? 'Pick an answer to reveal the agents.'
+      : 'You picked ' + names[authors[pick]] + '’s reply.';
+    highlight(pick === null ? ['gemini', 'codex'] : [authors[pick]]);
+  }
+  answers.forEach((button, index) => button.addEventListener('click', () => {
+    vote(index);
+    $('#vote-again').focus({ preventScroll: true });
+  }));
+  $('#vote-again').addEventListener('click', () => {
+    vote(null);
+    answers[0].focus({ preventScroll: true });
+  });
+  for (const button of all('[data-demo]')) {
+    button.addEventListener('click', () => {
+      if (button.getAttribute('aria-pressed') === 'true') return;
+      select('[data-demo]', button);
+      stop();
+      const blind = button.dataset.demo === 'blind';
+      $('#blind').hidden = !blind;
+      $('#handoff').hidden = blind;
+      for (const node of all('[data-filter]')) node.disabled = blind;
+      if (blind) vote(selected);
+      else render();
+    });
+  }
 
   // Load only the selected screenshot or video.
   const shot = $('.shot');
