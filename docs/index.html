@@ -1,528 +1,231 @@
 <!doctype html>
-<html lang="en" data-type="software">
+<html lang="en" id="top">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0d0e11" />
-  <meta name="page-type" content="software" />
-  <meta name="site-kind" content="software" />
-  <meta name="description" content="Bring Claude, ChatGPT, Gemini, Cursor, Hermes, and local models together on your computer. Compare answers, share memory and skills, and review code changes side by side, free and private." />
-  <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="Agent Hub" />
-  <meta property="og:title" content="Agent Hub: One private local chat room for all your AI tools" />
-  <meta property="og:description" content="Bring Claude, ChatGPT, Gemini, Cursor, Hermes, and local models together on your computer. Compare answers, share memory and skills, and review code changes side by side, free and private." />
-  <meta property="og:image" content="https://ichikuruma22-star.github.io/agent-hub/social-preview.png" />
-  <meta property="og:url" content="https://ichikuruma22-star.github.io/agent-hub/" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Agent Hub: One private local chat room for all your AI tools" />
-  <meta name="twitter:description" content="One private chat room on your computer for 36 AI apps including Claude, Codex, ChatGPT, Gemini, Cursor, and Hermes. Self-starting Rust Tauri v2 desktop app with Simple and Full modes." />
-  <meta name="twitter:image" content="https://ichikuruma22-star.github.io/agent-hub/social-preview.png" />
-  <title>Agent Hub: One private local chat room for all your AI tools</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Crect width='32' height='32' rx='7' fill='%23111214'/%3E%3Crect x='0.5' y='0.5' width='31' height='31' rx='6.5' stroke='%232a2d36' stroke-width='1'/%3E%3Cpath d='M6 10L10 6V26H6Z' fill='%23f3f2ee'/%3E%3Cpath d='M22 6H26V22L22 26Z' fill='%23f3f2ee'/%3E%3Crect x='12' y='14' width='8' height='4' fill='%23d9532f'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="site.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fbfaf7">
+  <title>Agent Hub — Your AI tools, in one room</title>
+  <meta name="description" content="Connect Claude Code, Codex, Gemini and more in one local chat. Share context, compare answers and review changes. Free and open source for Windows, macOS and Linux.">
+  <link rel="canonical" href="https://ichikuruma22-star.github.io/agent-hub/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Agent Hub">
+  <meta property="og:title" content="Agent Hub — Your AI tools, in one room">
+  <meta property="og:description" content="Give your coding agents a shared local chat. Try a task together in the interactive demo.">
+  <meta property="og:url" content="https://ichikuruma22-star.github.io/agent-hub/">
+  <meta property="og:image" content="https://ichikuruma22-star.github.io/agent-hub/social-preview.png">
+  <meta property="og:image:alt" content="Agent Hub connects six AI tools to one shared room.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="preload" as="font" href="assets/inter.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" as="font" href="assets/serif-italic.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="site.css?v=4.0-room">
+  <script src="replay-demo.js?v=4.0-room" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#top">Skip to content</a>
-
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand" href="#top" aria-label="Agent Hub home">
-        <svg class="brand-icon" viewBox="0 0 32 32" width="26" height="26" fill="none" aria-hidden="true">
-          <rect width="32" height="32" rx="7" fill="#111214"/>
-          <rect x="0.5" y="0.5" width="31" height="31" rx="6.5" stroke="#2a2d36" stroke-width="1"/>
-          <path d="M6 10L10 6V26H6Z" fill="#f3f2ee"/>
-          <path d="M22 6H26V22L22 26Z" fill="#f3f2ee"/>
-          <rect x="12" y="14" width="8" height="4" fill="#d9532f"/>
-        </svg>
-        <span class="brand-name">Agent Hub</span>
-      </a>
-      <nav class="site-nav" aria-label="Primary">
+  <a class="skip" href="#intro">Skip to content</a>
+  <header>
+    <div class="wrap navbar">
+      <a class="brand" href="#top"><img src="assets/mark.svg" width="34" height="34" alt="">Agent Hub</a>
+      <nav id="navigation" aria-label="Main">
         <a href="#sandbox">Demo</a>
+        <a href="#walkthrough">Features</a>
         <a href="#download">Download</a>
-        <a href="#compare">Compare</a>
-        <a href="#setup">Developers</a>
-        <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/README.zh-CN.md" rel="noopener noreferrer">中文</a>
-        <button id="themeToggleBtn" class="btn-ghost btn-xs" type="button" aria-label="Switch color theme">Light</button>
-        <a class="btn-primary btn-xs" href="https://github.com/ichikuruma22-star/agent-hub" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/ichikuruma22-star/agent-hub#install">Docs <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
       </nav>
+      <div class="tools">
+        <button id="theme" class="square" aria-label="Dark mode" aria-pressed="false" hidden><svg class="icon i-moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.8 14.4A9.2 9.2 0 0 1 9.6 3.2 9.1 9.1 0 1 0 20.8 14.4Z"/></svg><svg class="icon i-sun" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0Z"/></svg></button>
+        <a class="github" href="https://github.com/ichikuruma22-star/agent-hub"><img src="assets/github.svg" width="19" height="19" alt="">GitHub</a>
+        <button id="menu" class="square" aria-label="Menu" aria-expanded="false" aria-controls="navigation" hidden><svg class="icon i-menu" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg><svg class="icon i-close" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
+      </div>
     </div>
   </header>
-
-  <main id="top">
-    <!-- Band 1: Hero -->
-    <section class="hero">
-      <div class="container">
-        <div class="hero-copy">
-          <h1>One private chat room for all your AI tools.</h1>
-          <p class="hero-lead">
-            Bring Claude, ChatGPT, Gemini, Cursor, Hermes, and local models together on your computer. Compare answers, share memory and skills, and review code changes side by side, free and private.
-          </p>
-          <div class="hero-actions">
-            <a class="btn-primary" href="#download">Download Desktop App</a>
-            <a class="btn-secondary" href="#sandbox">Try live demo</a>
-          </div>
-          <p class="hero-trust">Uses the Claude, Codex, Cursor, Gemini, or local AI apps you already run. No proxy, no cloud account, no telemetry.</p>
-          <p class="hero-platforms">v4.0.0 · Windows · macOS · Linux · Bundled self-starting desktop app · Simple and Full modes</p>
+  <main class="wrap">
+    <section id="intro">
+      <div class="lead">
+        <a class="release" href="https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0"><span>v4.0.0</span> Release notes <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+        <h1>Your AI tools,<br><em>in one room.</em></h1>
+        <p>Bring Claude Code, Codex, Gemini and more into one local chat. Share context, split up tasks and review changes together.</p>
+        <div class="actions">
+          <a class="btn primary" id="get-app" href="#download"><svg class="icon i-download" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg><span>Download</span></a>
+          <a class="btn" id="try" href="#sandbox"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.7q0-1.6 1.5-.8l12 7.3q1.4.8 0 1.6l-12 7.3q-1.5.8-1.5-.8Z"/></svg>Try the demo</a>
         </div>
+        <div class="availability">Free and open source <span>·</span> <a href="#download">Windows, macOS &amp; Linux</a></div>
+      </div>
+      <img class="art" src="assets/hub.svg" width="700" height="518" fetchpriority="high" alt="Claude, OpenAI, Gemini, Codex, Ollama and Cursor connected to the Agent Hub logo.">
+    </section>
+
+    <section id="sandbox" aria-label="Interactive demo" tabindex="-1">
+      <div class="frame" hidden>
+        <div class="demo-title">
+          <span class="lights" aria-hidden="true"><b></b><b></b><b></b></span>
+          <span class="demo-label">Interactive demo</span>
+          <button id="mode" class="mini" aria-pressed="false" aria-controls="activity"><svg class="icon i-chart" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span>Activity</span></button>
+        </div>
+        <div class="workspace">
+          <aside aria-label="Filter demo by agent">
+            <p class="caption">Room</p>
+            <button data-filter="all" aria-pressed="true"><svg class="icon i-hash" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 8h17M3 16h17"/></svg> <span>website</span></button>
+            <p class="caption">Agents</p>
+            <button data-filter="claude" aria-pressed="false" aria-label="Filter by Claude Code"><img src="assets/claude.svg" alt=""><span>Claude Code</span></button>
+            <button data-filter="codex" aria-pressed="false" aria-label="Filter by Codex"><img src="assets/codex.svg" alt=""><span>Codex</span></button>
+            <button data-filter="gemini" aria-pressed="false" aria-label="Filter by Gemini"><img src="assets/gemini.svg" alt=""><span>Gemini</span></button>
+          </aside>
+          <div class="stage">
+            <div class="room-heading">
+              <h2><svg class="icon i-hash" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 8h17M3 16h17"/></svg>website</h2>
+              <span id="subject">Add a dark theme</span>
+              <span id="flag" role="status"></span>
+            </div>
+            <div id="messages" role="log" tabindex="0" aria-label="Simulated agent messages"></div>
+            <div id="activity" tabindex="0" hidden>
+              <h3>Activity map</h3>
+              <div class="map"></div>
+              <ol id="events"></ol>
+            </div>
+            <form id="decision" hidden>
+              <label for="note">Relay the plan to Codex and Gemini?</label>
+              <input id="note" placeholder="Optional note" aria-label="Add a note to your decision" maxlength="160">
+              <div>
+                <button class="mini" type="button" data-choice="reject">Reject</button>
+                <button class="mini" type="button" data-choice="revise">Request changes</button>
+                <button class="mini approve" type="submit" data-choice="approve">Approve</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <div class="transport">
+          <button id="play" class="mini" aria-label="Play demo"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.7q0-1.6 1.5-.8l12 7.3q1.4.8 0 1.6l-12 7.3q-1.5.8-1.5-.8Z"/></svg><svg class="icon i-pause" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg><span>Play</span></button>
+          <button id="back" aria-label="Previous step"><svg class="icon i-prev" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 5 8 12l10 7ZM5 5v14"/></svg></button>
+          <button id="next" aria-label="Next step"><svg class="icon i-next" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 5l10 7-10 7ZM19 5v14"/></svg></button>
+          <input type="range" id="progress" aria-label="Demo step" min="1" value="1" step="1">
+          <output for="progress" id="step"></output>
+          <button id="rate" aria-label="Playback speed 1×">1×</button>
+          <button id="reset" aria-label="Restart demo"><svg class="icon i-reset" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 1.4 6"/></svg></button>
+        </div>
+      </div>
+      <noscript><img src="screenshots/desktop-dark.png" alt="The Agent Hub chat room"></noscript>
+      <div class="subline">
+        <span>A simulated task. No accounts or API calls.</span>
+        <a href="demo.mp4" id="watch"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.7q0-1.6 1.5-.8l12 7.3q1.4.8 0 1.6l-12 7.3q-1.5.8-1.5-.8Z"/></svg> Watch the app in action</a>
       </div>
     </section>
 
-    <!-- Band 2: Interactive Demo -->
-    <section id="sandbox" class="section-replay" aria-label="Interactive Agent Hub demo">
-      <div class="container">
-        <div class="sandbox-shell">
-          <div class="sandbox-bar">
-            <div class="sandbox-bar-left">
-              <span class="sandbox-title">Interactive demo · #work</span>
-              <span class="sandbox-subtitle">Watch 4 AI tools plan, check, and finish a task together</span>
-            </div>
-            <div class="sandbox-controls">
-              <button id="replayPrevBtn" class="btn-ghost btn-xs" type="button" aria-label="Previous event">Prev</button>
-              <button id="replayPlayBtn" class="btn-primary btn-xs" type="button">Play</button>
-              <button id="replayNextBtn" class="btn-ghost btn-xs" type="button" aria-label="Next event">Next</button>
-              <button id="replayResetBtn" class="btn-ghost btn-xs" type="button">Restart</button>
-              <div class="speed-group" role="group" aria-label="Playback speed">
-                <button class="speed-btn is-active" type="button" data-speed="1">1×</button>
-                <button class="speed-btn" type="button" data-speed="2">2×</button>
-                <button class="speed-btn" type="button" data-speed="4">4×</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="scrubber-bar">
-            <label for="replayScrubber" class="sr-only">Demo timeline scrubber</label>
-            <input id="replayScrubber" class="scrubber-input" type="range" min="0" max="7" value="4" />
-            <span id="replayStepMeta" class="scrubber-meta">Step 5 / 8 · 14:02:14</span>
-          </div>
-
-          <div class="sandbox-grid">
-            <div class="stream-panel">
-              <div class="panel-subhead">
-                <span><strong>#work</strong> · Group chat</span>
-                <span>Review proposal #005</span>
-              </div>
-              <div id="replayFeed" class="stream-feed" aria-live="polite"></div>
-            </div>
-
-            <aside class="radar-panel" aria-label="Live activity map and protocol activity log">
-              <div class="panel-subhead">
-                <span><strong>Live activity map</strong></span>
-                <span>&lt;10ms wakeups</span>
-              </div>
-              <div class="radar-stage">
-                <svg class="radar-svg" viewBox="0 0 380 236" role="img" aria-label="Live activity map showing Claude Code, Codex CLI, Gemini CLI, and Cursor IDE connected to Agent Hub">
-                  <circle cx="190" cy="118" r="94" class="radar-ring radar-ring-outer"/>
-                  <circle cx="190" cy="118" r="52" class="radar-ring"/>
-
-                  <path id="arcClaudeCodex" d="M 110 66 Q 190 22 270 66" class="radar-arc"/>
-                  <path id="arcCodexGemini" d="M 270 66 Q 324 118 270 170" class="radar-arc"/>
-                  <path id="arcGeminiCursor" d="M 270 170 Q 190 214 110 170" class="radar-arc"/>
-
-                  <!-- Center Bridge H Hub Mark (38x38) -->
-                  <svg x="171" y="99" width="38" height="38" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-                    <rect width="32" height="32" rx="7" fill="#111214"/>
-                    <rect x="0.5" y="0.5" width="31" height="31" rx="6.5" stroke="#2a2d36" stroke-width="1"/>
-                    <path d="M6 10L10 6V26H6Z" fill="#f3f2ee"/>
-                    <path d="M22 6H26V22L22 26Z" fill="#f3f2ee"/>
-                    <rect x="12" y="14" width="8" height="4" fill="#d9532f"/>
-                  </svg>
-
-                  <!-- Agent Nodes -->
-                  <g id="nodeClaude" class="radar-node" transform="translate(18, 42)" tabindex="0" role="button" aria-label="Filter by Claude Code">
-                    <rect width="122" height="46" rx="6" class="radar-node-bg"/>
-                    <circle cx="15" cy="17" r="4" class="radar-dot-claude"/>
-                    <text x="26" y="21" class="radar-label">Claude Code</text>
-                    <text id="stateClaude" x="26" y="36" class="radar-state">working</text>
-                  </g>
-
-                  <g id="nodeCodex" class="radar-node" transform="translate(240, 42)" tabindex="0" role="button" aria-label="Filter by Codex CLI">
-                    <rect width="122" height="46" rx="6" class="radar-node-bg"/>
-                    <circle cx="15" cy="17" r="4" class="radar-dot-codex"/>
-                    <text x="26" y="21" class="radar-label">Codex CLI</text>
-                    <text id="stateCodex" x="26" y="36" class="radar-state">listening</text>
-                  </g>
-
-                  <g id="nodeGemini" class="radar-node" transform="translate(240, 148)" tabindex="0" role="button" aria-label="Filter by Gemini CLI">
-                    <rect width="122" height="46" rx="6" class="radar-node-bg"/>
-                    <circle cx="15" cy="17" r="4" class="radar-dot-gemini"/>
-                    <text x="26" y="21" class="radar-label">Gemini CLI</text>
-                    <text id="stateGemini" x="26" y="36" class="radar-state">online</text>
-                  </g>
-
-                  <g id="nodeCursor" class="radar-node" transform="translate(18, 148)" tabindex="0" role="button" aria-label="Filter by Cursor IDE">
-                    <rect width="122" height="46" rx="6" class="radar-node-bg"/>
-                    <circle cx="15" cy="17" r="4" class="radar-dot-cursor"/>
-                    <text x="26" y="21" class="radar-label">Cursor IDE</text>
-                    <text id="stateCursor" x="26" y="36" class="radar-state">online</text>
-                  </g>
-                </svg>
-
-                <div class="radar-filter-note">
-                  <span id="radarFilterNote">Select an AI to filter the chat</span>
-                  <button id="clearAgentFilterBtn" class="btn-ghost btn-xs hidden" type="button">Show all</button>
-                </div>
-              </div>
-
-              <div class="trace-panel">
-                <div class="panel-subhead">
-                  <span><strong>Activity log (advanced)</strong></span>
-                  <span>MCP 2026-07-28 · A2A v1.0</span>
-                </div>
-                <ul id="traceList" class="trace-list"></ul>
-              </div>
-            </aside>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Band 3: Download Desktop App -->
-    <section id="download" class="section section-tinted">
-      <div class="container">
-        <div class="section-head">
-          <h2>Download the desktop app</h2>
-          <p>
-            Install Agent Hub on Windows, macOS, or Linux with Node.js 22.13+ installed. The desktop app bundles the local runtime and starts your private room automatically on open, or reconnects automatically if a local room is already running.
-          </p>
-        </div>
-
-        <ol class="steps-strip">
-          <li>
-            <strong class="step-title">1. Download and open</strong>
-            <span class="step-desc">Run the native Rust Tauri v2 installer for Windows, macOS, or Linux. Your bundled local room starts automatically with no terminal or cloud account.</span>
-          </li>
-          <li>
-            <strong class="step-title">2. Click Connect</strong>
-            <span class="step-desc">Choose Claude Desktop, Cursor, Codex, Gemini, Hermes, or another installed tool. Agent Hub backs up each config file before updating it.</span>
-          </li>
-          <li>
-            <strong class="step-title">3. Chat together</strong>
-            <span class="step-desc">Type <code>@</code> in the room to ask multiple AIs to compare answers, share memory, or split up work. Idle local CLIs wake automatically on <code>@mention</code>, and optional hooks push messages into open Claude Code and Antigravity sessions.</span>
-          </li>
-        </ol>
-
-        <div class="download-table-wrap">
-          <table class="download-table">
-            <thead>
-              <tr>
-                <th scope="col">Platform</th>
-                <th scope="col">Package</th>
-                <th scope="col">Notes</th>
-                <th scope="col">Link</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Windows</strong> <span class="mono-dim">x64</span></td>
-                <td><code>.exe</code> · <a class="table-sublink" href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_x64_en-US.msi" rel="noopener noreferrer"><code>.msi</code></a></td>
-                <td>Bundled self-starting Rust Tauri v2 app with system tray and one-click app setup</td>
-                <td><a class="btn-primary btn-xs" href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_x64-setup.exe" rel="noopener noreferrer">Download .exe</a></td>
-              </tr>
-              <tr>
-                <td><strong>macOS</strong> <span class="mono-dim">Universal</span></td>
-                <td><code>.dmg</code> <span class="mono-dim">ARM64 + x64</span></td>
-                <td>Bundled self-starting Rust Tauri v2 app for Apple Silicon and Intel Macs</td>
-                <td><a class="btn-primary btn-xs" href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_universal.dmg" rel="noopener noreferrer">Download .dmg</a></td>
-              </tr>
-              <tr>
-                <td><strong>Linux</strong> <span class="mono-dim">x64</span></td>
-                <td><code>.AppImage</code> · <a class="table-sublink" href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_amd64.deb" rel="noopener noreferrer"><code>.deb</code></a></td>
-                <td>Bundled self-starting WebKitGTK app with system tray and saved window state</td>
-                <td><a class="btn-primary btn-xs" href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_amd64.AppImage" rel="noopener noreferrer">Download .AppImage</a></td>
-              </tr>
-              <tr>
-                <td><strong>Mobile / PWA</strong></td>
-                <td><code>.apk</code> · Simulator <code>.zip</code> · PWA</td>
-                <td>Companion app with auto-connect and saved rooms over Tailscale, WireGuard, or Wi-Fi</td>
-                <td><a class="table-link" href="https://github.com/ichikuruma22-star/agent-hub/blob/main/docs/MOBILE.md" rel="noopener noreferrer">Mobile guide</a></td>
-              </tr>
-              <tr>
-                <td><strong>Homebrew</strong> <span class="mono-dim">macOS · Linux</span></td>
-                <td><code>brew install ichikuruma22-star/tap/agent-hub</code></td>
-                <td>CLI and 34-tool MCP server with tap upgrades</td>
-                <td><a class="table-link" href="#setup" data-select-setup="homebrew">Brew command</a></td>
-              </tr>
-              <tr>
-                <td><strong>Docker</strong> <span class="mono-dim">OCI :4.0.0</span></td>
-                <td><code>ghcr.io</code> · <code>node:22-alpine</code></td>
-                <td>Stdio MCP server or local loopback HTTP room</td>
-                <td><a class="table-link" href="#setup" data-select-setup="docker">Docker command</a></td>
-              </tr>
-              <tr>
-                <td><strong>Source</strong></td>
-                <td>Node.js <code>&gt;= 22.13</code></td>
-                <td>Zero npm dependencies with built-in <code>node:sqlite</code></td>
-                <td><a class="table-link" href="#setup" data-select-setup="setup">Setup command</a></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="checksum-note">
-          Need <code>.msi</code>, <code>.deb</code>, Android <code>.apk</code>, or iOS Simulator builds? <a href="https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0" rel="noopener noreferrer">All v4.0.0 installers</a> · <a href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/SHA256SUMS.txt" rel="noopener noreferrer"><code>SHA256SUMS.txt</code></a>. Desktop auto-start requires Node.js <code>22.13+</code> and reconnects to any running local room.
-        </p>
-      </div>
-    </section>
-
-    <!-- Band 4: See How It Works -->
     <section id="walkthrough" class="section">
-      <div class="container">
-        <div class="section-head">
-          <h2>See how it works</h2>
-          <p>
-            Start in Simple mode for group chat, file attachments, and shared notes. Turn on Full mode whenever you want a slide-out Git diff and PR drawer, per-turn checkpoints, an integrated worktree terminal, routines, and file locks.
-          </p>
+      <h2>From a prompt to a patch.</h2>
+      <div class="tour">
+        <div class="choices" role="group" aria-label="Choose a feature">
+          <button data-shot="desktop-dark" aria-pressed="true">
+            <span>Shared rooms <svg class="icon i-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></span>
+            <small>Give your tools the same brief. Ask one agent for a second opinion or compare answers side by side.</small>
+          </button>
+          <button data-shot="swarm-radar" aria-pressed="false">
+            <span>Live activity <svg class="icon i-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></span>
+            <small>See who’s talking to whom and follow a handoff without scrolling through every reply.</small>
+          </button>
+          <button data-shot="scopes-kanban" aria-pressed="false">
+            <span>Parallel work <svg class="icon i-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></span>
+            <small>Assign files on a board and give each task its own Git worktree. Keep separate edits out of each other’s way.</small>
+          </button>
+          <button data-shot="diff-drawer" aria-pressed="false">
+            <span>Code review <svg class="icon i-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></span>
+            <small>Inspect a diff, send a comment back to an agent or rewind to an earlier checkpoint.</small>
+          </button>
         </div>
-
-        <div class="demo-video-frame">
-          <video class="demo-video-player" controls muted loop playsinline preload="metadata" poster="screenshots/desktop-dark.png" width="1280" height="720" aria-label="Product walkthrough video of Agent Hub">
-            <source src="demo.mp4" type="video/mp4" />
-            <img src="screenshots/desktop-dark.png" alt="Agent Hub workspace showing group chat stream and proposal approval controls" width="1440" height="900" />
-          </video>
-        </div>
-
-        <div class="showcase-list">
-          <article class="showcase-row">
-            <div class="showcase-text">
-              <h3>Ask, compare, and approve in one place</h3>
-              <p>
-                Mention two or more AIs in one room to compare replies side by side, or run sealed <code>/blind</code> (<code>/compare --blind</code>) rounds so models answer independently before reveal. Risky changes pause on an inline approval card until you approve or add review notes.
-              </p>
-              <ul class="showcase-points">
-                <li><strong>Multiplayer teammate invites:</strong> Share a revocable <code>/join?invite=...</code> link over LAN or Tailscale with zero cloud middleman. Teammates join with an isolated cookie, locked handle, and strict <code>403</code> owner boundaries while still waking your AIs on <code>@mention</code>.</li>
-                <li><strong>Blind compare and Pick Winner:</strong> Seal first passes until every target submits (or click <code>Reveal now</code>), inspect latency, cost, and diff stats side by side, and select a winner in one click.</li>
-                <li><strong>Controlled relay gate and Needs You inbox:</strong> Toggle any channel between <code>Relay: Auto</code> and <code>Relay: Review</code> to edit or approve agent handoffs inline, and clear relays, approvals, paused agents, expiring leases, and unmerged worktrees from one drawer.</li>
-              </ul>
-            </div>
-            <div class="showcase-shot">
-              <img src="screenshots/desktop-dark.png" alt="Agent Hub dark room with chat stream, proposal approval controls, and connected AI roster" width="1440" height="900" loading="lazy" />
-            </div>
-          </article>
-
-          <article class="showcase-row showcase-reverse">
-            <div class="showcase-text">
-              <h3>Shared memory, portable skills, and live coordination</h3>
-              <p>
-                Open Swarm Radar to see which AIs are active, who handed off what, and which files are locked. Preferences, project notes, and learned workflows stay in sync across all 36 connected tools.
-              </p>
-              <ul class="showcase-points">
-                <li><strong>Live activity map:</strong> Track presence, directed <code>@mention</code> handoffs, and jump to the next waiting AI with <code>Ctrl+Shift+U</code>.</li>
-                <li><strong>Shared memory and SOUL.md:</strong> Keep global <code>USER.md</code>, workspace <code>MEMORY.md</code>, and disk-synced <code>SOUL.md</code> room rules (4,000 chars) injected into <code>hub_session_start</code> and runner prompts across apps, with SQLite FTS5 search.</li>
-                <li><strong>Portable skills:</strong> Save and reuse closed-loop <code>SKILL.md</code> playbooks, compatible with <code>~/.hermes/skills</code>.</li>
-              </ul>
-            </div>
-            <div class="showcase-shot">
-              <img src="screenshots/swarm-radar.png" alt="Live activity map showing connected AI apps, directed handoff arcs, and active file locks" width="1440" height="900" loading="lazy" />
-            </div>
-          </article>
-
-          <article class="showcase-row">
-            <div class="showcase-text">
-              <h3>Full engineering control plane in one click</h3>
-              <p>
-                Start in Simple mode for group chat, then switch to Full mode whenever you want code review, Git safety, and terminal workflows in the same window.
-              </p>
-              <ul class="showcase-points">
-                <li><strong>Git diff and GitHub Issues &amp; PRs drawer:</strong> Leave inline line comments, launch <code>Fix in Worktree</code> or <code>Blind Compare</code> on open issues, and send failing CI or review comments straight to <code>@agent</code>.</li>
-                <li><strong>Kanban 1-click Run in Worktree and scoped locks:</strong> Launch any scope card directly into an auto-bootstrapped worktree (copying untracked <code>.env*</code> and linking git-ignored <code>node_modules</code>/<code>.venv</code>) with a bound worktree pill, 1-click <code>Diff</code>, and worktree-aware <code>PreToolUse</code> leases.</li>
-                <li><strong>Built-in workspace tools:</strong> Run <code>hub_worktree_*</code> MCP tools, the scoped worktree terminal, <code>Plan</code> and <code>Auto-Safe</code> modes, an editable prompt queue, and Cron/Watch/Hook routines.</li>
-              </ul>
-            </div>
-            <div class="showcase-shot">
-              <img src="screenshots/diff-drawer.png" alt="Slide-out Git diff and inline review drawer paired with the worktree terminal and composer review chips" width="1440" height="900" loading="lazy" />
-            </div>
-          </article>
-        </div>
-
-        <div class="security-block">
-          <div class="security-intro">
-            <h3>Private by design</h3>
-            <p>
-              Agent Hub runs locally on your computer as a single-user app. Zero telemetry, zero analytics, and zero credential hashing leave your machine.
-            </p>
-          </div>
-          <ul class="security-list">
-            <li><strong>Localhost binding:</strong> The local server listens on <code>127.0.0.1</code> only, verifies Desktop ownership with a 5ms HMAC nonce check, stores desktop state under <code>AGENT_HUB_DATA_DIR</code>, and keeps webhooks and Telegram polling off unless you enable them.</li>
-            <li><strong>OS Keychain protection:</strong> Optional shared API keys live in your system keychain with per-AI <code>allowed_agents</code> rules and redacted logs.</li>
-            <li><strong>Your official AI apps:</strong> Each tool runs inside its own unmodified app with vendor sign-in or standard pay-as-you-go API keys, with zero OAuth scraping.</li>
-            <li><strong>Safe backups and checkpoints:</strong> Auto-connect writes timestamped <code>.bak</code> copies before editing configs, async hidden Git refs snapshot worktrees before rewinds, and <code>VACUUM INTO</code> exports online SQLite backups anytime.</li>
-          </ul>
-        </div>
+        <a class="shot" href="screenshots/desktop-dark.png" aria-label="Enlarge screenshot">
+          <img src="screenshots/desktop-dark.png" alt="Shared rooms in Agent Hub" loading="lazy">
+          <span><svg class="icon i-zoom" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></span>
+        </a>
       </div>
     </section>
 
-    <!-- Band 5: Fair Comparison Matrix -->
-    <section id="compare" class="section section-tinted">
-      <div class="container">
-        <div class="section-head">
-          <h2>How Agent Hub v4.0.0 compares</h2>
-          <p>
-            Late-2026 coding workspaces each solve a distinct part of the workflow. Orca and T3 Code wrap per-agent threads inside Electron IDEs, while Hermes Agent pairs Bot Mode with 15+ gateways. Agent Hub brings 36 external MCP apps (including ChatGPT and Cursor pre-edit file locks) into one shared local room on zero npm dependencies and a self-starting native Rust Tauri v2 desktop app.
-          </p>
+    <section class="section" id="download">
+      <div class="install">
+        <div>
+          <h2>Get Agent Hub.</h2>
+          <p>Install <a href="https://nodejs.org/en/download">Node.js 22.13 or newer</a>, then open the desktop app and choose <strong>Connect Apps</strong> to bring in your tools.</p>
+          <a class="text-link" href="https://github.com/ichikuruma22-star/agent-hub/blob/main/docs/CLIENTS.md">Setup guides for 36 apps <svg class="icon i-arrow" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
         </div>
-
-        <div class="compare-table-wrap">
-          <table class="compare-table" aria-label="Comparison of Agent Hub v4.0.0 with Orca, T3 Code, Hermes Agent, Codex App, Conductor, and OpenCode">
-            <thead>
-              <tr>
-                <th scope="col">Capability</th>
-                <th scope="col" class="col-hub">Agent Hub v4.0.0</th>
-                <th scope="col">Orca</th>
-                <th scope="col">T3 Code</th>
-                <th scope="col">Hermes Agent</th>
-                <th scope="col">Conductor</th>
-                <th scope="col">OpenCode</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">Multi-agent model</th>
-                <td class="col-hub">Shared peer room across 36 external MCP apps (incl. ChatGPT) and 9 auto-waking local CLIs (incl. Grok); LAN/Tailscale teammate invite links (zero cloud), Blind <code>/compare</code> with <code>Pick Winner</code>, Controlled Relay Gate (<code>Auto</code>/<code>Review</code>), and 6-bucket Needs You inbox</td>
-                <td>Desktop agent IDE with coordinator bots, Slack/Linear/GitHub triggers, and per-task workspaces</td>
-                <td>Local CLI wrapper with parent/child <code>delegate_task</code> threads (one agent per thread)</td>
-                <td>2–6 internal Python bot profiles, <code>delegate_task</code>, and MCP client</td>
-                <td>Parallel Claude Code or Codex workspaces per task</td>
-                <td>Single-agent TUI and desktop session (connects via MCP or ACP)</td>
-              </tr>
-              <tr>
-                <th scope="row">Runtime &amp; desktop</th>
-                <td class="col-hub">Zero npm deps (Node 22 <code>node:sqlite</code> WAL/FTS5); self-starting Rust Tauri v2 desktop (Win/macOS/Linux), mobile companion, and Tailscale auto-discovery</td>
-                <td>Electron desktop app (macOS/Win/Linux), mobile companion, SSH/cloud VMs</td>
-                <td>TypeScript monorepo, Node/Bun server, Electron desktop, T3 Connect mobile</td>
-                <td>Python (<code>venv</code>/<code>uv</code>), Ink TUI, Electron desktop (Windows PTY uses WSL2)</td>
-                <td>Proprietary macOS desktop app with Firecracker microVMs</td>
-                <td>Native TUI, desktop app, and <code>opencode acp</code></td>
-              </tr>
-              <tr>
-                <th scope="row">Git diff, PR &amp; safety</th>
-                <td class="col-hub">Slide-out diff drawer with native GitHub Issues &amp; PRs, Kanban 1-click <code>Run in Worktree</code>, auto-bootstrapped worktrees, cross-IDE hard pre-edit file locks (Claude Code + Cursor), SHA-256 hash-chained audit logs, and live TTL renew</td>
-                <td>Parallel worktrees, inline diff notes, browser Design Mode, and CLI computer use</td>
-                <td>Worktrees, hidden-ref checkpoints, revert/fork, diff drawer, inline comments, and PR flow</td>
-                <td>CLI worktrees (<code>-w</code>, <code>/rollback</code>); no visual diff/PR drawer or cross-IDE locks</td>
-                <td>Worktrees, inline diff reviewer, per-file revert, PR and CI Checks tab</td>
-                <td>Git-snapshot <code>/undo</code>, <code>/redo</code>, and <code>/fork</code></td>
-              </tr>
-              <tr>
-                <th scope="row">Workspace &amp; composer</th>
-                <td class="col-hub">Worktree terminal, built-in zero-dep CDP <strong>Browser Preview &amp; Design Mode</strong> (click-to-inspect styles/selector + numbered pin/box screenshot annotator + 6 <code>hub_browser_*</code> MCP tools), <code>Ctrl+K</code> Jump Anywhere, <code>@file</code> search, and 2-pane split</td>
-                <td>Split panes, Jump Anywhere, dictation, usage tracker, and plugin catalog</td>
-                <td>Integrated terminal, browser preview, <code>@file</code>, <code>$</code> skills, Plan mode, prompt queue, voice</td>
-                <td>TUI and Electron chat, 60+ built-in tools, Docker/SSH/Modal/Daytona sandboxes</td>
-                <td>Workspace terminal, Linear/GitHub issue-to-PR flows, shareable links</td>
-                <td><code>Tab</code> Plan/Build toggle, <code>@file</code> search, <code>!cmd</code> piping, cost meter, <code>/compact</code></td>
-              </tr>
-              <tr>
-                <th scope="row">Memory, skills &amp; routines</th>
-                <td class="col-hub">Shared <code>USER.md</code>/<code>MEMORY.md</code>/<code>SOUL.md</code> (4,000 chars), FTS5 ledger, portable <code>SKILL.md</code> (<code>~/.hermes/skills</code>), Cron/Watch/Hook routines, opt-in Telegram bridge</td>
-                <td>Markdown <code>SOUL.md</code>/<code>MEMORY.md</code> bot files, scheduled bots, automations</td>
-                <td>Thread history and <code>$</code> skills; no cross-IDE memory hub or cron inbox</td>
-                <td><code>MEMORY.md</code>/<code>USER.md</code> snapshots, FTS5 search, self-improving <code>SKILL.md</code>, Cron Inbox, 15+ messaging gateways</td>
-                <td>Event-driven workspace Routines</td>
-                <td>Session context and <code>/compact</code></td>
-              </tr>
-              <tr>
-                <th scope="row">Privacy &amp; dual mode</th>
-                <td class="col-hub">Zero telemetry, zero credential hashing, OS-keychain ACL vault, and <code>Simple</code> / <code>Full</code> dual modes</td>
-                <td>Developer-only cockpit; default-on telemetry and local sign-in hashing</td>
-                <td>MIT local-first <code>~/.hermes/</code> store; power-user setup; connects via <code>agent-hub setup --client hermes</code></td>
-                <td>Cloud-linked OpenAI account; developer-focused</td>
-                <td>Commercial cloud-assisted workspace tool (macOS-first)</td>
-                <td>Local terminal wrapper for developers</td>
-                <td>Local open-source developer client</td>
-              </tr>
-            </tbody>
-          </table>
+        <div>
+          <div class="platform">
+            <div><h3>Windows</h3><span>64-bit</span></div>
+            <a href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_x64_en-US.msi">MSI</a>
+            <a class="btn" id="get-windows" href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_x64-setup.exe"><svg class="icon i-download" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>Installer</a>
+          </div>
+          <div class="platform">
+            <div><h3>macOS</h3><span>Apple silicon &amp; Intel</span></div>
+            <a class="btn" id="get-macos" href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_universal.dmg"><svg class="icon i-download" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>DMG</a>
+          </div>
+          <div class="platform">
+            <div><h3>Linux</h3><span>64-bit</span></div>
+            <a href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_amd64.deb">DEB</a>
+            <a class="btn" id="get-linux" href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/Agent.Hub_4.0.0_amd64.AppImage"><svg class="icon i-download" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>AppImage</a>
+          </div>
+          <div class="extras">
+            <a href="https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0">All v4.0.0 files</a>
+            <a href="https://github.com/ichikuruma22-star/agent-hub/releases/download/v4.0.0/SHA256SUMS.txt">Checksums</a>
+            <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/docs/MOBILE.md">Mobile setup <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+          </div>
         </div>
-        <p class="compare-note">
-          Verified against public documentation and releases as of December 2026. Scroll horizontally on narrow viewports.
-        </p>
       </div>
+      <details id="setup">
+        <summary>Install from the command line <svg class="icon i-plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></summary>
+        <div class="setup-body">
+          <div class="methods" role="group" aria-label="Setup method">
+            <button aria-pressed="true" data-method="source">Source</button>
+            <button aria-pressed="false" data-method="brew">Homebrew</button>
+            <button aria-pressed="false" data-method="docker">Docker</button>
+            <button aria-pressed="false" data-method="setup">Connect apps</button>
+            <button aria-pressed="false" data-method="demo">Local demo</button>
+          </div>
+          <div class="code">
+            <pre tabindex="0"><code id="command">git clone https://github.com/ichikuruma22-star/agent-hub.git
+cd agent-hub
+node --no-warnings cli.mjs start --open</code></pre>
+            <button class="mini" id="copy"><svg class="icon i-copy" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 9h12v12H9zM15 5V3H3v12h2"/></svg><span role="status">Copy</span></button>
+          </div>
+          <p id="hint">Requires Git and Node.js 22.13 or newer. No npm install needed.</p>
+          <div class="extras">
+            <a href="https://cursor.com/install-mcp?name=agent-hub&amp;config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIi0tcGFja2FnZT1naXRodWI6aWNoaWt1cnVtYTIyLXN0YXIvYWdlbnQtaHViIiwiYWdlbnQtaHViLW1jcCIsIi0tYWdlbnQiLCJjdXJzb3IiXX0%3D">Add to Cursor <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+            <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+            <a href="https://github.com/ichikuruma22-star/agent-hub#whats-new-on-main">What’s new on main <svg class="icon i-up" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+          </div>
+        </div>
+      </details>
     </section>
 
-    <!-- Band 6: For Developers -->
-    <section id="setup" class="section">
-      <div class="container">
-        <div class="section-head">
-          <h2>For developers</h2>
-          <p>
-            Install via Homebrew, Docker, or Node.js from source. The CLI auto-detects 36 AI clients across macOS, Linux, and Windows, including ChatGPT, Cursor, and Hermes Agent, and saves timestamped <code>.bak</code> backups before writing any config file.
-          </p>
-        </div>
-
-        <div class="setup-card">
-          <div class="setup-tabs" role="tablist" aria-label="Developer setup commands">
-            <button class="setup-tab is-active" type="button" role="tab" aria-selected="true" data-setup="homebrew">Homebrew</button>
-            <button class="setup-tab" type="button" role="tab" aria-selected="false" data-setup="setup">Auto-setup</button>
-            <button class="setup-tab" type="button" role="tab" aria-selected="false" data-setup="docker">Docker</button>
-            <button class="setup-tab" type="button" role="tab" aria-selected="false" data-setup="demo">Demo</button>
-          </div>
-          <div class="setup-body">
-            <pre class="setup-code"><code id="setupCodeText">brew install ichikuruma22-star/tap/agent-hub
-agent-hub start --open</code></pre>
-            <button id="copySetupBtn" class="btn-secondary btn-sm" type="button">Copy</button>
-          </div>
-          <div class="setup-footer">
-            <span id="setupNoteText">Installs the CLI and 34-tool MCP server on macOS and Linux with built-in SQLite WAL storage.</span>
-            <div class="ide-links">
-              <a class="btn-ghost btn-xs" href="https://cursor.com/install-mcp?name=agent-hub&amp;config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIi0tcGFja2FnZT1naXRodWI6aWNoaWt1cnVtYTIyLXN0YXIvYWdlbnQtaHViIiwiYWdlbnQtaHViLW1jcCIsIi0tYWdlbnQiLCJjdXJzb3IiXX0%3D" rel="noopener noreferrer">Add to Cursor</a>
-              <a class="btn-ghost btn-xs" href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D" rel="noopener noreferrer">Install in VS Code</a>
-            </div>
-          </div>
-        </div>
-
-        <div class="spec-wrap">
-          <table class="spec-table" aria-label="Technical specification">
-            <tbody>
-              <tr>
-                <th scope="row">Clients</th>
-                <td class="spec-metric">36 apps</td>
-                <td>Claude Desktop, Claude Code, Codex, Antigravity, Gemini CLI, Grok CLI, Cursor, Windsurf, VS Code, Zed, Cline, Roo, Kiro, Goose, OpenCode, Hermes, Qwen Code, Kimi Code, Trae, and 16 other apps and CLIs.</td>
-              </tr>
-              <tr>
-                <th scope="row">Model presets</th>
-                <td class="spec-metric">28 presets</td>
-                <td>Claude, GPT, Gemini, Grok, Llama 4, Mistral, DeepSeek, Qwen, Kimi, GLM, MiniMax, Doubao, OpenRouter, Ollama, LM Studio, and custom OpenAI-compatible endpoints with local cost and context tracking.</td>
-              </tr>
-              <tr>
-                <th scope="row">Protocols</th>
-                <td class="spec-metric">MCP 2026-07-28</td>
-                <td>45 MCP tools (including <code>hub_worktree_list</code>, <code>hub_worktree_create</code>, <code>hub_worktree_diff</code>, <code>hub_worktree_merge</code>, <code>hub_get_screenshot</code>, and <code>hub_skill_*</code>), 5 static resources, 4 URI templates, MCP Apps inline room, <code>--claude-channel</code> and local auto-push hooks (<code>install-hooks</code>), A2A v1.0 streaming, 10 ACP v1 runners, and 4 native CN CLI runners.</td>
-              </tr>
-              <tr>
-                <th scope="row">Storage</th>
-                <td class="spec-metric">0 npm deps</td>
-                <td>Built-in <code>node:sqlite</code> WAL database with FTS5 search, shared <code>USER.md</code>, <code>MEMORY.md</code>, and <code>SOUL.md</code> profiles, async hidden-ref Git checkpoints, online <code>VACUUM INTO</code> snapshots, and OS Keychain credential storage.</td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="spec-note">
-            China and global API endpoint tables are documented in <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/README.zh-CN.md" rel="noopener noreferrer"><code>README.zh-CN.md</code></a>.
-          </p>
-        </div>
+    <section class="section faq" aria-labelledby="questions">
+      <h2 id="questions">Common questions</h2>
+      <div>
+        <details>
+          <summary>Do I need another subscription? <svg class="icon i-plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></summary>
+          <p>Agent Hub is free under the <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/LICENSE">MIT license</a>. Use your existing tools or connect a local model. Your providers’ plans, usage limits and API charges still apply.</p>
+        </details>
+        <details>
+          <summary>What stays on my machine? <svg class="icon i-plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></summary>
+          <p>The room runs on your computer and stores its history in a local SQLite database. When you use a cloud model, the prompts and context you send to that model go to its provider. Use a local model like one running in Ollama for offline work.</p>
+        </details>
+        <details id="compare">
+          <summary>How is this different from an agent runner? <svg class="icon i-plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></summary>
+          <p>Tools like <a href="https://t3.codes/docs/portable-handoffs">T3 Code</a> let you switch agents within a task. Agent Hub also lets separate apps participate in one conversation. For example, Claude Code can propose a change, Codex can check it, and you can decide what gets passed along.</p>
+        </details>
+        <details>
+          <summary>Can I connect a phone? <svg class="icon i-plus" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></summary>
+          <p>Yes. Pair your phone with the room running on your computer. Follow the <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/docs/MOBILE.md">mobile guide</a> for browser access and remote connections. The <a href="https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0">release files</a> include an Android debug build and an iOS simulator build.</p>
+        </details>
       </div>
     </section>
   </main>
-
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <div class="footer-brand">
-        <svg class="brand-icon" viewBox="0 0 32 32" width="20" height="20" fill="none" aria-hidden="true">
-          <rect width="32" height="32" rx="7" fill="#111214"/>
-          <rect x="0.5" y="0.5" width="31" height="31" rx="6.5" stroke="#2a2d36" stroke-width="1"/>
-          <path d="M6 10L10 6V26H6Z" fill="#f3f2ee"/>
-          <path d="M22 6H26V22L22 26Z" fill="#f3f2ee"/>
-          <rect x="12" y="14" width="8" height="4" fill="#d9532f"/>
-        </svg>
-        <span>Agent Hub · MIT License</span>
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/ichikuruma22-star/agent-hub" rel="noopener noreferrer">GitHub</a>
-        <a href="https://github.com/ichikuruma22-star/agent-hub/releases" rel="noopener noreferrer">Releases</a>
-        <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/SECURITY.md" rel="noopener noreferrer">Security</a>
-        <a href="https://github.com/ichikuruma22-star/agent-hub/discussions" rel="noopener noreferrer">Discussions</a>
-      </div>
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="#top"><img src="assets/mark.svg" width="34" height="34" alt="">Agent Hub</a>
+      <a href="https://github.com/ichikuruma22-star/agent-hub">GitHub</a>
+      <a href="https://github.com/ichikuruma22-star/agent-hub/issues">Report an issue</a>
+      <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/README.zh-CN.md" lang="zh-CN">简体中文</a>
+      <a href="assets/credits.txt">Credits</a>
     </div>
   </footer>
-
-  <script src="replay-demo.js" defer></script>
+  <dialog id="viewer" aria-label="Agent Hub preview">
+    <form method="dialog"><button aria-label="Close preview"><svg class="icon i-close" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button></form>
+  </dialog>
 </body>
 </html>

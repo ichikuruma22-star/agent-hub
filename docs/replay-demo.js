@@ -1,553 +1,330 @@
-/* ==========================================================================
-   Agent Hub — Interactive Session Replay Player (GitHub Pages)
-   Zero dependencies · Strict CSP safe (zero inline styles or on*= handlers)
-   ========================================================================== */
-
 (() => {
   'use strict';
 
-  const SETUP_TABS = {
-    homebrew: {
-      code: 'brew install ichikuruma22-star/tap/agent-hub\nagent-hub start --open',
-      note: 'Installs the CLI and 34-tool MCP server on macOS and Linux with built-in SQLite WAL storage.',
-    },
-    setup: {
-      code: 'node --no-warnings cli.mjs setup --list\nnode --no-warnings cli.mjs setup --dry-run\nnode --no-warnings cli.mjs setup',
-      note: 'Configures detected clients across 35 supported apps (including Hermes) over local stdio MCP with .bak backups and zero secrets in editor configs.',
-    },
-    docker: {
-      code: 'docker pull ghcr.io/ichikuruma22-star/agent-hub:4.0.0\ndocker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.0.0\n# Local HTTP room and Web UI (127.0.0.1 only):\ndocker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.0.0 src/server.mjs',
-      note: 'Alpine Node 22 OCI container for stdio MCP or loopback HTTP on 127.0.0.1:18790.',
-    },
-    demo: {
-      code: 'git clone https://github.com/ichikuruma22-star/agent-hub.git\ncd agent-hub\nnpm run demo',
-      note: 'Starts a disposable local room with a live @codex peer, proposal gate, and activity map.',
-    },
-  };
+  const $ = selector => document.querySelector(selector);
+  const all = selector => document.querySelectorAll(selector);
 
-  const BASE_EVENTS = [
-    {
-      seq: '001',
-      time: '14:02:01',
-      agent: 'human',
-      label: '@human',
-      kind: 'chat',
-      text: '@claude @codex @gemini @cursor split the OAuth token-rotation PR: backend rotation, E2E tests, Gemini CLI docs, and IDE diff check.',
-      meta: 'wake: 4 peers (<10ms) · #work',
-      arcs: ['arcClaudeCodex'],
-      states: { claude: 'working', codex: 'listening', gemini: 'online', cursor: 'online' },
-      trace: { transport: 'http', method: 'POST /api/messages (#work)', ms: '3ms' },
-    },
-    {
-      seq: '002',
-      time: '14:02:03',
-      agent: 'claude',
-      label: '@claude',
-      kind: 'lease',
-      text: 'Bootstrapped session in one call and claimed an exclusive glob lease on backend auth middleware.',
-      meta: 'lease: src/auth/** · DAG auth-core · 0 conflicts',
-      arcs: ['arcClaudeCodex'],
-      states: { claude: 'working', codex: 'listening', gemini: 'online', cursor: 'online' },
-      trace: { transport: 'stdio', method: 'hub_session_start + hub_claim', ms: '5ms' },
-    },
-    {
-      seq: '003',
-      time: '14:02:05',
-      agent: 'codex',
-      label: '@codex',
-      kind: 'lease',
-      text: 'Claimed test/auth/** with depends_on: [auth-core] and parked on hub_wait until @claude releases or hands off.',
-      meta: 'lease: test/auth/** · depends_on: auth-core · waiting',
-      arcs: ['arcClaudeCodex'],
-      states: { claude: 'working', codex: 'listening', gemini: 'online', cursor: 'online' },
-      trace: { transport: 'stdio', method: 'hub_claim + hub_wait(timeout:120)', ms: '4ms' },
-    },
-    {
-      seq: '004',
-      time: '14:02:09',
-      agent: 'gemini',
-      label: '@gemini',
-      kind: 'handoff',
-      text: 'Verified local MCP config paths (~/.gemini/config/mcp_config.json and ~/.gemini/settings.json). Ready for @cursor diff pass.',
-      meta: 'ext: gemini-extension.json · ack: @cursor',
-      arcs: ['arcCodexGemini', 'arcGeminiCursor'],
-      states: { claude: 'working', codex: 'listening', gemini: 'working', cursor: 'online' },
-      trace: { transport: 'stdio', method: 'hub_post(kind:"handoff")', ms: '4ms' },
-    },
-    {
-      seq: '005',
-      time: '14:02:14',
-      agent: 'claude',
-      label: '@claude',
-      kind: 'proposal',
-      isProposal: true,
-      text: 'Proposed timing-safe JWT rotation and SHA-256 key hashing in src/auth/rotate.mjs. Paused on hub_propose(wait: true) for human approval.',
-      meta: 'lease: src/auth/** · +142/-18',
-      arcs: ['arcClaudeCodex'],
-      states: { claude: 'waiting', codex: 'listening', gemini: 'online', cursor: 'online' },
-      trace: { transport: 'stdio', method: 'hub_propose(wait:true) -> parked', ms: '6ms' },
-    },
-    {
-      seq: '006',
-      time: '14:02:18',
-      agent: 'human',
-      label: '@human',
-      kind: 'decision',
-      isDecision: true,
-      text: 'Approved proposal #005. @claude resumed from hub_propose in 6ms and released scope auth-core.',
-      meta: 'decision: approved · wake: @claude 6ms · test-suite ready',
-      arcs: ['arcClaudeCodex'],
-      states: { claude: 'online', codex: 'working', gemini: 'online', cursor: 'online' },
-      trace: { transport: 'http', method: 'POST /api/messages/5/decide', ms: '6ms' },
-    },
-    {
-      seq: '007',
-      time: '14:02:23',
-      agent: 'codex',
-      label: '@codex',
-      kind: 'handoff',
-      text: 'hub_claim_ready claimed test/auth/** and ran 14 timing-safe rotation tests (14/14 pass). Passing @cursor inline diff check.',
-      meta: 'hub_claim_ready · 14/14 pass · wake: @cursor 5ms',
-      arcs: ['arcCodexGemini', 'arcGeminiCursor'],
-      states: { claude: 'online', codex: 'online', gemini: 'online', cursor: 'working' },
-      trace: { transport: 'stdio', method: 'hub_claim_ready + hub_post', ms: '5ms' },
-    },
-    {
-      seq: '008',
-      time: '14:02:27',
-      agent: 'cursor',
-      label: '@cursor',
-      kind: 'decision',
-      text: 'Verified diff src/auth/rotate.mjs:L42-L58 and logged ADR to SQLite FTS5 ledger. Zero file collisions across all 4 clients.',
-      meta: 'rotate.mjs:L42-L58 · FTS5 logged · 0 collisions',
-      arcs: ['arcGeminiCursor'],
-      states: { claude: 'online', codex: 'online', gemini: 'online', cursor: 'online' },
-      trace: { transport: 'a2a', method: 'hub_finding_log + hub_release', ms: '4ms' },
-    },
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function select(group, current) {
+    for (const button of all(group)) button.setAttribute('aria-pressed', button === current);
+  }
+
+  document.documentElement.classList.add('enhanced');
+  const menu = $('#menu');
+  const theme = $('#theme');
+  menu.hidden = theme.hidden = false;
+
+  function setMenu(open) {
+    $('#navigation').classList.toggle('open', open);
+    menu.setAttribute('aria-expanded', open);
+  }
+
+  menu.addEventListener('click', () => setMenu(menu.getAttribute('aria-expanded') !== 'true'));
+  $('#navigation').addEventListener('click', () => setMenu(false));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+      setMenu(false);
+      menu.focus();
+    }
+  });
+
+  function setTheme(dark) {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    theme.setAttribute('aria-pressed', dark);
+    $('meta[name="theme-color"]').content = dark ? '#151516' : '#fbfaf7';
+  }
+
+  try { setTheme(localStorage.getItem('agent-hub-theme') === 'dark'); } catch { setTheme(false); }
+  theme.addEventListener('click', () => {
+    setTheme(document.documentElement.dataset.theme !== 'dark');
+    try { localStorage.setItem('agent-hub-theme', document.documentElement.dataset.theme); } catch { /* Private browsing */ }
+  });
+
+  // This is a sample conversation. Nothing is sent to a room or a model.
+  const names = { you: 'You', claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' };
+  const brief = [
+    ['you', 'Add a dark theme to the website. @Claude, can you take the lead?', 'Task assigned to Claude Code'],
+    ['claude', 'I’ll follow the system theme and add a switch in Settings.', 'Claude Code proposed a plan']
   ];
-
-  const feedEl = document.getElementById('replayFeed');
-  const traceEl = document.getElementById('traceList');
-  const scrubberEl = document.getElementById('replayScrubber');
-  const stepMetaEl = document.getElementById('replayStepMeta');
-  const playBtn = document.getElementById('replayPlayBtn');
-  const prevBtn = document.getElementById('replayPrevBtn');
-  const nextBtn = document.getElementById('replayNextBtn');
-  const resetBtn = document.getElementById('replayResetBtn');
-  const filterNoteEl = document.getElementById('radarFilterNote');
-  const clearFilterBtn = document.getElementById('clearAgentFilterBtn');
-  const themeBtn = document.getElementById('themeToggleBtn');
-
-  if (!feedEl || !traceEl || !scrubberEl) return;
-
-  let currentStep = 4; // Start on Proposal Gate #005 so visitors can approve or request changes immediately
-  let playing = false;
+  const handoff = ['claude', 'Can I ask @Codex to test the switch and @Gemini to update the guide?', 'Claude Code requested a handoff'];
+  const endings = {
+    approve: [
+      ['claude', 'The theme switch is in Settings. I’ve shared the change with both agents.', 'Plan shared with Codex and Gemini'],
+      ['codex', 'The switch works, but reloading the page resets it. @Claude, can you save the choice?', 'Codex found a failing reload test'],
+      ['claude', 'Fixed. The site now remembers the choice on this device.', 'Claude Code updated the patch'],
+      ['gemini', 'I added the steps for switching themes to the guide.', 'Gemini updated the guide'],
+      ['codex', 'All three checks pass, including reload. The patch is ready for your review.', 'Checks passed · ready for review']
+    ],
+    revise: [
+      ['claude', 'I’ll keep the work here. How about starting with the system theme alone?', 'Claude Code suggested a smaller change'],
+      ['claude', 'I’ve left the new plan in the room for you to review. Nothing was sent to the other agents.', 'Revised plan waiting for review']
+    ],
+    reject: [
+      ['claude', 'I’ve stopped here. Codex and Gemini won’t receive the plan.', 'Handoff cancelled']
+    ]
+  };
+  const responses = { approve: 'Approved.', revise: 'Please revise the plan.', reject: 'Don’t share this plan.' };
+  const log = $('#messages');
+  const activity = $('#activity');
+  const decision = $('#decision');
+  const play = $('#play');
+  const range = $('#progress');
+  let step = 1;
+  let choice = '';
+  let note = '';
+  let filter = 'all';
+  let timer;
   let speed = 1;
-  let timerId = null;
-  let selectedAgent = 'all';
-  let proposalDecision = null; // null | { choice: 'approved'|'changes_requested'|'rejected', note: string }
-  let draftNote = '';
 
-  const nodeEls = {
-    claude: document.getElementById('nodeClaude'),
-    codex: document.getElementById('nodeCodex'),
-    gemini: document.getElementById('nodeGemini'),
-    cursor: document.getElementById('nodeCursor'),
-  };
+  // The first frame shows the brief and the initial answer together.
+  const finalStep = () => 3 + endings[choice || 'approve'].length;
+  const waiting = () => step === 2 && !choice;
 
-  const stateTextEls = {
-    claude: document.getElementById('stateClaude'),
-    codex: document.getElementById('stateCodex'),
-    gemini: document.getElementById('stateGemini'),
-    cursor: document.getElementById('stateCursor'),
-  };
-
-  const arcEls = {
-    arcClaudeCodex: document.getElementById('arcClaudeCodex'),
-    arcCodexGemini: document.getElementById('arcCodexGemini'),
-    arcGeminiCursor: document.getElementById('arcGeminiCursor'),
-  };
-
-  function getResolvedEvent(index) {
-    const base = BASE_EVENTS[index];
-    if (!base.isDecision || !proposalDecision) return base;
-    const noteSuffix = proposalDecision.note ? ` Note: "${proposalDecision.note}"` : '';
-    if (proposalDecision.choice === 'approved') {
-      return {
-        ...base,
-        text: `Approved proposal #005.${noteSuffix} @claude resumed from hub_propose in 6ms and released scope auth-core.`,
-        meta: 'decision: approved · wake: @claude 6ms · test-suite ready',
-      };
+  function conversation() {
+    const rows = [...brief, handoff];
+    if (choice) {
+      rows.push(['you', (responses[choice] + ' ' + note).trim(), responses[choice]], ...endings[choice]);
     }
-    if (proposalDecision.choice === 'changes_requested') {
-      return {
-        ...base,
-        kind: 'handoff',
-        text: `Requested changes on #005.${noteSuffix || ' Note: "Keep previous signing key valid for 60s grace window."'} @claude resumed in 6ms and updated the patch.`,
-        meta: 'decision: changes_requested · wake: @claude 6ms · revised patch',
-      };
-    }
-    return {
-      ...base,
-      kind: 'decision',
-      text: `Rejected proposal #005.${noteSuffix || ' Note: "Switch to Ed25519 keypair rotation instead."'} @claude resumed in 6ms and halted edits.`,
-      meta: 'decision: rejected · wake: @claude 6ms · edits halted',
-    };
+    return rows.slice(0, step + 1);
   }
 
-  function makeEl(tag, className, text) {
-    const el = document.createElement(tag);
-    if (className) el.className = className;
-    if (text !== undefined) el.textContent = text;
-    return el;
+  function avatar(id) {
+    if (id === 'you') return element('span', 'avatar you', 'Y');
+    const img = element('img', 'avatar');
+    img.src = 'assets/' + id + '.svg';
+    img.alt = '';
+    return img;
   }
 
-  function buildProposalInteractiveBox() {
-    const box = makeEl('div', 'proposal-box');
-    if (proposalDecision) {
-      const labels = {
-        approved: 'Approved · @claude resumed in 6ms (auth-core released)',
-        changes_requested: 'Changes requested · @claude resumed in 6ms with review note',
-        rejected: 'Rejected · @claude halted with 0 files modified',
-      };
-      const cls = {
-        approved: 'is-approved',
-        changes_requested: 'is-changes',
-        rejected: 'is-rejected',
-      };
-      box.appendChild(makeEl('div', `proposal-status-line ${cls[proposalDecision.choice]}`, labels[proposalDecision.choice]));
-      if (proposalDecision.note) {
-        box.appendChild(makeEl('div', 'proposal-prompt', `Review note: "${proposalDecision.note}"`));
-      }
-      const actions = makeEl('div', 'proposal-actions');
-      const resetDecisionBtn = makeEl('button', 'btn-ghost btn-xs', 'Reset proposal gate');
-      resetDecisionBtn.type = 'button';
-      resetDecisionBtn.addEventListener('click', () => {
-        proposalDecision = null;
-        currentStep = 4;
-        stopPlayback();
-        render();
-      });
-      actions.appendChild(resetDecisionBtn);
-      box.appendChild(actions);
-      return box;
+  function message([id, text], index) {
+    const row = element('div', 'message');
+    const body = element('div');
+    const author = element('div', 'author', names[id]);
+    author.append(element('small', '', '10:0' + index));
+    const content = element('p');
+    for (const part of text.split(/(@Claude|@Codex|@Gemini)/g)) {
+      content.append(part.startsWith('@') ? element('strong', '', part) : part);
     }
+    body.append(author, content);
+    row.append(avatar(id), body);
+    return row;
+  }
 
-    box.appendChild(
-      makeEl(
-        'div',
-        'proposal-prompt',
-        '@claude is waiting for your OK before changing files. Try clicking Approve or Request changes:'
-      )
-    );
-
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'proposal-note-input';
-    input.placeholder = 'Optional review note (e.g. add 60s grace window)';
-    input.value = draftNote;
-    input.setAttribute('aria-label', 'Optional review note for proposal');
-    input.addEventListener('input', () => {
-      draftNote = input.value;
+  function renderMessages(rows) {
+    select('[data-filter]', $('[data-filter="' + filter + '"]'));
+    log.replaceChildren();
+    $('#events').replaceChildren();
+    $('.map').replaceChildren();
+    for (const id of ['claude', 'codex', 'gemini']) {
+      const active = rows.some(row => row[0] === id);
+      const person = element('span', active ? 'engaged' : '');
+      person.append(avatar(id), names[id]);
+      $('.map').append(person);
+    }
+    rows.forEach((row, index) => {
+      if (filter !== 'all' && row[0] !== filter) return;
+      log.append(message(row, index));
+      $('#events').append(element('li', '', row[2]));
     });
-    box.appendChild(input);
-
-    const actions = makeEl('div', 'proposal-actions');
-    const approveBtn = makeEl('button', 'btn-primary btn-xs', 'Approve');
-    approveBtn.type = 'button';
-    approveBtn.addEventListener('click', () => decideProposal('approved'));
-
-    const changesBtn = makeEl('button', 'btn-secondary btn-xs', 'Request changes');
-    changesBtn.type = 'button';
-    changesBtn.addEventListener('click', () => decideProposal('changes_requested'));
-
-    const rejectBtn = makeEl('button', 'btn-ghost-danger btn-xs', 'Reject');
-    rejectBtn.type = 'button';
-    rejectBtn.addEventListener('click', () => decideProposal('rejected'));
-
-    actions.append(approveBtn, changesBtn, rejectBtn);
-    box.appendChild(actions);
-    return box;
-  }
-
-  function decideProposal(choice) {
-    proposalDecision = { choice, note: draftNote.trim() };
-    currentStep = 5;
-    render();
-    startPlayback();
-  }
-
-  function updateRadar(activeEvent) {
-    const states = activeEvent.states;
-    for (const [id, el] of Object.entries(nodeEls)) {
-      if (!el) continue;
-      el.classList.remove('is-working', 'is-listening', 'is-online', 'is-waiting', 'is-selected');
-      const st = states[id] || 'online';
-      el.classList.add(`is-${st}`);
-      if (selectedAgent === id) el.classList.add('is-selected');
-      if (stateTextEls[id]) {
-        const display = st === 'waiting' ? 'proposal gate' : st === 'listening' ? 'listening · wait' : st;
-        stateTextEls[id].textContent = display;
-      }
+    if (!log.childElementCount) {
+      const empty = names[filter] + ' hasn’t replied. Choose #website to see the whole room.';
+      log.append(element('p', 'empty', empty));
+      $('#events').append(element('li', '', empty));
     }
-    for (const [arcId, el] of Object.entries(arcEls)) {
-      if (!el) continue;
-      el.classList.remove('is-hot', 'is-warm', 'is-green');
-      if (activeEvent.arcs.includes(arcId)) {
-        if (arcId === 'arcClaudeCodex') el.classList.add('is-warm');
-        else if (arcId === 'arcCodexGemini') el.classList.add('is-hot');
-        else el.classList.add('is-green');
-      }
-    }
-    if (filterNoteEl) {
-      filterNoteEl.textContent =
-        selectedAgent === 'all'
-          ? 'Select an AI to filter the chat'
-          : `Filtering chat: @${selectedAgent}`;
-    }
-    if (clearFilterBtn) {
-      clearFilterBtn.classList.toggle('hidden', selectedAgent === 'all');
-    }
+    log.hidden = !activity.hidden;
+    log.scrollTop = log.scrollHeight;
+    activity.scrollTop = activity.scrollHeight;
   }
 
   function render() {
-    scrubberEl.value = String(currentStep);
-    const activeEvent = getResolvedEvent(currentStep);
-    stepMetaEl.textContent = `Step ${currentStep + 1} / ${BASE_EVENTS.length} · ${activeEvent.time}`;
-    playBtn.textContent = playing ? 'Pause' : currentStep >= BASE_EVENTS.length - 1 ? 'Replay' : 'Play';
-
-    feedEl.replaceChildren();
-    for (let i = 0; i <= currentStep; i += 1) {
-      const ev = getResolvedEvent(i);
-      if (selectedAgent !== 'all' && ev.agent !== selectedAgent && !ev.text.includes(`@${selectedAgent}`)) {
-        continue;
-      }
-      const row = makeEl('article', 'sim-msg');
-      if (i === currentStep) row.classList.add('is-fresh');
-
-      const coord = makeEl('div', 'sim-coord');
-      coord.appendChild(makeEl('strong', '', `#${ev.seq}`));
-      coord.appendChild(makeEl('span', '', ev.time.slice(3)));
-
-      const bodyWrap = makeEl('div', 'sim-body-wrap');
-      const head = makeEl('div', 'sim-head');
-      const badge = makeEl('span', 'agent-badge');
-      badge.appendChild(makeEl('span', `agent-swatch swatch-${ev.agent}`));
-      badge.appendChild(document.createTextNode(ev.label));
-      head.appendChild(badge);
-
-      const kindClass =
-        ev.kind === 'handoff'
-          ? 'kind-handoff'
-          : ev.kind === 'proposal'
-            ? 'kind-proposal'
-            : ev.kind === 'decision'
-              ? 'kind-decision'
-              : ev.kind === 'lease'
-                ? 'kind-lease'
-                : '';
-      head.appendChild(makeEl('span', `kind-label ${kindClass}`.trim(), ev.kind));
-      bodyWrap.appendChild(head);
-
-      bodyWrap.appendChild(makeEl('p', 'sim-text', ev.text));
-      if (ev.meta) {
-        bodyWrap.appendChild(makeEl('div', 'sim-meta', ev.meta));
-      }
-
-      if (ev.isProposal) {
-        bodyWrap.appendChild(buildProposalInteractiveBox());
-      }
-
-      row.append(coord, bodyWrap);
-      feedEl.appendChild(row);
-    }
-
-    feedEl.scrollTop = feedEl.scrollHeight;
-
-    traceEl.replaceChildren();
-    for (let i = currentStep; i >= 0; i -= 1) {
-      const ev = getResolvedEvent(i);
-      const li = makeEl('li', i === currentStep ? 'trace-row is-latest' : 'trace-row');
-      li.appendChild(makeEl('span', 'trace-transport', ev.trace.transport.toUpperCase()));
-      li.appendChild(makeEl('span', 'trace-method', ev.trace.method));
-      li.appendChild(makeEl('span', 'trace-ms', ev.trace.ms));
-      traceEl.appendChild(li);
-    }
-
-    updateRadar(activeEvent);
+    const done = step === finalStep();
+    decision.hidden = !waiting();
+    $('#flag').textContent = waiting() ? 'Your decision' : done ? 'Finished' : timer ? 'Playing' : 'Paused';
+    $('#back').disabled = step === 1;
+    $('#next').disabled = done || waiting();
+    range.max = finalStep();
+    range.value = step;
+    $('#step').textContent = step + ' / ' + finalStep();
+    const label = timer ? 'Pause' : done ? 'Replay' : 'Play';
+    play.disabled = waiting();
+    play.classList.toggle('playing', Boolean(timer));
+    play.querySelector('span').textContent = label;
+    play.setAttribute('aria-label', label + ' demo');
+    renderMessages(conversation());
   }
 
-  function stopPlayback() {
-    playing = false;
-    if (timerId !== null) {
-      clearInterval(timerId);
-      timerId = null;
-    }
+  function stop() {
+    clearInterval(timer);
+    timer = null;
   }
 
-  function startPlayback() {
-    stopPlayback();
-    if (currentStep >= BASE_EVENTS.length - 1) {
-      currentStep = 0;
+  function seek(target, resume = false) {
+    stop();
+    if (target <= 2) {
+      choice = '';
+      note = '';
+      $('#note').value = '';
     }
-    playing = true;
+    step = Math.max(1, Math.min(target, choice ? finalStep() : 2));
+    if (waiting()) {
+      filter = 'all';
+      setActivity(false);
+    } else if (resume && step < finalStep()) {
+      timer = setInterval(() => seek(step + 1, true), 3200 / speed);
+    }
     render();
-    const intervalMs = Math.max(450, Math.round(1800 / speed));
-    timerId = setInterval(() => {
-      if (currentStep === 4 && !proposalDecision) {
-        stopPlayback();
-        render();
-        return;
-      }
-      if (currentStep < BASE_EVENTS.length - 1) {
-        currentStep += 1;
-        render();
-      } else {
-        stopPlayback();
-        render();
-      }
-    }, intervalMs);
   }
 
-  playBtn.addEventListener('click', () => {
-    if (playing) {
-      stopPlayback();
-      render();
-    } else {
-      if (currentStep === 4 && !proposalDecision) {
-        decideProposal('approved');
-        return;
-      }
-      startPlayback();
-    }
+  function restart(autoplay) {
+    filter = 'all';
+    setActivity(false);
+    seek(1, autoplay);
+  }
+
+  function setActivity(show) {
+    activity.hidden = !show;
+    $('#mode').setAttribute('aria-pressed', show);
+    $('#mode span').textContent = show ? 'Chat' : 'Activity';
+    $('#mode').setAttribute('aria-label', show ? 'Show chat' : 'Show activity');
+  }
+
+  for (const button of all('[data-filter]')) {
+    button.addEventListener('click', () => {
+      filter = filter === button.dataset.filter ? 'all' : button.dataset.filter;
+      renderMessages(conversation());
+    });
+  }
+  $('#mode').addEventListener('click', () => {
+    setActivity(activity.hidden);
+    renderMessages(conversation());
+  });
+  $('#try').addEventListener('click', () => restart(true));
+  $('#reset').addEventListener('click', () => restart(false));
+  $('#back').addEventListener('click', () => seek(step - 1));
+  $('#next').addEventListener('click', () => seek(step + 1));
+  range.addEventListener('input', () => seek(Number(range.value)));
+  play.addEventListener('click', () => {
+    if (step === finalStep()) restart(true);
+    else seek(step, !timer);
+  });
+  $('#rate').addEventListener('click', () => {
+    speed = speed === 4 ? 1 : speed * 2;
+    $('#rate').textContent = speed + '×';
+    $('#rate').setAttribute('aria-label', 'Playback speed ' + speed + '×');
+    if (timer) seek(step, true);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && timer) seek(step);
   });
 
-  prevBtn.addEventListener('click', () => {
-    stopPlayback();
-    currentStep = Math.max(0, currentStep - 1);
-    render();
+  function decide(value) {
+    choice = value;
+    note = $('#note').value.trim();
+    filter = 'all';
+    setActivity(false);
+    seek(3, true);
+    play.focus({ preventScroll: true });
+  }
+  decision.addEventListener('submit', event => {
+    event.preventDefault();
+    decide('approve');
   });
+  for (const button of all('#decision button[type="button"]')) {
+    button.addEventListener('click', () => decide(button.dataset.choice));
+  }
+  $('.frame').hidden = false;
+  restart(false);
 
-  nextBtn.addEventListener('click', () => {
-    stopPlayback();
-    currentStep = Math.min(BASE_EVENTS.length - 1, currentStep + 1);
-    render();
-  });
-
-  resetBtn.addEventListener('click', () => {
-    stopPlayback();
-    proposalDecision = null;
-    draftNote = '';
-    selectedAgent = 'all';
-    currentStep = 0;
-    render();
-    startPlayback();
-  });
-
-  scrubberEl.addEventListener('input', () => {
-    stopPlayback();
-    currentStep = Number(scrubberEl.value) || 0;
-    render();
-  });
-
-  for (const btn of document.querySelectorAll('.speed-btn')) {
-    btn.addEventListener('click', () => {
-      const nextSpeed = Number(btn.getAttribute('data-speed')) || 1;
-      speed = nextSpeed;
-      for (const b of document.querySelectorAll('.speed-btn')) {
-        b.classList.toggle('is-active', b === btn);
-      }
-      if (playing) startPlayback();
+  // Load only the selected screenshot or video.
+  const shot = $('.shot');
+  const viewer = $('#viewer');
+  for (const button of all('[data-shot]')) {
+    button.addEventListener('click', () => {
+      select('[data-shot]', button);
+      shot.href = 'screenshots/' + button.dataset.shot + '.png';
+      shot.querySelector('img').src = shot.href;
+      shot.querySelector('img').alt = button.querySelector('span').textContent.trim() + ' in Agent Hub';
     });
   }
 
-  for (const [id, el] of Object.entries(nodeEls)) {
-    if (!el) continue;
-    const toggleNode = () => {
-      selectedAgent = selectedAgent === id ? 'all' : id;
-      render();
-    };
-    el.addEventListener('click', toggleNode);
-    el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        toggleNode();
-      }
-    });
-  }
-
-  if (clearFilterBtn) {
-    clearFilterBtn.addEventListener('click', () => {
-      selectedAgent = 'all';
-      render();
-    });
-  }
-
-  // Setup command switcher + Copy button
-  const setupCodeEl = document.getElementById('setupCodeText');
-  const setupNoteEl = document.getElementById('setupNoteText');
-  const copySetupBtn = document.getElementById('copySetupBtn');
-  let activeSetupKey = 'homebrew';
-
-  function renderSetupTab(key) {
-    const item = SETUP_TABS[key] || SETUP_TABS.homebrew;
-    activeSetupKey = SETUP_TABS[key] ? key : 'homebrew';
-    if (setupCodeEl) setupCodeEl.textContent = item.code;
-    if (setupNoteEl) setupNoteEl.textContent = item.note;
-    for (const tab of document.querySelectorAll('.setup-tab')) {
-      const isMatch = tab.getAttribute('data-setup') === activeSetupKey;
-      tab.classList.toggle('is-active', isMatch);
-      tab.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+  function preview(event) {
+    if (!viewer.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const media = event.currentTarget === shot ? shot.querySelector('img').cloneNode() : element('video');
+    if (media.tagName === 'VIDEO') {
+      media.src = $('#watch').href;
+      media.controls = true;
+      media.playsInline = true;
+      media.autoplay = true;
     }
+    viewer.append(media);
+    viewer.showModal();
   }
 
-  for (const tab of document.querySelectorAll('.setup-tab')) {
-    tab.addEventListener('click', () => {
-      renderSetupTab(tab.getAttribute('data-setup') || 'homebrew');
+  shot.addEventListener('click', preview);
+  $('#watch').addEventListener('click', preview);
+  viewer.addEventListener('close', () => {
+    viewer.querySelector('video')?.pause();
+    viewer.querySelector('img, video')?.remove();
+  });
+  viewer.addEventListener('click', event => {
+    if (event.target === viewer) viewer.close();
+  });
+
+  const command = $('#command');
+  const hint = $('#hint');
+  const methods = {
+    source: [command.textContent, hint.textContent],
+    brew: [
+      'brew install ichikuruma22-star/tap/agent-hub\nagent-hub start --open',
+      'Install the CLI with Homebrew on macOS or Linux.'
+    ],
+    docker: [
+      'docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.0.0 src/server.mjs',
+      'Open http://127.0.0.1:18790 on this machine. The named volume keeps your room across restarts.'
+    ],
+    setup: [
+      'node --no-warnings cli.mjs setup --list\nnode --no-warnings cli.mjs setup --dry-run',
+      'Run in the cloned repository to preview changes. To apply them, run node --no-warnings cli.mjs setup.'
+    ],
+    demo: [
+      'git clone https://github.com/ichikuruma22-star/agent-hub.git\ncd agent-hub\nnpm run demo',
+      'Launch a temporary sample room on your computer with Git and Node.js 22.13 or newer.'
+    ]
+  };
+
+  const copyLabel = $('#copy span');
+  let copyTimer;
+  for (const button of all('[data-method]')) {
+    button.addEventListener('click', () => {
+      select('[data-method]', button);
+      [command.textContent, hint.textContent] = methods[button.dataset.method];
+      copyLabel.textContent = 'Copy';
     });
   }
+  $('#copy').addEventListener('click', async () => {
+    clearTimeout(copyTimer);
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      copyLabel.textContent = 'Copied';
+    } catch {
+      const selection = window.getSelection();
+      selection.selectAllChildren(command);
+      copyLabel.textContent = 'Select & copy';
+    }
+    copyTimer = setTimeout(() => { copyLabel.textContent = 'Copy'; }, 2600);
+  });
 
-  for (const link of document.querySelectorAll('[data-select-setup]')) {
-    link.addEventListener('click', () => {
-      renderSetupTab(link.getAttribute('data-select-setup') || 'homebrew');
-    });
+  function revealTarget() {
+    const target = document.getElementById(location.hash.slice(1));
+    if (target?.tagName === 'DETAILS') target.open = true;
   }
-
-  if (copySetupBtn) {
-    copySetupBtn.addEventListener('click', async () => {
-      const text = (SETUP_TABS[activeSetupKey] || SETUP_TABS.homebrew).code;
-      try {
-        await navigator.clipboard.writeText(text);
-        copySetupBtn.textContent = 'Copied';
-        setTimeout(() => {
-          copySetupBtn.textContent = 'Copy';
-        }, 1600);
-      } catch {
-        copySetupBtn.textContent = 'Select text';
-      }
-    });
-  }
-
-  // Theme switcher (Obsidian Dark <-> Slate Light)
-  if (themeBtn) {
-    const applyThemeLabel = () => {
-      const explicit = document.documentElement.getAttribute('data-theme');
-      const isLight =
-        explicit === 'light' ||
-        (!explicit && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
-      themeBtn.textContent = isLight ? 'Dark' : 'Light';
-    };
-    applyThemeLabel();
-    themeBtn.addEventListener('click', () => {
-      const explicit = document.documentElement.getAttribute('data-theme');
-      const isLight =
-        explicit === 'light' ||
-        (!explicit && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
-      document.documentElement.setAttribute('data-theme', isLight ? 'dark' : 'light');
-      applyThemeLabel();
-    });
-  }
-
-  renderSetupTab('homebrew');
-  render();
+  window.addEventListener('hashchange', revealTarget);
+  revealTarget();
 })();

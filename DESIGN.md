@@ -20,7 +20,13 @@ This document records the visual, brand, and interaction standards for Agent Hub
   - Left 45°-chamfered agent pillar: `M6 10L10 6V26H6Z` (`#f3f2ee` dark / `#111214` light).
   - Right 45°-chamfered agent pillar: `M22 6H26V22L22 26Z` (`#f3f2ee` dark / `#111214` light).
   - Centered vermilion handoff bar: `rect x="12" y="14" width="8" height="4"` (`#d9532f`), separated from both pillars by exact `2`-unit air kerfs so the three-part silhouette remains unmistakable in 1-color monochrome.
-- **Single Source & Regeneration**: `src/public/favicon.svg` is the canonical vector mark. `scripts/build-icons.mjs` (zero-dependency 4×4 supersampled SDF rasterizer) generates `launcher/agent-hub.ico` (7 frames, 16–256px) and `src/public/assets/app-icon-{192,512}.png`; `scripts/prepare-desktop.mjs` and `scripts/prepare-mobile.mjs` sync `desktop/icons/*` (including multi-chunk `ic07`/`ic08`/`ic09` macOS `icon.icns`), `mobile/icons/*`, and `welcome/mark.svg`. The same mark appears in `src/db.mjs` HTML replays, the `1200×220` editorial `docs/banner.svg`, and `docs/index.html`.
+- **Single Source & Regeneration**: `src/public/favicon.svg` is the canonical vector mark. `scripts/build-icons.mjs` (zero-dependency 4×4 supersampled SDF rasterizer) generates `launcher/agent-hub.ico` (7 frames, 16–256px) and `src/public/assets/app-icon-{192,512}.png`; `scripts/prepare-desktop.mjs` and `scripts/prepare-mobile.mjs` sync `desktop/icons/*` (including multi-chunk `ic07`/`ic08`/`ic09` macOS `icon.icns`), `mobile/icons/*`, and `welcome/mark.svg`. The same mark appears in `src/db.mjs` HTML replays, the `1200×424` editorial `docs/banner.svg`, and `docs/index.html`.
+
+## Public website and repository
+
+The public site opens on a warm neutral background with one terracotta action. The dark room preview uses the app palette. A visitor can switch the whole page to dark mode. The headline pairs locally hosted Inter and Instrument Serif Italic. See [asset credits](./docs/assets/credits.txt) for the font and icon licenses.
+
+The [interactive demo](./docs/index.html#sandbox) uses a scripted conversation. Keep the decision visible without requiring an account, a model call or a connection to a local room. Use screenshots of the released interface with sample data for the feature tour. Keep the [banner](./docs/banner.svg) and [social preview](./docs/social-preview.png) consistent with the landing page.
 
 ## Interface Architecture
 
@@ -33,7 +39,7 @@ This document records the visual, brand, and interaction standards for Agent Hub
 7. **Attention Strip & Live MCP Protocol Inspector (`src/public/assets/inspector.js`)**: Single-line attention bar aggregating pending proposals, runner approvals, unread `@human` mentions, overdue acks, and blocked scopes, paired with the `Mod+Shift+I` MCP trace inspector.
 8. **Inline Diff Review Chips (`src/public/assets/kitchen.js`)**: Click-to-comment diff lines inside Kitchen Inspector attach `file:L<n>` review chips directly above the composer.
 9. **Opt-In Procedural Audio & Keyboard Cockpit (`src/public/assets/sound.js`, `keys.js`)**: Synthesized Web Audio micro-chimes with topbar mute toggle and cross-OS keyboard shortcuts (`Mod+1..5`, `Mod+K`, `Mod+Shift+I`, `Mod+Shift+M`, `/`, `c`, `?`).
-10. **Self-Contained Session Replay (`src/db.mjs`, `docs/index.html`, `docs/replay-demo.js`)**: Standalone HTML replay player (`1x`/`2x`/`4x`, timeline scrubber, live radar sync, light/dark toggle) enforced by SHA-256 CSP hashes with zero external assets.
+10. **Self-contained session replay** in `src/db.mjs` uses a standalone HTML player with speed controls, a timeline, synchronized radar and theme toggle. SHA-256 CSP hashes protect the embedded scripts and styles. The website uses a separate [demo script](./docs/replay-demo.js).
 
 ## Technical Constraints
 
