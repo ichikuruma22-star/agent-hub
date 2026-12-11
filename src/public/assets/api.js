@@ -154,13 +154,14 @@ export function getNeedsYou(opts = {}) {
 
 /**
  * List open GitHub issues for the active git workspace via `gh`.
- * @param {{ workspace?: string, channel?: string, state?: string, limit?: number }} [opts]
+ * @param {{ workspace?: string, channel?: string, repo?: string, state?: string, limit?: number }} [opts]
  * @returns {Promise<{ ok: boolean, available: boolean, issues: Array<object> }>}
  */
 export function getGitHubIssues(opts = {}) {
   const qs = toQueryString({
     workspace: opts.workspace,
     channel: opts.channel,
+    repo: opts.repo,
     state: opts.state,
     limit: opts.limit,
   });
@@ -169,13 +170,14 @@ export function getGitHubIssues(opts = {}) {
 
 /**
  * List open GitHub pull requests and CI check summaries via `gh`.
- * @param {{ workspace?: string, channel?: string, state?: string, limit?: number }} [opts]
+ * @param {{ workspace?: string, channel?: string, repo?: string, state?: string, limit?: number }} [opts]
  * @returns {Promise<{ ok: boolean, available: boolean, prs: Array<object> }>}
  */
 export function getGitHubPrs(opts = {}) {
   const qs = toQueryString({
     workspace: opts.workspace,
     channel: opts.channel,
+    repo: opts.repo,
     state: opts.state,
     limit: opts.limit,
   });
@@ -185,13 +187,15 @@ export function getGitHubPrs(opts = {}) {
 /**
  * Fetch failing CI checks and review comments for a GitHub PR.
  * @param {number|string} num
- * @param {{ workspace?: string, channel?: string }} [opts]
- * @returns {Promise<{ ok: boolean, pr: object, failedChecks: Array<object>, reviewComments: Array<object>, summaryMarkdown: string }>}
+ * @param {{ workspace?: string, channel?: string, repo?: string, review?: boolean }} [opts]
+ * @returns {Promise<{ ok: boolean, pr: object, review?: object, failedChecks?: Array<object>, reviewComments?: Array<object>, summaryMarkdown?: string }>}
  */
 export function getPrFeedback(num, opts = {}) {
   const qs = toQueryString({
     workspace: opts.workspace,
     channel: opts.channel,
+    repo: opts.repo,
+    review: opts.review ? '1' : undefined,
   });
   return api(`/api/git/prs/${encodeURIComponent(String(num))}/feedback${qs}`);
 }
@@ -199,7 +203,7 @@ export function getPrFeedback(num, opts = {}) {
 /**
  * Launch an isolated worktree (or Blind Compare pair) to fix a GitHub issue.
  * @param {number|string} num
- * @param {{ agent?: string, agents?: string[], blind?: boolean, base_branch?: string, channel?: string, workspace?: string }} [payload]
+ * @param {{ agent?: string, agents?: string[], blind?: boolean, base_branch?: string, channel?: string, workspace?: string, repo?: string }} [payload]
  * @returns {Promise<{ ok: boolean, worktree?: object, bootstrapped?: boolean, message?: object, blind_round?: object }>}
  */
 export function startIssueWorktree(num, payload = {}) {
@@ -212,7 +216,7 @@ export function startIssueWorktree(num, payload = {}) {
 /**
  * Post failing CI checks & review comments for a PR to an agent in a channel.
  * @param {number|string} num
- * @param {{ agent?: string, channel?: string, workspace?: string }} [payload]
+ * @param {{ agent?: string, channel?: string, workspace?: string, repo?: string, selection?: number[], review_id?: string }} [payload]
  * @returns {Promise<{ ok: boolean, message?: object, failedChecksCount?: number, reviewCommentsCount?: number }>}
  */
 export function sendPrFeedback(num, payload = {}) {
@@ -670,10 +674,9 @@ export function getGitDiff(opts = {}) {
 
 /**
  * Hand off the active thread mid-conversation to another agent with portable context (owner only).
- * @param {{ from_agent?: string, to_agent: string, channel?: string, prompt?: string, max_chars?: number }} payload
- * @returns {Promise<{ ok: boolean, from_agent?: string, to_agent: string, channel: string, handoff_seq?: number, context_chars?: number }>}
+ * @param {{ from_agent?: string, to_agent: string, channel?: string, prompt?: string, max_chars?: number, reply_to?: number, context_id?: string, compact?: boolean, include_work?: boolean }} payload
  */
-export function handoffAgentRun(payload = {}) {
+export function handoffAgentRun(payload = {}, { preview = false } = {}) {
   const toAgent = String(payload?.to_agent || '').trim().replace(/^@/, '');
   const body = { to_agent: toAgent };
   if (payload?.from_agent !== undefined && String(payload.from_agent).trim() !== '') {
@@ -688,7 +691,11 @@ export function handoffAgentRun(payload = {}) {
   if (payload?.max_chars !== undefined && Number.isFinite(Number(payload.max_chars)) && Number(payload.max_chars) > 0) {
     body.max_chars = Math.round(Number(payload.max_chars));
   }
-  return api('/api/runner/handoff', {
+  if (payload.reply_to != null) body.reply_to = payload.reply_to;
+  if (payload.context_id != null) body.context_id = payload.context_id;
+  if (payload.compact != null) body.compact = payload.compact;
+  if (payload.include_work != null) body.include_work = payload.include_work;
+  return api(preview ? '/api/runner/handoff/preview' : '/api/runner/handoff', {
     method: 'POST',
     body: JSON.stringify(body),
   });

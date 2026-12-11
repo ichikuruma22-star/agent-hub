@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderNotifyBar, resolveRecipients } from '../src/public/assets/recipients.js';
 import { renderMarkdown } from '../src/public/assets/markdown.js';
+import { buildFeedbackDraft, feedbackEnvironment } from '../src/public/assets/feedback.js';
 import {
   CONNECT_APPS,
   EVERYDAY_STARTERS,
@@ -1541,7 +1542,7 @@ test('v2.5.0 1-Click Auto-Connect Modal: Claude Desktop first, 1-click bar, coll
   assert.match(html, /id="inspectorSeqMeta"/);
   assert.match(html, /id="scopedTokensDetails"/);
   assert.match(html, /Connected AIs/);
-  assert.match(html, /Ask your AIs anything… \(type @ to mention an AI\)/);
+  assert.match(html, /aria-label="Message room" placeholder="Message or @mention"/);
   assert.doesNotMatch(html, /\sstyle=/i);
   assert.doesNotMatch(html, /\son[a-z]+=/i);
 });
@@ -2430,6 +2431,56 @@ test('v3.4.0 Inline Relay Gate cards filter by channel, support edits/approve/dr
   assert.match(emptyEditedHtml, /Fallback body text/, 'empty edited_body must fall back to original_body');
 });
 
+test('feedback is local Markdown with a fixed GitHub destination, optional runtime and a lossless long-draft fallback', () => {
+  const info = {
+    version: '4.0.0', node: 'v24.1.0', platform: 'linux', arch: 'x64',
+    data_dir: 'PRIVATE_DIRECTORY', counts: { messages: 98765 }, url: 'PRIVATE_ORIGIN', username: 'PRIVATE_USER',
+  };
+  const fields = {
+    kind: 'bug', summary: 'Filters & focus #2?x=1',
+    details: '1. Use /home/sample/work\n2. Send to user@example.test\n3. Paste Bearer placeholder_abc\n' +
+      '4. ahub_ag_' + 'a'.repeat(40) + '\n5. -----BEGIN PRIVATE KEY-----\nnever exported\n-----END PRIVATE KEY-----',
+    outcome: 'Preserve the search + sort order.',
+  };
+  const draft = buildFeedbackDraft(fields, info);
+  const url = new URL(draft.url);
+  assert.equal(url.origin + url.pathname, 'https://github.com/ichikuruma22-star/agent-hub/issues/new');
+  assert.equal(url.hash, '');
+  assert.deepEqual([...url.searchParams.keys()], ['title', 'body']);
+  assert.equal(url.searchParams.get('title'), '[Bug] ' + fields.summary);
+  assert.equal('# ' + url.searchParams.get('title') + '\n\n' + url.searchParams.get('body'), draft.markdown);
+  assert.equal(draft.redacted, true);
+  assert.doesNotMatch(draft.markdown, /sample|user@example|placeholder_abc|aaaaaaa|never exported|PRIVATE_|98765|Environment/);
+  const idea = buildFeedbackDraft({ ...fields, details: 'Improve the search box', kind: 'idea', environment: true }, info);
+  assert.match(idea.markdown, /Workflow problem/);
+  assert.match(idea.markdown, /Agent Hub v4\.0\.0 · Node v24\.1\.0 · linux · x64/);
+  assert.doesNotMatch(idea.markdown, /PRIVATE_|98765/);
+  assert.equal(feedbackEnvironment({ version: 'secret', platform: 'path', node: 'unverified' }), '');
+  const long = buildFeedbackDraft({ ...fields, details: 'ü'.repeat(2001) });
+  assert.ok(long.copyOnly);
+  assert.ok(long.markdown.includes('ü'.repeat(2001)));
+  assert.equal(new URL(long.url).search, '');
+});
+
+test('New PR is available on the GitHub tab and keeps all draft fields after rendering again', () => {
+  const opts = { scope: 'github', status: { isGit: true, branch: 'topic' }, selectedRepo: 'packages/web' };
+  assert.match(renderDiffDrawer(opts), /data-diff-toggle-pr="1"/);
+  assert.doesNotMatch(renderDiffDrawer({ ...opts, prStatus: { pr: { state: 'OPEN' } } }), /data-diff-toggle-pr="1"/);
+  const prDraft = { title: 'Search & filters', body: '</textarea> preserve me', base: 'release', draft: true, error: 'Offline' };
+  assert.match(renderDiffDrawer({ ...opts, prDraft, prFormOpen: true, busyAction: 'pr' }), /inert aria-busy="true"/);
+  for (const scope of ['github', 'unstaged']) {
+    const html = renderDiffDrawer({ ...opts, scope, prDraft, prFormOpen: true });
+    assert.match(html, /packages\/web · topic/);
+    assert.match(html, /Search &amp; filters/);
+    assert.match(html, /&lt;\/textarea&gt; preserve me/);
+    assert.match(html, /value="release"/);
+    assert.match(html, /name="draft" checked/);
+    assert.match(html, /Offline/);
+    assert.match(html, /data-pr-commits[^>]*>Use commit titles/);
+    assert.doesNotMatch(html, /data-diff-toggle-pr="1"/);
+  }
+});
+
 test('v3.4.0 Diff Drawer Issues & PRs tab renders GitHub Issues, PRs, CI badges, actions, and gh-unavailable fallback safely', () => {
   assert.ok(DIFF_SCOPES.some((s) => s.id === 'github' && s.label === 'Issues & PRs'));
 
@@ -2499,7 +2550,10 @@ test('v3.4.0 Diff Drawer Issues & PRs tab renders GitHub Issues, PRs, CI badges,
   assert.match(ghHtml, /gh-pr-draft">Draft<\/span>/);
   assert.match(ghHtml, /gh-pr-changes">Changes requested<\/span>/);
   assert.match(ghHtml, /gh-ci-fail-badge">2 failing checks<\/span>/);
-  assert.match(ghHtml, /data-gh-send-pr-feedback="77"[^>]*>[\s\S]*?Send Failing CI \/ Comments to @codex/);
+  assert.match(ghHtml, /data-gh-send-pr-feedback="77"[^>]*>[\s\S]*?Review feedback/);
+  const issue = { issuesData: [{ number: 1, title: 'Filters' }], selectedAgent: 'removed' };
+  assert.doesNotMatch(renderGitHubIssuesAndPrs(issue), /@claude|@codex|@removed|data-gh-fix-issue/);
+  assert.doesNotMatch(renderGitHubIssuesAndPrs({ ...issue, agents: ['builder'] }), /data-gh-blind-issue|@removed/);
   assert.doesNotMatch(ghHtml, /\sstyle=/i);
   assert.doesNotMatch(ghHtml, /\son[a-z]+=/i);
 
@@ -3582,14 +3636,16 @@ test('v3.8.0 renderOnboardingWizard renders detected/connected/unconnected tools
     { includeLockGuards: true },
   );
 
-  assert.match(wizardHtml, /Detected Tools/);
+  assert.match(wizardHtml, /Detected tools/);
+  assert.match(wizardHtml, /<details class="onboarding-prompts">/);
+  assert.doesNotMatch(renderOnboardingWizard({ detectedClients: [] }), /data-onboarding-connect-all/);
   assert.match(wizardHtml, /Claude Code[\s\S]*?onboarding-client-status is-connected">Connected<\/span>/);
   assert.match(wizardHtml, /Codex CLI[\s\S]*?onboarding-client-status is-ready">Ready to connect<\/span>/);
   assert.match(wizardHtml, /Cursor &lt;IDE&gt;/);
   assert.doesNotMatch(wizardHtml, />Zed</, 'uninstalled tools are omitted from detected pills');
   assert.match(wizardHtml, /id="onboardingLockGuardsCheck"[^>]*checked/);
-  assert.match(wizardHtml, /Also enable Claude Code &amp; Cursor Pre-Edit File-Lock Guards/);
-  assert.match(wizardHtml, /data-onboarding-connect-all="1"[^>]*>[\s\S]*?Connect All \+ Enable Lock Guards/);
+  assert.match(wizardHtml, /Protect files in Claude Code and Cursor/);
+  assert.match(wizardHtml, /data-onboarding-connect-all="1"[^>]*>[\s\S]*?Connect all with file protection/);
   assert.match(wizardHtml, /data-onboarding-starter-prompt="\/blind @claude @codex Audit &lt;script&gt;xss\(\)&lt;\/script&gt; diff"[^>]*data-onboarding-starter-blind="1"/);
   assert.match(wizardHtml, /Blind-compare my last diff with @claude and @codex/);
   assert.match(wizardHtml, /data-onboarding-starter-prompt="@claude @codex Claim globs and build"[^>]*data-onboarding-starter-blind="0"/);
@@ -3870,7 +3926,7 @@ test('v3.8.0 API helpers (all 9 endpoints), index.html markup, app.js wizard/voi
   const path = await import('node:path');
   const root = path.resolve(import.meta.dirname, '..');
   const html = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
-  assert.match(html, /<dialog id="onboardingDialog" class="modal onboarding-modal" aria-label="30-Second First-Run Setup Wizard">/);
+  assert.match(html, /<dialog id="onboardingDialog" class="modal onboarding-modal" aria-labelledby="onboardingTitle">/);
   assert.match(html, /id="onboardingBody"/);
   assert.match(html, /<button type="button" id="voiceDictateBtn" class="icon-btn voice-btn" aria-label="Voice dictation \(Alt\+V\)" aria-pressed="false"/);
   assert.match(html, /<div id="voiceLivePill" class="voice-live-pill"[^>]*hidden>/);
@@ -4117,11 +4173,16 @@ test('v3.9.0 API helpers, index.html strict CSP, app.js wiring & app.css integri
     await getGitStatus({ channel: 'general', repo: 'apps/web' });
     await getGitDiff({ scope: 'unstaged' });
     await getGitDiff({ scope: 'staged', repo: 'apps/web', file: 'src/app.js' });
+    await handoffAgentRun({ to_agent: '@codex', reply_to: 42, compact: true, include_work: false }, { preview: true });
+    await handoffAgentRun({ to_agent: '@codex', reply_to: 42, context_id: 'reviewed' });
+    await getGitHubIssues({ repo: 'apps/web' });
+    await getGitHubPrs({ repo: 'apps/web' });
+    await getPrFeedback(12, { repo: 'apps/web' });
   } finally {
     globalThis.fetch = origFetch;
   }
 
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 13);
   assert.equal(calls[0].method, 'GET');
   assert.equal(calls[0].url, '/api/project-config');
   assert.equal(calls[1].method, 'POST');
@@ -4142,6 +4203,13 @@ test('v3.9.0 API helpers, index.html strict CSP, app.js wiring & app.css integri
   assert.equal(calls[5].url, '/api/git/status?channel=general&repo=apps%2Fweb');
   assert.equal(calls[6].url, '/api/git/diff?scope=unstaged');
   assert.equal(calls[7].url, '/api/git/diff?scope=staged&file=src%2Fapp.js&repo=apps%2Fweb');
+  assert.deepEqual(calls[8], { method: 'POST', url: '/api/runner/handoff/preview',
+    body: { to_agent: 'codex', reply_to: 42, compact: true, include_work: false } });
+  assert.equal(calls[9].url, '/api/runner/handoff');
+  assert.equal(calls[9].body.context_id, 'reviewed');
+  assert.deepEqual(calls.slice(10).map(c => c.url), [
+    '/api/git/issues?repo=apps%2Fweb', '/api/git/prs?repo=apps%2Fweb', '/api/git/prs/12/feedback?repo=apps%2Fweb',
+  ]);
 
   // 2. Verify index.html v3.9.0 modal & strict CSP (zero inline style= or on*=)
   const fs = await import('node:fs');
@@ -4161,7 +4229,8 @@ test('v3.9.0 API helpers, index.html strict CSP, app.js wiring & app.css integri
   assert.match(appJs, /#diffRepoSelect/);
   assert.match(appJs, /async function handleProjectScriptClick\(/);
   assert.match(appJs, /async function executeThreadHandoff\(/);
-  assert.match(appJs, /Handed off thread to @\$\{target\} with portable context/);
+  assert.match(appJs, /if \(!result\?\.queued\) throw/);
+  assert.match(appJs, /Handoff queued for @\$\{to_agent\}/);
   assert.match(appJs, /Hand Off Thread to Another Agent\.\.\./);
   assert.match(appJs, /\/handoff @agent \[note\]/);
   assert.match(appJs, /function openVisualReplyModal\(/);

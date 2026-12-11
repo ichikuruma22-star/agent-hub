@@ -4,6 +4,16 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+### Added
+- Review a thread handoff before queuing it or copy a brief to another app. Failed and interrupted managed replies offer a recovery action.
+- Draft a bug report or feature idea locally with `/feedback`, optional environment details and a Markdown preview.
+- Prepare pull requests from local commit titles and select individual checks, inline discussions and PR comments for an agent.
+
+### Changed
+- Simple mode starts with the agent panel folded unless you chose a layout. Setup, room tools and model options now reveal secondary actions on demand.
+- Handoffs and quota fallback use the original thread goal and recent visible replies. A stale preview requires another review.
+- GitHub actions follow the selected repository. PR drafts keep edits across drawer refreshes and failures in the same tab. Branch changes and new commits invalidate stale generated drafts before creation.
+
 ## [4.0.0] - 2026-12-10
 
 ### Added

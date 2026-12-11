@@ -320,10 +320,9 @@ export function renderGitHubIssuesAndPrs({
   }
 
   const agentList = [...new Set((Array.isArray(agents) ? agents : []).map((a) => String(a || '').trim()).filter(Boolean))];
-  const primaryAgent = (selectedAgent && agentList.includes(selectedAgent) ? selectedAgent : selectedAgent || agentList[0] || 'claude').trim();
-  const secondaryFallback = agentList.find((a) => a !== primaryAgent) || (primaryAgent === 'codex' ? 'claude' : 'codex');
-  const secondAgent = (compareAgent && compareAgent !== primaryAgent ? compareAgent : secondaryFallback).trim();
-  const selectableAgents = [...new Set([primaryAgent, secondAgent, ...agentList])].filter(Boolean);
+  const primaryAgent = agentList.includes(selectedAgent) ? selectedAgent : agentList[0];
+  const others = agentList.filter((id) => id !== primaryAgent);
+  const secondAgent = others.includes(compareAgent) ? compareAgent : others[0];
 
   const issues = Array.isArray(issuesData)
     ? issuesData
@@ -336,23 +335,23 @@ export function renderGitHubIssuesAndPrs({
       ? prsData.prs
       : [];
 
-  const agentBarHtml = `<div class="diff-gh-agent-bar">
+  const agentBarHtml = !primaryAgent ? '<p class="review-note">Add an AI to the room to assign work. You can still copy PR feedback.</p>' : `<div class="diff-gh-agent-bar">
     <label class="diff-gh-agent-field">
       <span class="mono-meta">Target AI</span>
       <select class="field-select compact" data-gh-agent-select="1" aria-label="Target agent for issue worktree and PR feedback">
-        ${selectableAgents
+        ${agentList
           .map((id) => `<option value="${escHtml(id)}"${id === primaryAgent ? ' selected' : ''}>@${escHtml(id)}</option>`)
           .join('')}
       </select>
     </label>
-    <label class="diff-gh-agent-field">
+    ${secondAgent && issues.length ? `<label class="diff-gh-agent-field">
       <span class="mono-meta">Compare with</span>
       <select class="field-select compact" data-gh-compare-agent-select="1" aria-label="Second agent for blind compare">
-        ${selectableAgents
+        ${others
           .map((id) => `<option value="${escHtml(id)}"${id === secondAgent ? ' selected' : ''}>@${escHtml(id)}</option>`)
           .join('')}
       </select>
-    </label>
+    </label>` : ''}
   </div>`;
 
   const issuesCardsHtml = issues.length
@@ -381,8 +380,8 @@ export function renderGitHubIssuesAndPrs({
             </div>
             ${labelsHtml}
             <div class="gh-item-actions">
-              <button type="button" class="btn-primary btn-xs" data-gh-fix-issue="${num}"${fixBusy ? ' disabled' : ''}>${iconSvg('gitBranch')}<span>${fixBusy ? 'Starting…' : 'Fix in Worktree'}</span></button>
-              <button type="button" class="btn-secondary btn-xs" data-gh-blind-issue="${num}"${blindBusy ? ' disabled' : ''}>${iconSvg('eyeOff')}<span>${blindBusy ? 'Launching…' : 'Blind Compare'}</span></button>
+              ${primaryAgent ? `<button type="button" class="btn-primary btn-xs" data-gh-fix-issue="${num}"${busyAction || loading ? ' disabled' : ''}>${iconSvg('gitBranch')}<span>${fixBusy ? 'Starting…' : 'Fix in Worktree'}</span></button>` : ''}
+              ${secondAgent ? `<button type="button" class="btn-secondary btn-xs" data-gh-blind-issue="${num}"${busyAction || loading ? ' disabled' : ''}>${iconSvg('eyeOff')}<span>${blindBusy ? 'Launching…' : 'Blind Compare'}</span></button>` : ''}
             </div>
           </article>`;
         })
@@ -425,7 +424,7 @@ export function renderGitHubIssuesAndPrs({
               ${failPill}
             </div>
             <div class="gh-item-actions">
-              <button type="button" class="btn-secondary btn-xs gh-send-feedback-btn" data-gh-send-pr-feedback="${num}"${feedbackBusy ? ' disabled' : ''}>${iconSvg('send')}<span>${feedbackBusy ? 'Sending…' : `Send Failing CI / Comments to @${escHtml(primaryAgent)}`}</span></button>
+              <button type="button" class="btn-secondary btn-xs gh-send-feedback-btn" data-gh-send-pr-feedback="${num}"${busyAction || loading ? ' disabled' : ''}>${iconSvg('eye')}<span>${feedbackBusy ? 'Loading…' : 'Review feedback'}</span></button>
             </div>
           </article>`;
         })
@@ -471,6 +470,7 @@ export function renderDiffDrawer({
   selectedCheckpoint = '',
   commitMessage = '',
   prFormOpen = false,
+  prDraft = {},
   loading = false,
   busyAction = '',
   error = '',
@@ -626,21 +626,28 @@ export function renderDiffDrawer({
         : `<div class="kitchen-diff-code diff-drawer-code" role="region" aria-label="Unified diff view">${renderUnifiedRows(parsedLines, commentedSet)}</div>`;
 
   const ciPillHtml = formatCiPill(prStatus);
-  const prBtnHtml = prStatus?.ghMissing
-    ? ''
-    : prStatus?.pr
-      ? ''
-      : `<button type="button" class="btn-secondary btn-xs" data-diff-toggle-pr="1"${busyAction ? ' disabled' : ''}>Create PR</button>`;
+  const hasOpenPr = prStatus?.pr && !['CLOSED', 'MERGED'].includes(prStatus.pr.state);
+  const canCompose = status?.branch && !hasOpenPr && !prStatus?.ghMissing;
+  const prBtnHtml = canCompose && !prFormOpen
+    ? `<button type="button" class="btn-secondary btn-xs" data-diff-toggle-pr="1"${busyAction || loading ? ' disabled' : ''}>Create PR</button>`
+    : '';
 
   const prFormHtml = prFormOpen
-    ? `<form class="diff-pr-form" data-diff-pr-form="1">
-        <input type="text" name="title" class="field-input compact" required maxlength="160" placeholder="Pull request title" value="${escHtml(commitMessage || '')}" />
-        <textarea name="body" class="field-textarea" rows="2" placeholder="Optional PR summary…"></textarea>
+    ? `<form class="diff-pr-form" data-diff-pr-form="1"${busyAction === 'pr' ? ' inert aria-busy="true"' : ''}>
+        <div class="review-heading"><strong>New pull request</strong><code>${escHtml(selectedRepo ? selectedRepo + ' · ' : '')}${escHtml(branchName)}</code></div>
         <div class="diff-pr-actions">
-          <label class="check-row"><input type="checkbox" name="draft" /><span>Draft PR</span></label>
+          <input type="text" name="base" class="field-input compact flex-1" placeholder="Base branch (repository default)" aria-label="Base branch" value="${escHtml(prDraft.base || '')}" />
+          <button type="button" class="btn-secondary btn-xs" data-pr-commits title="Use local commit titles. Your edits are kept."${busyAction || loading ? ' disabled' : ''}>${busyAction === 'pr-draft' ? 'Reading…' : prDraft.generated ? 'Refresh commits' : 'Use commit titles'}</button>
+        </div>
+        ${prDraft.generated ? `<p class="review-note">Local history from ${escHtml(prDraft.generated.source)} to ${escHtml(prDraft.generated.head.slice(0, 8))}. Review your edits before publishing.</p>` : ''}
+        <input type="text" name="title" class="field-input compact" required maxlength="160" placeholder="Pull request title" aria-label="Pull request title" value="${escHtml(prDraft.title || '')}" />
+        <textarea name="body" class="field-textarea" rows="3" aria-label="Pull request description" placeholder="What changed and how did you test it?">${escHtml(prDraft.body || '')}</textarea>
+        ${prDraft.error || prStatus?.ghMissing || hasOpenPr ? `<p class="review-note is-error" role="alert">${escHtml(prDraft.error || (hasOpenPr ? 'This branch already has an open pull request.' : 'GitHub CLI unavailable. Install gh and refresh.'))}</p>` : ''}
+        <div class="diff-pr-actions">
+          <label class="check-row"><input type="checkbox" name="draft"${prDraft.draft ? ' checked' : ''} /><span>Draft PR</span></label>
           <span class="flex-1"></span>
-          <button type="button" class="btn-secondary btn-xs" data-diff-toggle-pr="0">Cancel</button>
-          <button type="submit" class="btn-primary btn-xs"${busyAction === 'pr' ? ' disabled' : ''}>${busyAction === 'pr' ? 'Creating…' : 'Open PR'}</button>
+          <button type="button" class="btn-secondary btn-xs" data-diff-toggle-pr="0"${busyAction === 'pr' ? ' disabled' : ''}>Cancel</button>
+          <button type="submit" class="btn-primary btn-xs"${busyAction || loading || !canCompose ? ' disabled' : ''}>${busyAction === 'pr' ? 'Creating…' : 'Create on GitHub'}</button>
         </div>
       </form>`
     : '';
@@ -706,6 +713,7 @@ export function renderDiffDrawer({
         ${syncMeta ? `<span class="tag-pill mono-meta">${escHtml(syncMeta)}</span>` : ''}
         ${ciPillHtml}
         <span class="flex-1"></span>
+        ${isGithubTab ? prBtnHtml : ''}
         <button type="button" class="ghost-icon-btn" data-diff-refresh="1" title="Refresh git status, diff &amp; GitHub" aria-label="Refresh diff">${iconSvg('refresh')}</button>
         ${!isGithubTab && activeFilePath ? `<button type="button" class="btn-secondary btn-xs" data-open-file="${escHtml(activeFilePath)}" title="Open ${escHtml(activeFilePath)} in external editor">${iconSvg('externalLink')}<span>Editor</span></button>` : ''}
       </div>
@@ -715,6 +723,7 @@ export function renderDiffDrawer({
       </div>
       ${projectScriptsHtml}
       ${checkpointPickerHtml}
+      ${isGithubTab ? prFormHtml : ''}
       ${error ? `<div class="form-error" role="alert">${escHtml(error)}</div>` : ''}
     </div>
     ${bodyHtml}

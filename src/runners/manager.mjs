@@ -275,7 +275,7 @@ class RunnerHttpError extends Error {
  */
 export function buildPortableHandoffContext(
   messages = [],
-  { fromAgent = '', toAgent = '', maxChars = 16000, activeClaims = [] } = {},
+  { fromAgent = '', toAgent = '', maxChars = 16000, activeClaims = [], threadSeq = null, channelWindow = false, includeWork = false } = {},
 ) {
   const budget = Math.max(400, Math.min(Number(maxChars) || 16000, 100_000));
   const cleanFrom = String(fromAgent || '').trim().replace(/^@/, '');
@@ -283,7 +283,9 @@ export function buildPortableHandoffContext(
 
   const headerLines = [
     `[Portable Thread Handoff${cleanFrom ? ` from @${cleanFrom}` : ''}${cleanTo ? ` to @${cleanTo}` : ''}]`,
-    'Continue this in-progress thread seamlessly using the original goal, active scopes, and recent turns below.',
+    threadSeq
+      ? `Thread #${threadSeq}. For the full conversation use hub_thread(seq=${threadSeq}).`
+      : 'Continue using the active scopes and recent conversation below.',
   ];
   const headerBlock = headerLines.join('\n');
 
@@ -325,7 +327,11 @@ export function buildPortableHandoffContext(
     const kindTag = m.kind && m.kind !== 'chat' ? ` [${m.kind}]` : '';
     const subj = m.subject ? `${redactSecrets(String(m.subject)).replace(/\s+/g, ' ').trim()} — ` : '';
     const body = redactSecrets(String(m.body || '')).replace(/\r\n/g, '\n').trim();
-    const full = `${subj}${body}`.trim() || '(empty)';
+    const files = includeWork && m.meta?.managed && Array.isArray(m.meta.diff_file_list)
+      ? m.meta.diff_file_list.slice(0, 8).map((f) => redactSecrets(String(f?.path || '')).slice(0, 100)).filter(Boolean)
+      : [];
+    const changes = files.length ? `Recorded changes (verify locally): ${files.join(', ')}\n` : '';
+    const full = `${changes}${subj}${body}`.trim() || '(empty)';
     const clipped = full.length > maxBody ? `${full.slice(0, Math.max(0, maxBody - 1))}…` : full;
     return `- @${sender}${seqTag}${kindTag}: ${clipped}`;
   };
@@ -342,7 +348,7 @@ export function buildPortableHandoffContext(
   const goalSeqTag = firstMsg.seq != null ? ` (#${firstMsg.seq})` : '';
   const goalBodyRaw = redactSecrets(String(firstMsg.body || firstMsg.subject || '')).replace(/\r\n/g, '\n').trim() || '(empty)';
   const goalBody = goalBodyRaw.length > goalCap ? `${goalBodyRaw.slice(0, Math.max(0, goalCap - 1))}…` : goalBodyRaw;
-  const goalBlock = `Original thread goal (@${goalSender}${goalSeqTag}):\n${goalBody}`;
+  const goalBlock = `${channelWindow ? 'First message in the channel excerpt' : 'Original thread goal'} (@${goalSender}${goalSeqTag}):\n${goalBody}`;
 
   const fixedParts = [headerBlock, claimsBlock, goalBlock].filter(Boolean);
   const fixedLen = fixedParts.join('\n\n').length;
@@ -369,7 +375,8 @@ export function buildPortableHandoffContext(
           ? ` (seq #${firstSeq})`
           : ` (seq #${firstSeq}..#${lastSeq})`
         : '';
-    return `[Omitted ${count} earlier message(s)${rangeText}. Use hub_read(since_seq=${sinceSeq}) to inspect earlier messages if needed.]`;
+    const read = threadSeq ? `hub_thread(seq=${threadSeq})` : `hub_read(since_seq=${sinceSeq})`;
+    return `[Omitted ${count} earlier message(s)${rangeText}. Use ${read} to inspect earlier messages if needed.]`;
   };
 
   // Reserve room for separator + "Recent turns:\n" + worst-case omitted pointer line (~160 chars)
@@ -418,6 +425,44 @@ export function buildPortableHandoffContext(
 
   const assembled = [...fixedParts, pointerLine, turnsBlock].filter(Boolean).join('\n\n');
   return assembled.length > budget ? `${assembled.slice(0, Math.max(0, budget - 1))}…` : assembled;
+}
+
+/** Shared by owner clipboard exports, managed handoffs and automatic failover.
+ * With no target identity, exclude all unrevealed blind replies.
+ */
+export function prepareHandoff(db, ch, {
+  toAgent = '', fromAgent = '', replyTo = null, maxChars = 16000, compact = false, includeWork = false,
+} = {}) {
+  const visible = (message) => toAgent
+    ? !db.isMessageHiddenForViewer(message, toAgent)
+    : !message.meta?.blind_sealed;
+  let root = null;
+  if (replyTo != null) {
+    if (!['string', 'number'].includes(typeof replyTo) || !Number.isSafeInteger(Number(replyTo)) || Number(replyTo) < 1) {
+      throw new RunnerHttpError(400, 'reply_to must be a positive message number');
+    }
+    const getVisible = (seq) => {
+      const message = db.getMessage(seq);
+      if (!message || message.channel !== ch.name || message.deleted_at || !visible(message)) {
+        throw new RunnerHttpError(404, 'Thread unavailable for this agent in this channel');
+      }
+      return message;
+    };
+    const selected = getVisible(replyTo);
+    root = selected.reply_to ? getVisible(selected.reply_to) : selected;
+  }
+  const threadSeq = root?.seq ?? null;
+  // Restrict the database query before applying its limit, then keep the goal
+  // even if it predates the latest 100 messages. Notices don't count as turns.
+  const recent = db.readMessages({ channel: ch.name, reply_to: threadSeq, limit: 100 })
+    .filter((m) => m.seq !== threadSeq && !m.meta?.managed_notice && visible(m));
+  const history = compact ? recent.slice(-5) : recent;
+  if (root) history.unshift(root);
+  const activeClaims = includeWork ? db.listClaims({ status: 'active', workspace_id: ch.workspace_id || 'default' }) : [];
+  const context = buildPortableHandoffContext(history, {
+    fromAgent, toAgent, maxChars, activeClaims, threadSeq, channelWindow: !root, includeWork,
+  });
+  return { channel: ch.name, reply_to: threadSeq, context, context_chars: context.length };
 }
 
 export class RunnerManager {
@@ -2965,7 +3010,10 @@ export class RunnerManager {
       .map((a) => `@${a.id}${a.role ? ` (${a.role})` : ''}`);
     if (roster.length) parts.push(`Others in the room: ${roster.join(', ')}.`);
 
-    const pinned = this.db.filterMessagesForViewer(
+    const portableHandoff = typeof msg.meta?._handoff_context === 'string' ? msg.meta._handoff_context.trim() : '';
+    // The reviewed history already contains the thread root. Don't append it again
+    // unabridged, or supplement it with unrelated pinned channel messages.
+    const pinned = portableHandoff ? [] : this.db.filterMessagesForViewer(
       this.db.readMessages({ channel: msg.channel, pinned: true, limit: 5 }),
       c.id,
     );
@@ -2988,7 +3036,6 @@ export class RunnerManager {
       );
     }
 
-    const portableHandoff = typeof msg.meta?._handoff_context === 'string' ? msg.meta._handoff_context.trim() : '';
     if (portableHandoff) {
       parts.push(portableHandoff);
     } else if (c.contextMessages > 0) {
@@ -3005,7 +3052,7 @@ export class RunnerManager {
       if (recent.length) parts.push(`Recent messages in #${msg.channel} since your last reply:\n${recent.map((m) => fmt(m, 1200)).join('\n')}`);
     }
 
-    if (msg.reply_to) {
+    if (msg.reply_to && !portableHandoff) {
       const root = this.db.getMessage(msg.reply_to);
       if (root && root.sender !== c.id && !this.db.isMessageHiddenForViewer(root, c.id)) {
         parts.push(`This is a reply in the thread started by:\n${fmt(root, 1200)}`);
@@ -4665,7 +4712,7 @@ export class RunnerManager {
         const body = await readJsonBody(req);
         return sendJson(res, 201, this.dispatchCompare({ ...body, defaultHuman, actor })), true;
       }
-      if (m === 'POST' && p === '/api/runner/handoff') {
+      if (m === 'POST' && (p === '/api/runner/handoff' || p === '/api/runner/handoff/preview')) {
         const body = await readJsonBody(req);
         const result = this.handoffRun({
           fromAgent: body.from_agent ?? body.fromAgent ?? '',
@@ -4675,6 +4722,10 @@ export class RunnerManager {
           maxChars: body.max_chars ?? body.maxChars ?? 16000,
           triggerReason: body.trigger_reason ?? body.triggerReason ?? 'manual',
           replyTo: body.reply_to ?? body.replyTo ?? null,
+          preview: p.endsWith('/preview'),
+          expectedContext: body.context_id,
+          compact: body.compact === true,
+          includeWork: body.include_work !== false,
         });
         return sendJson(res, 200, result), true;
       }
@@ -5017,6 +5068,10 @@ export class RunnerManager {
     maxChars = 16000,
     triggerReason = 'manual',
     replyTo = null,
+    preview = false,
+    expectedContext,
+    compact = false,
+    includeWork = true,
     _agentFailoverUsed = false,
     hop = 0,
   } = {}) {
@@ -5026,7 +5081,8 @@ export class RunnerManager {
     const cleanFrom = String(fromAgent || '').trim().toLowerCase().replace(/^@/, '');
     const cleanChannel = String(channel || 'general').trim().toLowerCase().replace(/^#/, '') || 'general';
     const cleanReason = String(triggerReason || 'manual').trim().slice(0, 64) || 'manual';
-    const cleanPrompt = String(prompt || '').trim().slice(0, 16000);
+    const cleanPrompt = String(prompt || '').trim();
+    if (cleanPrompt.length > 16000) throw new RunnerHttpError(400, 'Handoff instructions exceed 16,000 characters. Shorten them and try again.');
 
     const ch = this.db.getChannel(cleanChannel);
     if (!ch) throw new RunnerHttpError(404, `channel '#${cleanChannel}' not found`);
@@ -5045,19 +5101,15 @@ export class RunnerManager {
       throw new RunnerHttpError(403, `managed agent '@${cleanTo}' is blocked from #${ch.name}`);
     }
 
-    const boundedMaxChars = Math.max(400, Math.min(Number(maxChars) || 16000, 100_000));
-    const rawHistory = typeof this.db.readMessages === 'function' ? this.db.readMessages({ channel: ch.name, limit: 100 }) : [];
-    const visibleHistory =
-      typeof this.db.filterMessagesForViewer === 'function' ? this.db.filterMessagesForViewer(rawHistory, cleanTo) : rawHistory;
-    const activeClaims =
-      typeof this.db.listClaims === 'function' ? this.db.listClaims({ status: 'active' }).filter((c) => !c.expired) : [];
-
-    const handoffContext = buildPortableHandoffContext(visibleHistory, {
-      fromAgent: cleanFrom,
-      toAgent: cleanTo,
-      maxChars: boundedMaxChars,
-      activeClaims,
+    const prepared = prepareHandoff(this.db, ch, {
+      fromAgent: cleanFrom, toAgent: cleanTo, replyTo, maxChars, compact, includeWork,
     });
+    const { reply_to: threadSeq, context: handoffContext } = prepared;
+    const contextId = hash([ch.name, threadSeq, targetSt.config.uid, handoffContext]);
+    if (preview) return { ok: true, ...prepared, to_agent: cleanTo, context_id: contextId };
+    if (expectedContext !== undefined && expectedContext !== contextId) {
+      throw new RunnerHttpError(409, 'Handoff context changed. Review the updated preview before sending.');
+    }
 
     const isAutoFailover = cleanReason === 'quota_failover' || Boolean(_agentFailoverUsed);
     const headline = cleanFrom
@@ -5069,7 +5121,7 @@ export class RunnerManager {
       channel: ch.name,
       sender: isAutoFailover ? 'system' : this.config.defaultHuman || 'human',
       to: [cleanTo],
-      reply_to: replyTo ?? null,
+      reply_to: threadSeq,
       kind: 'handoff',
       subject: headline.slice(0, 180),
       body: postBody,
@@ -5085,6 +5137,7 @@ export class RunnerManager {
       },
       wake: false,
       skipAutoWake: true,
+      deferDelivery: true,
       client: isAutoFailover ? 'agent-hub' : 'web',
     });
 
@@ -5103,6 +5156,16 @@ export class RunnerManager {
       },
     };
     const enq = this.#enqueue(targetSt, dispatchMsg, isAutoFailover ? Number(hop || 0) : 0);
+    // The notice itself is intentionally silent. Report the actual queue result
+    // for the recipient only, never for mentions quoted in the handoff notes.
+    this.#broadcast('mention_delivery', {
+      seq: posted.message.seq, channel: ch.name,
+      delivery: {
+        delivered: enq.queued ? [{ agent: cleanTo, via: this.paused ? 'managed_paused' : 'managed' }] : [],
+        undelivered: enq.queued ? [] : [{ agent: cleanTo, reason: enq.reason }],
+        warnings: enq.queued && this.paused ? ['Managed runners are paused. Resume to start this handoff.'] : [],
+      },
+    }, true);
     this.#broadcast('runner_handoff', {
       from_agent: cleanFrom || null,
       to_agent: cleanTo,

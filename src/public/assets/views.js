@@ -1336,7 +1336,12 @@ export function renderMessageHtml(
         m.meta.thinking ||
         m.meta.thinking_summary),
   );
-  const runMetaHtml = hasRunMeta ? renderRunMeta(m.meta, { uiMode: state.uiMode || 'full', seq: m.seq }) : '';
+  const canRecover = hasRunMeta && m.meta.managed && !m.deleted_at && ['error', 'interrupted'].includes(m.meta.status) &&
+    state.publicConfig?.currentActor?.role !== 'teammate';
+  const recover = canRecover
+    ? `<button type="button" class="btn-secondary btn-xs" data-recover-thread="${Number(m.seq)}">${iconSvg('send')}Continue with another agent</button>`
+    : '';
+  const runMetaHtml = hasRunMeta ? renderRunMeta(m.meta, { uiMode: state.uiMode || 'full', seq: m.seq }) + recover : '';
   const turnActionsHtml = !inThread && !m.deleted_at && !isBlindSealedReply ? renderTurnActionsBar(m) : '';
   const blindFeedBarHtml = !inThread && blindRound && !m.deleted_at ? renderBlindRoundBar(blindRound, { inline: true }) : '';
   const sealedReplyPlaceholder = isBlindSealedReply
@@ -1801,7 +1806,7 @@ function renderTurnActionsBar(m) {
     );
   }
   if (!btns.length) return '';
-  return `<div class="turn-actions-bar" data-dev-only="1" role="toolbar" aria-label="Turn actions">${btns.join('')}</div>`;
+  return `<details class="turn-secondary" data-dev-only="1"><summary>Turn actions</summary><div class="turn-actions-bar" role="group" aria-label="Turn actions">${btns.join('')}</div></details>`;
 }
 
 export function renderStructuredToolCards(items = [], { uiMode = 'full', open = false } = {}) {
@@ -2448,8 +2453,8 @@ export function renderMissionCard({ runnersEnabled = true, playbooksOpen = false
       <h2 class="mission-title">Welcome to your AI room</h2>
       <p class="mission-sub">${
         isSimple
-          ? 'Connect an AI app you already use, add a built-in AI, or start with a ready-made prompt.'
-          : 'Connect your local AI apps, add built-in models, or launch a starter prompt or coding playbook.'
+          ? 'Choose how to get started. Type @ in a message to ask a specific AI.'
+          : 'Mention one AI with @ or ask two to compare their answers.'
       }</p>
     </div>
     <div class="mission-action-list">
@@ -2457,7 +2462,7 @@ export function renderMissionCard({ runnersEnabled = true, playbooksOpen = false
         <span class="mission-action-icon">${iconSvg('plug')}</span>
         <span class="mission-action-copy">
           <strong>Connect an AI app</strong>
-          <span>Link Claude Desktop, Claude Code, Cursor, ChatGPT, Hermes, Gemini, or 36 AI apps in one click</span>
+          <span>Keep using an app you already have.</span>
         </span>
         <span class="mission-action-cue mono-meta">Connect →</span>
       </button>
@@ -2467,7 +2472,7 @@ export function renderMissionCard({ runnersEnabled = true, playbooksOpen = false
               <span class="mission-action-icon">${iconSvg('bot')}</span>
               <span class="mission-action-copy">
                 <strong>Add a built-in AI</strong>
-                <span>Run Claude, Codex, Ollama, or 28+ cloud &amp; local models right inside this room</span>
+                <span>Run a local or cloud model directly in this room.</span>
               </span>
               <span class="mission-action-cue mono-meta">Add AI →</span>
             </button>`
@@ -2477,7 +2482,7 @@ export function renderMissionCard({ runnersEnabled = true, playbooksOpen = false
         <span class="mission-action-icon">${iconSvg('sparkles')}</span>
         <span class="mission-action-copy">
           <strong>Try a starter prompt</strong>
-          <span>Compare two AIs, brainstorm an idea, review a draft, or fix a bug together</span>
+          <span>Start with a comparison, a draft or a bug fix.</span>
         </span>
         <span class="mission-action-cue mono-meta">${playbooksOpen ? 'Showing ↓' : 'Prompts →'}</span>
       </button>
@@ -4984,9 +4989,6 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
     hooksAvail.claudeCode ? 'Claude Code' : '',
     hooksAvail.cursor ? 'Cursor' : '',
   ].filter(Boolean);
-  const hooksHint = hookTargets.length
-    ? `Available for ${hookTargets.join(' & ')} — blocks edits on files leased by another AI before touching disk.`
-    : 'Installs PreToolUse / preToolUse lock guards whenever Claude Code or Cursor is detected.';
 
   const computedUnconnected = installedClients.filter((c) => !c.configured && c.supportsAutoConnect !== false).length;
   const unconnectedCount =
@@ -5011,14 +5013,11 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
           })
           .join('')}
       </div>`
-    : `<p class="onboarding-empty-note">No local AI CLIs or IDEs were auto-detected yet. You can still browse all 36 supported apps in <strong>Connect Apps</strong> or add a built-in AI runner.</p>`;
+    : '<p class="onboarding-empty-note">No tools detected yet. Choose an app to see how to connect it.</p>';
 
-  const setupMetaText =
-    installedClients.length === 0
-      ? 'Runs safely with automatic .bak backups whenever configs are updated.'
-      : unconnectedCount > 0
-        ? `${unconnectedCount} detected ${unconnectedCount === 1 ? 'tool' : 'tools'} ready for 1-click connection (automatic .bak backups saved).`
-        : 'All detected tools are already connected! Click to refresh configs or enable lock guards.';
+  const setupMetaText = unconnectedCount > 0
+    ? 'Connect all updates supported apps and backs up their settings first.'
+    : 'Connecting again refreshes supported apps and backs up their settings first.';
 
   let resultBoxHtml = '';
   if (connecting) {
@@ -5072,57 +5071,33 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
     })
     .join('');
 
+  const canConnect = installedClients.some((c) => c.supportsAutoConnect !== false) || hookTargets.length > 0;
   return `<div class="onboarding-wizard">
-    <section class="onboarding-step" aria-label="Step 1: Detected Tools">
-      <div class="onboarding-step-head">
-        <span class="onboarding-step-num" aria-hidden="true">1</span>
-        <div>
-          <h3 class="onboarding-step-title">Detected Tools</h3>
-          <p class="onboarding-step-sub">Local CLIs and IDEs found on this machine.</p>
-        </div>
-      </div>
+    <section class="onboarding-step" aria-label="Detected tools">
+      <h3 class="onboarding-step-title">Detected tools</h3>
       ${clientPillsHtml}
-      <label class="onboarding-lock-check" for="onboardingLockGuardsCheck">
+      ${hookTargets.length ? `<label class="onboarding-lock-check" for="onboardingLockGuardsCheck">
         <input id="onboardingLockGuardsCheck" type="checkbox"${includeLockGuards ? ' checked' : ''}${connecting ? ' disabled' : ''} />
         <span class="onboarding-lock-copy">
-          <strong>Also enable Claude Code &amp; Cursor Pre-Edit File-Lock Guards</strong>
-          <span class="onboarding-lock-hint">${escHtml(hooksHint)}</span>
+          <strong>Protect files in ${escHtml(hookTargets.join(' and '))}</strong>
+          <span class="onboarding-lock-hint">Install a check that blocks edits to files another AI has claimed.</span>
         </span>
-      </label>
-    </section>
-
-    <section class="onboarding-step" aria-label="Step 2: 1-Click Setup">
-      <div class="onboarding-step-head">
-        <span class="onboarding-step-num" aria-hidden="true">2</span>
-        <div>
-          <h3 class="onboarding-step-title">1-Click Setup</h3>
-          <p class="onboarding-step-sub">${escHtml(setupMetaText)}</p>
-        </div>
-      </div>
-      <div class="onboarding-setup-actions">
-        <button type="button" class="btn-primary onboarding-connect-btn" data-onboarding-connect-all="1"${connecting ? ' disabled' : ''}>
-          ${iconSvg('plug')}
-          <span>${connecting ? 'Connecting tools &amp; enabling lock guards…' : 'Connect All + Enable Lock Guards'}</span>
-        </button>
-      </div>
+      </label>` : ''}
+      ${canConnect ? `<p class="onboarding-step-sub">${escHtml(setupMetaText)}</p>` : ''}
       ${resultBoxHtml}
     </section>
-
-    <section class="onboarding-step" aria-label="Step 3: Try a Starter Prompt">
-      <div class="onboarding-step-head">
-        <span class="onboarding-step-num" aria-hidden="true">3</span>
-        <div>
-          <h3 class="onboarding-step-title">Try a Starter Prompt</h3>
-          <p class="onboarding-step-sub">Pick a prompt to watch two agents collaborate immediately in this room.</p>
-        </div>
-      </div>
-      <div class="onboarding-starter-grid">${starterCardsHtml}</div>
-    </section>
-
     <footer class="onboarding-footer">
-      <button type="button" class="btn-secondary btn-xs" data-onboarding-open-connect="1">Browse all 36 apps…</button>
-      <button type="button" class="btn-secondary btn-sm" data-onboarding-dismiss="1">Skip for now</button>
+      <button type="button" class="btn-secondary btn-sm" data-onboarding-dismiss="1">${connectResult?.ok ? 'Done' : 'Skip for now'}</button>
+      <button type="button" class="${canConnect ? 'btn-secondary' : 'btn-primary'} btn-sm" data-onboarding-open-connect="1">Choose apps</button>
+      ${canConnect || connecting ? `<button type="button" class="btn-primary btn-sm onboarding-connect-btn" data-onboarding-connect-all="1"${connecting ? ' disabled' : ''}>
+        <span data-connect-label>${connecting ? 'Connecting…' : hookTargets.length && includeLockGuards ? 'Connect all with file protection' : 'Connect all'}</span>
+      </button>` : ''}
     </footer>
+    <details class="onboarding-prompts"${connectResult?.ok ? ' open' : ''}>
+      <summary>Try a starter prompt</summary>
+      <p class="onboarding-step-sub">Choose a draft to edit before sending.</p>
+      <div class="onboarding-starter-grid">${starterCardsHtml}</div>
+    </details>
   </div>`;
 }
 

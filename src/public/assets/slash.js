@@ -32,6 +32,7 @@ export const SLASH_COMMANDS = [
   { name: 'memory', usage: '/memory <note>', desc: 'Save a room memory note in this channel' },
   { name: 'keys', usage: '/keys', desc: 'Open the keyboard shortcuts & commands cheatsheet', zeroArg: true },
   { name: 'about', usage: '/about', desc: 'Open About Agent Hub & system diagnostics', zeroArg: true },
+  { name: 'feedback', usage: '/feedback', desc: 'Report a bug or suggest a feature in Agent Hub', zeroArg: true },
   { name: 'version', usage: '/version', desc: 'Show Agent Hub version & system diagnostics', zeroArg: true },
   { name: 'help', usage: '/help', desc: 'List available slash commands', zeroArg: true },
 ];
@@ -156,6 +157,7 @@ export function parseSlashCommand(rawInput, { defaultAgentId = null, managedIds 
     command === 'help' ||
     command === 'keys' ||
     command === 'about' ||
+    command === 'feedback' ||
     command === 'version'
   ) {
     return { command, agentId: null, value: '', args: rawArgs };

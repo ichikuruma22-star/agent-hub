@@ -227,10 +227,12 @@
             <span id="onlineCountPill" class="mini-count"></span>
           </button>
 
-          <div class="mobile-overflow-wrap mobile-only">
+          <div class="mobile-overflow-wrap">
             <button type="button" id="mobileMoreBtn" class="ghost-icon-btn" aria-label="More workspace actions" aria-haspopup="menu" aria-expanded="false" aria-controls="mobileOverflowMenu">
               <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
             </button>
+          </div>
+        </div>
             <div id="mobileOverflowMenu" class="mobile-overflow-menu hidden" role="menu" aria-label="More workspace actions">
               <button type="button" id="mobileFiltersBtn" class="mobile-overflow-item chat-only" data-mobile-proxy="chatFiltersToggle" role="menuitem">
                 <span data-icon="sliders"></span>
@@ -256,6 +258,10 @@
                 <span data-icon="terminal"></span>
                 <span>Terminal</span>
               </button>
+              <button type="button" class="mobile-overflow-item chat-only" data-dev-only="1" data-mobile-proxy="splitViewBtn" role="menuitem">
+                <span data-icon="columns"></span>
+                <span>Split view</span>
+              </button>
               <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="inspectorToggleBtn" role="menuitem">
                 <span data-icon="activity"></span>
                 <span>MCP Inspector</span>
@@ -272,13 +278,15 @@
                 <span data-icon="externalLink"></span>
                 <span>Pop out room</span>
               </button>
+              <button type="button" id="feedbackBtn" class="mobile-overflow-item" role="menuitem">
+                <span data-icon="chat"></span>
+                <span>Give feedback</span>
+              </button>
               <button type="button" id="settingsBtn" class="mobile-overflow-item" role="menuitem" title="Settings (Ctrl+,)" aria-label="Open settings">
                 <span data-icon="settings"></span>
                 <span>Settings</span>
               </button>
             </div>
-          </div>
-        </div>
       </header>
 
       <!-- CHAT FILTER STRIP -->
@@ -753,7 +761,7 @@
           <button type="button" id="voiceDictateBtn" class="icon-btn voice-btn" aria-label="Voice dictation (Alt+V)" aria-pressed="false" title="Voice dictation (Alt+V)">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/><path d="M8 22h8"/></svg>
           </button>
-          <textarea id="msgInput" class="composer-box" rows="2" aria-label="Message room" placeholder="Ask your AIs anything… (type @ to mention an AI)"></textarea>
+          <textarea id="msgInput" class="composer-box" rows="2" aria-label="Message room" placeholder="Message or @mention"></textarea>
           <button type="button" id="composerOptionsBtn" class="ghost-icon-btn composer-opt-btn" aria-expanded="false" aria-controls="composerOptions" title="Composer options (post as, category, subject, files, @chips)" aria-label="Composer options">
             <span data-icon="sliders"></span>
           </button>
@@ -845,6 +853,7 @@
             <h2 id="threadTitle" class="panel-title">Thread</h2>
             <p id="threadSub" class="panel-sub"></p>
           </div>
+          <button type="button" id="threadHandoffBtn" class="btn-secondary btn-xs hidden" title="Preview this thread and hand it off to another agent"><span data-icon="send"></span>Hand off</button>
           <button type="button" id="closeThreadBtn" class="ghost-icon-btn" aria-label="Close thread">
             <span data-icon="close"></span>
           </button>
@@ -1117,6 +1126,10 @@
                   <p class="mono-meta">Zero-dependency local MCP room · MIT · Zero telemetry.</p>
                 </div>
                 <button type="button" id="settingsAboutBtn" class="btn-secondary btn-xs">About &amp; System Info</button>
+              </div>
+              <div class="settings-row-item">
+                <strong>Report a bug or suggest a feature</strong>
+                <button type="button" data-open-feedback class="btn-secondary btn-xs">Give feedback</button>
               </div>
             </section>
           </section>
@@ -1725,6 +1738,52 @@
   </dialog>
 
   <!-- ABOUT & SYSTEM INFO MODAL -->
+  <dialog id="feedbackDialog" class="modal-dialog" aria-labelledby="feedbackHeading">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="feedbackHeading">Give feedback</h2>
+          <p class="modal-desc tight">Draft locally, then review before sharing.</p>
+        </div>
+        <button type="button" data-close-feedback class="ghost-icon-btn" aria-label="Close feedback"><span data-icon="close"></span></button>
+      </div>
+      <form id="feedbackForm" class="turn-action-form" autocomplete="off">
+        <div class="segmented-toggle" role="group" aria-label="Feedback type">
+          <button type="button" class="segmented-btn active" data-kind-choice="bug" aria-pressed="true">Report a bug</button>
+          <button type="button" class="segmented-btn" data-kind-choice="idea" aria-pressed="false">Suggest a feature</button>
+        </div>
+        <label class="field-label">
+          <span>Summary</span>
+          <input class="field-input" type="text" name="summary" required maxlength="140" placeholder="What went wrong?" />
+        </label>
+        <label class="field-label">
+          <span data-detail-label>What happened?</span>
+          <textarea class="field-textarea" rows="4" name="details" required maxlength="6000" placeholder="Which steps led to the problem? What did you see?"></textarea>
+        </label>
+        <label class="field-label">
+          <span data-outcome-label>What did you expect? (optional)</span>
+          <textarea class="field-textarea" rows="2" name="outcome" maxlength="3000"></textarea>
+        </label>
+        <label class="check-row"><input name="environment" type="checkbox" /><span data-environment></span></label>
+        <p class="review-note">Leave out private details. For security issues, follow the <a href="https://github.com/ichikuruma22-star/agent-hub/security/policy" target="_blank" rel="noopener noreferrer">private reporting guidance</a>.</p>
+        <div class="form-actions">
+          <button type="reset" class="btn-secondary btn-sm">Clear</button>
+          <button type="submit" class="btn-primary btn-sm">Review draft</button>
+        </div>
+      </form>
+      <div id="feedbackReview" class="turn-action-form hidden">
+        <pre tabindex="0" class="review-preview" aria-label="Issue preview"></pre>
+        <p class="review-note" role="status"></p>
+        <p class="review-note" data-destination></p>
+        <div class="form-actions">
+          <button type="button" class="btn-secondary btn-sm" data-edit>Edit</button>
+          <button type="button" class="btn-secondary btn-sm" data-copy>Copy Markdown</button>
+          <a class="btn-primary btn-sm" target="_blank" rel="noopener noreferrer" data-open-issue>Open on GitHub <span data-icon="externalLink"></span></a>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="aboutDialog" class="modal-dialog modal-wide" aria-labelledby="aboutTitle">
     <div class="modal-card about-card">
       <div class="modal-head">
@@ -1806,6 +1865,7 @@
           <span>Copy diagnostics</span>
         </button>
         <div class="about-links" aria-label="Project links">
+          <button type="button" class="btn-secondary btn-xs" data-open-feedback>Give feedback</button>
           <a id="aboutLinkRepo" class="btn-secondary btn-xs about-ext-link" href="https://github.com/ichikuruma22-star/agent-hub" target="_blank" rel="noopener noreferrer">
             <span>GitHub</span>
             <span data-icon="externalLink"></span>
@@ -1887,13 +1947,12 @@
   </dialog>
 
   <!-- 30-SECOND FIRST-RUN SETUP WIZARD (v3.8.0) -->
-  <dialog id="onboardingDialog" class="modal onboarding-modal" aria-label="30-Second First-Run Setup Wizard">
+  <dialog id="onboardingDialog" class="modal onboarding-modal" aria-labelledby="onboardingTitle">
     <div class="modal-card onboarding-card">
       <div class="modal-head">
         <div>
-          <span class="onboarding-eyebrow">30-Second First-Run Setup</span>
-          <h2 id="onboardingTitle">Connect Your AI Team</h2>
-          <p class="modal-desc tight">Auto-detect installed AI CLIs &amp; IDEs, connect them with automatic backups, and run your first multi-agent prompt.</p>
+          <h2 id="onboardingTitle">Connect your AI tools</h2>
+          <p class="modal-desc tight">Bring your apps into one local room. You can change connections later in Settings.</p>
         </div>
         <button type="button" id="closeOnboardingBtn" class="ghost-icon-btn" aria-label="Close setup wizard">
           <span data-icon="close"></span>

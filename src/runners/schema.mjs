@@ -4,6 +4,8 @@
 // API keys are referenced by environment-variable NAME only (apiKeyEnv).
 
 import { acpPresetById } from './presets.mjs';
+import { looksLikeSecret } from '../public/assets/redact.js';
+export { looksLikeSecret, redactSecrets } from '../public/assets/redact.js';
 
 export const PROVIDERS = {
   claude: {
@@ -165,31 +167,6 @@ const MODEL_RE = /^[A-Za-z0-9._:/@\-[\]]{0,120}$/;
 const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const TOOL_RE = /^[A-Za-z0-9_*:()\-./ "'=,]{1,200}$/;
 const RESERVED_IDS = new Set(['human', 'system', 'all', 'everyone', 'team', 'user', 'me']);
-
-// Values that look like credentials. Configs are stored in SQLite and shown in the UI, so we refuse them.
-const SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{16,}/, // OpenAI / Anthropic style
-  /\bsk-ant-[A-Za-z0-9_-]{8,}/,
-  /\bahub_(?:ag_)?[a-f0-9]{24,}/, // Agent Hub master & scoped participant tokens
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/, // GitHub tokens
-  /\bAIza[0-9A-Za-z_-]{30,}/, // Google API keys
-  /\bxai-[A-Za-z0-9]{20,}/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-];
-
-/** Replace secret-shaped substrings (API keys, tokens, private keys) before text is stored or broadcast. */
-export function redactSecrets(text) {
-  let out = String(text ?? '');
-  for (const re of SECRET_PATTERNS) {
-    out = out.replace(new RegExp(re.source, 'g'), (m) => `[redacted ${m.slice(0, 4)}…]`);
-  }
-  return out;
-}
-
-export function looksLikeSecret(value) {
-  const s = String(value ?? '');
-  return SECRET_PATTERNS.some((re) => re.test(s));
-}
 
 function scanForSecrets(obj, pathPrefix = '') {
   if (obj == null) return null;

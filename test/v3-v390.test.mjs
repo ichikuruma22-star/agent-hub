@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { MCP_TOOLS, renderSafeVisualHtml } from '../src/mcp-core.mjs';
+import { prReviewMessage } from '../src/public/assets/pr-review.js';
 import {
   discoverWorkspaceRepos,
   initProjectConfig,
@@ -435,7 +436,20 @@ test('v3.9.0 multi-repo discovery: discoverWorkspaceRepos, ignoreRepositories, G
     assert.equal(resolveWorkspaceRepoPath(wsRoot, 'docs'), null);
 
     // HTTP E2E check
-    const ctx = await startTestHub({ rootDir: wsRoot });
+    const gh = path.join(wsRoot, 'fixture-gh.mjs');
+    fs.writeFileSync(gh, `
+      import path from 'node:path';
+      const repo = path.basename(process.cwd());
+      const args = process.argv.slice(2);
+      if (args[1] === 'create') {
+        if (!args.includes('--draft') || args[args.indexOf('--base')+1] !== 'next') process.exit(1);
+        console.log('https://github.com/example/' + repo + '/pull/17');
+      } else {
+        const item = { number: 17, title: repo, state: 'OPEN', url: 'https://github.com/example/' + repo + '/pull/17' };
+        console.log(JSON.stringify(args[1] === 'list' ? [item] : item));
+      }
+    `);
+    const ctx = await startTestHub({ rootDir: wsRoot, ghBin: [process.execPath, gh] });
     try {
       const reposRes = await fetch(`${ctx.url}/api/workspaces/repos`, { headers: ctx.ownerHeaders });
       assert.equal(reposRes.status, 200);
@@ -470,6 +484,51 @@ test('v3.9.0 multi-repo discovery: discoverWorkspaceRepos, ignoreRepositories, G
       assert.equal(diffWebJson.repo?.relPath, 'web');
       assert.ok(diffWebJson.diff.includes('Web v2'));
 
+      for (const repo of ['web', 'api']) {
+        const get = async (route) => {
+          const res = await fetch(`${ctx.url}/api/git/${route}?repo=${repo}`, { headers: ctx.ownerHeaders });
+          assert.equal(res.status, 200);
+          return res.json();
+        };
+        assert.equal((await get('pr')).pr.title, repo);
+        assert.equal((await get('issues')).issues[0].title, repo);
+        assert.equal((await get('prs')).prs[0].title, repo);
+        assert.equal((await get('prs/17/feedback')).pr.title, repo);
+        const create = (branch) => fetch(`${ctx.url}/api/git/pr`, {
+          method: 'POST', headers: ctx.ownerHeaders,
+          body: JSON.stringify({ repo, title: 'Dry run', base: 'next', draft: true, expected_branch: branch }),
+        });
+        assert.equal((await create('obsolete')).status, 409);
+        const result = await create('main');
+        assert.equal(result.status, 201);
+        assert.equal((await result.json()).url, `https://github.com/example/${repo}/pull/17`);
+      }
+
+      const web = path.join(wsRoot, 'web');
+      const draft = (base = '', headers = ctx.ownerHeaders) =>
+        fetch(`${ctx.url}/api/git/pr/draft?repo=web&base=${encodeURIComponent(base)}`, { headers });
+      assert.equal((await draft('', ctx.teammateHeaders)).status, 403);
+      assert.equal((await draft()).status, 400, 'no guessing main as the default base');
+      assert.equal((await draft('main')).status, 400, 'reject the current branch');
+      await runGit(['checkout', '-b', 'topic'], web);
+      assert.equal((await draft('main')).status, 400, 'uncommitted edits are not a PR');
+      await runGit(['update-ref', 'refs/remotes/origin/main', 'HEAD'], web);
+      await runGit(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'], web);
+      await runGit(['commit', '-am', 'Restore search filters', '-m', 'Private body excluded'], web);
+      const generated = await (await draft()).json();
+      assert.equal(generated.title, 'Restore search filters');
+      assert.equal(generated.body, '## Changes\n\n- Restore search filters');
+      assert.equal(generated.source, 'origin/main');
+      assert.equal(generated.base, 'main');
+      assert.equal(generated.branch, 'topic');
+      await runGit(['commit', '--allow-empty', '-m', 'Keep keyboard focus'], web);
+      const stale = await fetch(ctx.url + '/api/git/pr', {
+        method: 'POST', headers: ctx.ownerHeaders,
+        body: JSON.stringify({ repo: 'web', title: generated.title, expected_branch: 'topic', expected_head: generated.head }),
+      });
+      assert.equal(stale.status, 409);
+      assert.match((await (await draft('main')).json()).body, /Keep keyboard focus\n- Restore search filters/);
+
       // Escape & ignored repo rejection (403)
       for (const badRepo of ['../escape', `../${path.basename(outsideRepo)}`, 'packages/legacy', 'wt-secondary', 'docs', '/etc']) {
         const badSt = await fetch(`${ctx.url}/api/git/status?repo=${encodeURIComponent(badRepo)}`, { headers: ctx.ownerHeaders });
@@ -489,6 +548,109 @@ test('v3.9.0 multi-repo discovery: discoverWorkspaceRepos, ignoreRepositories, G
 // ---------------------------------------------------------------------------
 // 3. Portable Mid-Thread Agent Handoff & Automatic Quota-Limit Failover
 // ---------------------------------------------------------------------------
+
+test('PR review sends the previewed checks and active lines, detects changes and supports partial GitHub data', async () => {
+  const dir = createTempDir('ahub-pr-review-');
+  const gh = path.join(dir, 'gh.mjs');
+  const repo = path.join(dir, 'project');
+  await initGitRepo(repo);
+  const snapshot = path.join(repo, 'pr.json');
+  const pr = {
+    number: 21, title: 'Keyboard support @all', url: 'https://github.com/example/web/pull/21',
+    headRefName: 'feature/keyboard', headRefOid: 'abc',
+    statusCheckRollup: [{ name: 'navigation', conclusion: 'FAILURE' }, { name: 'unit', conclusion: 'SUCCESS' }],
+    comments: [{ body: 'Discuss the docs separately', author: { login: 'lee' } }],
+    reviewThreads: { pageInfo: { hasPreviousPage: true }, nodes: [
+      { isResolved: true, isOutdated: false, comments: { nodes: [{ body: 'Already done' }] } },
+      { isResolved: false, isOutdated: true, comments: { nodes: [{ body: 'Outdated' }] } },
+      { isResolved: false, isOutdated: false, path: 'web/form.js', line: 47,
+        comments: { nodes: [{ body: 'Keep focus. ``` @all @claude', author: { login: 'dev' } }] } },
+    ] },
+  };
+  const save = () => fs.writeFileSync(snapshot, JSON.stringify(pr));
+  save();
+  fs.writeFileSync(gh, `
+    import fs from 'node:fs';
+    const raw = JSON.parse(fs.readFileSync('pr.json'));
+    const args = process.argv.slice(2);
+    if (args[0] === 'api' && args[1] === 'graphql' && args.includes('num=21') &&
+        args.includes('repo={repo}') && args.includes('owner={owner}')) {
+      if (!raw.reviewThreads) process.exit(1);
+      console.log(JSON.stringify({data: {repository: {pullRequest: raw}}}));
+    } else if (args[0] === 'pr' && args[1] === 'view') console.log(JSON.stringify(raw));
+    else process.exit(1);
+  `);
+  const ctx = await startTestHub({ rootDir: repo, runnersEnabled: false, autoWakeEnabled: false, ghBin: [process.execPath, gh] });
+  try {
+    const base = ctx.url + '/api/git/prs/21';
+    const get = async () => (await (await fetch(base + '/feedback?review=1', { headers: ctx.ownerHeaders })).json()).review;
+    const review = await get();
+    assert.deepEqual(review.items.map((i) => i.label), ['navigation', 'web/form.js:47', 'lee · COMMENT']);
+    assert.match(review.warnings[0], /latest 50/);
+    const post = (selection) => fetch(base + '/send-feedback', { method: 'POST', headers: ctx.ownerHeaders,
+      body: JSON.stringify({ agent: 'codex', selection, review_id: review.id }) });
+    const seq = ctx.hub.db.getLatestSeq();
+    assert.equal((await post([42])).status, 400);
+    assert.equal((await post([])).status, 400);
+    assert.equal(ctx.hub.db.getLatestSeq(), seq);
+    const result = await post([0, 1]);
+    assert.equal(result.status, 201);
+    const { message } = await result.json();
+    assert.equal(message.body, prReviewMessage(review, [0, 1]));
+    assert.match(message.body, /Keep focus/);
+    assert.doesNotMatch(message.body, /Outdated|Already done|Discuss the docs/);
+    assert.deepEqual(message.to, ['codex']);
+    assert.ok(!message.meta.mention_all && !message.mentions.includes('claude'));
+    pr.headRefOid = 'def';
+    save();
+    assert.equal((await post([0, 1])).status, 409);
+    assert.equal(ctx.hub.db.getLatestSeq(), message.seq);
+    delete pr.reviewThreads;
+    save();
+    const partial = await get();
+    assert.equal(partial.items.length, 2);
+    assert.match(partial.warnings[0], /Could not load inline/);
+  } finally {
+    await ctx.close();
+    removeTempDir(dir);
+  }
+});
+
+test('Clipboard handoff works without managed agents and filters history, hidden turns and project details', async () => {
+  const ctx = await startTestHub({ runnersEnabled: false, autoWakeEnabled: false });
+  try {
+    const { db } = ctx.hub;
+    const post = (body, reply_to = null, meta = {}) => db.postMessage({ channel: 'general', sender: 'human', body, reply_to, meta });
+    const root = post('Keep this goal');
+    for (let i = 1; i <= 105; i++) post('Task update ' + i, root.seq);
+    post('Other work');
+    const hidden = post('Sealed content', root.seq);
+    db.db.prepare("UPDATE messages SET meta_json = ? WHERE seq = ?").run('{"blind_sealed":true}', hidden.seq);
+    const removed = post('Discarded reply', root.seq);
+    db.deleteMessage(removed.seq);
+    post('Newest change', root.seq, { managed: true, diff_file_list: [{ path: 'src/demo.js' }], thinking: 'Private trace' });
+    const read = (opts = {}, headers = ctx.ownerHeaders) => fetch(ctx.url + '/api/handoff/brief', {
+      method: 'POST', headers, body: JSON.stringify({ channel: 'general', reply_to: root.seq, ...opts }),
+    });
+    for (const headers of [ctx.scopedHeaders, ctx.teammateHeaders]) assert.equal((await read({}, headers)).status, 403);
+    assert.equal((await read({ reply_to: hidden.seq })).status, 404);
+    assert.equal((await read({ reply_to: removed.seq })).status, 404);
+    assert.equal((await read({ channel: 'work' })).status, 404);
+    const compact = await (await read({ compact: true })).json();
+    assert.match(compact.context, /Keep this goal/);
+    assert.match(compact.context, /Task update 102/);
+    assert.match(compact.context, /Newest change/);
+    assert.doesNotMatch(compact.context, /Task update 101|Other work|Sealed content|Discarded reply|Private trace|demo\.js/);
+    const full = await (await read({ include_work: true })).json();
+    assert.match(full.context, /Task update 101/);
+    assert.match(full.context, /src\/demo\.js/);
+    assert.doesNotMatch(full.context, /Other work|Sealed content|Discarded reply|Private trace/);
+    assert.equal(full.context_chars, full.context.length);
+    assert.ok(full.context.length <= 16000);
+  } finally {
+    await ctx.close();
+  }
+});
 
 test('v3.9.0 portable handoff & quota failover: schema fallbackAgents, buildPortableHandoffContext, POST /api/runner/handoff & auto quota_failover without loops', async () => {
   // 3a. Schema validation for fallbackAgents
@@ -658,6 +820,48 @@ test('v3.9.0 portable handoff & quota failover: schema fallbackAgents, buildPort
     assert.ok(handoffPromptEntry.promptText.includes('Initial goal: build portable handoff'));
     assert.ok(handoffPromptEntry.promptText.includes('core:handoff'));
 
+    // A thread can be older than the channel history window, with unrelated work interleaved.
+    const { db } = ctx.hub;
+    const post = (body, reply_to = null) => db.postMessage({ channel: 'general', sender: 'human', body, reply_to });
+    const root = post('ORIGINAL TASK: restore the search filters');
+    for (let i = 0; i < 104; i++) post('Other conversation ' + i);
+    const reply = post('Only restore the date range', root.seq);
+    const request = (opts = {}, preview = false, headers = ctx.ownerHeaders) => fetch(`${ctx.url}/api/runner/handoff${preview ? '/preview' : ''}`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ channel: 'general', to_agent: 'backup-b', reply_to: reply.seq, ...opts }),
+    });
+    const latest = () => db.readMessages({ channel: 'general', limit: 1 })[0].seq;
+    const beforePreview = latest();
+    for (const headers of [ctx.scopedHeaders, ctx.teammateHeaders]) {
+      assert.equal((await request({}, true, headers)).status, 403);
+    }
+    assert.equal((await request({ reply_to: 0 })).status, 400);
+    assert.equal((await request({ reply_to: 999999 }, true)).status, 404);
+    const preview = await (await request({}, true)).json();
+    assert.equal(preview.reply_to, root.seq);
+    assert.match(preview.context, /ORIGINAL TASK/);
+    assert.doesNotMatch(preview.context, /Other conversation/);
+    assert.equal(latest(), beforePreview);
+    post('Check keyboard shortcuts too', root.seq);
+    const afterChange = latest();
+    assert.equal((await request({ context_id: preview.context_id })).status, 409);
+    assert.equal(latest(), afterChange, 'stale preview must never publish a handoff');
+    const refreshed = await (await request({}, true)).json();
+    post('Other conversation continued');
+    const scopedRes = await request({ context_id: refreshed.context_id });
+    assert.equal(scopedRes.status, 200);
+    const scoped = await scopedRes.json();
+    await waitFor(() => receivedPrompts.filter((p) => p.id === 'backup-b').length >= 2);
+    const scopedPrompt = receivedPrompts.filter((p) => p.id === 'backup-b').at(-1).promptText;
+    assert.match(scopedPrompt, /ORIGINAL TASK/);
+    assert.match(scopedPrompt, /Only restore the date range/);
+    assert.ok(scopedPrompt.includes(refreshed.context));
+    assert.equal(scopedPrompt.split('ORIGINAL TASK').length, 2, 'no duplicate raw root');
+    assert.doesNotMatch(scopedPrompt, /Other conversation|Initial goal/);
+    assert.equal(db.getMessage(scoped.handoff_seq).reply_to, root.seq);
+    await waitFor(() => db.getThread(root.seq).replies.some((m) => m.sender === 'backup-b'));
+    assert.equal(receivedPrompts.filter((p) => p.id === 'backup-b').length, 2);
+
     // Automatic quota failover: mention @primary-a -> fails quota-dead -> retries fallbackModels quota-dead-backup -> fails over to @backup-b!
     const beforeCount = receivedPrompts.filter((p) => p.id === 'backup-b').length;
     await fetch(`${ctx.url}/api/messages`, {
@@ -673,6 +877,9 @@ test('v3.9.0 portable handoff & quota failover: schema fallbackAgents, buildPort
     assert.ok(failoverNotice, 'transparent quota_failover handoff message must be posted');
 
     await waitFor(() => receivedPrompts.filter((p) => p.id === 'backup-b').length > beforeCount);
+    const failoverPrompt = receivedPrompts.filter((p) => p.id === 'backup-b').at(-1).promptText;
+    assert.match(failoverPrompt, /please investigate quota failover/);
+    assert.doesNotMatch(failoverPrompt, /Other conversation|ORIGINAL TASK/);
     assert.ok(
       receivedPrompts.some((p) => p.id === 'primary-a' && p.model === 'quota-dead-backup'),
       'primary-a must exhaust fallbackModels before falling back across agents',

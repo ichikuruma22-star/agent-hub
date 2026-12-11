@@ -255,9 +255,10 @@ export function renderKitchenBar({
       <label class="sr-only" for="kitchenChefSelect">Active runner</label>
       <select id="kitchenChefSelect" class="kitchen-select kitchen-chef-select" data-kitchen-select="1">${chefOpts}</select>
       ${modelControl}
-      ${effortControl}
-      ${speedControl}
-      ${contextControl}
+      ${effortControl || speedControl || contextControl ? `<details class="kitchen-options">
+        <summary>Model options</summary>
+        <div>${effortControl}${speedControl}${contextControl}</div>
+      </details>` : ''}
       ${planToggle}
       ${modeControl}
       ${worktreeControl}

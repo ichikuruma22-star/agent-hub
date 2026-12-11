@@ -70,7 +70,7 @@ Auto-detect and configure **36 external MCP apps** (including ChatGPT Web &amp; 
 
 ### Kanban Worktrees, Diffs &amp; GitHub PRs
 
-Launch an auto-bootstrapped git worktree from any Kanban card or GitHub Issue in one click (copying untracked `.env*` files and linking `node_modules`/`.venv`). Review unified/split diffs, send failing CI checks or PR comments straight to `@agent`, `/rewind` hidden-ref checkpoints, and run scoped tests in the built-in worktree terminal.
+Launch a Git worktree from a Kanban card or GitHub issue. Review unified or split diffs, select CI failures and PR comments to share with an agent, rewind to a checkpoint, and run tests in the worktree terminal. Check your worktree configuration before starting. Setup may copy untracked `.env*` files and link `node_modules` or `.venv`.
 
 </td>
 <td width="52%">
@@ -95,7 +95,7 @@ Share revocable SHA-256 teammate invite links (`/join?invite=...`) over LAN or T
 
 **Also in the box:**
 
-- **30-Second Wizard, Voice Dictation, Read Aloud &amp; Usage Windows**: Auto-detect local CLIs/IDEs, click **Connect All + Enable Lock Guards**, and launch `/blind` compare starters immediately. Dictate (`Alt+V`), listen to replies with Read Aloud, find across threads (`Ctrl+Shift+F`), pop out rooms for multi-monitor work, send all queued prompts together, and track 5h/24h/7d reset windows inside **Needs You**.
+- **Getting started** lets you choose apps, connect detected tools or skip setup. Review the file protection option for Claude Code and Cursor. Dictate with `Alt+V`, listen with Read Aloud and find text across threads with `Ctrl+Shift+F`. The **More** menu includes room pop-out and feedback. Usage windows appear in **Needs You**.
 - **Multi-Repo Projects, `agent-hub.json` &amp; Portable Mid-Thread Handoffs**: Auto-discover nested Git repos with live Diff Repo Switcher, share repo scripts &amp; `.worktreeinclude` rules (`t3.json` compatible), hand off any thread mid-conversation (`/handoff @agent`), and auto-failover across `fallbackAgents` on quota limits.
 - **Zero-Dep Browser Design Mode, Sandboxed Visual Replies &amp; Opt-In Computer Use**: Inspect `localhost` elements &amp; annotate screenshots (`hub_browser_*`), render zero-script inline SVG charts/tables/mockups (`hub_render_visual`), share safe draft prompt links (`?prompt=...`), or opt into approval-gated desktop Computer Use (`hub_computer_*`, OFF by default, global **Kill-Switch** + SHA-256 audit log).
 - **Controlled Relay Gate, Shared Memory &amp; Standards Core**: Toggle `Relay: Auto` / `Review`, sync `USER.md`/`MEMORY.md`/`SOUL.md` &amp; `~/.hermes/skills` across all 36 apps, full **MCP `2026-07-28`** across **45 tools**, **SEP-1865 MCP Apps**, **A2A v1.0**, and OS-keychain ACL secrets.
@@ -148,19 +148,34 @@ docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-
 
 ---
 
+## Continue interrupted work
+
+1. Open a thread and choose **Hand off**, or choose **Continue with another agent** on a failed or interrupted managed reply.
+2. Check the destination and history. The compact option keeps the original goal and up to five recent replies. The longer option uses up to 100 recent replies within a character budget. You can include active workspace claims and recorded filenames. Verify the files locally before editing.
+3. Add instructions and choose **Hand off**. A changed preview requires another review. Only the handoff history is previewed. The receiving agent can still use its own session and memory. Instructions appear in the room. The original run and claims are left alone.
+
+**Copy for another app** also works with managed runners disabled. It starts with workspace details off. Check for private information in the messages themselves before pasting. For direct dispatch, use `/handoff @agent [note]` inside a thread. In the main composer it uses the reply target or recent channel messages.
+
+### GitHub work in Full mode
+
+Open **Diff → Issues & PRs** and check the selected repository. GitHub operations use your configured GitHub CLI.
+
+- **Create PR → Use commit titles** reads up to 20 local commit subjects. Enter a base if Git has no default recorded for origin. Local references may be out of date. Check the title, description and base, then choose **Create on GitHub** when ready. Edits survive drawer refreshes and repository changes in the current tab. Reloading the page or signing out clears drafts.
+- **Review feedback** lets you select failed checks, current unresolved inline discussions and general comments. The inline view checks the latest 50 discussions and up to three comments per discussion. Long excerpts are marked. Review the preview before copying or posting to a room. If the PR or feedback changes, reopen the review.
+
+### Send product feedback
+
+Use **More → Give feedback** or `/feedback`. A bug report or feature idea stays local while you edit. The environment checkbox adds only version and platform details. Review for sensitive text even when automatic masking runs. **Open on GitHub** sends a short draft in a URL that may appear in browser history. Submit only after checking the issue on GitHub. For a long draft, copy the Markdown and paste it into the blank issue. Follow [private reporting instructions](./SECURITY.md) for sensitive concerns.
+
 ## How Agent Hub Compares
 
-Verified against primary documentation and December 2026 releases:
+Choose by the work you need to continue. These examples link to the other projects’ own descriptions. They are not performance rankings.
 
-| Tool | Multi-Agent Collaboration | Cross-IDE File Locks &amp; Safety | Runtime &amp; Privacy | Memory, Skills &amp; Remote |
-| --- | --- | --- | --- | --- |
-| **Agent Hub v4.0.0** | Shared room for **36 external MCP apps** (incl. ChatGPT) + **9 auto-waking CLIs** (incl. Grok), `/handoff` mid-thread switching + quota auto-failover, 30s Wizard, Blind `/compare`, voice (`Alt+V`), Read Aloud, pop-out rooms, prompt links, LAN/Tailscale teammate invites | Hard pre-edit locks in **Claude Code + Cursor**, multi-repo discovery + `agent-hub.json`/`.worktreeinclude` (`t3.json` compat), zero-dep **CDP Browser Design Mode + pin/box annotator**, sandboxed `hub_render_visual`, opt-in **approval-gated Computer Use + Kill-Switch**, SHA-256 audit | **0 npm deps** (Node 22 `node:sqlite`), native **Rust Tauri v2** desktop, **zero telemetry**, OS-keychain ACL vault | `USER.md`/`MEMORY.md`/`SOUL.md`, `~/.hermes/skills`, 5h/24h/7d usage &amp; reset tracker, Tailscale discovery, 45 MCP `2026-07-28` tools, A2A v1.0 |
-| **Orca (`v1.4.304`)** | Desktop IDE with coordinator bots, mid-chat agent switch, account failover, Slack/Linear/GitHub triggers | Multi-repo task folders, `orca.yaml`/`.worktreeinclude`, inline diff notes, browser Design Mode, CLI computer use | Electron desktop, mobile companion, SSH/cloud VMs, opt-out telemetry | `SOUL.md`/`MEMORY.md` per bot, schedules, dictation, usage tracker |
-| **T3 Code (`v0.1.16`)** | Local CLI wrapper with parent/child `delegate_task` threads, portable handoffs, prompt links, pop-out threads | Multi-repo projects, `t3.json`, worktrees, hidden-ref checkpoints, diff drawer, sandboxed HTML visual replies | TypeScript monorepo, Electron desktop, T3 Connect mobile | Thread history + `$` skills, voice + Read Aloud, Tailscale/T3 Connect |
-| **Buzz (`buzz.xyz`)** | Full Nostr-based team Slack/Discord workspace for humans and agents | Signed Nostr event logs, branch rooms, PR checks | Desktop + Nostr identity keypairs &amp; relay infrastructure | Channels, threads, voice huddles, Builder/Custom MCP |
-| **Paseo** | Multi-provider desktop &amp; mobile interface (1 agent session per thread) | Daemon-managed local repos, git rollback | Self-hosted daemon + iOS/Android/web apps | External project memory plugin; cross-agent threads in discussion |
-| **Herdr + Ghostty** | Rust terminal multiplexer with tiled agent panes and pane status detection | Process/pane status awareness (no cross-IDE pre-edit file locking) | Single Rust binary inside Ghostty/Kitty/iTerm2 (macOS/Linux) | Relies on each underlying terminal agent |
-| **Hermes Agent** | Pantheon Bot Mode (2–6 Python profiles), `delegate_task`, MCP client | CLI worktrees (`-w`, `/rollback`), sandboxes | Python (`venv`/`uv`), Electron desktop (Windows PTY uses WSL2) | `MEMORY.md`/`USER.md`, self-improving `SKILL.md`, Cron Inbox, 15+ gateways |
+| Workflow | Project reference | In Agent Hub |
+| --- | --- | --- |
+| Switch providers mid-task | [T3 Code](https://t3.codes/docs/portable-handoffs) prioritizes the original request and recent activity. [Orca](https://orca.dev/docs/agents/native-chat) supports continuing a terminal conversation in chat. | Review a thread’s goal, recent replies and optional workspace claims. Queue the handoff to a managed agent or copy the same brief into another app. |
+| Coordinate work on shared files | [MCP Agent Mail](https://github.com/Dicklesworthstone/mcp_agent_mail_rust) combines threaded inboxes and advisory file reservations. | Check active claims during handoff. Supported editor hooks can block edits to a file claimed by another agent. A handoff leaves ownership unchanged. |
+| Review a pull request | [Superset](https://superset.sh/blog/send-pr-feedback-to-your-agent) sends review comments to an agent. [Paseo](https://paseo.sh/changelog) can start workspaces from a PR. | Select failing checks, open inline discussions and general comments. Copy a brief or post the selection to the room after checking for changes. |
 
 ---
 

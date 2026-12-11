@@ -46,6 +46,7 @@ import {
   execGit,
   getGitDiff,
   getGitStatus,
+  getPrDraft,
   getPrFeedback,
   getPrStatus,
   listBranches,
@@ -91,7 +92,8 @@ import {
   resolveWorkspaceRepo,
 } from './project-config.mjs';
 import { Keychain, KEY_NAME_RE } from './runners/keychain.mjs';
-import { RunnerManager } from './runners/manager.mjs';
+import { prepareHandoff, RunnerManager } from './runners/manager.mjs';
+import { prReviewMessage } from './public/assets/pr-review.js';
 import { ACP_PRESETS, CLI_PRESETS, MODEL_PRESETS } from './runners/presets.mjs';
 import { redactSecrets } from './runners/schema.mjs';
 import { createTerminalManager, detectPresets } from './terminal.mjs';
@@ -1481,7 +1483,7 @@ export function createHubServer(options = {}) {
     void automationEngine.fireHook(eventName, payload).catch(() => {});
   }
 
-  function postAndBroadcast({ wake = true, forceWake = false, skipAutoWake = false, ...msgParams }) {
+  function postAndBroadcast({ wake = true, forceWake = false, skipAutoWake = false, deferDelivery = false, ...msgParams }) {
     const message = db.postMessage({ ...msgParams, activeWaiters: getActiveWaiters() });
     const isSealedBlindReply = message.meta?.blind_sealed === true;
     let bus_delivered = [];
@@ -1717,6 +1719,7 @@ export function createHubServer(options = {}) {
 
     const delivery = { delivered, undelivered, warnings };
     if (
+      !deferDelivery &&
       message.meta?.actor === 'human' &&
       (delivered.length > 0 || undelivered.length > 0 || warnings.length > 0)
     ) {
@@ -4476,6 +4479,7 @@ export function createHubServer(options = {}) {
             cwd: urlObj.searchParams.get('cwd') || '',
             channel: urlObj.searchParams.get('channel') || '',
             workspace: urlObj.searchParams.get('workspace') || urlObj.searchParams.get('workspace_id') || '',
+            repo: urlObj.searchParams.get('repo') || '',
           });
           const result = await listBranches(target.cwd, { env: gitEnv });
           return sendJson(res, 200, result);
@@ -4494,13 +4498,16 @@ export function createHubServer(options = {}) {
           return sendJson(res, 200, result);
         }
 
-        if (req.method === 'GET' && pathname === '/api/git/pr') {
+        if (req.method === 'GET' && (pathname === '/api/git/pr' || pathname === '/api/git/pr/draft')) {
           const target = await resolveTargetCwd({
             cwd: urlObj.searchParams.get('cwd') || '',
             channel: urlObj.searchParams.get('channel') || '',
             workspace: urlObj.searchParams.get('workspace') || urlObj.searchParams.get('workspace_id') || '',
+            repo: urlObj.searchParams.get('repo') || '',
           });
-          const result = await getPrStatus(target.cwd, { env: gitEnv });
+          const result = pathname.endsWith('/draft')
+            ? await getPrDraft(target.cwd, { base: urlObj.searchParams.get('base') || '', env: gitEnv })
+            : await getPrStatus(target.cwd, { env: gitEnv, ghBin: options.ghBin });
           return sendJson(res, 200, result);
         }
 
@@ -4508,6 +4515,8 @@ export function createHubServer(options = {}) {
           const body = await readJsonBody(req);
           const target = await resolveTargetCwd(body);
           const result = await createPr(target.cwd, {
+            expectedBranch: body.expected_branch || '',
+            expectedHead: body.expected_head || '',
             title: body.title || '',
             body: body.body || '',
             base: body.base || '',
@@ -4525,6 +4534,7 @@ export function createHubServer(options = {}) {
             cwd: urlObj.searchParams.get('cwd') || '',
             channel: urlObj.searchParams.get('channel') || '',
             workspace: urlObj.searchParams.get('workspace') || urlObj.searchParams.get('workspace_id') || '',
+            repo: urlObj.searchParams.get('repo') || '',
           });
           const result = await listGitHubIssues(target.cwd, {
             state: urlObj.searchParams.get('state') || 'open',
@@ -4540,6 +4550,7 @@ export function createHubServer(options = {}) {
             cwd: urlObj.searchParams.get('cwd') || '',
             channel: urlObj.searchParams.get('channel') || '',
             workspace: urlObj.searchParams.get('workspace') || urlObj.searchParams.get('workspace_id') || '',
+            repo: urlObj.searchParams.get('repo') || '',
           });
           const result = await listGitHubPrs(target.cwd, {
             state: urlObj.searchParams.get('state') || 'open',
@@ -4561,8 +4572,11 @@ export function createHubServer(options = {}) {
             cwd: urlObj.searchParams.get('cwd') || '',
             channel: urlObj.searchParams.get('channel') || '',
             workspace: urlObj.searchParams.get('workspace') || urlObj.searchParams.get('workspace_id') || '',
+            repo: urlObj.searchParams.get('repo') || '',
           });
-          const result = await getPrFeedback(target.cwd, num, { env: gitEnv, ...ghBinOpt });
+          const result = await getPrFeedback(target.cwd, num, {
+            env: gitEnv, ...ghBinOpt, review: urlObj.searchParams.get('review') === '1',
+          });
           return sendJson(res, 200, result);
         }
 
@@ -4584,7 +4598,8 @@ export function createHubServer(options = {}) {
           if (ch.archived) throw new HttpError(409, `Channel '#${ch.name}' is archived`);
 
           const target = await resolveTargetCwd(body);
-          const fb = await getPrFeedback(target.cwd, num, { env: gitEnv, ...ghBinOpt });
+          const reviewed = body.selection !== undefined || body.review_id !== undefined;
+          const fb = await getPrFeedback(target.cwd, num, { env: gitEnv, ...ghBinOpt, review: reviewed });
           if (!fb || fb.available === false) {
             return sendJson(res, fb?.ghMissing ? 200 : 400, {
               ok: false,
@@ -4594,18 +4609,28 @@ export function createHubServer(options = {}) {
               reviewCommentsCount: 0,
             });
           }
-          const failedChecksCount = Array.isArray(fb.failedChecks) ? fb.failedChecks.length : 0;
-          const reviewCommentsCount = Array.isArray(fb.reviewComments) ? fb.reviewComments.length : 0;
-          const summary =
-            String(fb.summaryMarkdown || '').trim() ||
-            `PR #${num} feedback (${failedChecksCount} failing check(s), ${reviewCommentsCount} review comment(s)).`;
-          const msgBody = `@${cleanAgent} Please address the latest CI & review feedback for PR #${num}:\n\n${summary}`;
+          let failedChecksCount = fb.failedChecks?.length || 0;
+          let reviewCommentsCount = fb.reviewComments?.length || 0;
+          let msgBody;
+          if (reviewed) {
+            if (!fb.review || body.review_id !== fb.review.id) {
+              throw new HttpError(409, 'The PR or its feedback changed. Reopen the review to choose the latest items.');
+            }
+            msgBody = prReviewMessage(fb.review, body.selection);
+            if (!msgBody || msgBody.length > 16000) throw new HttpError(400, 'Select feedback within 16,000 characters.');
+            failedChecksCount = body.selection.filter((i) => fb.review.items[i].kind === 'check').length;
+            reviewCommentsCount = body.selection.length - failedChecksCount;
+          } else {
+            const summary = String(fb.summaryMarkdown || '').trim() ||
+              `PR #${num} feedback (${failedChecksCount} failing check(s), ${reviewCommentsCount} review comment(s)).`;
+            msgBody = `@${cleanAgent} Please address the latest CI & review feedback for PR #${num}:\n\n${summary}`;
+          }
           const posted = postAndBroadcast({
             channel: ch.name,
             sender: config.defaultHuman,
             to: [cleanAgent],
             kind: 'chat',
-            subject: `PR #${num} feedback${fb.pr?.title ? `: ${fb.pr.title}` : ''}`.slice(0, 200),
+            subject: `PR #${num} feedback${!reviewed && fb.pr?.title ? `: ${fb.pr.title}` : ''}`.slice(0, 200),
             body: msgBody,
             meta: {
               actor: actor === 'human' ? 'human' : 'api',
@@ -4655,7 +4680,9 @@ export function createHubServer(options = {}) {
           if (!ch) throw new HttpError(404, `Channel '${targetChannel}' not found`);
           if (ch.archived) throw new HttpError(409, `Channel '#${ch.name}' is archived`);
 
-          const repoHint = resolveWorktreeRepoRoot(body.workspace_id || body.workspace || ch.workspace_id);
+          const repoHint = body.repo
+            ? (await resolveTargetCwd(body)).cwd
+            : resolveWorktreeRepoRoot(body.workspace_id || body.workspace || ch.workspace_id);
           let issueTitle = String(body.title || '').trim();
           let issueUrl = String(body.url || '').trim();
           let issueBody = String(body.body || '').trim();
@@ -6506,6 +6533,18 @@ export function createHubServer(options = {}) {
           autoWake?.broadcastReachability();
           return sendJson(res, 200, result);
         }
+      }
+
+      // Clipboard handoffs also work in an external-only Hub with runners disabled.
+      if (req.method === 'POST' && pathname === '/api/handoff/brief') {
+        requireOwner('Preparing a handoff is limited to the workspace owner');
+        const body = await readJsonBody(req);
+        const ch = db.getChannel(normalizeChannel(body.channel || 'general'));
+        if (!ch) throw new HttpError(404, 'Channel not found');
+        const brief = prepareHandoff(db, ch, {
+          replyTo: body.reply_to, compact: body.compact === true, includeWork: body.include_work === true,
+        });
+        return sendJson(res, 200, { ok: true, ...brief });
       }
 
       // ---------------- Managed agents (/api/runner/*) ----------------

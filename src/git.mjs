@@ -1547,8 +1547,56 @@ export async function getPrStatus(cwd, { env = process.env, ghBin = 'gh' } = {})
   }
 }
 
-export async function createPr(cwd, { title, body = '', base = '', draft = false, env = process.env, ghBin = 'gh' } = {}) {
+// Read only locally known branch refs. No fetch, model call, diff contents or commit bodies.
+export async function getPrDraft(cwd, { base = '', env = process.env } = {}) {
+  const { root } = await requireGitRoot(cwd, env);
+  const git = (args) => execGit(args, root, { env });
+  let target = String(base).trim();
+  if (!target) {
+    const sym = await git(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+    const ref = sym.stdout.trim();
+    if (!sym.ok || !ref.startsWith('refs/remotes/origin/')) {
+      throw statusError(400, 'Enter a base branch. Git has no local record of the default branch for origin.');
+    }
+    target = ref.slice('refs/remotes/origin/'.length);
+  }
+  target = validateBranchName(target, 'base');
+  const branch = await getCurrentBranchLabel(root, env);
+  if (branch === target) throw statusError(400, 'Choose a different base branch from the source branch.');
+  const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  if (!head.ok) throw statusError(400, 'Commit your changes before drafting a pull request.');
+  const oid = head.stdout.trim();
+  for (const ref of [`refs/remotes/origin/${target}`, `refs/heads/${target}`]) {
+    const baseCommit = await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+    if (!baseCommit.ok) continue;
+    const log = await git(['log', '--no-show-signature', '--format=%s', '-z', '-21', `${baseCommit.stdout.trim()}..${oid}`]);
+    if (!log.ok) throw statusError(400, 'Could not read the local commit history for these branches.');
+    const subjects = log.stdout.split('\0').map((s) => s.trim().slice(0, 240)).filter(Boolean);
+    if (!subjects.length) throw statusError(400, 'No committed changes ahead of that base. Commit your work or choose another branch.');
+    const lines = subjects.slice(0, 20).map((s) => `- ${s}`);
+    return {
+      ok: true, branch, base: target, head: oid,
+      source: ref.replace(/^refs\/(heads|remotes)\//, ''),
+      title: subjects[0].slice(0, 160),
+      body: [subjects.length > 20 ? '## Latest 20 commits' : '## Changes', '', ...lines].join('\n'),
+    };
+  }
+  throw statusError(400, 'Base branch not found locally. Check its name or fetch it first.');
+}
+
+export async function createPr(cwd, {
+  title, body = '', base = '', draft = false, expectedBranch = '', expectedHead = '', env = process.env, ghBin = 'gh',
+} = {}) {
   const ctx = await requireGitRoot(cwd, env);
+  if (expectedBranch && (await getCurrentBranchLabel(ctx.root, env)) !== expectedBranch) {
+    throw statusError(409, 'The current branch changed. Refresh the diff and review the source branch before creating a pull request.');
+  }
+  if (expectedHead) {
+    const head = await execGit(['rev-parse', '--verify', 'HEAD'], ctx.root, { env });
+    if (!head.ok || head.stdout.trim() !== expectedHead) {
+      throw statusError(409, 'The source commit changed. Review the new commits and update your draft.');
+    }
+  }
   const cleanTitle = String(title ?? '').trim();
   if (!cleanTitle || cleanTitle.length > 256 || /[\0\r\n]/.test(cleanTitle)) {
     throw statusError(400, 'PR title is required (single line, <= 256 chars)');
@@ -1727,7 +1775,68 @@ export async function listGitHubPrs(cwd, { state = 'open', limit = 25, env = pro
   return { ok: true, available: true, prs };
 }
 
-export async function getPrFeedback(cwd, prNumber, { env = process.env, ghBin = 'gh' } = {}) {
+// The Issues & PRs drawer requests line-level discussions only when someone
+// opens a review. Ordinary list refreshes and older clients stay single-call.
+const THREADS_QUERY = `query($owner:String!, $repo:String!, $num:Int!) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$num) {
+      url headRefOid
+      reviewThreads(last:50) {
+        pageInfo { hasPreviousPage }
+        nodes {
+          isResolved isOutdated path line
+          comments(last:3) {
+            pageInfo { hasPreviousPage }
+            nodes { author { login } body url }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+async function preparePrReview(root, pr, head, checks, comments, options) {
+  const items = checks.map((c) => ({ kind: 'check', label: c.name, detail: c.state, link: c.link }));
+  const result = await execGh(['api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}',
+    '-F', 'num=' + pr.number, '-f', 'query=' + THREADS_QUERY], root, options);
+  let remote;
+  if (result.ok) {
+    try {
+      const response = JSON.parse(result.stdout);
+      if (!response.errors?.length) remote = response.data?.repository?.pullRequest;
+    } catch { /* Keep checks and top-level comments available if the response is incomplete. */ }
+  }
+  const warnings = [];
+  const threads = remote?.reviewThreads;
+  if (!Array.isArray(threads?.nodes)) {
+    warnings.push('Could not load inline discussions. Only checks and general comments are shown.');
+  } else {
+    if (remote.url !== pr.url || !head || remote.headRefOid !== head) {
+      throw statusError(409, 'The PR changed while loading the review. Open it again to refresh.');
+    }
+    if (threads.pageInfo?.hasPreviousPage) warnings.push('Only the latest 50 inline discussions were checked.');
+    for (const thread of threads.nodes) {
+      if (!thread || thread.isResolved !== false || thread.isOutdated !== false) continue;
+      const messages = (thread.comments?.nodes || []).filter((m) => m?.body?.trim());
+      if (!messages.length) continue;
+      const lines = messages.map((m) => (m.author?.login || 'reviewer') + ': ' + m.body.trim());
+      if (thread.comments.pageInfo?.hasPreviousPage) lines.unshift('[Earlier replies omitted]');
+      items.push({ kind: 'thread', label: thread.path + (thread.line ? ':' + thread.line : ''),
+        detail: lines.join('\n'), link: messages.at(-1).url });
+    }
+  }
+  for (const c of comments.slice().reverse()) {
+    items.push({ kind: 'comment', label: c.author + ' · ' + c.state, detail: c.body });
+  }
+  const header = [`PR #${pr.number} · ${pr.title}`, pr.url, [pr.headRefName, head].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
+  const id = crypto.createHash('sha256').update(JSON.stringify([header, items, warnings])).digest('hex');
+  for (const item of items) {
+    if (item.detail.length > 2000) item.detail = item.detail.slice(0, 2000) + '… [excerpt]';
+  }
+  return { header, items, warnings, id };
+}
+
+export async function getPrFeedback(cwd, prNumber, { env = process.env, ghBin = 'gh', review = false } = {}) {
   const rawNum = typeof prNumber === 'number' ? String(prNumber) : String(prNumber ?? '').trim();
   if (!/^[1-9]\d{0,6}$/.test(rawNum)) {
     throw statusError(400, 'prNumber must be a positive integer between 1 and 9999999');
@@ -1750,7 +1859,7 @@ export async function getPrFeedback(cwd, prNumber, { env = process.env, ghBin = 
     };
   }
 
-  const fields = 'number,title,url,headRefName,baseRefName,statusCheckRollup,comments,reviews';
+  const fields = 'number,title,url,headRefName,baseRefName,statusCheckRollup,comments,reviews' + (review ? ',headRefOid' : '');
   const res = await execGh(['pr', 'view', String(num), '--json', fields], ctx.root, { env, ghBin });
   if (!res.ok) {
     return {
@@ -1798,7 +1907,7 @@ export async function getPrFeedback(cwd, prNumber, { env = process.env, ghBin = 
     if (!body) continue;
     reviewComments.push({
       author: normalizeGhAuthor(rev?.author) || 'reviewer',
-      body: body.slice(0, 2000),
+      body: review ? body : body.slice(0, 2000),
       createdAt: String(rev?.submittedAt || rev?.createdAt || '').trim(),
       state: String(rev?.state || 'COMMENTED').trim(),
     });
@@ -1808,7 +1917,7 @@ export async function getPrFeedback(cwd, prNumber, { env = process.env, ghBin = 
     if (!body) continue;
     reviewComments.push({
       author: normalizeGhAuthor(com?.author) || 'commenter',
-      body: body.slice(0, 2000),
+      body: review ? body : body.slice(0, 2000),
       createdAt: String(com?.createdAt || '').trim(),
       state: 'COMMENT',
     });
@@ -1823,6 +1932,12 @@ export async function getPrFeedback(cwd, prNumber, { env = process.env, ghBin = 
     baseRefName: String(raw?.baseRefName || '').trim(),
     checks: summarizeStatusChecks(rollup),
   };
+
+  if (review) {
+    if (pr.number !== num) throw statusError(409, 'GitHub returned a different pull request. Refresh and try again.');
+    const selection = await preparePrReview(ctx.root, pr, raw.headRefOid, failedChecks, reviewComments, { env, ghBin });
+    return { ok: true, available: true, pr, review: selection };
+  }
 
   const mdLines = [];
   const branchInfo = pr.headRefName && pr.baseRefName ? ` (\`${pr.headRefName}\` -> \`${pr.baseRefName}\`)` : '';

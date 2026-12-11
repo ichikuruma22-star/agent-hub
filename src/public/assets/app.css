@@ -590,6 +590,7 @@ svg.icon {
   padding: 0 2px;
 }
 .footer-actions { display: flex; align-items: center; gap: 6px; }
+#connectAppsBtn { padding-inline: 5px; gap: 4px; white-space: nowrap; }
 
 /* ==========================================================================
    Buttons & Form Controls (Unified Vocabulary)
@@ -754,6 +755,7 @@ svg.icon {
 }
 
 .topbar {
+  position: relative;
   height: var(--topbar-h);
   padding: 0 14px;
   background: var(--bg-rail);
@@ -763,7 +765,7 @@ svg.icon {
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .topbar-left {
@@ -2266,14 +2268,19 @@ svg.icon {
     min-height: 40px;
     padding: 0 8px;
   }
+}
+
+/* More actions sits outside the scrolling row so its menu stays visible. */
   .mobile-overflow-wrap {
     position: relative;
     display: inline-flex;
   }
   .mobile-overflow-menu {
     position: absolute;
-    top: calc(100% + 6px);
-    right: 0;
+    top: calc(100% + 4px);
+    right: 8px;
+    max-height: calc(100dvh - 88px);
+    overflow: auto;
     min-width: 192px;
     z-index: 65;
     padding: 5px;
@@ -2311,6 +2318,7 @@ svg.icon {
     color: var(--text-secondary);
     flex-shrink: 0;
   }
+@media (max-width: 780px) {
   .toast-region {
     top: 56px;
     right: 10px;
@@ -2787,6 +2795,8 @@ svg.icon {
 .kitchen-label { display: inline-flex; align-items: center; gap: 5px; color: var(--text-primary); white-space: nowrap; flex-shrink: 0; }
 .kitchen-label .icon, .kitchen-bar .icon { width: 13px; height: 13px; }
 .kitchen-bar-controls, .kitchen-bar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.kitchen-options summary { color: var(--text-secondary); font-size: 12px; padding: 5px; cursor: pointer; }
+.kitchen-options > div { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 4px; }
 .kitchen-detect-list { display: flex; align-items: center; flex-wrap: nowrap; gap: 5px; overflow-x: auto; min-width: 0; flex: 1; scrollbar-width: none; }
 .kitchen-detect-list::-webkit-scrollbar { display: none; }
 .kitchen-detect-chip {
@@ -3707,11 +3717,14 @@ svg.icon {
 
 /* ---------------- Phase 9: Calm Workspace & Tabbed Settings Modal ---------------- */
 
-.app-shell.roster-collapsed {
-  grid-template-columns: var(--rail-w) minmax(0, 1fr);
-}
-.app-shell.roster-collapsed .right-panel {
-  display: none;
+/* Collapsing the desktop roster must leave thread, inspector and diff drawers usable. */
+@media (min-width: 1121px) {
+  .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
+    grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  }
+  .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) .right-panel {
+    display: none;
+  }
 }
 .roster-toggle-all {
   display: inline-flex;
@@ -6475,6 +6488,9 @@ svg.icon {
 
 /* ---------------- First-Run Mission Card & Unified Ledger Sub-Tabs ---------------- */
 .mission-card {
+  width: 100%;
+  max-width: 600px;
+  margin: clamp(10px, 7vh, 72px) auto 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -6490,7 +6506,7 @@ svg.icon {
 }
 .mission-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 19px;
   font-weight: 700;
   letter-spacing: -0.015em;
   color: var(--text-primary);
@@ -8164,6 +8180,14 @@ body.is-resizing-panel {
   text-decoration: underline;
 }
 
+.turn-secondary summary, .onboarding-prompts summary {
+  width: fit-content;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 6px 0;
+}
+.turn-secondary summary:hover, .onboarding-prompts summary:hover { color: var(--text-primary); }
 .turn-actions-bar {
   display: flex;
   flex-wrap: wrap;
@@ -8524,6 +8548,7 @@ body.is-resizing-panel {
 }
 .diff-pr-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -8714,6 +8739,61 @@ body.is-resizing-panel {
   gap: 12px;
   padding-top: 6px;
 }
+
+#threadHandoffBtn { margin-left: auto; flex-shrink: 0; }
+#turnActionDialog:has(.handoff-options, .pr-review-form) { max-width: min(590px, 94vw); }
+.pr-review-items { overflow: auto; max-height: 40vh; }
+.pr-review-items .check-row { padding: 10px 6px; border-bottom: 1px solid var(--border-strong); }
+.pr-review-items .check-row > span { display: grid; gap: 4px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pr-review-items strong { color: var(--text-primary); }
+.pr-review-items small { font-size: 11px; }
+.pr-review-form summary { cursor: pointer; font-size: 13px; }
+.pr-review-form .review-preview { margin-top: 6px; }
+.pr-review-form .form-actions { flex-wrap: wrap; }
+.handoff-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.handoff-options select { width: 100%; }
+@media (max-width: 460px) {
+  .handoff-options { grid-template-columns: 1fr; }
+}
+.review-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.review-preview {
+  margin: 0;
+  padding: 12px;
+  color: var(--text-primary);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font: 12px/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(30vh, 280px);
+  overflow: auto;
+}
+.review-note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.review-note:empty { display: none; }
+.review-note.is-error { color: var(--red); }
+
+#feedbackDialog { max-width: min(520px, 94vw); }
+#feedbackDialog .segmented-btn { flex: 1; justify-content: center; min-height: 32px; }
+#feedbackDialog .review-preview { max-height: 44vh; }
+#feedbackDialog .form-actions { flex-wrap: wrap; }
+#feedbackDialog .form-actions > :first-child { margin-right: auto; }
+#feedbackDialog .review-note a { color: var(--accent-text); text-decoration: underline; }
+#feedbackDialog .btn-primary { text-decoration: none; }
 
 /* ==========================================================================
    v3.0.1 Always-Reachable @mention Auto-Wake & Push UI
@@ -10119,7 +10199,23 @@ body.is-resizing-panel {
 }
 @media (max-width: 1520px) {
   #exportReplayBtn .hide-narrow { display: none; }
-  .search-input { width: 84px; }
+  .search-input { width: 132px; }
+}
+.topbar-right > :is(#popoutChannelBtn, #chatFiltersToggle, #memoryBtn, #splitViewBtn, #soundToggleBtn, #inspectorToggleBtn, #exportReplayBtn),
+[data-ui-mode="simple"] #relayModeBtn:not(.is-review) { display: none; }
+@media (min-width: 781px) {
+  .mobile-overflow-item { min-height: 34px; }
+  .topbar-right { gap: 7px; }
+}
+@media (min-width: 781px) and (max-width: 1280px) {
+  .topbar-right > #browserDrawerBtn { display: none; }
+  .topbar-right { gap: 4px; }
+}
+.app-shell.right-is-wide .topbar-right > :is(#browserDrawerBtn, #terminalToggleBtn) { display: none; }
+@media (max-width: 780px) {
+  .topbar-right .desktop-topbar-tool, .topbar-right #relayModeBtn,
+  .mobile-overflow-menu [data-mobile-proxy="splitViewBtn"] { display: none; }
+  .mission-card { margin-top: 0; }
 }
 .app-shell.right-is-wide .topbar {
   padding: 0 10px;
@@ -12045,7 +12141,7 @@ body.is-resizing-panel {
   border: none;
   background: transparent;
   color: var(--text-primary);
-  max-width: min(700px, 94vw);
+  max-width: min(610px, 94vw);
   width: 100%;
   margin: auto;
 }
@@ -12131,31 +12227,22 @@ body.is-resizing-panel {
   line-height: 1.45;
 }
 .onboarding-client-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 226px), 1fr));
+  gap: 4px 18px;
+  max-height: 29vh;
+  overflow: auto;
   min-width: 0;
 }
 .onboarding-client-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 9px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-inset);
+  padding: 5px 0;
   color: var(--text-primary);
   font-size: 12px;
   max-width: 100%;
   min-width: 0;
-}
-.onboarding-client-pill.is-connected {
-  border-color: var(--green-border);
-  background: var(--green-soft);
-}
-.onboarding-client-pill.is-ready {
-  border-color: var(--blue-border);
-  background: var(--blue-soft);
 }
 .onboarding-client-dot {
   width: 7px;
@@ -12176,17 +12263,13 @@ body.is-resizing-panel {
   overflow-wrap: anywhere;
 }
 .onboarding-client-status {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
+  margin-left: auto;
+  font-size: 12px;
   color: var(--text-secondary);
   white-space: nowrap;
 }
 .onboarding-client-status.is-connected {
   color: var(--green);
-}
-.onboarding-client-status.is-ready {
-  color: var(--blue);
 }
 .onboarding-empty-note {
   margin: 0;
@@ -12235,6 +12318,7 @@ body.is-resizing-panel {
   padding: 8px 16px;
   font-size: 13px;
   max-width: 100%;
+  justify-content: center;
 }
 .onboarding-progress {
   padding: 8px 10px;
@@ -12330,12 +12414,12 @@ body.is-resizing-panel {
 .onboarding-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
 }
+.onboarding-prompts { border-top: 1px solid var(--border); padding-top: 6px; }
+.onboarding-prompts .onboarding-starter-grid { margin-top: 10px; }
 
 /* Push-to-Talk Voice Dictation Controls */
 .voice-btn {
@@ -13208,7 +13292,7 @@ body.is-popout-mode .mobile-bottom-nav {
 body.is-popout-mode .app-shell {
   grid-template-columns: minmax(0, 1fr) var(--right-w);
 }
-body.is-popout-mode .app-shell.roster-collapsed {
+body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   grid-template-columns: minmax(0, 1fr);
 }
 @media (max-width: 1120px) {

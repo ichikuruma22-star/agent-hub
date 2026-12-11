@@ -21,6 +21,7 @@ import {
   getNeedsYou,
   getOnboardingStatus,
   getPendingRelays,
+  getPrFeedback,
   getProjectConfig,
   getRemoteAccess,
   getUsageWindows,
@@ -53,6 +54,8 @@ import {
 import { MAX_SCREENSHOTS, MAX_SCREENSHOT_BYTES, MAX_GALLERY_BYTES } from './chat-images.js';
 import { buildBoardModel, renderBoardView } from './board.js';
 import { bindChannelMenu } from './channel-menu.js';
+import { openFeedback } from './feedback.js';
+import { prReviewMessage } from './pr-review.js';
 import { renderDiffDrawer, renderProjectScriptsBar } from './diff-drawer.js';
 import { bindSwarmGraphEvents, renderSwarmGraph } from './graph.js';
 import { hydrateIcons, iconSvg } from './icons.js';
@@ -178,6 +181,7 @@ import {
   getCompareTargets,
   getLastRead,
   isChannelMuted,
+  isAgentInChannelRoom,
   isDesktopShell,
   loadActiveWorkspace,
   loadDrafts,
@@ -343,7 +347,7 @@ const state = {
   diffFileFilter: '',
   diffSelectedCheckpoint: '',
   diffCommitMsg: '',
-  diffPrFormOpen: false,
+  diffPrDrafts: new Map(),
   diffLoading: false,
   diffBusy: '',
   diffError: '',
@@ -486,11 +490,12 @@ function initTheme() {
   }
 }
 
-function setDesktopRosterVisible(visible) {
+function setDesktopRosterVisible(visible, { persist = true } = {}) {
   const show = Boolean(visible);
   $('appShell')?.classList.toggle('roster-collapsed', !show);
   if ($('setShowRoster')) $('setShowRoster').checked = show;
   $('rosterToggleBtn')?.classList.toggle('active-toggle', show && window.innerWidth > 1120);
+  if (!persist) return;
   try {
     localStorage.setItem('ahub_roster_collapsed', show ? '0' : '1');
   } catch {
@@ -500,10 +505,10 @@ function setDesktopRosterVisible(visible) {
 
 function initDesktopRosterPref() {
   try {
-    const collapsed = localStorage.getItem('ahub_roster_collapsed') === '1';
-    setDesktopRosterVisible(!collapsed);
+    const saved = localStorage.getItem('ahub_roster_collapsed');
+    setDesktopRosterVisible(saved === null ? state.uiMode === 'full' : saved !== '1', { persist: false });
   } catch {
-    setDesktopRosterVisible(true);
+    setDesktopRosterVisible(state.uiMode === 'full', { persist: false });
   }
 }
 
@@ -525,6 +530,7 @@ function applyWorkspaceMode(mode, { persist = true, silent = false } = {}) {
   state.uiMode = next;
   const isSimple = next === 'simple';
   document.documentElement.dataset.uiMode = next;
+  initDesktopRosterPref();
 
   document.querySelectorAll('[data-ui-mode-btn]').forEach((btn) => {
     const active = btn.dataset.uiModeBtn === next;
@@ -582,9 +588,8 @@ function applyWorkspaceMode(mode, { persist = true, silent = false } = {}) {
     renderConnectSnippet();
   }
   if ($('playbooksDialog')?.open) openPlaybooksDialog();
-
-  if (!silent) {
-    showToast(isSimple ? 'Switched to Simple view' : 'Switched to Full developer tools', 'info', 2000);
+  if (!silent && !isSimple && !isTeammateSession()) {
+    loadWorkspaceRepos().then(() => loadGitStatus()).catch(() => {});
   }
 }
 
@@ -621,6 +626,9 @@ function closeMobileOverflowMenu() {
 }
 
 function showAuthDialog() {
+  state.diffPrDrafts.clear();
+  $('feedbackDialog')?.close();
+  $('turnActionDialog')?.close();
   const dlg = $('authDialog');
   const desc = $('authOsDesc');
   if (desc) {
@@ -2005,6 +2013,12 @@ async function loadAboutInfo({ allowHealthFallback = true } = {}) {
   return null;
 }
 
+function openFeedbackDialog() {
+  closeMobileOverflowMenu();
+  closeMobileDrawers();
+  openFeedback(state.aboutInfo || { version: state.serverVersion });
+}
+
 function openAboutDialog() {
   const dlg = $('aboutDialog');
   if (!dlg) return;
@@ -2967,10 +2981,18 @@ function renderMessages({ stickToBottom = false } = {}) {
   const pane = $('viewChat');
   const nearBottom = stickToBottom || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
 
-  $('messageList').innerHTML = renderMessageFeed(state.messages, messageRenderState());
+  // The quick start replaces only the stock first-run greeting. Preserve custom
+  // welcome messages, search results, pinned instructions and active threads.
+  const feed = state.messages.filter((m) => !(
+    m.seq === 1 && m.sender === 'system' && m.subject === 'Welcome to Agent Hub' &&
+    m.body?.startsWith('Your private room for chatting with your AI tools is ready.') &&
+    !m.pinned && !m.edited_at && !m.reply_count && !state.search.trim() &&
+    !state.pinnedOnly && !state.mentionsOnly && (!state.kindFilter || state.kindFilter === 'all')
+  ));
+  $('messageList').innerHTML = feed.length || !isFirstRunRoom() ? renderMessageFeed(feed, messageRenderState()) : '';
   renderPlaybookStrip();
   $('loadOlderWrap').classList.toggle('hidden', !state.hasMoreMessages || state.messages.length === 0);
-  $('feedStats').textContent = `${state.messages.length} shown`;
+  $('feedStats').textContent = `${feed.length} shown`;
   renderLiveRuns();
   scheduleWakeNudges();
   if (state.speakingSeq != null) syncReadAloudUI();
@@ -4415,8 +4437,11 @@ async function loadWorkspaceRepos() {
     state.diffSelectedRepo = '';
     return [];
   }
+  const workspace = state.workspaceId;
+  const current = () => workspace === state.workspaceId && state.uiMode !== 'simple' && !isTeammateSession();
   try {
-    const res = await getWorkspaceRepos({ workspace: state.workspaceId });
+    const res = await getWorkspaceRepos({ workspace });
+    if (!current()) return [];
     const repos = Array.isArray(res?.repos) ? res.repos : [];
     state.workspaceRepos = repos;
     if (repos.length > 1) {
@@ -4430,6 +4455,7 @@ async function loadWorkspaceRepos() {
       state.diffSelectedRepo = '';
     }
   } catch {
+    if (!current()) return [];
     state.workspaceRepos = [];
   }
   renderWorkspaceGitBar();
@@ -4553,6 +4579,7 @@ async function loadGitStatus() {
     renderWorkspaceGitBar();
     return null;
   }
+  const scope = activeGitQueryParams().toString();
   try {
     const ch = composerChannel();
     const res = await getGitStatus({
@@ -4560,6 +4587,7 @@ async function loadGitStatus() {
       workspace: state.workspaceId || undefined,
       repo: activeGitRepo() || undefined,
     });
+    if (scope !== activeGitQueryParams().toString()) return null;
     state.gitStatus = res;
     const wt = res?.channel_worktree || res?.worktree || null;
     if (composerChannel()) {
@@ -4567,6 +4595,7 @@ async function loadGitStatus() {
       else delete state.channelWorktrees[composerChannel()];
     }
   } catch {
+    if (scope !== activeGitQueryParams().toString()) return null;
     state.gitStatus = { isGit: false };
   }
   renderWorkspaceGitBar();
@@ -4575,46 +4604,44 @@ async function loadGitStatus() {
   return state.gitStatus;
 }
 
-function availableGitHubAgents() {
-  const defaultHuman = String(state.publicConfig.defaultHuman || 'human').toLowerCase();
-  const managedIds = Object.keys(managedAgentStates() || {});
-  const regIds = (state.agents || [])
-    .filter((a) => a?.id && a.id !== 'system' && String(a.id).toLowerCase() !== defaultHuman && !a.metadata?.removed_at && !a.metadata?.retired_at)
-    .map((a) => a.id);
-  const combined = [...new Set([...managedIds, ...regIds])].filter(Boolean);
-  return combined.length ? combined : ['claude', 'codex'];
+function eligibleManagedAgents(channel) {
+  const channelRoster = activeChannelRoster(channel);
+  return Object.values(managedAgentStates()).filter(({ config: c, state: s }) =>
+    c.enabled && !c.noChannels && (!c.channels?.length || c.channels.includes(channel)) &&
+    !s?.auth_paused && !s?.budget_paused &&
+    isAgentInChannelRoom(c.id, { channelRoster, channel, role: c.role, reachability: state.reachability }),
+  );
 }
 
-async function loadGitHubDrawerData() {
-  state.githubLoading = true;
-  state.githubError = '';
-  renderDiffDrawerUI();
-  try {
-    const opts = { workspace: state.workspaceId || 'default', channel: composerChannel() };
-    const [issuesRes, prsRes] = await Promise.all([
-      getGitHubIssues(opts).catch((err) => ({ ok: false, available: false, error: err?.message })),
-      getGitHubPrs(opts).catch((err) => ({ ok: false, available: false, error: err?.message })),
-    ]);
-    state.githubIssues = issuesRes;
-    state.githubPrs = prsRes;
-    if (issuesRes?.error && prsRes?.error && issuesRes?.available !== false && prsRes?.available !== false) {
-      state.githubError = issuesRes.error;
-    }
-  } catch (err) {
-    state.githubError = err?.message || 'Could not load GitHub issues and PRs';
-  } finally {
-    state.githubLoading = false;
-    renderDiffDrawerUI();
-  }
+function availableGitHubAgents() {
+  const defaultHuman = String(state.publicConfig.defaultHuman || 'human').toLowerCase();
+  const channel = composerChannel();
+  const channelRoster = activeChannelRoster(channel);
+  const managed = managedAgentStates();
+  const managedIds = eligibleManagedAgents(channel).map(({ config }) => config.id);
+  const regIds = (state.agents || [])
+    .filter((a) => a?.id && !managed[a.id] && isAgentInChannelRoom(a.id, { channelRoster, channel, agent: a, reachability: state.reachability }))
+    .filter((a) => a?.id && a.id !== 'system' && String(a.id).toLowerCase() !== defaultHuman && !a.metadata?.removed_at && !a.metadata?.retired_at)
+    .map((a) => a.id);
+  return [...new Set([...managedIds, ...regIds])];
+}
+
+function prDraftKey() {
+  return JSON.stringify([state.workspaceId, composerChannel(), activeGitRepo(), state.gitStatus?.branch]);
+}
+
+async function loadGitHubDrawerData(opts) {
+  const unavailable = (err) => ({ ok: false, available: false, error: err?.message });
+  return Promise.all([getGitHubIssues(opts).catch(unavailable), getGitHubPrs(opts).catch(unavailable)]);
 }
 
 function renderDiffDrawerUI() {
   const ghAgents = availableGitHubAgents();
   if (!state.githubSelectedAgent || !ghAgents.includes(state.githubSelectedAgent)) {
-    state.githubSelectedAgent = ghAgents[0] || 'claude';
+    state.githubSelectedAgent = ghAgents[0] || '';
   }
-  if (!state.githubCompareAgent || state.githubCompareAgent === state.githubSelectedAgent) {
-    state.githubCompareAgent = ghAgents.find((a) => a !== state.githubSelectedAgent) || (state.githubSelectedAgent === 'codex' ? 'claude' : 'codex');
+  if (!ghAgents.includes(state.githubCompareAgent) || state.githubCompareAgent === state.githubSelectedAgent) {
+    state.githubCompareAgent = ghAgents.find((a) => a !== state.githubSelectedAgent) || '';
   }
   const html = renderDiffDrawer({
     status: state.gitStatus,
@@ -4631,7 +4658,8 @@ function renderDiffDrawerUI() {
     fileFilter: state.diffFileFilter,
     selectedCheckpoint: state.diffSelectedCheckpoint,
     commitMessage: state.diffCommitMsg,
-    prFormOpen: state.diffPrFormOpen,
+    prFormOpen: state.diffPrDrafts.has(prDraftKey()),
+    prDraft: state.diffPrDrafts.get(prDraftKey()),
     loading: state.diffLoading,
     busyAction: state.diffBusy,
     error: state.diffError,
@@ -4648,14 +4676,16 @@ function renderDiffDrawerUI() {
   if (state.diffOpen && $('diffBody')) targets.push($('diffBody'));
   if (state.splitMode === 'diff' && $('splitPaneBody')) targets.push($('splitPaneBody'));
   for (const el of targets) {
-    const hadFilterFocus = document.activeElement?.matches?.('[data-diff-filter]') && el.contains(document.activeElement);
-    const filterPos = hadFilterFocus ? document.activeElement.selectionStart : null;
+    const focused = el.contains(document.activeElement) ? document.activeElement : null;
+    const selector = focused?.matches('[data-diff-filter]') ? '[data-diff-filter]'
+      : focused?.closest('[data-diff-pr-form]') && focused.name ? `[data-diff-pr-form] [name="${focused.name}"]` : '';
+    const selection = selector && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
     el.innerHTML = html;
-    if (hadFilterFocus) {
-      const inp = el.querySelector('[data-diff-filter]');
+    if (selector) {
+      const inp = el.querySelector(selector);
       if (inp) {
         inp.focus();
-        if (filterPos != null) inp.setSelectionRange(filterPos, filterPos);
+        if (selection) inp.setSelectionRange(...selection);
       }
     }
   }
@@ -4663,7 +4693,7 @@ function renderDiffDrawerUI() {
     if (state.diffScope === 'github') {
       const iCount = Array.isArray(state.githubIssues?.issues) ? state.githubIssues.issues.length : 0;
       const pCount = Array.isArray(state.githubPrs?.prs) ? state.githubPrs.prs.length : 0;
-      $('diffSub').textContent = `${state.gitStatus.branch || 'HEAD'} · ${iCount} issues · ${pCount} PRs`;
+      $('diffSub').textContent = `${state.gitStatus.branch || 'HEAD'} · ${iCount} ${iCount === 1 ? 'issue' : 'issues'} · ${pCount} ${pCount === 1 ? 'PR' : 'PRs'}`;
     } else {
       const total = Number(state.gitStatus.totals?.files ?? (state.gitStatus.files || []).length ?? 0);
       $('diffSub').textContent = `${state.gitStatus.branch || 'HEAD'} · ${total} changed ${total === 1 ? 'file' : 'files'}`;
@@ -4671,97 +4701,82 @@ function renderDiffDrawerUI() {
   }
 }
 
+// Switching from a diff to Issues & PRs while discovery is pending must not
+// send "github" as a git diff scope or let the older response repaint the drawer.
+let diffRevision = 0;
 async function refreshDiffDrawer({ loadAux = false } = {}) {
-  if (state.diffScope === 'github') {
-    await Promise.all([
-      loadGitHubDrawerData(),
-      loadAux || !state.gitStatus ? loadGitStatus().catch(() => {}) : Promise.resolve(),
-      !isTeammateSession() && (loadAux || !state.workspaceRepos.length) ? loadWorkspaceRepos().catch(() => {}) : Promise.resolve(),
-      !isTeammateSession() && (loadAux || state.projectConfig === null) ? loadProjectConfig().catch(() => {}) : Promise.resolve(),
-    ]);
-    return;
-  }
+  const revision = ++diffRevision;
+  const scope = state.diffScope;
+  const github = scope === 'github';
+  const workspace = state.workspaceId;
+  const channel = composerChannel();
+  const current = () => revision === diffRevision && scope === state.diffScope &&
+    workspace === state.workspaceId && channel === composerChannel();
   state.diffLoading = true;
-  state.diffError = '';
+  state.githubLoading = github;
+  state.diffError = state.githubError = '';
   renderDiffDrawerUI();
   try {
-    if (!isTeammateSession() && (loadAux || !state.workspaceRepos.length)) {
-      await loadWorkspaceRepos().catch(() => {});
-    }
-    const ch = composerChannel();
-    const gitBaseOpts = {
-      channel: ch && ch !== 'all' ? ch : undefined,
-      workspace: state.workspaceId || undefined,
-      repo: activeGitRepo() || undefined,
+    if (!isTeammateSession() && (loadAux || !state.workspaceRepos.length)) await loadWorkspaceRepos();
+    if (!current()) return;
+    const repo = activeGitRepo();
+    const opts = {
+      channel: channel && channel !== 'all' ? channel : undefined,
+      workspace: workspace || undefined,
+      repo: repo || undefined,
     };
-    const jobs = [
-      getGitStatus(gitBaseOpts)
-        .then((r) => {
-          state.gitStatus = r;
-          const wt = r?.channel_worktree || r?.worktree || null;
-          if (composerChannel()) {
-            if (wt) state.channelWorktrees[composerChannel()] = wt;
-            else delete state.channelWorktrees[composerChannel()];
-          }
-        })
-        .catch(() => {}),
-    ];
+    const query = activeGitQueryParams().toString();
+    const jobs = [loadGitStatus()];
     if (!isTeammateSession() && (loadAux || state.projectConfig === null)) {
       jobs.push(loadProjectConfig().catch(() => {}));
     }
-    if (loadAux || !state.gitBranches) {
-      jobs.push(api(`/api/git/branches?${activeGitQueryParams().toString()}`).then((r) => { state.gitBranches = r; }).catch(() => {}));
-      jobs.push(api(`/api/git/pr?${activeGitQueryParams().toString()}`).then((r) => { state.gitPr = r; }).catch(() => {}));
+    if (loadAux || !state.gitBranches || github) {
+      jobs.push(api(`/api/git/branches?${query}`).then((r) => {
+        if (current()) state.gitBranches = r;
+      }).catch(() => {}));
+      jobs.push(api(`/api/git/pr?${query}`).then((r) => {
+        if (current()) state.gitPr = r;
+      }).catch(() => { if (current()) state.gitPr = null; }));
     }
-    if (state.diffScope === 'checkpoint') {
-      const cpRes = await api(`/api/git/checkpoints?${activeGitQueryParams().toString()}`).catch(() => null);
-      state.gitCheckpoints = Array.isArray(cpRes?.checkpoints) ? cpRes.checkpoints : [];
-      if (
-        !state.diffSelectedCheckpoint ||
-        (state.gitCheckpoints.length && !state.gitCheckpoints.some((c) => c.ref === state.diffSelectedCheckpoint))
-      ) {
-        state.diffSelectedCheckpoint = state.gitCheckpoints[0]?.ref || '';
-      }
-      if (state.diffSelectedCheckpoint) {
-        jobs.push(
-          getGitDiff({
-            ...gitBaseOpts,
-            scope: 'checkpoint',
-            file: state.diffSelectedFile || undefined,
-            from: state.diffSelectedCheckpoint,
-          }).then((r) => { state.gitDiff = r; }),
-        );
-      } else {
-        state.gitDiff = { ok: true, scope: 'checkpoint', files: [], diff: '' };
-      }
+    if (github) {
+      jobs.push(loadGitHubDrawerData(opts).then(([issues, prs]) => {
+        if (!current()) return;
+        state.githubIssues = issues;
+        state.githubPrs = prs;
+        if (issues.error && prs.error && issues.available !== false && prs.available !== false) {
+          state.githubError = issues.error;
+        }
+      }));
     } else {
-      jobs.push(
-        getGitDiff({
-          ...gitBaseOpts,
-          scope: state.diffScope,
-          file: state.diffSelectedFile || undefined,
-        }).then((r) => { state.gitDiff = r; }),
-      );
-      if (loadAux) {
-        jobs.push(
-          api(`/api/git/checkpoints?${activeGitQueryParams().toString()}`)
-            .then((r) => {
-              state.gitCheckpoints = Array.isArray(r?.checkpoints) ? r.checkpoints : [];
-              if (!state.diffSelectedCheckpoint && state.gitCheckpoints.length) {
-                state.diffSelectedCheckpoint = state.gitCheckpoints[0].ref || '';
-              }
-            })
-            .catch(() => {}),
-        );
+      if (loadAux || scope === 'checkpoint') {
+        const checkpoints = api(`/api/git/checkpoints?${query}`).then((r) => {
+          if (!current()) return;
+          state.gitCheckpoints = Array.isArray(r?.checkpoints) ? r.checkpoints : [];
+          if (!state.gitCheckpoints.some((c) => c.ref === state.diffSelectedCheckpoint)) {
+            state.diffSelectedCheckpoint = state.gitCheckpoints[0]?.ref || '';
+          }
+        }).catch(() => {});
+        if (scope === 'checkpoint') await checkpoints;
+        else jobs.push(checkpoints);
+      }
+      if (!current()) return;
+      if (scope === 'checkpoint' && !state.diffSelectedCheckpoint) {
+        state.gitDiff = { ok: true, scope, files: [], diff: '' };
+      } else {
+        jobs.push(getGitDiff({
+          ...opts, scope, file: state.diffSelectedFile || undefined,
+          from: scope === 'checkpoint' ? state.diffSelectedCheckpoint : undefined,
+        }).then((r) => { if (current()) state.gitDiff = r; }));
       }
     }
     await Promise.all(jobs);
-    renderWorkspaceGitBar();
   } catch (err) {
-    state.diffError = err.message || 'Could not load git diff';
+    if (current()) state.diffError = err.message || 'Could not load git diff';
   } finally {
-    state.diffLoading = false;
-    renderDiffDrawerUI();
+    if (revision === diffRevision) {
+      state.diffLoading = state.githubLoading = false;
+      renderDiffDrawerUI();
+    }
   }
 }
 
@@ -4780,7 +4795,6 @@ async function openDiffDrawer({ scope = null, file = '', fromRef = '' } = {}) {
   state.diffOpen = true;
   state.inspectedAgentId = null;
   if (state.threadData) closeThread();
-  setDesktopRosterVisible(true);
   $('rosterMode')?.classList.add('hidden');
   $('threadMode')?.classList.add('hidden');
   $('kitchenMode')?.classList.add('hidden');
@@ -4802,6 +4816,15 @@ function closeDiffDrawer() {
 function bindDiffContainerEvents(container) {
   if (!container) return;
   container.addEventListener('input', (e) => {
+    const prForm = e.target.closest('[data-diff-pr-form]');
+    if (prForm) {
+      const draft = state.diffPrDrafts.get(prDraftKey());
+      if (draft) {
+        const fields = prForm.elements;
+        Object.assign(draft, { title: fields.title.value, body: fields.body.value, base: fields.base.value, draft: fields.draft.checked });
+      }
+      return;
+    }
     const filter = e.target.closest('[data-diff-filter]');
     if (filter) {
       state.diffFileFilter = filter.value;
@@ -4816,6 +4839,7 @@ function bindDiffContainerEvents(container) {
     if (repoSel) {
       state.diffSelectedRepo = repoSel.value;
       state.diffSelectedFile = '';
+      state.gitStatus = state.gitDiff = state.githubIssues = state.githubPrs = null;
       state.gitBranches = null;
       state.gitPr = null;
       await refreshDiffDrawer({ loadAux: true });
@@ -4887,21 +4911,30 @@ function bindDiffContainerEvents(container) {
     const prForm = e.target.closest('[data-diff-pr-form]');
     if (prForm) {
       e.preventDefault();
+      const key = prDraftKey();
+      const saved = state.diffPrDrafts.get(key);
+      if (state.diffBusy || state.diffLoading || !saved) return;
       const title = prForm.querySelector('input[name="title"]')?.value?.trim() || '';
       const body = prForm.querySelector('textarea[name="body"]')?.value?.trim() || '';
+      const base = prForm.elements.base.value.trim();
       const draft = prForm.querySelector('input[name="draft"]')?.checked === true;
       if (!title) return showToast('Enter a PR title.', 'info');
+      Object.assign(saved, { title, body, base, draft, error: '' });
       state.diffBusy = 'pr';
       renderDiffDrawerUI();
       try {
         const res = await api('/api/git/pr', {
           method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, title, body, draft }),
+          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined,
+            expected_branch: state.gitStatus.branch, expected_head: saved.generated?.head, title, body, base, draft }),
         });
-        state.diffPrFormOpen = false;
-        showToast(res?.pr?.url ? `Opened PR #${res.pr.number || ''}` : 'Pull request created', 'success');
+        if (!res?.ok) throw new Error(res?.error || 'GitHub did not confirm this pull request.');
+        state.diffPrDrafts.delete(key);
+        const number = res.url?.match(/\/pull\/(\d+)/)?.[1];
+        showToast(number ? `Opened PR #${number}` : 'Pull request created', 'success');
         await refreshDiffDrawer({ loadAux: true });
       } catch (err) {
+        saved.error = err.message;
         showToast(err.message, 'error');
       } finally {
         state.diffBusy = '';
@@ -5042,22 +5075,54 @@ function bindDiffContainerEvents(container) {
       }
       return;
     }
+    if (e.target.closest('[data-pr-commits]')) {
+      const key = prDraftKey();
+      const draft = state.diffPrDrafts.get(key);
+      if (!draft || state.diffBusy || state.diffLoading) return;
+      const base = draft.base.trim();
+      state.diffBusy = 'pr-draft';
+      draft.error = '';
+      renderDiffDrawerUI();
+      try {
+        const data = await api(`/api/git/pr/draft?${activeGitQueryParams({ base })}`);
+        if (key !== prDraftKey() || data.branch !== state.gitStatus?.branch || draft.base.trim() !== base) {
+          throw new Error('The branch or base changed while reading commits. Try again.');
+        }
+        // Rebuild only untouched fields, including when a refresh follows a new commit.
+        for (const field of ['title', 'body']) {
+          if (!draft[field].trim() || draft[field] === draft.generated?.[field]) draft[field] = data[field];
+        }
+        draft.base = data.base;
+        draft.generated = data;
+      } catch (err) {
+        draft.error = err.message;
+      } finally {
+        state.diffBusy = '';
+        renderDiffDrawerUI();
+      }
+      return;
+    }
     const togglePr = e.target.closest('[data-diff-toggle-pr]');
     if (togglePr) {
-      state.diffPrFormOpen = togglePr.dataset.diffTogglePr === '1';
+      const key = prDraftKey();
+      if (togglePr.dataset.diffTogglePr === '1') state.diffPrDrafts.set(key, { title: '', body: '', base: '', draft: false });
+      else state.diffPrDrafts.delete(key);
       renderDiffDrawerUI();
+      container.querySelector('[data-diff-pr-form] [name="title"]')?.focus();
       return;
     }
     const fixIssueBtn = e.target.closest('[data-gh-fix-issue]');
     if (fixIssueBtn) {
       const num = Number(fixIssueBtn.dataset.ghFixIssue || 0);
       if (!num) return;
-      const agent = state.githubSelectedAgent || availableGitHubAgents()[0] || 'claude';
+      const agent = state.githubSelectedAgent;
+      if (!availableGitHubAgents().includes(agent)) return showToast('Choose an AI in this room.', 'info');
       state.diffBusy = `issue-${num}`;
       renderDiffDrawerUI();
       try {
         const res = await startIssueWorktree(num, {
           agent,
+          repo: activeGitRepo() || undefined,
           blind: false,
           base_branch: state.gitStatus?.branch || undefined,
           channel: composerChannel(),
@@ -5080,16 +5145,15 @@ function bindDiffContainerEvents(container) {
       const num = Number(blindIssueBtn.dataset.ghBlindIssue || 0);
       if (!num) return;
       const agentsPool = availableGitHubAgents();
-      const first = state.githubSelectedAgent || agentsPool[0] || 'claude';
-      const second =
-        state.githubCompareAgent && state.githubCompareAgent !== first
-          ? state.githubCompareAgent
-          : agentsPool.find((a) => a !== first) || (first === 'codex' ? 'claude' : 'codex');
+      const first = state.githubSelectedAgent;
+      const second = state.githubCompareAgent;
+      if (!agentsPool.includes(first) || !agentsPool.includes(second) || first === second) return showToast('Choose two AIs in this room.', 'info');
       state.diffBusy = `issue-blind-${num}`;
       renderDiffDrawerUI();
       try {
         await startIssueWorktree(num, {
           agents: [first, second],
+          repo: activeGitRepo() || undefined,
           blind: true,
           base_branch: state.gitStatus?.branch || undefined,
           channel: composerChannel(),
@@ -5109,20 +5173,18 @@ function bindDiffContainerEvents(container) {
     if (prFeedbackBtn) {
       const num = Number(prFeedbackBtn.dataset.ghSendPrFeedback || 0);
       if (!num) return;
-      const agent = state.githubSelectedAgent || availableGitHubAgents()[0] || 'claude';
+      const agent = state.githubSelectedAgent;
+      const scope = { repo: activeGitRepo() || undefined, channel: composerChannel(), workspace: state.workspaceId || 'default' };
+      const key = prDraftKey();
       state.diffBusy = `pr-feedback-${num}`;
       renderDiffDrawerUI();
       try {
-        const res = await sendPrFeedback(num, {
-          agent,
-          channel: composerChannel(),
-          workspace: state.workspaceId || 'default',
-        });
-        const fails = Number(res?.failedChecksCount || 0);
-        const comments = Number(res?.reviewCommentsCount || 0);
-        showToast(`Sent PR #${num} feedback (${fails} failing CI, ${comments} comments) to @${agent}`, 'success', 3400);
+        const data = await getPrFeedback(num, { ...scope, review: true });
+        if (key !== prDraftKey() || state.diffScope !== 'github' || (!state.diffOpen && state.splitMode !== 'diff')) return;
+        if (!data?.review) throw new Error(data?.reason || 'Could not load GitHub feedback.');
+        openPrReview(num, agent, scope, data);
       } catch (err) {
-        showToast(err?.message || `Could not send PR #${num} feedback`, 'error');
+        showToast(err?.message || `Could not load PR #${num} feedback`, 'error');
       } finally {
         state.diffBusy = '';
         renderDiffDrawerUI();
@@ -6752,12 +6814,13 @@ function openTurnActionDialog({ title, desc, bodyHtml, onSubmit }) {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const ok = await onSubmit(form);
-      if (ok !== false) dlg.close();
+      if (ok !== false && form.isConnected) dlg.close();
     });
   }
   body.querySelector('[data-cancel-turn-action]')?.addEventListener('click', () => dlg.close());
   if (!dlg.open) dlg.showModal();
   body.querySelector('input, select, textarea, button')?.focus();
+  return form;
 }
 
 function openRewindDialog(seq, checkpointRef = '') {
@@ -6843,92 +6906,224 @@ function openForkDialog(seq) {
   });
 }
 
-function resolveHandoffFromAgent(targetAgent = '') {
-  const defaultHuman = String(state.publicConfig.defaultHuman || 'human').toLowerCase();
-  const targetLower = String(targetAgent || '').trim().replace(/^@/, '').toLowerCase();
-  const ch = composerChannel();
-  for (let i = state.messages.length - 1; i >= 0; i--) {
-    const m = state.messages[i];
-    if (!m || m.deleted_at) continue;
-    if (ch && ch !== 'all' && m.channel && m.channel !== ch) continue;
-    const sender = String(m.sender || '').trim();
-    const low = sender.toLowerCase();
-    if (!low || low === 'system' || low === defaultHuman || low === targetLower) continue;
-    return sender;
-  }
-  const activeChefId = activeTerminalAgent();
-  if (activeChefId && activeChefId.toLowerCase() !== targetLower) return activeChefId;
-  return '';
-}
-
-async function executeThreadHandoff({ to_agent, prompt = '', from_agent = '' } = {}) {
-  if (isTeammateSession()) {
-    showToast('Mid-thread agent handoff is only available to the workspace owner.', 'error');
-    return false;
-  }
-  const target = String(to_agent || '').trim().replace(/^@/, '');
-  if (!target) {
-    showToast('Usage: /handoff @agent [optional prompt]', 'error');
-    return false;
-  }
-  const ch = composerChannel();
-  const from = String(from_agent || '').trim().replace(/^@/, '') || resolveHandoffFromAgent(target);
-  await handoffAgentRun({
-    from_agent: from || undefined,
-    to_agent: target,
-    channel: ch,
-    prompt: String(prompt || '').trim() || undefined,
-  });
-  showToast(`Handed off thread to @${target} with portable context`, 'success', 3600);
-  return true;
-}
-
-function openHandoffDialog() {
-  if (isTeammateSession()) return;
-  const ch = composerChannel();
-  const defaultHuman = String(state.publicConfig.defaultHuman || 'human').toLowerCase();
-  const fromAgent = resolveHandoffFromAgent();
-  const reachIds = (Array.isArray(state.reachability?.agents) ? state.reachability.agents : [])
-    .map((r) => String(r?.id || '').trim())
-    .filter((id) => id && id !== 'system' && id.toLowerCase() !== defaultHuman);
-  const candidates = [...new Set([...availableGitHubAgents(), ...reachIds])].filter(
-    (id) => id && id !== 'system' && id.toLowerCase() !== defaultHuman,
-  );
-  const targetList = candidates.length ? candidates : ['claude', 'codex', 'gemini'];
-  const defaultTarget = targetList.find((id) => id.toLowerCase() !== fromAgent.toLowerCase()) || targetList[0];
-
-  openTurnActionDialog({
-    title: 'Hand Off Thread to Another Agent',
-    desc: `Transfer portable context from #${channelLabel(ch)}${fromAgent ? ` (from @${fromAgent})` : ''} to another AI mid-conversation.`,
-    bodyHtml: `<form class="turn-action-form">
-      <label class="field-label">
-        <span>Target agent</span>
-        <select class="field-select" name="to_agent" required>
-          ${targetList
-            .map((id) => `<option value="${escHtml(id)}"${id === defaultTarget ? ' selected' : ''}>@${escHtml(id)}</option>`)
-            .join('')}
-        </select>
-      </label>
-      <label class="field-label">
-        <span>Optional handoff prompt / instructions</span>
-        <textarea class="field-textarea" name="prompt" rows="3" maxlength="4000" placeholder="e.g. Pick up where we left off, verify edge cases, and run the tests…"></textarea>
-      </label>
+function openPrReview(num, agent, scope, { pr, review }) {
+  const { items, warnings } = review;
+  const key = prDraftKey();
+  const labels = { check: 'Failed check', thread: 'Open discussion', comment: 'Comment' };
+  const form = openTurnActionDialog({
+    title: `Review feedback for PR #${num}`,
+    desc: [scope.repo, pr.headRefName, pr.title].filter(Boolean).join(' · '),
+    bodyHtml: `<form class="turn-action-form pr-review-form">
+      ${warnings.map((w) => `<p class="review-note">${escHtml(w)}</p>`).join('')}
+      ${items.length ? `<div class="pr-review-items" role="group" aria-label="Choose feedback">
+        ${items.map((item, i) => `<label class="check-row">
+          <input type="checkbox" name="item" value="${i}"${item.kind === 'check' ? ' checked' : ''}>
+          <span><small>${labels[item.kind]}</small><strong>${escHtml(item.label)}</strong>
+          <span>${escHtml(item.detail)}</span></span>
+        </label>`).join('')}
+      </div>
+      <details><summary>Preview selection</summary><pre class="review-preview" tabindex="0"></pre></details>
+      <p class="review-note" role="status"></p>` : '<p class="review-note">No feedback items returned for this PR.</p>'}
       <div class="form-actions">
-        <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Cancel</button>
-        <button type="submit" class="btn-primary btn-sm">Hand Off Thread</button>
+        <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action>Close</button>
+        ${items.length ? '<button type="button" class="btn-secondary btn-sm" data-copy>Copy</button>' : ''}
+        ${agent && items.length ? `<button type="submit" class="btn-primary btn-sm">Post to @${escHtml(agent)}</button>` : ''}
       </div>
     </form>`,
-    async onSubmit(form) {
-      const toAgent = form.querySelector('select[name="to_agent"]')?.value?.trim() || '';
-      const prompt = form.querySelector('textarea[name="prompt"]')?.value?.trim() || '';
-      try {
-        await executeThreadHandoff({ from_agent: fromAgent, to_agent: toAgent, prompt });
-      } catch (err) {
-        showToast(err?.message || 'Could not hand off thread', 'error');
+    async onSubmit() {
+      if (!send || send.disabled) return false;
+      if (key !== prDraftKey() || !availableGitHubAgents().includes(agent)) {
+        note.textContent = 'The room or recipient changed. Reopen this review.';
         return false;
+      }
+      const selection = selected();
+      form.inert = true;
+      try {
+        const result = await sendPrFeedback(num, { ...scope, agent, selection, review_id: review.id });
+        if (!result.ok) throw new Error(result.error || 'Could not post feedback.');
+        showToast(`Posted PR #${num} feedback in #${channelLabel(scope.channel)}`, 'success');
+        return true;
+      } catch (err) {
+        note.classList.add('is-error');
+        note.textContent = err.message;
+        return false;
+      } finally {
+        form.inert = false;
       }
     },
   });
+  const send = form.querySelector('[type=submit]');
+  if (!items.length) return;
+  const copy = form.querySelector('[data-copy]');
+  const note = form.querySelector('[role=status]');
+  const preview = form.querySelector('pre');
+  const selected = () => [...form.querySelectorAll('input:checked')].map((el) => Number(el.value));
+  function update() {
+    const selection = selected();
+    const message = prReviewMessage(review, selection);
+    preview.textContent = message;
+    copy.disabled = !message;
+    if (send) send.disabled = !message || message.length > 16000;
+    note.classList.toggle('is-error', message.length > 16000);
+    note.textContent = message.length > 16000 ? 'Choose fewer items to post or copy the full selection.'
+      : !message ? 'Select a check or comment to continue.'
+      : selection.length + ' selected.' + (agent ? ` Posting shares these items in #${channelLabel(scope.channel)}.` : '');
+  }
+  copy.addEventListener('click', async () => {
+    if (!await copyToClipboard(preview.textContent, 'Copied PR feedback')) {
+      form.querySelector('details').open = true;
+      preview.focus();
+      window.getSelection().selectAllChildren(preview);
+      note.textContent = 'Clipboard unavailable. Copy the selected text manually.';
+    }
+  });
+  form.addEventListener('change', update);
+  update();
+}
+
+function handoffScope() {
+  const root = state.threadData?.root;
+  if (root) return { channel: root.channel, reply_to: root.seq };
+  return { channel: composerChannel(), reply_to: state.replyTo || undefined };
+}
+
+async function executeThreadHandoff({ to_agent, prompt = '', context_id }, scope = handoffScope()) {
+  if (isTeammateSession()) {
+    showToast('Only the workspace owner can hand off work.', 'error');
+    return false;
+  }
+  const result = await handoffAgentRun({ ...scope, to_agent, prompt, context_id });
+  if (!result?.queued) throw new Error(`Could not queue the handoff to @${to_agent}. ${result?.reason || 'Try again.'}`);
+  showToast(`Handoff queued for @${to_agent}`, 'success', 3600);
+  return true;
+}
+
+function openHandoffDialog(scope = handoffScope()) {
+  if (isTeammateSession()) return;
+  const { channel, reply_to } = scope;
+  const targets = eligibleManagedAgents(channel).filter(({ config }) => config.id !== scope.from_agent);
+  const title = reply_to ? `Hand off thread #${reply_to}` : `Hand off #${channelLabel(channel)}`;
+  let contextId;
+  let contextText = '';
+  let revision = 0;
+  const form = openTurnActionDialog({
+    title,
+    desc: reply_to
+      ? `Review the history from this thread in #${channelLabel(channel)}. Other runs will keep working.`
+      : 'This includes recent messages across the channel. Open a thread to narrow the history.',
+    bodyHtml: `<form class="turn-action-form">
+      <div class="handoff-options">
+        <label class="field-label">
+        <span>Destination</span>
+        <select class="field-select" name="to_agent">
+          ${targets.map(({ config: c }) => `<option value="${escHtml(c.id)}">@${escHtml(c.id)} · ${escHtml(c.model || c.provider)}</option>`).join('')}
+          <option value="">Copy for another app</option>
+        </select>
+        </label>
+        <label class="field-label">
+          <span>History</span>
+          <select class="field-select" name="history">
+            <option value="full">${reply_to ? 'Goal + recent replies' : 'Recent messages'}</option>
+            <option value="compact">${reply_to ? 'Goal + last 5 replies' : 'Last 5 messages'}</option>
+          </select>
+        </label>
+      </div>
+      <label class="check-row"><input type="checkbox" name="work" ${targets.length ? 'checked' : ''}>Include workspace claims and recorded file changes</label>
+      <div class="review-heading"><strong>Handoff context</strong>
+        <button type="button" class="btn-secondary btn-xs" data-refresh>Refresh</button>
+      </div>
+      <pre class="review-preview" tabindex="0" aria-label="Handoff context"></pre>
+      <p class="review-note" role="status"></p>
+      <label class="field-label">
+        <span>Instructions (optional)</span>
+        <textarea class="field-textarea" name="prompt" rows="3" maxlength="16000" placeholder="What should the next agent check or finish?"></textarea>
+      </label>
+      <div class="form-actions">
+        <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action>Cancel</button>
+        <button type="submit" class="btn-primary btn-sm" disabled>Hand off</button>
+      </div>
+    </form>`,
+    async onSubmit() {
+      if (!contextId || submit.disabled) return false;
+      submit.disabled = select.disabled = refresh.disabled = work.disabled = history.disabled = form.elements.prompt.disabled = true;
+      try {
+        const prompt = form.elements.prompt.value.trim();
+        if (!select.value) {
+          const text = contextText + (prompt ? '\n\nNext instructions:\n' + prompt : '');
+          if (!await copyToClipboard(text, 'Handoff copied')) {
+            preview.textContent = text;
+            preview.focus();
+            const range = document.createRange();
+            range.selectNodeContents(preview);
+            window.getSelection().removeAllRanges();
+            window.getSelection().addRange(range);
+            status.textContent = 'Clipboard unavailable. Copy the selected text manually.';
+            return false;
+          }
+          return true;
+        }
+        return await executeThreadHandoff({ to_agent: select.value, prompt, context_id: contextId }, options());
+      } catch (err) {
+        if (err.status === 409) contextId = null;
+        status.textContent = err.message;
+        status.classList.add('is-error');
+        return false;
+      } finally {
+        select.disabled = refresh.disabled = work.disabled = history.disabled = form.elements.prompt.disabled = false;
+        submit.disabled = !contextId;
+      }
+    },
+  });
+  const select = form.elements.to_agent;
+  const work = form.elements.work;
+  const history = form.elements.history;
+  const options = () => ({ ...scope, compact: history.value === 'compact', include_work: work.checked });
+  const preview = form.querySelector('pre');
+  const status = form.querySelector('[role="status"]');
+  const submit = form.querySelector('[type="submit"]');
+  const refresh = form.querySelector('[data-refresh]');
+  async function loadPreview() {
+    const request = ++revision;
+    contextId = null;
+    submit.disabled = true;
+    submit.textContent = select.value ? 'Hand off' : 'Copy handoff';
+    status.classList.remove('is-error');
+    status.textContent = 'Preparing context…';
+    contextText = preview.textContent = '';
+    try {
+      const data = select.value
+        ? await handoffAgentRun({ ...options(), to_agent: select.value }, { preview: true })
+        : await api('/api/handoff/brief', { method: 'POST', body: JSON.stringify(options()) });
+      if (request !== revision || !form.isConnected) return;
+      if (!data.context || (select.value && !data.context_id)) throw new Error('No preview available. Refresh before handing off.');
+      contextId = data.context_id || 'clipboard';
+      contextText = preview.textContent = data.context;
+      preview.scrollTop = 0;
+      const notice = select.value
+        ? 'The agent also uses its session and saved memory. Your instructions appear in the channel.'
+        : 'Review for private details. Copying includes your instructions and starts no runs.';
+      status.textContent = `${data.context_chars.toLocaleString()} characters. ${notice}`;
+      submit.disabled = false;
+    } catch (err) {
+      if (request !== revision) return;
+      status.classList.add('is-error');
+      status.textContent = err.message;
+    }
+  }
+  select.addEventListener('change', () => {
+    work.checked = Boolean(select.value);
+    loadPreview();
+  });
+  work.addEventListener('change', loadPreview);
+  history.addEventListener('change', loadPreview);
+  form.elements.prompt.addEventListener('input', () => {
+    if (!select.value && preview.textContent !== contextText) {
+      preview.textContent = contextText;
+      status.textContent = 'Copy again to include your updated instructions.';
+    }
+  });
+  refresh.addEventListener('click', loadPreview);
+  loadPreview();
 }
 
 function openSaveSkillDialog(seq) {
@@ -7091,7 +7286,10 @@ function renderKitchenBarUI() {
   }
   wrap.classList.remove('hidden');
   if (html !== lastKitchenBarHtml && !wrap.contains(document.activeElement)) {
+    const expandedFor = wrap.querySelector('.kitchen-options[open]')?.closest('[data-active-chef]')?.dataset.activeChef;
     wrap.innerHTML = html;
+    const options = wrap.querySelector('.kitchen-options');
+    if (options && expandedFor && expandedFor === chef?.config.id) options.open = true;
     lastKitchenBarHtml = html;
   }
 }
@@ -7273,6 +7471,7 @@ function renderThreadDrawer() {
   const { root, replies } = state.threadData;
   const rs = messageRenderState();
   $('threadTitle').textContent = `Thread #${root.seq}`;
+  $('threadHandoffBtn').classList.toggle('hidden', isTeammateSession() || Boolean(root.deleted_at));
   $('threadSub').textContent = `#${root.channel} · ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}`;
   $('threadReplyAs').textContent = `Replying as @${state.currentSender}`;
   const compareTargets = getCompareTargets(root);
@@ -7726,7 +7925,6 @@ async function openThread(seq, { refresh = false } = {}) {
     state.threadData = data;
     state.inspectedAgentId = null;
     if (state.diffOpen) closeDiffDrawer();
-    setDesktopRosterVisible(true);
     $('rosterMode').classList.add('hidden');
     $('kitchenMode').classList.add('hidden');
     $('diffMode')?.classList.add('hidden');
@@ -8761,11 +8959,12 @@ async function executeSlashCommand(parsed) {
     return false;
   }
   if (parsed.command === 'help') {
-    showToast('Commands: /add, /kick, /members, /handoff, /model, /effort, /speed, /context, /mode, /compare, /blind, /diff, /terminal, /compact, /rewind, /fork, /automations, /skills, /new, /stop, /inspect, /board, /secrets, /worktrees, /usage, /claim, /memory, /keys, /about', 'info', 6500);
+    showToast('Commands: /add, /kick, /members, /handoff, /model, /effort, /speed, /context, /mode, /compare, /blind, /diff, /terminal, /compact, /rewind, /fork, /automations, /skills, /new, /stop, /inspect, /board, /secrets, /worktrees, /usage, /claim, /memory, /keys, /feedback, /about', 'info', 6500);
     return true;
   }
   if (parsed.command === 'handoff') {
-    return executeThreadHandoff({ to_agent: parsed.to_agent, prompt: parsed.prompt });
+    // A command typed in the room follows its reply target, even with a different thread open.
+    return executeThreadHandoff(parsed, { channel: composerChannel(), reply_to: state.replyTo || undefined });
   }
   if (parsed.command === 'add' || parsed.command === 'invite') {
     return setChannelMember(parsed.agentId, 'add', composerChannel());
@@ -8851,6 +9050,10 @@ async function executeSlashCommand(parsed) {
   }
   if (parsed.command === 'keys') {
     openShortcutsDialog();
+    return true;
+  }
+  if (parsed.command === 'feedback') {
+    openFeedbackDialog();
     return true;
   }
   if (parsed.command === 'about' || parsed.command === 'version') {
@@ -10032,7 +10235,7 @@ async function handleOnboardingConnectAll() {
   }
 }
 
-async function handleOnboardingDismiss({ silent = false } = {}) {
+async function handleOnboardingDismiss() {
   if (isTeammateSession()) return;
   try {
     await dismissOnboarding();
@@ -10041,9 +10244,6 @@ async function handleOnboardingDismiss({ silent = false } = {}) {
   }
   state.onboarding = { ...(state.onboarding || {}), dismissed: true, showWizard: false };
   if ($('onboardingDialog')?.open) $('onboardingDialog').close();
-  if (!silent) {
-    showToast('Setup wizard skipped — reopen anytime via Ctrl+K or Settings', 'info', 2800);
-  }
 }
 
 function bindOnboardingWizardEvents() {
@@ -10055,6 +10255,8 @@ function bindOnboardingWizardEvents() {
     const cb = e.target.closest('#onboardingLockGuardsCheck');
     if (cb) {
       state.onboardingIncludeLockGuards = Boolean(cb.checked);
+      const label = $('onboardingBody').querySelector('[data-connect-label]');
+      if (label) label.textContent = cb.checked ? 'Connect all with file protection' : 'Connect all';
     }
   });
   $('onboardingBody')?.addEventListener('click', async (e) => {
@@ -10075,7 +10277,7 @@ function bindOnboardingWizardEvents() {
     if (starterBtn) {
       const prompt = String(starterBtn.dataset.onboardingStarterPrompt || '').trim();
       const isBlind = starterBtn.dataset.onboardingStarterBlind === '1';
-      await handleOnboardingDismiss({ silent: true });
+      await handleOnboardingDismiss();
       switchView('chat');
       const box = $('msgInput') || $('msgBody');
       if (box) {
@@ -10909,6 +11111,7 @@ function buildPaletteItems(query) {
       run: () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'),
     },
     { group: 'Settings', icon: 'zap', label: 'Keyboard Shortcuts & Slash Commands', shortcut: '?', keywords: 'help shortcuts keys', run: () => openShortcutsDialog() },
+    { group: 'Settings', icon: 'chat', label: 'Give feedback on Agent Hub', meta: '/feedback', keywords: 'report a bug suggest a feature issue github problem', run: openFeedbackDialog },
     {
       group: 'Settings',
       icon: 'info',
@@ -11657,6 +11860,12 @@ function bindSettingsDialog() {
 
 function bindEvents() {
   setUnauthorizedHandler(showAuthDialog);
+  document.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-recover-thread]');
+    if (!btn || isTeammateSession()) return;
+    const msg = findLoadedMessageBySeq(btn.dataset.recoverThread);
+    if (msg) openHandoffDialog({ channel: msg.channel, reply_to: msg.reply_to || msg.seq, from_agent: msg.sender });
+  });
 
   // Navigation tabs
   document.querySelectorAll('.view-tab').forEach((btn) => {
@@ -11764,6 +11973,8 @@ function bindEvents() {
     if (e.target === $('shortcutsDialog')) $('shortcutsDialog').close();
   });
   $('versionBadge')?.addEventListener('click', () => openAboutDialog());
+  $('feedbackBtn').addEventListener('click', openFeedbackDialog);
+  document.querySelectorAll('[data-open-feedback]').forEach((btn) => btn.addEventListener('click', openFeedbackDialog));
   $('settingsAboutBtn')?.addEventListener('click', () => openAboutDialog());
   $('closeAboutBtn')?.addEventListener('click', () => $('aboutDialog').close());
   $('aboutDialog')?.addEventListener('click', (e) => {
@@ -11841,13 +12052,35 @@ function bindEvents() {
     const willOpen = menu.classList.contains('hidden');
     menu.classList.toggle('hidden', !willOpen);
     $('mobileMoreBtn')?.setAttribute('aria-expanded', String(willOpen));
-    $('mobileFiltersBtn')?.classList.toggle('hidden', state.view !== 'chat');
+    for (const proxy of menu.querySelectorAll('[data-mobile-proxy]')) {
+      const source = $(proxy.dataset.mobileProxy);
+      proxy.classList.toggle('hidden', !source || source.offsetWidth > 0 ||
+        (proxy.classList.contains('chat-only') && state.view !== 'chat'));
+    }
+    if (willOpen) [...menu.querySelectorAll('button')].find((b) => b.offsetWidth && !b.disabled)?.focus();
+  });
+  $('mobileOverflowMenu')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      closeMobileOverflowMenu();
+      $('mobileMoreBtn').focus();
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const items = [...e.currentTarget.querySelectorAll('button')].filter((b) => b.offsetWidth && !b.disabled);
+    const i = items.indexOf(document.activeElement);
+    items[e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus();
+  });
+  $('mobileOverflowMenu')?.addEventListener('focusout', (e) => {
+    if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== $('mobileMoreBtn')) closeMobileOverflowMenu();
   });
   $('mobileOverflowMenu')?.addEventListener('click', (e) => {
     const proxy = e.target.closest('[data-mobile-proxy]');
     if (proxy) {
       const targetId = proxy.dataset.mobileProxy;
       closeMobileOverflowMenu();
+      $('mobileMoreBtn').focus();
       $(targetId)?.click();
       return;
     }
@@ -11857,7 +12090,7 @@ function bindEvents() {
   });
   document.addEventListener('click', (e) => {
     const menu = $('mobileOverflowMenu');
-    if (menu && !menu.classList.contains('hidden') && e.target.isConnected && !e.target.closest('.mobile-overflow-wrap')) {
+    if (menu && !menu.classList.contains('hidden') && e.target.isConnected && !e.target.closest('.mobile-overflow-wrap, #mobileOverflowMenu')) {
       closeMobileOverflowMenu();
     }
     if (state.attentionExpanded && e.target.isConnected && !e.target.closest('#attentionStrip')) {
@@ -11867,9 +12100,8 @@ function bindEvents() {
   });
   $('rosterToggleBtn').addEventListener('click', () => {
     closeMobileOverflowMenu();
-    if (window.innerWidth <= 1120) {
-      closeThread();
-      openRightDrawer();
+    if (window.innerWidth <= 1120 || state.threadData || state.diffOpen || state.inspectedAgentId) {
+      openRoomRoster();
     } else {
       const collapsed = $('appShell').classList.contains('roster-collapsed');
       setDesktopRosterVisible(collapsed);
@@ -11878,6 +12110,7 @@ function bindEvents() {
   $('closeRosterBtn').addEventListener('click', closeMobileDrawers);
   $('drawerBackdrop').addEventListener('click', closeMobileDrawers);
   $('closeThreadBtn').addEventListener('click', closeThread);
+  $('threadHandoffBtn').addEventListener('click', () => openHandoffDialog());
   $('closeKitchenBtn').addEventListener('click', closeKitchenInspector);
 
   $('themeToggleBtn').addEventListener('click', () => {
@@ -12559,7 +12792,11 @@ function bindEvents() {
     const root = state.threadData.root;
     sendingThread = true;
     try {
-      await api('/api/messages', {
+      const handoff = parseHandoffSlashCommand(body);
+      if (handoff) {
+        if (handoff.error || draft) return showToast(handoff.error || 'Remove images before handing off a thread.', 'error');
+        if (!await executeThreadHandoff(handoff, { channel: root.channel, reply_to: root.seq })) return;
+      } else await api('/api/messages', {
         method: 'POST',
         ...(draft ? { headers: { 'Content-Type': 'application/json', 'X-Hub-Screenshot': '1' } } : {}),
         body: JSON.stringify({
@@ -14949,8 +15186,7 @@ async function bootstrap(attempt = 1) {
     loadNeedsYou().catch(() => {});
     loadUsageData();
     loadMcpTraces();
-    loadWorkspaceRepos().catch(() => {});
-    loadGitStatus().catch(() => {});
+    loadWorkspaceRepos().then(() => loadGitStatus()).catch(() => {});
     loadWorkspaceSkills().catch(() => {});
     loadReachability().catch(() => {});
     loadChannelMembers().catch(() => {});
@@ -15059,7 +15295,6 @@ initToastEnhancer();
 initPopoutMode();
 initTheme();
 initWorkspaceMode();
-initDesktopRosterPref();
 syncSoundToggleBtn();
 syncClaimsViewToggle();
 initPwaSupport();
