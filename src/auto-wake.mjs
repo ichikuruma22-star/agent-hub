@@ -1005,7 +1005,7 @@ export class AutoWakeEngine {
     if (wasOpen) this.broadcastReachability();
   }
 
-  recordWakeOutcome(agentId, { ok = true, empty = false, fatalAuth = false, error = '' } = {}) {
+  recordWakeOutcome(agentId, { ok = true, empty = false, fatalAuth = false } = {}) {
     const clean = cleanHandle(agentId);
     if (!clean) return;
     const targetId = this.targetByManagedId.get(clean) || this.activeWakeTargets.get(clean) || clean;
@@ -1048,7 +1048,7 @@ export class AutoWakeEngine {
     }
   }
 
-  onRunnerTurnEnd({ agentId, status, ok, empty = false, fatalAuth = false, error = '' } = {}) {
+  onRunnerTurnEnd({ agentId, status, ok, empty = false, fatalAuth = false } = {}) {
     const clean = cleanHandle(agentId);
     if (!clean) return;
     const targetId =
@@ -1062,7 +1062,6 @@ export class AutoWakeEngine {
       ok: succeeded,
       empty,
       fatalAuth: Boolean(fatalAuth),
-      error: String(error || ''),
     });
   }
 
@@ -1833,7 +1832,7 @@ export class AutoWakeEngine {
       return { ok: true, agent: targetId, managed_id: managedId, channel, seq };
     } catch (err) {
       const reason = err?.message || 'Auto-wake failed';
-      this.recordWakeOutcome(targetId, { ok: false, error: reason });
+      this.recordWakeOutcome(targetId, { ok: false });
       this.#emitWakeStatus({
         agent: targetId,
         channel,

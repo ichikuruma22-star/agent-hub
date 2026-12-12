@@ -1,0 +1,23 @@
+{
+  "plugins": [],
+  "categories": {
+    "correctness": "error"
+  },
+  "overrides": [
+    {
+      "files": [
+        "src/browser-cdp.mjs",
+        "src/mcp-core.mjs",
+        "src/project-config.mjs",
+        "src/public/assets/markdown.js",
+        "src/public/assets/terminal-drawer.js",
+        "src/public/assets/views.js",
+        "src/runners/cli-tools.mjs",
+        "src/terminal.mjs"
+      ],
+      "rules": {
+        "no-control-regex": "off"
+      }
+    }
+  ]
+}

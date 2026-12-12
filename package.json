@@ -54,6 +54,7 @@
     "test:runners": "node --no-warnings --test test/runners.test.mjs",
     "test:conformance": "node --no-warnings --test test/conformance.test.mjs",
     "check:repo": "node scripts/check-repo.mjs",
+    "check:quality": "npm exec --yes --ignore-scripts --package=oxlint@1.97.0 -- oxlint --deny-warnings cli.mjs mcp-stdio.mjs src test scripts docs desktop/welcome mobile/welcome",
     "demo:agents": "node --no-warnings scripts/demo-agents.mjs",
     "test:real-claude": "node --no-warnings scripts/test-real-claude.mjs",
     "build:app": "node scripts/build-desktop.mjs"

@@ -1972,7 +1972,7 @@ export function createHubServer(options = {}) {
           return null;
         }
       },
-      onAfterTurn: async ({ agentId, runId, channel, cwd, status, ok, empty = false, costUsd, checkpointBefore, fatalAuth = false, error = '' }) => {
+      onAfterTurn: async ({ agentId, runId, channel, cwd, status, ok, empty = false, costUsd, checkpointBefore, fatalAuth = false }) => {
         if (cwd) invalidateFileCache(cwd);
         let checkpointAfter = '';
         if (cwd) {
@@ -2015,9 +2015,7 @@ export function createHubServer(options = {}) {
           status,
           ok: Boolean(ok),
           empty: Boolean(empty),
-          channel,
           fatalAuth: Boolean(fatalAuth),
-          error: String(error || ''),
         });
         return checkpointAfter ? { checkpointAfter, ref: checkpointAfter } : null;
       },

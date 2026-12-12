@@ -255,7 +255,7 @@ npm run check:repo
 npm run build:app
 ```
 
-[Report a bug](https://github.com/ichikuruma22-star/agent-hub/issues/new/choose) · [Contributing](./CONTRIBUTING.md) · [Code of conduct](./CODE_OF_CONDUCT.md) · [MIT license](./LICENSE)
+[Report a bug](https://github.com/ichikuruma22-star/agent-hub/issues/new/choose) · [Quality reports](https://github.com/ichikuruma22-star/agent-hub/actions/workflows/ci.yml?query=branch%3Amain) · [Contributing](./CONTRIBUTING.md) · [Code of conduct](./CODE_OF_CONDUCT.md) · [MIT license](./LICENSE)
 
 ## Contributors and Star History
 

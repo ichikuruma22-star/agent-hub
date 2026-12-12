@@ -552,19 +552,7 @@ test('Bug #11: local pricing & contextWindow cover all providers and trigger bud
   assert.equal(gptCost, 1.6875);
 
   // E2E: Non-Claude openai-compat agent hits maxBudgetUsd and auto-pauses
-  const mockApi = http.createServer((req, res) => {
-    let raw = '';
-    req.on('data', (d) => (raw += d));
-    req.on('end', () => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end('data: {"choices":[{"delta":{"content":"Expensive answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":200000,"completion_tokens":50000}}\n\n');
-    });
-  });
-  await new Promise((r) => mockApi.listen(0, '127.0.0.1', r));
-  const baseUrl = `http://127.0.0.1:${mockApi.address().port}/v1`;
-  // Note: mockApi is on 127.0.0.1, so to test non-local pricing through RunnerManager we use a mock sessionFactory
-  // that emits gpt-5 usage with remote baseUrl, while also testing real OpenAICompatSession above!
-  mockApi.close();
+  // Use a mock session with a remote URL so the manager applies non-local pricing.
 
   const { url, owner, cleanup } = await startHub({
     runnerSessionFactory: (_provider, { config }) =>

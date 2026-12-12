@@ -63,7 +63,7 @@ jobs:
             echo "Code or config files changed; running full CI."
             echo "all=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Pure docs/markdown changes detected; running fast repo-integrity check only."
+            echo "Docs-only change. Running repo integrity and JavaScript quality checks."
             echo "all=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -85,10 +85,38 @@ jobs:
             echo "Private runtime or config file should not be committed!"
             exit 1
           fi
-          if grep -RInE "(ahub_(ag_)?[0-9a-f]{24,}|BEGIN [A-Z ]*PRIVATE KEY)" src/ cli.mjs mcp-stdio.mjs README.md hub.config.example.json; then
+          # Only show filenames. A matching line could itself contain a secret.
+          if grep -rIlE "(ahub_(ag_)?[0-9a-f]{24,}|BEGIN [A-Z ]*PRIVATE KEY)" src/ cli.mjs mcp-stdio.mjs README.md hub.config.example.json; then
             echo "Potential hardcoded secret detected!"
             exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "The file check could not complete."
+            exit 1
           fi
+
+  quality:
+    name: JavaScript quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Run correctness checks
+        id: lint
+        run: npm run --silent check:quality -- --format=json > "$RUNNER_TEMP/quality.json"
+      - name: Report JavaScript findings
+        if: ${{ !cancelled() && steps.lint.outcome != 'skipped' }}
+        run: node scripts/quality-report.mjs "$RUNNER_TEMP/quality.json"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.lint.outcome != 'skipped' }}
+        with:
+          name: javascript-quality
+          path: ${{ runner.temp }}/quality.json
+          if-no-files-found: error
 
   test:
     needs: [changes]
@@ -106,7 +134,24 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - name: Run zero-dependency test suite
+        if: matrix.os != 'ubuntu-latest' || matrix.node-version != 24
         run: npm test
+      - name: Run test suite with Node coverage
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
+        run: |
+          node --no-warnings --experimental-test-coverage \
+            --test-coverage-include="src/**/*.mjs" --test-coverage-include="src/**/*.js" \
+            --test-coverage-include=cli.mjs --test-coverage-include=mcp-stdio.mjs \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination="$RUNNER_TEMP/coverage.lcov" \
+            --test "test/*.test.mjs"
+          node scripts/quality-report.mjs "$RUNNER_TEMP/coverage.lcov"
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
+        with:
+          name: node-coverage
+          path: ${{ runner.temp }}/coverage.lcov
+          if-no-files-found: error
 
   desktop-rust:
     name: Desktop Rust (Linux test + clippy)

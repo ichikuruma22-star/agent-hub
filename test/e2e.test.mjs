@@ -216,6 +216,7 @@ test('MCP reads, threads, waits, and inbox files deliver authorized screenshots 
 
     const plain = await post({ body: 'no image' });
     const plainRead = await mcpCall('hub_read', { since_seq: root.seq, limit: 1 });
+    assert.equal(plainRead.structuredContent.messages[0].seq, plain.seq);
     assert.deepEqual(plainRead.structuredContent.messages[0].screenshots, []);
     assert.deepEqual(imageBlocks(plainRead), []);
     assert.equal(plainRead.content.length, 1);

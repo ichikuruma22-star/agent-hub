@@ -24,7 +24,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { AutoWakeEngine, LOCAL_CLI_CATALOG, resolveCliSpec } from '../src/auto-wake.mjs';
+import { LOCAL_CLI_CATALOG, resolveCliSpec } from '../src/auto-wake.mjs';
 import { createHubServer } from '../src/server.mjs';
 import { applyHooksConfig, getHooksStatus } from '../src/setup-clients.mjs';
 

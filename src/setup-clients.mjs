@@ -33,7 +33,7 @@ function findTomlSectionRange(lines, sectionName) {
   const target = normalizeTomlHeader(sectionName);
   let start = -1;
   for (let i = 0; i < lines.length; i++) {
-    const m = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(lines[i]);
+    const m = /^\s*\[([^[\]]+)\]\s*(?:#.*)?$/.exec(lines[i]);
     if (m && normalizeTomlHeader(m[1]) === target) {
       start = i;
       break;
@@ -96,7 +96,7 @@ export function removeTomlSection(content, sectionName) {
     let foundIdx = -1;
     let foundEnd = -1;
     for (let i = 0; i < lines.length; i++) {
-      const m = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(lines[i]);
+      const m = /^\s*\[([^[\]]+)\]\s*(?:#.*)?$/.exec(lines[i]);
       if (!m) continue;
       const h = normalizeTomlHeader(m[1]);
       if (h === targetNorm || h.startsWith(`${targetNorm}.`)) {
@@ -135,7 +135,7 @@ function findTomlArrayTableRange(lines, tableName, matchKey, matchValue) {
   const valExpected = String(matchValue ?? '');
 
   for (let i = 0; i < lines.length; i++) {
-    const hdr = /^\s*\[\[([^\[\]]+)\]\]\s*(?:#.*)?$/.exec(lines[i]);
+    const hdr = /^\s*\[\[([^[\]]+)\]\]\s*(?:#.*)?$/.exec(lines[i]);
     if (!hdr || normalizeTomlHeader(hdr[1]) !== target) continue;
 
     let end = lines.length;
@@ -144,7 +144,7 @@ function findTomlArrayTableRange(lines, tableName, matchKey, matchValue) {
         end = j;
         break;
       }
-      const sub = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(lines[j]);
+      const sub = /^\s*\[([^[\]]+)\]\s*(?:#.*)?$/.exec(lines[j]);
       if (sub && !normalizeTomlHeader(sub[1]).startsWith(`${target}.`)) {
         end = j;
         break;

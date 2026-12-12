@@ -150,7 +150,6 @@ import {
 import {
   attachRunnerSSE,
   compactAgentSession,
-  fetchAgentQueue,
   getNextBlockedTarget,
   initRunners,
   interruptManagedAgent,
@@ -191,7 +190,6 @@ import {
   loadLastRead,
   loadMutedChannels,
   loadRightPanelWidth,
-  loadSplitMode,
   loadWorkspaceMode,
   mergeBlindRoundIntoMessages,
   messageMentionsActor,

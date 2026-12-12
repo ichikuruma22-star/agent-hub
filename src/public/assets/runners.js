@@ -1260,7 +1260,7 @@ async function loadProviders(refresh = false) {
 
 // ---------- Accounts & terms, and the BYO model panel ----------
 
-function renderTermsBox(pid, cfg = {}) {
+function renderTermsBox(pid) {
   const t = rs.presets?.terms?.[pid];
   if (!t) {
     $('acTermsBox').innerHTML = '';
@@ -1941,7 +1941,7 @@ function applyProviderToForm(pid, cfg = {}) {
   syncByoCapBadge();
   $('acAgyAccountWrap').classList.toggle('hidden', pid !== 'antigravity');
   if (pid === 'antigravity') $('acAgyAccount').value = cfg.agyAccount || '';
-  renderTermsBox(pid, cfg);
+  renderTermsBox(pid);
   updateYoloVisibility(cfg.approvalMode);
 }
 

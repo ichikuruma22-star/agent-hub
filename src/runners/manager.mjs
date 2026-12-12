@@ -170,7 +170,7 @@ export function classifyTurnError(text) {
 function normalizeOverlapText(text) {
   return String(text || '')
     .toLowerCase()
-    .replace(/[`*_~>#\[\]()]/g, ' ')
+    .replace(/[`*_~>#[\]()]/g, ' ')
     .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
     .trim();
 }
@@ -1807,7 +1807,7 @@ export class RunnerManager {
 
   // ---------------- Routing ----------------
 
-  #isAllowedByChannelRoster(st, channel, { isBroadcastAll = false, autoWakeTarget = '' } = {}) {
+  #isAllowedByChannelRoster(st, channel, { isBroadcastAll = false } = {}) {
     if (typeof this.db.isAgentAllowedInChannel !== 'function') return true;
     const chRow = this.db.getChannel(channel);
     const workspaceId = chRow?.workspace_id || 'default';
@@ -2181,7 +2181,6 @@ export class RunnerManager {
     if (
       !this.#isAllowedByChannelRoster(st, msg.channel, {
         isBroadcastAll: Boolean(msg.meta?.mention_all),
-        autoWakeTarget: String(msg.meta?.auto_wake_target || '').trim().toLowerCase(),
       })
     ) {
       return { ok: false, queued: false, reason: 'channel_roster_blocked' };
@@ -2232,7 +2231,6 @@ export class RunnerManager {
     // Only the owner or a verified multiplayer human teammate (actor/human_teammate set by the server) counts as a human.
     const fromHuman = (msg.meta?.actor === 'human' && msg.sender === this.config.defaultHuman) || msg.meta?.human_teammate === true;
     const isManualWake = Boolean(msg.meta?.manual_wake);
-    const autoWakeTarget = String(msg.meta?.auto_wake_target || '').trim().toLowerCase();
     const isMentionAll = msg.meta?.mention_all === true;
     const directMentionList = isMentionAll
       ? Array.isArray(msg.meta?.direct_mentions)
@@ -2247,7 +2245,7 @@ export class RunnerManager {
       if (st.budgetPaused) return 'budget_paused';
       if (msg.sender === st.config.id) return 'self_mention';
       if (st.config.channels.length && !st.config.channels.includes(msg.channel)) return 'channel_not_configured';
-      if (!this.#isAllowedByChannelRoster(st, msg.channel, { isBroadcastAll, autoWakeTarget })) return 'channel_roster_blocked';
+      if (!this.#isAllowedByChannelRoster(st, msg.channel, { isBroadcastAll })) return 'channel_roster_blocked';
       return null;
     };
 
@@ -3087,7 +3085,6 @@ export class RunnerManager {
     if (
       !this.#isAllowedByChannelRoster(st, msg.channel, {
         isBroadcastAll: Boolean(msg.meta?.mention_all),
-        autoWakeTarget: String(msg.meta?.auto_wake_target || '').trim().toLowerCase(),
       })
     ) {
       this.store.updateRun(run.id, { status: 'not_started', error: `Removed from #${msg.channel} before this run started`, ended_at: nowIso() });

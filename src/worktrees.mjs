@@ -544,9 +544,8 @@ export async function listWorktrees(repoHint, { env = process.env, dataDir = '' 
 
   const parsed = parseWorktreePorcelain(listRes.stdout);
   const managedRoot = path.join(ctx.repo_root, WORKTREE_DIR_NAME);
-  const [normManagedRoot, normRepoRoot, normRunnersRoot] = await Promise.all([
+  const [normManagedRoot, normRunnersRoot] = await Promise.all([
     normPathForCompare(managedRoot),
-    normPathForCompare(ctx.repo_root),
     dataDir ? normPathForCompare(path.join(path.resolve(String(dataDir)), 'runners')) : Promise.resolve(''),
   ]);
 

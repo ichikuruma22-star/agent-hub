@@ -23,9 +23,18 @@ Run the complete test suite:
 npm test
 ```
 
+## Quality reports
+
+Open a [CI run](https://github.com/ichikuruma22-star/agent-hub/actions/workflows/ci.yml?query=branch%3Amain) to see JavaScript findings in the summary. The `javascript-quality` artifact contains the full Oxlint JSON report. Run `npm run check:quality` to reproduce the check locally. npm fetches a pinned development tool on first use. The app and test suite still run without an install.
+
+The check covers the app, scripts, tests, site and desktop and mobile welcome screens. It uses ESLint correctness rules. The files listed in `.oxlintrc.json` intentionally match control characters for ANSI processing, input filtering or internal placeholders.
+
+Full runs also include Rust tests and Clippy, plus Node 24 coverage on Linux. The summary counts only source files loaded by the tests. Download `node-coverage` for the per-file LCOV report.
+
 ## Pull Request Checklist
 
 - [ ] `npm test` passes cleanly with zero warnings.
+- [ ] `npm run check:quality` passes.
 - [ ] No new external dependencies in `package.json`.
 - [ ] New API routes validate inputs and respect auth, `Host`, and `Origin` checks.
 - [ ] Frontend changes maintain strict CSP compliance (no inline scripts or styles) and work in both Dark and Light themes across desktop and mobile widths.
