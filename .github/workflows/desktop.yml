@@ -47,7 +47,7 @@ jobs:
       - run: node scripts/stage-desktop-runtime.mjs
       - run: npx --yes @tauri-apps/cli@2.13.0 build --bundles ${{ matrix.bundles }} ${{ matrix.target }}
         working-directory: desktop
-      - name: Generate SHA-256 checksums for built installers
+      - name: Stage Agent Hub installers and generate SHA-256 checksums
         shell: bash
         run: |
           node -e "
@@ -66,9 +66,13 @@ jobs:
                 if (ent.isDirectory()) {
                   if (ent.name === 'deps' || ent.name === 'build' || ent.name === 'incremental') continue;
                   walk(full);
-                } else if (full.includes(path.sep + 'bundle' + path.sep) && exts.has(path.extname(ent.name))) {
+                } else if (full.includes(path.sep + 'release' + path.sep + 'bundle' + path.sep) && exts.has(path.extname(ent.name))) {
+                  // Match the public filenames on GitHub and exclude bundling tools such as linuxdeploy.
+                  const name = ent.name.replace(/ +/g, '.');
+                  if (!name.startsWith('Agent.Hub_')) continue;
+                  fs.copyFileSync(full, path.join(outDir, name), fs.constants.COPYFILE_EXCL);
                   const hash = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
-                  lines.push(hash + '  ' + ent.name);
+                  lines.push(hash + '  ' + name);
                 }
               }
             }
@@ -79,13 +83,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
-          path: |
-            desktop/target/**/release/bundle/**/*.exe
-            desktop/target/**/release/bundle/**/*.msi
-            desktop/target/**/release/bundle/**/*.dmg
-            desktop/target/**/release/bundle/**/*.deb
-            desktop/target/**/release/bundle/**/*.AppImage
-            desktop/dist-checksums/SHA256SUMS.txt
+          path: desktop/dist-checksums/
           if-no-files-found: error
 
   release:
@@ -106,6 +104,7 @@ jobs:
           mkdir -p release-files
           find dist-artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp -v {} release-files/ \;
           find dist-artifacts -type f -name 'SHA256SUMS.txt' -exec cat {} + | sort -u > release-files/SHA256SUMS.txt
+          (cd release-files && sha256sum --check SHA256SUMS.txt)
           ls -lh release-files
           cat release-files/SHA256SUMS.txt
       - name: Publish GitHub Release

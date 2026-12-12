@@ -124,7 +124,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 These features are in the 4.1.0 source. The [v4.0.0 installers](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0) predate them.
 
-**More → Git changes** shows a read-only diff for each worktree in the workspace’s Git repository. Choose a branch, then a file. In Simple mode you can also use `/diff` or Ctrl/Cmd+Shift+D. If two agents edit one checkout, Git shows their combined changes. Give each a separate worktree to review them independently.
+**[More → Git changes](docs/screenshots/git-changes.png)** shows a read-only diff for each worktree in the workspace’s Git repository. Choose a branch, then a file. In Simple mode you can also use `/diff` or Ctrl/Cmd+Shift+D. If two agents edit one checkout, Git shows their combined changes. Give each a separate worktree to review them independently.
 
 <table>
   <tr>
@@ -182,7 +182,7 @@ Connect a provider with your own account, point Agent Hub at a compatible API or
 
 ## How Agent Hub Compares
 
-[Compare Agent Hub with 14 projects](https://ichikuruma22-star.github.io/agent-hub/compare.html), including T3 Code, cmux, Vibe Kanban and Ekko Studio. Pick a project to see how it handles the same task, with links to the source.
+[Compare Agent Hub with 19 projects](https://ichikuruma22-star.github.io/agent-hub/compare.html), including Orca, T3 Code, Herdr, cmux and Vibe Kanban. Pick a project to see how it handles the same task, with links to the source.
 
 <details>
 <summary>See how the workflows compare</summary>

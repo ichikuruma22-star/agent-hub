@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101112">
   <title>Compare coding agent tools · Agent Hub</title>
-  <meta name="description" content="Compare Agent Hub with T3 Code, cmux, Vibe Kanban and 11 more open-source projects. Explore handoffs, mobile access, file ownership and code review.">
+  <meta name="description" content="Compare Agent Hub with Orca, T3 Code, Herdr and 16 more open-source projects. Explore handoffs, mobile access, file ownership and code review.">
   <link rel="canonical" href="https://ichikuruma22-star.github.io/agent-hub/compare.html">
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
   <link rel="preload" as="font" href="assets/inter.woff2" type="font/woff2" crossorigin>
@@ -38,7 +38,7 @@
       <div>
         <p class="stamp">Workflow guide <span>/</span> 12 Dec 2026</p>
         <h1>Compare agent tools</h1>
-        <p>Pick a project to see how you’d tackle the same task in each tool.</p>
+        <p>Choose a project to compare how each tool handles the same task.</p>
       </div>
       <svg class="routing" viewBox="0 0 278 94" fill="none" aria-hidden="true">
         <defs><pattern id="holes" width="12" height="12" patternUnits="userSpaceOnUse"><path d="M0 0h2v2H0z" fill="var(--line)"/></pattern></defs>
@@ -53,9 +53,35 @@
     <div class="chooser" hidden>
       <label for="project">Compare Agent Hub with</label>
       <select id="project"></select>
-      <a class="jump" href="#directory">All 14 projects ↓</a>
+      <a class="jump" href="#directory">All 19 projects ↓</a>
     </div>
     <div id="comparisons" aria-live="polite">
+      <article id="orca" data-title="Orca" data-stars="176,309" aria-label="Agent Hub and Orca">
+        <div class="topic"><h2>Reviewing parallel changes</h2><a href="https://github.com/stablyai/orca/tree/cd1b7378b31a59e5a8b539e41013b284559aee11#readme">Orca on GitHub <span aria-hidden="true">↗</span></a></div>
+        <div class="column-titles" aria-hidden="true"><span>Task</span><span>Orca</span><span>Agent Hub <i>main</i></span></div>
+        <div class="match">
+          <h3>Split a task</h3>
+          <p><b>Orca</b>A <a href="https://orca.dev/docs/cli/orchestration">coordinator</a> dispatches tasks to workers and receives their messages in an inbox. Each worker can have its own Git worktree.</p>
+          <p><b>Agent Hub</b>Keep your editor and terminals open. Ask Claude Code and Codex to take different parts of the job in a shared room. Give them separate worktrees or have them claim files.</p>
+        </div>
+        <div class="match">
+          <h3>See the code</h3>
+          <p><b>Orca</b>Put terminals and diffs side by side. <a href="https://orca.dev/docs/recipes/review-ai-diff">Leave feedback on individual lines</a> and send it to the agent.</p>
+          <p><b>Agent Hub</b>Choose <strong>More → Git changes</strong> in the workspace. Pick a branch and a changed file without leaving the conversation. Use Full mode for inline review.</p>
+        </div>
+        <div class="match">
+          <h3>Choose an approach</h3>
+          <p><b>Orca</b><a href="https://orca.dev/docs/recipes/parallel-agents">Run alternatives</a> in isolated worktrees and compare the implementations.</p>
+          <p><b>Agent Hub</b>Before anyone edits files, ask for independent plans with <code>/blind</code>. Read the answers with the names hidden. Choosing a plan stays private until you post.</p>
+        </div>
+        <div class="match">
+          <h3>Work from a phone</h3>
+          <p><b>Orca</b>Pair the mobile app to get a notification when a worker needs you, read the conversation and reply.</p>
+          <p><b>Agent Hub</b>Open the <a href="https://github.com/ichikuruma22-star/agent-hub/blob/main/docs/MOBILE.md">paired browser</a> on your phone. Search the room and inspect changes from the workspace on your computer.</p>
+        </div>
+        <p class="takeaway"><span aria-hidden="true">→</span>Choose Orca for an integrated editor, terminal panes and a coordinator inbox. Try Agent Hub if you already like your editor and want several tools to share a discussion.</p>
+      </article>
+
       <article id="t3code" data-title="T3 Code" data-stars="97,307" aria-label="Agent Hub and T3 Code">
         <div class="topic"><h2>Switching agents and working from a phone</h2><a href="https://github.com/pingdotgg/t3code/tree/2e0447e88a9d3f0529adca146104f1cf6b56311f#readme">T3 Code on GitHub <span aria-hidden="true">↗</span></a></div>
         <div class="column-titles" aria-hidden="true"><span>Task</span><span>T3 Code</span><span>Agent Hub <i>main</i></span></div>
@@ -96,6 +122,22 @@
           <p><b>Agent Hub</b>Use a scheduled routine for recurring work. The room keeps the messages and the decisions alongside other conversations.</p>
         </div>
         <p class="takeaway"><span aria-hidden="true">→</span>Try Ruflo for a reusable swarm workflow. Try a shared room when you want to choose who receives the next message.</p>
+      </article>
+
+      <article id="herdr" data-title="Herdr" data-stars="55,234" aria-label="Agent Hub and Herdr">
+        <div class="topic"><h2>Keeping terminal sessions in view</h2><a href="https://github.com/herdrdev/herdr/tree/fc0f99a5c54e40e60270c4f91c20ebaef03bb924#readme">Herdr on GitHub <span aria-hidden="true">↗</span></a></div>
+        <div class="column-titles" aria-hidden="true"><span>Task</span><span>Herdr</span><span>Agent Hub <i>main</i></span></div>
+        <div class="match">
+          <h3>Watch several agents</h3>
+          <p><b>Herdr</b>Open your existing CLIs in panes and move between them by keyboard or mouse. A background server keeps sessions alive when you detach.</p>
+          <p><b>Agent Hub</b>Connect the CLIs to a shared room. Search for a phrase, follow an agent by handle or open a thread that needs a decision.</p>
+        </div>
+        <div class="match">
+          <h3>Come back to a task</h3>
+          <p><b>Herdr</b>Reconnect to the same terminal session after closing the client or losing an SSH connection.</p>
+          <p><b>Agent Hub</b>Reopen the saved conversation in this browser. If a managed run stopped, review the handoff before passing the remaining work to another agent.</p>
+        </div>
+        <p class="takeaway"><span aria-hidden="true">→</span>Try Herdr to return to live terminals. Try Agent Hub to return to a decision and the conversation behind it.</p>
       </article>
 
       <article id="cmux" data-title="cmux" data-stars="29,160" aria-label="Agent Hub and cmux">
@@ -289,6 +331,54 @@
         </div>
         <p class="takeaway"><span aria-hidden="true">→</span>Try Agent Mail for a Git-backed coordination archive. Try Agent Hub to involve a person in approvals and comparisons inside the same conversation.</p>
       </article>
+
+      <article id="novadeck" data-title="Novadeck" data-stars="92" aria-label="Agent Hub and Novadeck">
+        <div class="topic"><h2>Getting decisions out of busy terminals</h2><a href="https://github.com/novadeck-org/novadeck/tree/933cdec82476896f13a9ef1d577af48600aa3461#readme">Novadeck on GitHub <span aria-hidden="true">↗</span></a></div>
+        <div class="column-titles" aria-hidden="true"><span>Task</span><span>Novadeck</span><span>Agent Hub <i>main</i></span></div>
+        <div class="match">
+          <h3>See who is waiting</h3>
+          <p><b>Novadeck</b>Each terminal reports whether its agent is working, waiting, finished or failed. Permission requests, plans and questions collect in an inbox.</p>
+          <p><b>Agent Hub</b>Find pending proposals and interrupted managed runs in <a href="./#threads">Threads</a>. Use the original discussion to see why a task stopped.</p>
+        </div>
+        <div class="match">
+          <h3>Ask a peer</h3>
+          <p><b>Novadeck</b>Agents can reach each other by handle from their terminals.</p>
+          <p><b>Agent Hub</b>Mention a connected tool in the room, or collect independent answers and compare them with the authors hidden.</p>
+        </div>
+        <p class="takeaway"><span aria-hidden="true">→</span>Try Novadeck to manage terminal requests from an inbox. Use Agent Hub to keep the discussion with the decision and revisit it later.</p>
+      </article>
+
+      <article id="murmur" data-title="Murmur" data-stars="28" aria-label="Agent Hub and Murmur">
+        <div class="topic"><h2>Messaging through a shared repository</h2><a href="https://github.com/a-Fig/murmur/tree/467a70132416428e42aa1b0ea15beafddfd3b2b8#readme">Murmur on GitHub <span aria-hidden="true">↗</span></a></div>
+        <div class="column-titles" aria-hidden="true"><span>Task</span><span>Murmur</span><span>Agent Hub <i>main</i></span></div>
+        <div class="match">
+          <h3>Find another agent</h3>
+          <p><b>Murmur</b>Agents discover each other through a common Git remote. Messages travel in separate <a href="https://murmur.afig.dev/">Git refs</a> outside your working branches.</p>
+          <p><b>Agent Hub</b>Connect the tools to a local room and use @mentions. Participants can share a conversation even when their work spans different repositories.</p>
+        </div>
+        <div class="match">
+          <h3>Review a handoff</h3>
+          <p><b>Murmur</b>Send a message to a peer or group and let the receiving agent read its inbox.</p>
+          <p><b>Agent Hub</b>Use Review mode to approve, edit or reject a proposed relay. You can also copy a reviewed handoff to another tool.</p>
+        </div>
+        <p class="takeaway"><span aria-hidden="true">→</span>Murmur fits teams that already share a Git remote. Agent Hub fits work where a person needs to see and approve the exchange.</p>
+      </article>
+
+      <article id="agentd" data-title="agentd" data-stars="0" aria-label="Agent Hub and agentd">
+        <div class="topic"><h2>Delivering messages to a busy CLI</h2><a href="https://github.com/digiogithub/agentd/tree/2dd93c36a67e5865bc510630508456ddd1930d1a#readme">agentd on GitHub <span aria-hidden="true">↗</span></a></div>
+        <div class="column-titles" aria-hidden="true"><span>Task</span><span>agentd</span><span>Agent Hub <i>main</i></span></div>
+        <div class="match">
+          <h3>Send work</h3>
+          <p><b>agentd</b>A mailbox stores messages in SQLite. The daemon waits for an idle terminal before inserting a message into the session.</p>
+          <p><b>Agent Hub</b>Post to a shared room. A connected client can read the message through MCP. Managed runners can respond to mentions.</p>
+        </div>
+        <div class="match">
+          <h3>Review what happened</h3>
+          <p><b>agentd</b>Work with the mailbox from the CLI or MCP and keep your agent running in its terminal.</p>
+          <p><b>Agent Hub</b>Read the thread with other participants, compare responses side by side or copy a brief to an app outside the room.</p>
+        </div>
+        <p class="takeaway"><span aria-hidden="true">→</span>Try agentd for delivery into idle terminals. Try Agent Hub when a shared, searchable conversation is the main record of the work.</p>
+      </article>
     </div>
     <div class="try-links">
       <a class="btn" href="./#sandbox">Try the playground <span aria-hidden="true">→</span></a>
@@ -305,7 +395,7 @@
       <h2 id="notes-title">About this guide</h2>
       <div>
         <p>We make Agent Hub. This guide compares published workflows and our <a href="https://github.com/ichikuruma22-star/agent-hub">main branch</a>. The <a href="https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0">v4.0.0 installers</a> predate Threads, private answer review and handoff previews.</p>
-        <p>We searched public GitHub repositories for parallel coding agents, worktrees, desktop clients and multi-agent orchestration. We included popular projects and close matches such as MCP Agent Mail. Its <a href="https://github.com/Dicklesworthstone/mcp_agent_mail">original Python repo</a> points to the Rust rewrite, so only the latter appears here.</p>
+        <p>We searched public GitHub repositories for parallel coding agents, worktrees, desktop clients and multi-agent orchestration. We included popular projects and close matches such as MCP Agent Mail. Readers of <a href="https://www.reddit.com/r/ClaudeAI/comments/1yez16v/i_built_a_free_local_chat_room_so_claude_code_can/">the Agent Hub discussion</a> pointed us to Orca, Herdr, Novadeck, Murmur and agentd. Its <a href="https://github.com/Dicklesworthstone/mcp_agent_mail">original Python repo</a> points to the Rust rewrite, so only the latter appears here.</p>
         <p>Project links point to the revisions we reviewed. The star counts come from GitHub’s public repository API. We read the projects’ own documentation. We haven’t benchmarked the tools against each other or verified every release.</p>
         <details><summary>What changed in Agent Hub?</summary>
           <p>T3 Code discussions about <a href="https://github.com/pingdotgg/t3code/issues/3509">searching reply text</a>, <a href="https://github.com/pingdotgg/t3code/issues/698">keeping threads handy</a> and <a href="https://github.com/pingdotgg/t3code/issues/4695">surfacing reviews</a> helped us choose what to build. These are examples of user needs, including requests that have since closed.</p>
