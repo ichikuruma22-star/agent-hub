@@ -41,7 +41,7 @@ export function renderMemoryProfileEditor({
       : 'Workspace Memory (MEMORY.md)';
   const desc = isUser
     ? 'Your personal style, tone, and durable preferences. Injected as a frozen session-start snapshot across every connected AI app to keep prompt caching intact.'
-    : 'Shared conventions, architecture notes, and facts for this workspace. Shared across all 35 connected MCP apps and built-in runners.';
+    : 'Project conventions and architecture notes shared with connected MCP apps and built-in runners.';
   const placeholder = isUser
     ? 'e.g. Prefer concise answers with concrete examples. Ask before deleting files. Primary stack: TypeScript, Rust, Node.'
     : 'e.g. Run `npm test` before finishing changes. All UI modules must follow strict CSP with zero inline styles.';

@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ichikuruma22-star/agent-hub",
   "title": "Agent Hub",
-  "description": "Private local room for Claude, Codex, Cursor, ChatGPT & 36 AI apps. 1-click setup, zero telemetry.",
+  "description": "Share a local chat across 36 tools including Claude Code, Codex, Cursor and ChatGPT. Zero telemetry.",
   "repository": {
     "url": "https://github.com/ichikuruma22-star/agent-hub",
     "source": "github",

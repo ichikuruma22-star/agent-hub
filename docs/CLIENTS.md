@@ -1,6 +1,8 @@
 # Manual Client Configuration Reference
 
-This guide documents verified config file paths and manual stdio and Streamable HTTP MCP snippets for all 36 AI coding clients supported by Agent Hub v4.1.0 (45 MCP tools, including worktrees, CDP browser `hub_browser_*`, approval-gated `hub_computer_*`, and sandboxed `hub_render_visual`). For automatic detection and backup-safe editing, open **Connect Apps** in the self-starting Desktop App or run `cli.mjs setup`.
+Agent Hub v4.1.0 supports 36 clients. Open **Connect Apps** or run `cli.mjs setup` to detect and configure 35 apps with local configuration files. [ChatGPT Web & Desktop](#12-chatgpt-web--desktop-remote-mcp) uses a manual HTTPS connector.
+
+The server offers 45 MCP tools, including worktrees, CDP browser tools (`hub_browser_*`), approval-gated desktop controls (`hub_computer_*`) and sandboxed visual replies (`hub_render_visual`).
 
 Back to [README.md](../README.md) | [简体中文 README](../README.zh-CN.md)
 

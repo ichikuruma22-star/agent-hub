@@ -7139,7 +7139,7 @@ function openSaveSkillDialog(seq) {
   const defaultName = (m?.subject || `turn-${seq}`).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || `skill-${seq}`;
   openTurnActionDialog({
     title: `Save #${seq} as Skill`,
-    desc: 'Create an agentskills.io-compatible SKILL.md reusable via /slash commands and MCP across all 35 connected AI apps.',
+    desc: 'Save this reply as a SKILL.md file. Reuse it through slash commands or MCP in your connected apps.',
     bodyHtml: `<form class="turn-action-form">
       <label class="field-label">
         <span>Skill name (slash slug)</span>
