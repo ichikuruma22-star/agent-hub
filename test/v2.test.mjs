@@ -115,6 +115,7 @@ async function startTestHub(extra = {}) {
     host: '127.0.0.1',
     port: 0,
     dataDir,
+    rootDir: extra.rootDir || fs.mkdtempSync(path.join(dataDir, 'project-')),
     token,
     seed: true,
     bridgeEnabled: false,
@@ -4082,6 +4083,7 @@ test('v2.5.0 1-Click Auto-Connect Backend: setup-clients enrichment, /api/setup/
   );
 
   const ctx = await startTestHub({
+    rootDir: ROOT_DIR, // This test verifies the installed command points to the real mcp-stdio.mjs.
     setupHomeDir: fakeHome,
     setupAppDataDir: fakeAppData,
     setupEnv: { PATH: '', APPDATA: fakeAppData },

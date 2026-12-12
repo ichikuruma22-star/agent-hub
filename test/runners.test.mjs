@@ -329,7 +329,9 @@ function sseCollector(url) {
 async function startHub(extra = {}) {
   const base = process.env.AGENT_HUB_TEST_TMP || os.tmpdir();
   const tmpDir = fs.mkdtempSync(path.join(base, 'ahub-runner-'));
-  const hub = createHubServer({ host: '127.0.0.1', port: 0, dataDir: tmpDir, token: TOKEN, seed: true, bridgeEnabled: false, runnerApiAdmin: true, ...extra });
+  // Mock turns must not checkpoint the developer's checkout when run in a linked worktree.
+  const rootDir = fs.mkdtempSync(path.join(tmpDir, 'project-'));
+  const hub = createHubServer({ host: '127.0.0.1', port: 0, dataDir: tmpDir, rootDir, token: TOKEN, seed: true, bridgeEnabled: false, runnerApiAdmin: true, ...extra });
   const { url } = await hub.listen();
   const headers = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
   const call = async (method, p, body) => {
@@ -863,7 +865,7 @@ test('Server matches the preview: disabled or elsewhere-listening agents get an 
 test('A reclaimed handle never inherits its predecessor notifications (direct or broadcast), across a restart', async () => {
   const base = process.env.AGENT_HUB_TEST_TMP || os.tmpdir();
   const dataDir = fs.mkdtempSync(path.join(base, 'ahub-heir-'));
-  const make = () => createHubServer({ host: '127.0.0.1', port: 0, dataDir, token: TOKEN, seed: true, bridgeEnabled: false, runnerApiAdmin: true });
+  const make = () => createHubServer({ host: '127.0.0.1', port: 0, dataDir, rootDir: dataDir, token: TOKEN, seed: true, bridgeEnabled: false, runnerApiAdmin: true });
   const client = (url) => async (method, p, body) => {
     const res = await fetch(`${url}${p}`, { method, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, json: await res.json().catch(() => ({})) };
@@ -900,7 +902,7 @@ test('A reclaimed handle never inherits its predecessor notifications (direct or
 test('Restart: a never-started request can be retried once; an interrupted one needs confirmation', async () => {
   const base = process.env.AGENT_HUB_TEST_TMP || os.tmpdir();
   const dataDir = fs.mkdtempSync(path.join(base, 'ahub-restart-'));
-  const make = () => createHubServer({ host: '127.0.0.1', port: 0, dataDir, token: TOKEN, seed: true, bridgeEnabled: false, runnerApiAdmin: true });
+  const make = () => createHubServer({ host: '127.0.0.1', port: 0, dataDir, rootDir: dataDir, token: TOKEN, seed: true, bridgeEnabled: false, runnerApiAdmin: true });
   const client = (url) => async (method, p, body) => {
     const res = await fetch(`${url}${p}`, { method, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, json: await res.json().catch(() => ({})) };
@@ -1616,8 +1618,9 @@ test('Memory: agents save and recall over MCP by scope; the owner manages notes;
 
 test('Channels: deleting an agent\'s only room leaves it listening nowhere, across a restart and a re-created room (Astra #662)', async () => {
   const dataDir = fs.mkdtempSync(path.join(process.env.AGENT_HUB_TEST_TMP || os.tmpdir(), 'ahub-recreate-'));
+  const rootDir = fs.mkdtempSync(path.join(dataDir, 'project-'));
   const boot = async () => {
-    const hub = createHubServer({ host: '127.0.0.1', port: 0, dataDir, token: TOKEN, seed: true, bridgeEnabled: false, runnerApiAdmin: false });
+    const hub = createHubServer({ host: '127.0.0.1', port: 0, dataDir, rootDir, token: TOKEN, seed: true, bridgeEnabled: false, runnerApiAdmin: false });
     const { url } = await hub.listen();
     const login = await fetch(`${url}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
     const cookie = (login.headers.get('set-cookie') || '').split(';')[0];
@@ -1648,14 +1651,16 @@ test('Channels: deleting an agent\'s only room leaves it listening nowhere, acro
     assert.equal(patched.json.agent.config.noChannels, false);
     await owner('POST', '/api/messages', { channel: 'solo', sender: 'human', body: 'welcome back' });
     let runs = [];
-    for (let i = 0; i < 60 && !runs.length; i++) {
+    for (let i = 0; i < 60; i++) {
       runs = (await owner('GET', '/api/runner/runs?agent=lone')).json.runs;
-      if (!runs.length) await new Promise((r) => setTimeout(r, 100));
+      if (runs[0]?.status === 'done' || runs[0]?.status === 'error') break;
+      await new Promise((r) => setTimeout(r, 100));
     }
     assert.equal(runs.length, 1);
+    assert.equal(runs[0].status, 'done');
   } finally {
     await hub.close();
-    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    await fs.promises.rm(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -2480,6 +2485,7 @@ test('Phase 4D: Hub-supervised background jobs enforce owner auth & protected gu
       host: '127.0.0.1',
       port: 0,
       dataDir,
+      rootDir: workDir,
       token,
       defaultHuman: 'owner',
       seed: false,

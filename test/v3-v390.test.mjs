@@ -168,6 +168,7 @@ async function startTestHub(extraOpts = {}) {
     host: '127.0.0.1',
     port: 0,
     dataDir,
+    rootDir: extraOpts.rootDir || fs.mkdtempSync(path.join(dataDir, 'project-')),
     token: testToken,
     writePidFile: false,
     automationsAutoStart: false,
