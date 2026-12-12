@@ -583,12 +583,12 @@ test('Full E2E: auth, security headers, REST CRUD, SSE replay, abortable wait, b
       const child = spawn(
         process.execPath,
         ['--no-warnings', STDIO_SCRIPT, '--agent', 'codex', '--url', url, '--data-dir', tmpDir],
-        { env: { ...process.env, AGENT_HUB_TOKEN: token }, stdio: ['pipe', 'pipe', 'pipe'] },
+        { env: { ...process.env, AGENT_HUB_TOKEN: token }, stdio: ['pipe', 'pipe', 'pipe'], timeout: 20_000 },
       );
       const received = [];
       let buf = '';
       let err = '';
-      let wokePosted = false;
+      let wakePost;
       child.stdout.on('data', (d) => {
         buf += d.toString('utf8');
         let idx;
@@ -598,21 +598,28 @@ test('Full E2E: auth, security headers, REST CRUD, SSE replay, abortable wait, b
           if (line) {
             const parsed = JSON.parse(line);
             received.push({ ts: Date.now(), msg: parsed });
-            // Deterministically post wake message ONLY after concurrent ping (id=21) succeeds
-            if (parsed.id === 21 && !wokePosted) {
-              wokePosted = true;
-              fetch(`${url}/api/messages`, {
+            if (parsed.id === 21 && !wakePost) {
+              wakePost = fetch(`${url}/api/messages`, {
                 method: 'POST',
                 headers,
                 body: JSON.stringify({ channel: 'general', sender: 'human', body: 'Wake up @codex!' }),
-              }).then(() => child.stdin.end());
+                signal: AbortSignal.timeout(10_000),
+              }).then(async (res) => {
+                assert.equal(res.status, 201);
+                return res.json();
+              }).catch((error) => {
+                child.kill();
+                reject(error);
+              });
             }
+            // EOF cancels a pending hub_wait. The POST can finish before its reply reaches stdout.
+            if (received.length === 2) child.stdin.end();
           }
         }
       });
       child.stderr.on('data', (d) => { err += d.toString('utf8'); });
       child.on('error', reject);
-      child.on('close', () => resolve({ received, err }));
+      child.on('close', () => resolve({ received, err, wakePost }));
 
       // Fire a 10s blocking hub_wait FIRST, then immediately send ping
       child.stdin.write(
@@ -627,10 +634,14 @@ test('Full E2E: auth, security headers, REST CRUD, SSE replay, abortable wait, b
     });
 
     assert.equal(stdioEvents.received.length, 2, `Expected 2 pure JSON-RPC lines; stderr=${stdioEvents.err}`);
-    // Ping (id 21) MUST arrive BEFORE hub_wait (id 20) wakes at 250ms!
     assert.equal(stdioEvents.received[0].msg.id, 21, 'Concurrent ping must not be head-of-line blocked by hub_wait');
+    assert.equal(stdioEvents.received[0].msg.error, undefined);
     assert.equal(stdioEvents.received[1].msg.id, 20);
-    assert.equal(stdioEvents.received[1].msg.result.structuredContent.woke, true);
+    assert.equal(stdioEvents.received[1].msg.error, undefined);
+    const wake = await stdioEvents.wakePost;
+    const waited = stdioEvents.received[1].msg.result.structuredContent;
+    assert.equal(waited.woke, true);
+    assert.ok(waited.messages.some((message) => message.seq === wake.message.seq));
 
     // 9. Structured handoff card via MCP hub_handoff (APP-PLAN §11 #13)
     const handoffRes = await (
