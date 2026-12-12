@@ -165,17 +165,20 @@ test('Git changes keeps file boundaries, treats patches as text and labels workt
   const { changeFiles, checkoutButton } = await import('../src/public/assets/git-changes.js');
   const { renderUnifiedDiffLines } = await import('../src/public/assets/views.js');
   const parts = changeFiles([
-    'diff --git a/file one.txt b/file one.txt', '@@ -1 +1 @@', '-a', '+<script>',
+    'diff --git a/file one.txt b/file one.txt', '@@ -1 +1 @@', '-a', '+<script> & <SCRIPT>',
     '+diff --git a/pretend b/pretend', 'diff --git a/second b/second', '+b',
   ].join('\n'));
   assert.deepEqual(parts.map(part => part.file), ['file one.txt', 'second']);
   assert.match(parts[0].patch, /pretend/);
-  assert.doesNotMatch(renderUnifiedDiffLines(parts[0].patch), /<script>/);
+  const diff = renderUnifiedDiffLines(parts[0].patch);
+  assert.ok(diff.includes('+&lt;script&gt; &amp; &lt;SCRIPT&gt;'));
+  assert.doesNotMatch(diff, /<script\b/i);
   assert.deepEqual(changeFiles(''), []);
   const button = checkoutButton({ id: 'demo', branch: '<test>', agent: 'codex', dirty_count: 2, ahead: 1 }, true);
   assert.match(button, /@codex · 2 uncommitted · 1 ahead/);
   assert.match(button, /aria-pressed="true"/);
-  assert.doesNotMatch(button, /<test>/);
+  assert.ok(button.includes('&lt;test&gt;'));
+  assert.doesNotMatch(button, /<test\b/i);
   assert.match(checkoutButton({ id: 'missing', prunable: true }, false), /disabled/);
 });
 
@@ -192,7 +195,10 @@ test('Thread library scopes bookmarks by workspace and escapes room contents', a
     seq: 5, title: 'Fix <i>', sender: 'human', preview: '<img>', match_sender: 'claude', replies: 2,
     updated: '2026-12-01T16:00:00Z', pending: 1,
   }, true, '<test>');
-  assert.doesNotMatch(html, /<i>|<img>|<test>/);
+  assert.ok(html.includes('Fix &lt;i&gt;'));
+  assert.ok(html.includes('#&lt;test&gt;'));
+  assert.ok(html.includes('&lt;img&gt;'));
+  assert.doesNotMatch(html, /<(?:i|img|test)\b/i);
   assert.match(html, /Pending proposal/);
   assert.match(html, /aria-pressed="true"/);
 });
@@ -202,7 +208,7 @@ test('Answer review masks authors, ignores sealed and deleted replies and detect
   const agents = ['codex', 'claude'];
   const root = { id: 'abc', seq: 1, body: 'How?', channel: 'general', meta: { compare: { agents } } };
   const reply = (seq, sender, extra) => ({
-    seq, sender, body: 'Use <script>', channel: 'general', reply_to: 1, meta: { model: 'private-model' }, ...extra,
+    seq, sender, body: 'Use <script> & <Script>', channel: 'general', reply_to: 1, meta: { model: 'private-model' }, ...extra,
   });
   const replies = [reply(2, 'codex'), reply(3, 'claude'), reply(4, 'codex'), reply(5, 'human'),
     reply(6, 'codex', { meta: { blind_sealed: true } }), reply(7, 'claude', { deleted_at: 'now' }),
@@ -212,7 +218,9 @@ test('Answer review masks authors, ignores sealed and deleted replies and detect
   assert.deepEqual(answers.map(a => a.seq), [4, 3]);
   assert.deepEqual(shuffledAnswers(answers, () => 0).map(a => a.seq), [3, 4]);
   const card = reviewCard(answers[0], 0, -1);
-  assert.doesNotMatch(card, /codex|private-model|<script>/);
+  assert.ok(card.includes('Use &lt;script&gt; &amp; &lt;Script&gt;'));
+  assert.doesNotMatch(card, /<script\b/i);
+  assert.doesNotMatch(card, /codex|private-model/);
   assert.match(card, /Answer A/);
   assert.match(reviewCard(answers[0], 0, 0), /@codex/);
   assert.equal(sameReview(thread, structuredClone(thread)), true);
