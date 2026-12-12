@@ -282,6 +282,10 @@
                 <span data-icon="externalLink"></span>
                 <span>Pop out room</span>
               </button>
+              <button type="button" id="changesBtn" class="mobile-overflow-item" role="menuitem">
+                <span data-icon="gitDiff"></span>
+                <span>Git changes</span>
+              </button>
               <button type="button" id="feedbackBtn" class="mobile-overflow-item" role="menuitem">
                 <span data-icon="chat"></span>
                 <span>Give feedback</span>
@@ -1778,6 +1782,25 @@
       <p id="compareReviewNote" class="modal-desc tight" role="status"></p>
       <div id="compareReviewList"></div>
       <div id="compareActions"></div>
+    </div>
+  </dialog>
+
+  <dialog id="changesDialog" class="modal-dialog" aria-labelledby="changesHeading">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="changesHeading">Git changes</h2>
+        <span id="changesWorkspace" class="mono-meta"></span>
+        <button type="button" id="changesRefresh" class="ghost-icon-btn" aria-label="Refresh changes"><span data-icon="refresh"></span></button>
+        <button type="button" id="changesClose" class="ghost-icon-btn" aria-label="Close changes"><span data-icon="close"></span></button>
+      </div>
+      <div class="changes-layout">
+        <div id="changesCheckouts" role="group" aria-label="Worktrees"></div>
+        <div class="changes-content">
+          <p id="changesStatus" role="status"></p>
+          <select class="field-select" aria-label="Changed file" id="changesFile" hidden></select>
+          <div id="changesPreview"></div>
+        </div>
+      </div>
     </div>
   </dialog>
 

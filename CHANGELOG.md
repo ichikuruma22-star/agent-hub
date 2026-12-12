@@ -4,7 +4,10 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-12
+
 ### Added
+- Choose **More → Git changes** to review a workspace’s branches and worktrees one file at a time. This read-only view keeps your conversation open. In Simple mode, use `/diff` or Ctrl/Cmd+Shift+D.
 - Open **Threads** to search active rooms in the current workspace by message, sender or room. Owners can save threads in the browser, find pending proposals and interrupted work, and preview a handoff directly from a result.
 - **Compare without names** shuffles visible answers and hides author labels and run details until you choose. Open it straight from Threads to skip the named preview.
 - Review a thread handoff before queuing it or copy a brief to another app. Failed and interrupted managed replies offer a recovery action.
@@ -16,6 +19,9 @@ All notable changes to Agent Hub are documented here.
 - Simple mode starts with the agent panel folded unless you chose a layout. Setup, room tools and model options now reveal secondary actions on demand.
 - Handoffs and quota fallback use the original thread goal and recent visible replies. A stale preview requires another review.
 - GitHub actions follow the selected repository. PR drafts keep edits across drawer refreshes and failures in the same tab. Branch changes and new commits invalidate stale generated drafts before creation.
+
+### Fixed
+- Desktop launches now check standard install directories for coding CLIs when the graphical session has a shorter PATH than your terminal.
 
 ## [4.0.0] - 2026-12-10
 

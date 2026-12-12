@@ -60,6 +60,7 @@ import { renderDiffDrawer, renderProjectScriptsBar } from './diff-drawer.js';
 import { bindSwarmGraphEvents, renderSwarmGraph } from './graph.js';
 import { hydrateIcons, iconSvg } from './icons.js';
 import { createThreadLibrary } from './thread-library.js';
+import { bindGitChanges } from './git-changes.js';
 import { openAnswerReview, reviewAnswers } from './answer-review.js';
 import { renderAttentionStrip, renderMcpInspector } from './inspector.js';
 import { createKeyRegistry, formatKeyCombo } from './keys.js';
@@ -632,6 +633,7 @@ function showAuthDialog() {
   $('compareReviewDialog')?.close();
   $('threadsDialog')?.close();
   $('feedbackDialog')?.close();
+  $('changesDialog')?.close();
   $('turnActionDialog')?.close();
   const dlg = $('authDialog');
   const desc = $('authOsDesc');
@@ -682,6 +684,8 @@ function syncActorSession() {
   const actor = currentActor();
   const isTeammate = isTeammateSession();
   $('threadsBtn').classList.toggle('hidden', isTeammate);
+  $('changesBtn').classList.toggle('hidden', isTeammate);
+  if (isTeammate) $('changesDialog').close();
   if (isTeammate && $('threadsDialog').open) {
     $('compareReviewDialog').close();
     $('threadsDialog').close();
@@ -877,6 +881,7 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
 
   const valid = state.workspaces.some((w) => w.id === targetId && !w.archived) ? targetId : 'default';
   if (valid !== state.workspaceId) {
+    $('changesDialog').close();
     $('threadsDialog').close();
     $('compareReviewDialog').close();
     closeThread();
@@ -9004,7 +9009,10 @@ async function executeSlashCommand(parsed) {
     return true;
   }
   if (parsed.command === 'diff') {
-    if (state.uiMode === 'simple') return showToast('Switch to Full mode to inspect Git diffs.', 'info'), true;
+    if (state.uiMode === 'simple') {
+      showGitChanges();
+      return true;
+    }
     await openDiffDrawer();
     return true;
   }
@@ -10825,6 +10833,7 @@ function buildPaletteItems(query) {
     ...(!isTeammate
       ? [
           { group: 'Navigation', icon: 'list', label: 'Threads', keywords: 'saved bookmarks recent search interrupted resume conversations', run: () => threadLibrary.show() },
+          { group: 'Navigation', icon: 'gitDiff', label: 'Git changes', keywords: 'branch files worktrees diff read only', run: () => showGitChanges() },
           { group: 'Navigation', icon: 'bell', label: 'Needs You Inbox (Relays, Approvals, Paused, Leases, Worktrees)', keywords: 'needs you inbox relays approvals paused hop ceiling leases blind worktrees', run: () => openNeedsYouDrawer() },
         ]
       : []),
@@ -11872,8 +11881,15 @@ function bindSettingsDialog() {
 
 // ---------------- Event Wiring ----------------
 
+let showGitChanges;
+
 function bindEvents() {
   setUnauthorizedHandler(showAuthDialog);
+  showGitChanges = bindGitChanges({ workspace: currentWorkspace, isOwner: () => !isTeammateSession() });
+  $('changesBtn').addEventListener('click', () => {
+    closeMobileOverflowMenu();
+    showGitChanges();
+  });
   threadLibrary = createThreadLibrary({
     workspace: currentWorkspace,
     isOwner: () => !isTeammateSession(),
@@ -14919,8 +14935,8 @@ function bindEvents() {
         label: 'Toggle Git Diff & Review Drawer',
         category: 'Tools',
         allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => (state.diffOpen ? closeDiffDrawer() : openDiffDrawer()),
+        when: () => noOpenDialog() && !isTeammateSession(),
+        run: () => state.uiMode === 'simple' ? showGitChanges() : (state.diffOpen ? closeDiffDrawer() : openDiffDrawer()),
       },
       {
         id: 'terminal-drawer',

@@ -161,6 +161,24 @@ const inst = (id, role, config = {}) => ({
   state: { run_id: null, queue: 0 },
 });
 
+test('Git changes keeps file boundaries, treats patches as text and labels worktrees', async () => {
+  const { changeFiles, checkoutButton } = await import('../src/public/assets/git-changes.js');
+  const { renderUnifiedDiffLines } = await import('../src/public/assets/views.js');
+  const parts = changeFiles([
+    'diff --git a/file one.txt b/file one.txt', '@@ -1 +1 @@', '-a', '+<script>',
+    '+diff --git a/pretend b/pretend', 'diff --git a/second b/second', '+b',
+  ].join('\n'));
+  assert.deepEqual(parts.map(part => part.file), ['file one.txt', 'second']);
+  assert.match(parts[0].patch, /pretend/);
+  assert.doesNotMatch(renderUnifiedDiffLines(parts[0].patch), /<script>/);
+  assert.deepEqual(changeFiles(''), []);
+  const button = checkoutButton({ id: 'demo', branch: '<test>', agent: 'codex', dirty_count: 2, ahead: 1 }, true);
+  assert.match(button, /@codex · 2 uncommitted · 1 ahead/);
+  assert.match(button, /aria-pressed="true"/);
+  assert.doesNotMatch(button, /<test>/);
+  assert.match(checkoutButton({ id: 'missing', prunable: true }, false), /disabled/);
+});
+
 test('Thread library scopes bookmarks by workspace and escapes room contents', async () => {
   const { readSavedThreads, toggleSavedThread, threadRow } = await import('../src/public/assets/thread-library.js');
   const storage = { getItem: k => storage[k], setItem: (k, v) => { storage[k] = v; } };

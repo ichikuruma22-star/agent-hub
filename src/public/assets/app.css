@@ -3169,6 +3169,49 @@ svg.icon {
 .board-disk-head .icon { width: 14px; height: 14px; }
 .board-disk-alert ul { margin: 0; padding-left: 18px; }
 
+/* On-demand Git review in either workspace mode. */
+#changesDialog { max-width: min(1020px, 95vw); }
+#changesDialog .modal-card { gap: 16px; max-height: 92dvh; background: var(--bg-rail); overflow: auto; }
+#changesDialog .modal-head { align-items: center; justify-content: start; gap: 12px; }
+#changesHeading { flex-shrink: 0; }
+#changesWorkspace { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#changesRefresh { margin-left: auto; }
+.changes-layout { display: grid; grid-template-columns: minmax(180px, 27%) minmax(0, 1fr); gap: 18px; min-height: 240px; }
+#changesCheckouts { display: flex; flex-direction: column; gap: 6px; max-height: 60dvh; overflow: auto; }
+#changesCheckouts:empty { display: none; }
+#changesCheckouts:empty + .changes-content { grid-column: 1 / -1; }
+#changesCheckouts button {
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  outline-offset: -3px;
+}
+#changesCheckouts button:hover { background: var(--bg-surface-hover); }
+#changesCheckouts [aria-pressed="true"] { border-color: var(--accent-text); color: var(--accent-text); }
+#changesCheckouts span, #changesStatus { font-size: 13px; color: var(--text-secondary); }
+#changesStatus { margin: 0; overflow-wrap: anywhere; line-height: 1.5; }
+#changesFile { width: 100%; margin-top: 10px; }
+#changesFile[hidden] { display: none; }
+#changesPreview .wt-diff-code { margin-top: 10px; max-height: 51dvh; background: var(--bg-inset); }
+#changesPreview .diff-line.meta { color: var(--text-secondary); }
+@media (max-width: 700px) {
+  #changesDialog .modal-card { padding: 14px; gap: 10px; }
+  .changes-layout { display: block; overflow: auto; }
+  #changesCheckouts { flex-direction: row; margin-bottom: 10px; padding-bottom: 5px; }
+  #changesCheckouts button { min-width: min(68vw, 180px); padding: 10px; }
+  #changesFile { font-size: 16px; }
+  #changesPreview .diff-line { width: 100%; }
+  #changesPreview .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+
 /* Threads and private answer review */
 #threadsDialog .modal-card, #compareReviewDialog .modal-card {
   max-height: min(86dvh, 820px);

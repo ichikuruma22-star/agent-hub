@@ -2766,7 +2766,7 @@ export function renderLedgerSecretsList(secrets = [], { revealed = new Map() } =
     .join('');
 }
 
-function renderUnifiedDiffLines(diffText, maxLines = 360) {
+export function renderUnifiedDiffLines(diffText, maxLines = 360) {
   const raw = String(diffText || '');
   if (!raw.trim()) return '<p class="mono-meta wt-diff-empty">No diff changes between this worktree and its base branch.</p>';
   const allLines = raw.split('\n');

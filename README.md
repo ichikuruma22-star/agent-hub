@@ -122,7 +122,9 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 ## What's new on main
 
-The [v4.0.0 installers](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0) predate these updates. Run from source to try them. Simple mode now starts with the agent panel folded unless you’ve saved a different layout.
+These features are in the 4.1.0 source. The [v4.0.0 installers](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0) predate them.
+
+**More → Git changes** shows a read-only diff for each worktree in the workspace’s Git repository. Choose a branch, then a file. In Simple mode you can also use `/diff` or Ctrl/Cmd+Shift+D. If two agents edit one checkout, Git shows their combined changes. Give each a separate worktree to review them independently.
 
 <table>
   <tr>
