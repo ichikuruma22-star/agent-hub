@@ -294,6 +294,8 @@ nav a:hover, footer a:not(.brand):hover, .extras a:hover, .subline a:hover, .rel
 #vote-again { gap: 6px; color: #fff; height: 38px; }
 
 /* Product tour and installation */
+.tour-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.tour-title .text-link { margin: 0; }
 .section { margin-top: clamp(78px, 8vw, 116px); }
 h2 { font-weight: 560; font-size: clamp(32px, 3.3vw, 46px); line-height: 1.1; letter-spacing: -.062em; }
 .tour { display: grid; grid-template-columns: 29% minmax(0, 1fr); gap: 6%; margin-top: 44px; align-items: center; }
@@ -302,7 +304,7 @@ h2 { font-weight: 560; font-size: clamp(32px, 3.3vw, 46px); line-height: 1.1; le
   display: block;
   width: 100%;
   border-top: 1px solid var(--line);
-  padding: 23px 0;
+  padding: 16px 0;
   color: var(--body);
 }
 .choices button:last-child { border-bottom: 1px solid var(--line); }
@@ -419,7 +421,7 @@ footer .brand { margin-right: auto; color: var(--ink); }
 @media (max-width: 620px) {
   .wrap { width: min(92%, 480px); }
   .github { font-size: 13px; height: 36px; padding: 0 10px; }
-  nav { font-size: 13px; gap: 4px; }
+  nav { font-size: 13px; gap: 4px 12px; flex-wrap: wrap; }
   #intro { padding: 28px 0; gap: 27px; }
   .lead { display: block; }
   .stacked { display: none; }

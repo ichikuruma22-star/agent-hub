@@ -1483,6 +1483,18 @@ export function createHubServer(options = {}) {
     void automationEngine.fireHook(eventName, payload).catch(() => {});
   }
 
+  // Only the owner gets this revision. Hash visible content, never a sealed answer.
+  function comparisonRevision(thread) {
+    if (!thread?.root?.meta?.compare || thread.root.deleted_at || thread.root.meta.blind_round?.status === 'sealed') return null;
+    const hash = crypto.createHash('sha256');
+    for (const m of [thread.root, ...thread.replies]) {
+      if (!m.deleted_at && !m.meta?.blind_sealed) {
+        hash.update(JSON.stringify([m.id, m.seq, m.channel, m.sender, m.subject, m.body]));
+      }
+    }
+    return hash.digest('hex');
+  }
+
   function postAndBroadcast({ wake = true, forceWake = false, skipAutoWake = false, deferDelivery = false, ...msgParams }) {
     const message = db.postMessage({ ...msgParams, activeWaiters: getActiveWaiters() });
     const isSealedBlindReply = message.meta?.blind_sealed === true;
@@ -7606,6 +7618,21 @@ export function createHubServer(options = {}) {
         }
       }
 
+      if (req.method === 'GET' && pathname === '/api/threads') {
+        requireOwner('Only the owner can browse threads across rooms');
+        const params = urlObj.searchParams;
+        const workspace = params.get('workspace_id') || 'default';
+        const before = params.has('before') ? Number(params.get('before')) : null;
+        if (before !== null && (!Number.isSafeInteger(before) || before < 1)) {
+          throw new HttpError(400, 'Invalid thread cursor');
+        }
+        return sendJson(res, 200, db.listThreads({
+          workspace, before, query: params.get('q') || '',
+          review: params.get('filter') === 'review',
+          saved: params.get('filter') === 'saved' ? params.getAll('id').slice(0, 100) : null,
+        }));
+      }
+
       if (req.method === 'GET' && pathname === '/api/messages') {
         const readerAgent = boundAgent || urlObj.searchParams.get('agent') || '';
         const mentionsForParam = urlObj.searchParams.get('mentions_for') || null;
@@ -7784,6 +7811,14 @@ export function createHubServer(options = {}) {
               : '';
         const cleanBlindRoundId = /^bld_[a-zA-Z0-9_-]{4,40}$/.test(rawBlindRoundId) ? rawBlindRoundId : '';
 
+        if (body.comparison_revision !== undefined) {
+          requireOwner('Only the owner can post a reviewed comparison');
+          const current = db.getThread(body.reply_to);
+          if (!body.comparison_revision || current?.root?.seq !== body.reply_to || current?.root?.channel !== body.channel ||
+              comparisonRevision(current) !== body.comparison_revision) {
+            throw new HttpError(409, 'This comparison changed. Reopen the thread to review the current replies.');
+          }
+        }
         const result = postAndBroadcast({
           channel: normalizeChannel(body.channel || 'general'),
           sender,
@@ -7959,6 +7994,10 @@ export function createHubServer(options = {}) {
             throw new HttpError(403, `Message #${seq} is sealed in an active blind compare round`);
           }
           thread.replies = db.filterMessagesForViewer(thread.replies, threadViewer);
+        }
+        if (actor === 'human' && !threadViewer && thread.root.meta?.compare) {
+          const revision = comparisonRevision(thread);
+          if (revision) thread.comparison_revision = revision;
         }
         return sendJson(res, 200, thread);
       }

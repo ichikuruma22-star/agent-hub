@@ -161,6 +161,51 @@ const inst = (id, role, config = {}) => ({
   state: { run_id: null, queue: 0 },
 });
 
+test('Thread library scopes bookmarks by workspace and escapes room contents', async () => {
+  const { readSavedThreads, toggleSavedThread, threadRow } = await import('../src/public/assets/thread-library.js');
+  const storage = { getItem: k => storage[k], setItem: (k, v) => { storage[k] = v; } };
+  assert.equal(toggleSavedThread(storage, 'docs', 'one'), true);
+  assert.deepEqual([...readSavedThreads(storage, 'docs')], ['one']);
+  assert.deepEqual([...readSavedThreads(storage, 'website')], []);
+  assert.equal(toggleSavedThread(storage, 'docs', 'one'), false);
+  for (let n = 0; n < 100; n++) toggleSavedThread(storage, 'docs', String(n));
+  assert.throws(() => toggleSavedThread(storage, 'docs', 'last'), /100 saved/);
+  const html = threadRow({
+    seq: 5, title: 'Fix <i>', sender: 'human', preview: '<img>', match_sender: 'claude', replies: 2,
+    updated: '2026-12-01T16:00:00Z', pending: 1,
+  }, true, '<test>');
+  assert.doesNotMatch(html, /<i>|<img>|<test>/);
+  assert.match(html, /Pending proposal/);
+  assert.match(html, /aria-pressed="true"/);
+});
+
+test('Answer review masks authors, ignores sealed and deleted replies and detects stale choices', async () => {
+  const { reviewAnswers, shuffledAnswers, sameReview, reviewCard } = await import('../src/public/assets/answer-review.js');
+  const agents = ['codex', 'claude'];
+  const root = { id: 'abc', seq: 1, body: 'How?', channel: 'general', meta: { compare: { agents } } };
+  const reply = (seq, sender, extra) => ({
+    seq, sender, body: 'Use <script>', channel: 'general', reply_to: 1, meta: { model: 'private-model' }, ...extra,
+  });
+  const replies = [reply(2, 'codex'), reply(3, 'claude'), reply(4, 'codex'), reply(5, 'human'),
+    reply(6, 'codex', { meta: { blind_sealed: true } }), reply(7, 'claude', { deleted_at: 'now' }),
+    reply(8, 'claude', { channel: 'other' })];
+  const thread = { root, replies };
+  const answers = reviewAnswers(thread);
+  assert.deepEqual(answers.map(a => a.seq), [4, 3]);
+  assert.deepEqual(shuffledAnswers(answers, () => 0).map(a => a.seq), [3, 4]);
+  const card = reviewCard(answers[0], 0, -1);
+  assert.doesNotMatch(card, /codex|private-model|<script>/);
+  assert.match(card, /Answer A/);
+  assert.match(reviewCard(answers[0], 0, 0), /@codex/);
+  assert.equal(sameReview(thread, structuredClone(thread)), true);
+  const changed = structuredClone(thread);
+  changed.replies[2].body = 'Other answer';
+  assert.equal(sameReview(thread, changed), false);
+  assert.equal(sameReview(thread, { root, replies: [...replies, reply(9, 'codex')] }), false);
+  const blind = { ...root, meta: { blind_round: { id: 'b', status: 'sealed', targets: agents } } };
+  assert.deepEqual(reviewAnswers({ root: blind, replies }), []);
+});
+
 test('connected sessions show their exact mention handle, client and model together', () => {
   const connections = [
     agent('astra', { client: 'codex', model: 'GPT-6.2 Astra' }),
@@ -2689,7 +2734,10 @@ test('v3.4.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars
   for (const evName of ['relay_pending', 'relay_resolved', 'hop_ceiling', 'channel_updated', 'claims_updated', 'blind_round_updated']) {
     assert.match(appJs, new RegExp(`es\\.addEventListener\\('${evName}'`), `app.js wires ${evName} SSE`);
   }
-  assert.match(appJs, /Winner selected for #\$\{seqNum\} — proceed with this approach\./);
+  assert.match(appJs, /openAnswerReview\(\{/);
+  const reviewJs = fs.readFileSync(path.join(root, 'src/public/assets/answer-review.js'), 'utf8');
+  assert.match(reviewJs, /data-post-choice>Post to room/);
+  assert.match(reviewJs, /querySelector\('\[data-post-choice\]'\)\.onclick = async[\s\S]+comparison_revision: thread\.comparison_revision/);
 
   // 4. Verify app.css zero undefined vars & all v3.4.0 font-sizes >= 11px
   const css = fs.readFileSync(path.join(root, 'src/public/assets/app.css'), 'utf8');

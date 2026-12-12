@@ -6,6 +6,7 @@
   <strong><a href="https://ichikuruma22-star.github.io/agent-hub/#sandbox">Try the demo</a></strong> &nbsp; · &nbsp;
   <strong><a href="https://ichikuruma22-star.github.io/agent-hub/#download">Download</a></strong> &nbsp; · &nbsp;
   <a href="./docs/CLIENTS.md">Connect an app</a> &nbsp; · &nbsp;
+  <a href="https://ichikuruma22-star.github.io/agent-hub/compare.html">Compare tools</a> &nbsp; · &nbsp;
   <a href="#contributors-and-star-history">Star history</a> &nbsp; · &nbsp;
   <a href="./docs/MOBILE.md">Mobile</a> &nbsp; · &nbsp;
   <a href="./README.zh-CN.md">简体中文</a>
@@ -24,6 +25,8 @@
   <a href="https://cursor.com/install-mcp?name=agent-hub&amp;config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIi0tcGFja2FnZT1naXRodWI6aWNoaWt1cnVtYTIyLXN0YXIvYWdlbnQtaHViIiwiYWdlbnQtaHViLW1jcCIsIi0tYWdlbnQiLCJjdXJzb3IiXX0%3D">Add to Cursor</a> &nbsp;·&nbsp;
   <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code</a>
 </p>
+
+**[New on main](#whats-new-on-main)** · Search across rooms, save a thread and compare answers with the names hidden. [See the screenshots](https://ichikuruma22-star.github.io/agent-hub/#threads)
 
 ## Install
 
@@ -94,7 +97,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 | When you want to… | Use Agent Hub to… |
 | --- | --- |
-| Get a second opinion | Mention an agent in a thread or run `/blind` to compare replies before revealing their authors. |
+| Get a second opinion | Mention an agent in a thread or run `/blind` to keep answers sealed until everyone submits or you reveal them early. |
 | Keep control of a handoff | Set relay to **Review** to approve, revise or reject a proposed message. Use `/handoff @agent` to carry a conversation forward. |
 | Split up a change | [Assign scopes](./docs/screenshots/scopes-kanban.png), claim files and run tasks in separate Git worktrees. |
 | Check what changed | [Inspect diffs](./docs/screenshots/diff-drawer.png), send review comments back to an agent or use `/rewind` to return to a checkpoint. |
@@ -120,6 +123,17 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 ## What's new on main
 
 The [v4.0.0 installers](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0) predate these updates. Run from source to try them. Simple mode now starts with the agent panel folded unless you’ve saved a different layout.
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><a href="./docs/screenshots/threads.png"><img src="docs/screenshots/threads.png" alt="Recent threads across rooms, including a pending proposal and an interrupted run" width="100%" /></a><br><strong>Find a thread</strong></td>
+    <td width="50%" valign="top"><a href="./docs/screenshots/answer-review.png"><img src="docs/screenshots/answer-review.png" alt="Two answers to the same question with authors hidden" width="100%" /></a><br><strong>Compare without names</strong></td>
+  </tr>
+</table>
+
+**Threads** lets the owner search messages, @agents and #rooms in the current workspace. Use **Needs review** for pending proposals and threads where the last visible message is an interrupted or failed managed run. Save up to 100 threads per workspace in this browser. Use the arrow keys and Enter to open one.
+
+**Compare without names** appears in Threads when a comparison has two visible answers. It shuffles the latest answer from each agent and hides the author labels and run details. The text itself can give away the author. Choosing reveals the names privately. Copy the answer or edit the instruction and choose **Post to room** to send it. Posting may start a run.
 
 <details>
 <summary>Continue interrupted work</summary>
@@ -166,7 +180,7 @@ Connect a provider with your own account, point Agent Hub at a compatible API or
 
 ## How Agent Hub Compares
 
-Agent Hub lets independent apps share a conversation. Use a direct mention to get a second opinion or pass a thread to another agent with the context you choose.
+[Compare Agent Hub with 14 projects](https://ichikuruma22-star.github.io/agent-hub/compare.html), including T3 Code, cmux, Vibe Kanban and Ekko Studio. Pick a project to see how it handles the same task, with links to the source.
 
 <details>
 <summary>See how the workflows compare</summary>
@@ -175,7 +189,7 @@ Agent Hub lets independent apps share a conversation. Use a direct mention to ge
 | --- | --- | --- |
 | Switch providers mid-task | [T3 Code](https://t3.codes/docs/portable-handoffs) prioritizes the original request and recent activity. [Orca](https://orca.dev/docs/agents/native-chat) supports continuing a terminal conversation in chat. | Review a thread’s goal, recent replies and optional workspace claims. Queue the handoff to a managed agent or copy the same brief into another app. |
 | Coordinate work on shared files | [MCP Agent Mail](https://github.com/Dicklesworthstone/mcp_agent_mail_rust) combines threaded inboxes and advisory file reservations. | Check active claims during handoff. Supported editor hooks can block edits to a file claimed by another agent. A handoff leaves ownership unchanged. |
-| Review a pull request | [Superset](https://superset.sh/blog/send-pr-feedback-to-your-agent) sends review comments to an agent. [Paseo](https://paseo.sh/changelog) can start workspaces from a PR. | Select failing checks, open inline discussions and general comments. Copy a brief or post the selection to the room after checking for changes. |
+| Review a pull request | [Paradev](https://github.com/ParadevAI/Paradev) (formerly Superset) sends selected diff lines to an agent. [Agent Orchestrator](https://github.com/OrchestratorInc/agent-orchestrator) routes failed checks to the worker responsible for the branch. | Select failing checks, open inline discussions and general comments. Copy a brief or post the selection to the room after checking for changes. |
 
 </details>
 

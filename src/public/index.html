@@ -51,6 +51,10 @@
           <span class="view-tab-label">Rooms</span>
           <span class="nav-shortcut" aria-hidden="true">1</span>
         </button>
+        <button type="button" id="threadsBtn" class="view-tab" aria-haspopup="dialog" aria-controls="threadsDialog">
+          <span class="tab-icon" data-icon="list"></span>
+          <span class="view-tab-label">Threads</span>
+        </button>
         <button type="button" class="view-tab" data-view="board">
           <span class="tab-icon" data-icon="grid"></span>
           <span class="view-tab-label">Board</span>
@@ -853,6 +857,7 @@
             <h2 id="threadTitle" class="panel-title">Thread</h2>
             <p id="threadSub" class="panel-sub"></p>
           </div>
+          <button type="button" id="threadSaveBtn" class="ghost-icon-btn" aria-label="Save thread" aria-pressed="false" hidden><span data-icon="bookmark"></span></button>
           <button type="button" id="threadHandoffBtn" class="btn-secondary btn-xs hidden" title="Preview this thread and hand it off to another agent"><span data-icon="send"></span>Hand off</button>
           <button type="button" id="closeThreadBtn" class="ghost-icon-btn" aria-label="Close thread">
             <span data-icon="close"></span>
@@ -1738,6 +1743,44 @@
   </dialog>
 
   <!-- ABOUT & SYSTEM INFO MODAL -->
+  <dialog id="threadsDialog" class="modal-dialog modal-wide" aria-labelledby="threadsHeading">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="threadsHeading">Threads</h2>
+        <span id="threadsWorkspace"></span>
+        <button type="button" id="threadsClose" class="ghost-icon-btn" aria-label="Close threads"><span data-icon="close"></span></button>
+      </div>
+      <label class="thread-finder">
+        <span data-icon="search"></span>
+        <input type="search" id="threadsSearch" maxlength="160" aria-label="Search threads" placeholder="Search messages, @agents or #rooms" autofocus />
+      </label>
+      <div class="thread-filters" role="group" aria-label="Thread filters">
+        <button type="button" data-thread-filter="recent" aria-pressed="true">Recent</button>
+        <button type="button" data-thread-filter="review" aria-pressed="false">Needs review</button>
+        <button type="button" data-thread-filter="saved" aria-pressed="false">Saved</button>
+        <button type="button" id="threadsRefresh" class="ghost-icon-btn" aria-label="Refresh threads"><span data-icon="refresh"></span></button>
+      </div>
+      <div id="threadResults" aria-label="Matching threads" role="region" tabindex="0"></div>
+      <div class="thread-library-foot">
+        <span id="threadResultsNote" role="status"></span>
+        <button type="button" id="threadsMore" class="btn-secondary btn-xs" hidden>Load more</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="compareReviewDialog" class="modal-dialog" aria-labelledby="compareReviewHeading">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="compareReviewHeading">Compare answers</h2>
+        <button type="button" id="compareReviewClose" class="ghost-icon-btn" aria-label="Close comparison"><span data-icon="close"></span></button>
+      </div>
+      <p id="compareQuestion" tabindex="0"></p>
+      <p id="compareReviewNote" class="modal-desc tight" role="status"></p>
+      <div id="compareReviewList"></div>
+      <div id="compareActions"></div>
+    </div>
+  </dialog>
+
   <dialog id="feedbackDialog" class="modal-dialog" aria-labelledby="feedbackHeading">
     <div class="modal-card">
       <div class="modal-head">

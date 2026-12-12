@@ -59,6 +59,8 @@ import { prReviewMessage } from './pr-review.js';
 import { renderDiffDrawer, renderProjectScriptsBar } from './diff-drawer.js';
 import { bindSwarmGraphEvents, renderSwarmGraph } from './graph.js';
 import { hydrateIcons, iconSvg } from './icons.js';
+import { createThreadLibrary } from './thread-library.js';
+import { openAnswerReview, reviewAnswers } from './answer-review.js';
 import { renderAttentionStrip, renderMcpInspector } from './inspector.js';
 import { createKeyRegistry, formatKeyCombo } from './keys.js';
 import {
@@ -627,6 +629,8 @@ function closeMobileOverflowMenu() {
 
 function showAuthDialog() {
   state.diffPrDrafts.clear();
+  $('compareReviewDialog')?.close();
+  $('threadsDialog')?.close();
   $('feedbackDialog')?.close();
   $('turnActionDialog')?.close();
   const dlg = $('authDialog');
@@ -677,6 +681,11 @@ function isTeammateSession() {
 function syncActorSession() {
   const actor = currentActor();
   const isTeammate = isTeammateSession();
+  $('threadsBtn').classList.toggle('hidden', isTeammate);
+  if (isTeammate && $('threadsDialog').open) {
+    $('compareReviewDialog').close();
+    $('threadsDialog').close();
+  }
   const handle = String(actor?.handle || '').trim();
   const badge = $('teammateBadge');
   if (badge) {
@@ -867,7 +876,11 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
   if (prevChannel) persistCurrentDraft(prevChannel);
 
   const valid = state.workspaces.some((w) => w.id === targetId && !w.archived) ? targetId : 'default';
-  if (valid !== state.workspaceId) closeThread();
+  if (valid !== state.workspaceId) {
+    $('threadsDialog').close();
+    $('compareReviewDialog').close();
+    closeThread();
+  }
   state.workspaceId = saveActiveWorkspace(window.localStorage, valid);
   state.channel = defaultChannelForWorkspace(state.workspaceId);
   state.pinnedOnly = false;
@@ -3809,31 +3822,21 @@ async function handleOpenWorktreeDiffFromNeedsYou(wtId) {
   }
 }
 
-async function handlePickCompareWinner(winner, rootSeq, btn = null) {
-  const agentId = String(winner || '').trim().replace(/^@/, '');
-  if (!agentId) return;
-  const seqNum = Number(rootSeq || 0);
-  const channel = state.threadData?.root?.channel || composerChannel() || 'general';
-  const sender = state.currentSender || state.publicConfig.defaultHuman || 'human';
-  const body = `@${agentId} Winner selected for #${seqNum} — proceed with this approach.`;
-  if (btn) btn.disabled = true;
-  try {
-    await api('/api/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        channel,
-        sender,
-        body,
-        kind: 'decision',
-        ...(seqNum > 0 ? { reply_to: seqNum } : {}),
-      }),
-    });
-    showToast(`Selected @${agentId} as winner for #${seqNum}`, 'success', 2600);
-  } catch (err) {
-    showToast(err?.message || 'Could not post winner selection', 'error');
-  } finally {
-    if (btn && btn.isConnected) btn.disabled = false;
+function handlePickCompareWinner(winner, rootSeq, thread = state.threadData) {
+  if (!thread || thread.root.seq !== rootSeq) return;
+  if (!winner && reviewAnswers(thread).length < 2) {
+    showToast('Refresh to check for available answers.', 'info');
+    return;
   }
+  const fromLibrary = $('threadsDialog').open;
+  const sender = state.currentSender || state.publicConfig.defaultHuman || 'human';
+  const workspace = state.workspaceId;
+  openAnswerReview({
+    thread: structuredClone(thread), winner, sender, notify: showToast, room: channelLabel(thread.root.channel),
+    current: () => workspace === state.workspaceId &&
+      (fromLibrary ? $('threadsDialog').open && !isTeammateSession() : state.threadData?.root?.seq === rootSeq) &&
+      sender === (state.currentSender || state.publicConfig.defaultHuman || 'human'),
+  });
 }
 
 function bindNeedsYouAndRelayEvents() {
@@ -7466,8 +7469,11 @@ async function loadBoardData() {
   renderBoard();
 }
 
+let threadLibrary;
+
 function renderThreadDrawer() {
   if (!state.threadData) return;
+  threadLibrary?.syncSaveButton();
   const { root, replies } = state.threadData;
   const rs = messageRenderState();
   $('threadTitle').textContent = `Thread #${root.seq}`;
@@ -7483,8 +7489,10 @@ function renderThreadDrawer() {
         ? `Blind compare · ${compareTargets.length} independent answers`
         : `Blind compare · ${compareTargets.length} models (sealed)`
       : `Comparing ${compareTargets.length} agents side by side`;
+    const canReview = reviewAnswers(state.threadData).length >= 2;
     const toolbar = `<div class="compare-toolbar">
       <span class="mono-meta">${escHtml(toolbarLabel)}</span>
+      ${canReview ? '<button type="button" class="btn-secondary btn-xs" data-review-answers>Compare without names</button>' : ''}
       <button type="button" class="btn-secondary btn-xs" data-compare-mode="linear">Linear thread</button>
     </div>`;
     $('threadMessages').innerHTML =
@@ -7503,7 +7511,9 @@ function renderThreadDrawer() {
       items.slice(1).map((m) => renderMessageHtml(m, rs, { inThread: true })).join('');
   }
   if (state.speakingSeq != null) syncReadAloudUI();
-  $('threadMessages').scrollTop = $('threadMessages').scrollHeight;
+  if (!isCompare || state.threadCompareMode === 'linear') {
+    $('threadMessages').scrollTop = $('threadMessages').scrollHeight;
+  }
 }
 
 function applyBlindRoundUpdate(payload, { revealed = false } = {}) {
@@ -7922,6 +7932,7 @@ async function openThread(seq, { refresh = false } = {}) {
     if (request !== threadRequest) return;
     requestedThread = data.root.seq;
     selectThreadDraft(data.root.seq);
+    if (state.threadData?.root?.seq !== data.root.seq) $('threadMessages').scrollTop = 0;
     state.threadData = data;
     state.inspectedAgentId = null;
     if (state.diffOpen) closeDiffDrawer();
@@ -10812,7 +10823,10 @@ function buildPaletteItems(query) {
       : []),
     // Navigation
     ...(!isTeammate
-      ? [{ group: 'Navigation', icon: 'bell', label: 'Needs You Inbox (Relays, Approvals, Paused, Leases, Worktrees)', keywords: 'needs you inbox relays approvals paused hop ceiling leases blind worktrees', run: () => openNeedsYouDrawer() }]
+      ? [
+          { group: 'Navigation', icon: 'list', label: 'Threads', keywords: 'saved bookmarks recent search interrupted resume conversations', run: () => threadLibrary.show() },
+          { group: 'Navigation', icon: 'bell', label: 'Needs You Inbox (Relays, Approvals, Paused, Leases, Worktrees)', keywords: 'needs you inbox relays approvals paused hop ceiling leases blind worktrees', run: () => openNeedsYouDrawer() },
+        ]
       : []),
     { group: 'Navigation', icon: 'chat', label: 'Rooms (All channels)', shortcut: isSimple ? '' : formatKeyCombo('mod+1'), keywords: 'view rooms chat stream', run: () => selectChannel('all') },
     { group: 'Navigation', icon: 'search', label: 'Find in Current Room', shortcut: formatKeyCombo('mod+shift+f'), keywords: 'find search thread channel messages stepper highlight', run: () => openFindInThread() },
@@ -11860,6 +11874,20 @@ function bindSettingsDialog() {
 
 function bindEvents() {
   setUnauthorizedHandler(showAuthDialog);
+  threadLibrary = createThreadLibrary({
+    workspace: currentWorkspace,
+    isOwner: () => !isTeammateSession(),
+    roomName: channelLabel,
+    currentThread: () => state.threadData?.root,
+    handoff: openHandoffDialog,
+    review: thread => handlePickCompareWinner(null, thread.root.seq, thread),
+    notify: showToast,
+    open: row => {
+      if (row.channel !== state.channel) selectChannel(row.channel);
+      else switchView('chat');
+      openThread(row.seq);
+    },
+  });
   document.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-recover-thread]');
     if (!btn || isTeammateSession()) return;
@@ -11868,7 +11896,7 @@ function bindEvents() {
   });
 
   // Navigation tabs
-  document.querySelectorAll('.view-tab').forEach((btn) => {
+  document.querySelectorAll('.view-tab[data-view]').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
   document.querySelectorAll('[data-ui-mode-btn]').forEach((btn) => {
@@ -12437,10 +12465,9 @@ function bindEvents() {
 
     const pickWinnerBtn = e.target.closest('[data-pick-compare-winner]');
     if (pickWinnerBtn) {
-      await handlePickCompareWinner(
+      handlePickCompareWinner(
         pickWinnerBtn.dataset.pickCompareWinner,
         Number(pickWinnerBtn.dataset.compareRoot || 0),
-        pickWinnerBtn,
       );
       return;
     }
@@ -12670,6 +12697,10 @@ function bindEvents() {
       });
       return;
     }
+    if (e.target.closest('[data-review-answers]')) {
+      handlePickCompareWinner(null, state.threadData?.root?.seq);
+      return;
+    }
     const modeBtn = e.target.closest('[data-compare-mode]');
     if (modeBtn) {
       state.threadCompareMode = modeBtn.dataset.compareMode;
@@ -12689,10 +12720,9 @@ function bindEvents() {
     }
     const pickWinnerBtn = e.target.closest('[data-pick-compare-winner]');
     if (pickWinnerBtn) {
-      await handlePickCompareWinner(
+      handlePickCompareWinner(
         pickWinnerBtn.dataset.pickCompareWinner,
         Number(pickWinnerBtn.dataset.compareRoot || state.threadData?.root?.seq || 0),
-        pickWinnerBtn,
       );
       return;
     }

@@ -3169,6 +3169,157 @@ svg.icon {
 .board-disk-head .icon { width: 14px; height: 14px; }
 .board-disk-alert ul { margin: 0; padding-left: 18px; }
 
+/* Threads and private answer review */
+#threadsDialog .modal-card, #compareReviewDialog .modal-card {
+  max-height: min(86dvh, 820px);
+  background: var(--bg-rail);
+  gap: 14px;
+  overflow: auto;
+}
+#threadsDialog .modal-head { align-items: center; justify-content: start; }
+#threadsWorkspace {
+  font-size: 13px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#threadsClose, #threadsRefresh { margin-left: auto; }
+.thread-finder, .thread-filters, .thread-meta, .thread-entry, .thread-library-foot, .answer-option > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.thread-finder {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-inset);
+  padding: 0 12px;
+  color: var(--text-secondary);
+}
+.thread-finder:focus-within { border-color: var(--accent-text); }
+.thread-finder input {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  border: 0;
+  font: inherit;
+  background: transparent;
+  color: var(--text-primary);
+  outline: none;
+}
+.thread-finder svg, .thread-tools svg { width: 16px; height: 16px; }
+.thread-filters { gap: 16px; border-bottom: 1px solid var(--border); }
+.thread-filters [data-thread-filter] {
+  padding: 0 2px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  min-height: 36px;
+  cursor: pointer;
+}
+.thread-filters [aria-pressed="true"] { color: var(--text-primary); border-bottom-color: var(--accent-text); }
+#threadResults, #compareReviewList {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 140px;
+  scrollbar-width: thin;
+}
+#threadResults { height: min(52dvh, 480px); margin: -6px -6px 0; }
+.thread-entry {
+  border-bottom: 1px solid var(--border);
+  padding-right: 6px;
+  gap: 4px;
+}
+.thread-entry:hover, .thread-entry:focus-within { background: var(--bg-surface-hover); }
+.thread-summary { flex: 1; min-width: 0; }
+.thread-summary [data-mask] { margin: -5px 8px 13px; color: var(--accent-text); }
+.thread-open {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  gap: 5px;
+  padding: 14px 8px;
+  background: none;
+  border: none;
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+  outline-offset: -2px;
+}
+.thread-open strong, .thread-snippet, .thread-stats, .thread-room {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.thread-open strong { font-size: 15px; font-weight: 620; }
+.thread-snippet { color: var(--text-secondary); font-size: 13px; }
+.thread-meta, .thread-stats, .thread-library-foot {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.thread-room { color: var(--accent-text); font-weight: 600; }
+.thread-meta time { margin-left: auto; white-space: nowrap; }
+.thread-pending { color: var(--amber); flex-shrink: 0; }
+.thread-tools { display: flex; gap: 5px; }
+.thread-tools button, #threadSaveBtn { width: 34px; height: 34px; }
+.thread-tools [aria-pressed="true"], #threadSaveBtn[aria-pressed="true"] { color: var(--accent-text); }
+.thread-tools [aria-pressed="true"] svg, #threadSaveBtn[aria-pressed="true"] svg { fill: currentColor; }
+#threadSaveBtn[hidden], #threadsMore[hidden], #compareActions:empty { display: none; }
+.thread-empty { margin: 38px auto; text-align: center; color: var(--text-secondary); font-size: 14px; }
+.thread-empty svg { width: 28px; height: 28px; }
+.thread-library-foot { justify-content: space-between; min-height: 26px; }
+.thread-library-foot button { flex-shrink: 0; }
+#compareReviewDialog { max-width: min(930px, 95vw); }
+#compareQuestion { max-height: 12dvh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 16px; margin: 0; }
+#compareReviewList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.answer-option {
+  min-width: 0;
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+}
+.answer-option.is-choice { border-color: var(--accent-text); }
+.answer-option > div { justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.answer-option strong { font-weight: 620; font-size: 14px; overflow-wrap: anywhere; }
+.answer-option.is-choice strong { color: var(--accent-text); }
+.answer-option pre {
+  font: 14px/1.6 var(--font-sans);
+  max-height: 42dvh;
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: 14px;
+  scrollbar-width: thin;
+}
+#compareActions { display: grid; gap: 8px; font-size: 13px; }
+#compareActions .form-actions { margin: 0; }
+.compare-toolbar { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  #threadsDialog .modal-card, #compareReviewDialog .modal-card { padding: 14px; max-height: 94dvh; gap: 10px; }
+  .thread-finder input, #reviewInstruction { font-size: 16px; }
+  .thread-tools { flex-direction: column; gap: 2px; }
+  .thread-tools button { width: 40px; height: 41px; }
+  .thread-filters { gap: 8px; }
+  .thread-filters [data-thread-filter] { font-size: 12px; min-height: 40px; }
+  .thread-meta { flex-wrap: wrap; gap: 4px 10px; }
+  .thread-meta time { margin-left: 0; }
+  .answer-option pre { max-height: none; }
+  #compareActions .form-actions { flex-wrap: wrap; }
+}
+
 /* Phase 3D: Multi-agent side-by-side Compare Deck */
 .compare-toolbar {
   display: flex;

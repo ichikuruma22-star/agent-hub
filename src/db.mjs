@@ -3242,6 +3242,57 @@ export class HubDB {
     }
   }
 
+  // A read-only index over room starters and their direct replies. Group before
+  // paging so a long discussion occupies a single slot, even on older pages.
+  listThreads({ workspace, query = '', review = false, saved = null, before = null, limit = 30 }) {
+    const size = Math.max(1, Math.min(60, Math.trunc(Number(limit)) || 30));
+    const search = String(query).trim().slice(0, 160);
+    const rows = this.db.prepare(`
+      WITH activity AS (
+        SELECT coalesce(m.reply_to, m.seq) AS root, m.channel, max(m.seq) AS latest,
+          count(m.reply_to) AS replies,
+          max(CASE WHEN m.proposal_status = 'pending' THEN m.seq END) AS pending,
+          max(CASE WHEN $query = '' OR instr(lower(m.subject), lower($query))
+            OR instr(lower(m.body), lower($query)) OR instr(lower('@' || m.sender), lower($query))
+            OR instr(lower('#' || coalesce(nullif(c.display_name,''),m.channel)), lower($query)) THEN m.seq END) AS matched
+        FROM messages m JOIN channels c ON m.channel = c.name
+        WHERE c.workspace_id = $ws AND c.archived = 0 AND m.deleted_at IS NULL
+          AND coalesce(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0
+        GROUP BY coalesce(m.reply_to, m.seq), m.channel
+      ), threads AS (
+        SELECT r.seq, r.id, r.channel, r.sender,
+          substr(coalesce(nullif(json_extract(r.meta_json,'$.compare.prompt'),''), nullif(r.subject, ''),r.body), 1, 180) AS title,
+          CASE WHEN a.replies >= 2 AND (json_type(r.meta_json, '$.compare.agents') = 'array'
+            OR json_extract(r.meta_json, '$.blind_round.status') = 'revealed') THEN (
+              SELECT count(DISTINCT v.sender) FROM messages v
+              WHERE v.reply_to = r.seq AND v.deleted_at IS NULL AND v.channel = r.channel
+                AND coalesce(json_extract(v.meta_json, '$.blind_sealed'), 0) = 0 AND trim(v.body) <> ''
+                AND v.sender IN (SELECT value FROM json_each(coalesce(
+                  json_extract(r.meta_json, '$.compare.agents'), json_extract(r.meta_json, '$.blind_round.targets'))))
+          ) ELSE 0 END AS answers,
+          a.replies, a.latest, a.pending, a.matched, last.sender AS last_sender, last.created_at AS updated,
+          hit.sender AS match_sender, substr(hit.body, 1, 220) AS preview,
+          CASE WHEN json_extract(last.meta_json,'$.managed') = 1
+            AND json_extract(last.meta_json,'$.status') IN ('error','interrupted') THEN 1 ELSE 0 END AS interrupted
+        FROM activity a
+        JOIN messages r ON r.seq = a.root AND r.channel = a.channel
+        JOIN messages last ON last.seq = a.latest
+        JOIN messages hit ON hit.seq = a.matched
+        WHERE r.deleted_at IS NULL AND r.reply_to IS NULL
+          AND coalesce(json_extract(r.meta_json,'$.blind_sealed'), 0) = 0
+          AND ($saved IS NULL OR r.id IN (SELECT value FROM json_each($saved)))
+          AND ($before IS NULL OR a.latest < $before)
+          AND (a.replies > 0 OR r.sender <> 'system' OR a.pending IS NOT NULL)
+      )
+      SELECT * FROM threads WHERE $review = 0 OR pending IS NOT NULL OR interrupted = 1
+      ORDER BY latest DESC LIMIT $size
+    `).all({
+      $ws: workspace, $query: search, $before: before, $review: review ? 1 : 0,
+      $saved: saved === null ? null : JSON.stringify(saved), $size: size + 1,
+    });
+    return { threads: rows.slice(0, size), next: rows.length > size ? rows[size - 1].latest : null };
+  }
+
   getThread(seq) {
     const num = Number(seq);
     const target = this.getMessage(num);

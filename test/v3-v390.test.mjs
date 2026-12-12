@@ -73,6 +73,93 @@ async function waitFor(predicate, { timeoutMs = 4000, intervalMs = 20 } = {}) {
   throw new Error(`waitFor timed out after ${timeoutMs}ms`);
 }
 
+test('Threads search and review stay inside the owner workspace and exclude hidden messages', async () => {
+  const ctx = await startTestHub({ runnersEnabled: false, autoWakeEnabled: false });
+  try {
+    const db = ctx.hub.db;
+    const get = (q = '', headers = ctx.ownerHeaders) => fetch(ctx.url + '/api/threads?' + q, { headers });
+    const rows = async q => {
+      const res = await get(q);
+      assert.equal(res.status, 200);
+      return (await res.json()).threads;
+    };
+    for (const headers of [ctx.teammateHeaders, ctx.scopedHeaders]) {
+      assert.equal((await get('', headers)).status, 403);
+    }
+    assert.equal((await get('before=oops')).status, 400);
+    const post = (body, extra = {}) => db.postMessage({ sender: 'human', channel: 'general', body, ...extra });
+    const ws = db.createWorkspace({ name: 'Outside', id: 'outside' });
+    const channel = db.ensureChannel('other', '', 'human', { workspace_id: ws.workspace.id }).name;
+    const foreign = post('Foreign report', { channel });
+    const a = post('Review the fix');
+    const b = post('Try a second approach');
+    const dead = post('Deleted root');
+    post('Orphaned comment', { reply_to: dead.seq });
+    db.deleteMessage(dead.seq);
+    db.deleteMessage(post('Deleted answer', { reply_to: a.seq }).seq);
+    post('Recheck 100% of widgets', { sender: 'claude', reply_to: a.seq, kind: 'proposal' });
+    const recent = post('Stopped early', { sender: 'codex', reply_to: b.seq, meta: { managed: true, status: 'interrupted' } });
+    const sealed = post('Independent answers', { to: ['claude', 'codex'], meta: { blind_compare: true } });
+    const answer = post('Under seal', { sender: 'claude', reply_to: sealed.seq });
+    assert.equal(answer.meta.blind_sealed, true);
+    for (const q of ['Foreign', 'Deleted', 'Orphaned', 'Under']) assert.deepEqual(await rows('q=' + q), []);
+    assert.deepEqual((await rows('workspace_id=outside')).map(r => r.seq), [foreign.seq]);
+    assert.equal((await rows('workspace_id=outside&q=%23other'))[0].seq, foreign.seq);
+    assert.deepEqual((await rows('q=%23general')).map(r => r.seq), [sealed.seq, b.seq, a.seq]);
+    const [result] = await rows('q=WIDGETS');
+    assert.equal(result.seq, a.seq);
+    assert.equal(result.replies, 1);
+    assert.equal(result.match_sender, 'claude');
+    assert.equal(result.preview, 'Recheck 100% of widgets');
+    assert.equal((await rows('q=%25')).length, 1);
+    assert.deepEqual((await rows('filter=review')).map(r => r.seq), [b.seq, a.seq]);
+    assert.deepEqual(await rows('filter=saved'), []);
+    assert.deepEqual((await rows('filter=saved&id=' + foreign.id + '&id=' + b.id)).map(r => r.seq), [b.seq]);
+    const page = db.listThreads({ workspace: 'default', limit: 2 });
+    assert.equal(page.next, recent.seq);
+    assert.deepEqual((await rows('before=' + page.next)).map(r => r.seq), [a.seq]);
+    post('Resumed', { reply_to: b.seq });
+    assert.deepEqual((await rows('filter=review')).map(r => r.seq), [a.seq]);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('Threads offer direct anonymous review and reject decisions on a changed comparison', async () => {
+  const ctx = await startTestHub({ runnersEnabled: false, autoWakeEnabled: false });
+  try {
+    const db = ctx.hub.db;
+    const headers = ctx.ownerHeaders;
+    const root = db.postMessage({
+      sender: 'human', channel: 'general', body: 'Which fix?', meta: { compare: { agents: ['claude', 'codex'] } },
+    });
+    const reply = sender => db.postMessage({ sender, channel: 'general', body: 'My fix', reply_to: root.seq });
+    const thread = async () => (await fetch(ctx.url + '/api/messages/' + root.seq + '/thread', { headers })).json();
+    const browse = async () => (await (await fetch(ctx.url + '/api/threads', { headers })).json()).threads[0];
+    const decision = comparison_revision => fetch(ctx.url + '/api/messages', {
+      method: 'POST', headers, body: JSON.stringify({
+        sender: 'human', channel: 'general', kind: 'decision', reply_to: root.seq, body: 'Hold', comparison_revision,
+      }),
+    });
+    reply('claude');
+    reply('claude');
+    assert.equal((await browse()).answers, 1);
+    const changed = reply('codex');
+    assert.equal((await browse()).answers, 2);
+    const first = await thread();
+    assert.ok(first.comparison_revision);
+    db.editMessage(changed.seq, { body: 'New approach' });
+    assert.equal((await decision(first.comparison_revision)).status, 409);
+    assert.equal(db.getThread(root.seq).replies.length, 3);
+    const current = await thread();
+    assert.ok((await decision(current.comparison_revision)).ok);
+    assert.equal((await decision(current.comparison_revision)).status, 409);
+    assert.equal(db.getThread(root.seq).replies.length, 4);
+  } finally {
+    await ctx.close();
+  }
+});
+
 async function startTestHub(extraOpts = {}) {
   const ownDataDir = !extraOpts.dataDir;
   const dataDir = extraOpts.dataDir || createTempDir('ahub-v390-data-');
