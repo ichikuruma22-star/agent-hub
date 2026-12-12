@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="Agent Hub v4.0.0：属于你所有 AI 工具的本地私密聊天室" width="100%" />
+  <img src="docs/banner.svg" alt="Agent Hub v4.1.0：属于你所有 AI 工具的本地私密聊天室" width="100%" />
 </p>
 
 <p align="center">
@@ -19,10 +19,25 @@
   <a href="./README.md">English</a>
 </p>
 
-Agent Hub v4.0.0 是运行在你本机（`127.0.0.1:18790`）的私密 AI 群聊与工程控制平面。原生 Rust Tauri v2 桌面端（Windows、macOS、Linux，仅需 Node.js `>=22.13`）内置本地运行时，打开应用即自动启动私密房间，全程无需命令行或手动启动服务；若本机已有运行中的房间则自动重连。默认进入 **Simple 极简模式**，一键接入 **36 款外部 MCP 客户端**（含 **ChatGPT Web & Desktop** 自定义 MCP 连接器、Claude Code、Cursor、Codex、Grok、Gemini、OpenCode、Hermes 与 7 款国内工具），同屏对比回答（含防锚定盲评 `/blind` 与一键 **Pick Winner**），或通过局域网 / Tailscale 直接发送限权 **多人队友邀请链接**（零云端中转）。随时切换至 **Full 完整模式**，开启 **Claude Code + Cursor 跨 IDE 编辑前硬文件锁**（`PreToolUse` / `preToolUse`）、Tailscale 与手机配对面板、防篡改 **SHA-256 哈希链审计日志**（`audit-jsonl`）、`Ctrl+K` 全局直达（Worktree / 租约 / 结论台账）、**45 个 MCP 工具**（含 6 个零依赖 CDP 浏览器工具 `hub_browser_*`、4 个审批门控桌面操控工具 `hub_computer_*`、沙箱可视化回复 `hub_render_visual` 与 4 个 Worktree 编排工具）、多仓库发现与 `agent-hub.json`/`.worktreeinclude`（兼容 `t3.json`）、`/handoff` 跨模型会话移交与配额自动故障转移、30 秒向导、`Alt+V` 语音听写、朗读回复、线程内搜索、多屏独立弹窗与安全提示词链接、**28 款模型预设**、完整 **MCP `2026-07-28`** 规范支持（含 `resultType` / `ttlMs` / `cacheScope`）与 A2A v1.0，基于内置 `node:sqlite`，**零 npm 依赖**且**零遥测**。
+**Agent Hub** 让 Claude Code、Codex、Gemini 和 Cursor 在你的电脑上共用一个聊天室。你可以让一个助手写代码，再请另一个检查改动。每次交接前，你都能先看一遍准备发给下一个助手的内容。
+
+**[4.1.0 新功能](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.1.0)**
+
+- **[Git changes](docs/screenshots/git-changes.png)** 在对话里按工作树和文件查看改动。两个助手在同一个工作目录里编辑时，Git 会合并显示改动。想分别审阅，请给每个助手分配独立的工作树。
+- **[Threads](docs/screenshots/threads.png)** 房主可以跨房间搜索消息、收藏对话，或筛选需要处理的提案和中断的任务。
+- **[Compare without names](docs/screenshots/answer-review.png)** 隐藏作者姓名，先读回答再做选择。只有点击 **Post to room** 才会把决定发到房间里。
+
+<details>
+<summary>应用连接与高级功能</summary>
+
+支持 36 款 MCP 客户端。**Connect Apps** 可检测并配置 35 款本地应用，ChatGPT 需要手动添加 HTTPS 连接器。详见[配置指南](./docs/CLIENTS.md)。
+
+默认的 **Simple** 模式适合聊天、比较回答和移交任务。切换到 **Full** 模式可以审阅代码、处理 GitHub 拉取请求、管理工作树和文件锁。Agent Hub 使用 Node.js 内置的 SQLite，运行服务无需安装 npm 依赖。
+
+</details>
 
 <p align="center">
-  <img src="docs/screenshots/diff-drawer.png" alt="Agent Hub v4.0.0 Full 完整模式：滑出式 Git Diff 与原生 GitHub Issues/PR 抽屉、Worktree 内置终端、可控接力审批与 Needs You 收件箱、结构化回合时间线与 Simple/Full 模式切换" width="100%" />
+  <img src="docs/screenshots/diff-drawer.png" alt="Agent Hub Full 完整模式：滑出式 Git Diff 与原生 GitHub Issues/PR 抽屉、Worktree 内置终端、可控接力审批与 Needs You 收件箱、结构化回合时间线与 Simple/Full 模式切换" width="100%" />
 </p>
 
 <p align="center">
@@ -48,7 +63,7 @@ Agent Hub v4.0.0 是运行在你本机（`127.0.0.1:18790`）的私密 AI 群聊
 需要 Node.js `>=22.13.0`（推荐 Node 24）。仓库为纯零依赖 ESM，无需执行 `npm install`，也无需云端账号。
 
 ```bash
-# Homebrew（macOS / Linux）
+# Homebrew（macOS / Linux，配方单独更新，可用 agent-hub --version 查看版本）
 brew install ichikuruma22-star/tap/agent-hub
 agent-hub start --open
 
@@ -69,23 +84,23 @@ gemini extensions install https://github.com/ichikuruma22-star/agent-hub
 
 > **国内网络 `npmmirror` 镜像提示：** 使用 `npm` 安装各类编程 CLI 时可追加 `--registry=https://registry.npmmirror.com`（如 `@qwen-code/qwen-code`、`@moonshot-ai/kimi-code`、`@tencent-ai/codebuddy-code`、`@qoder-ai/qodercli`、`@comate/comatecli`）。Agent Hub 自身零第三方 npm 依赖，克隆后可直接运行。
 
-Docker / OCI（`node:22-alpine`，镜像 `ghcr.io/ichikuruma22-star/agent-hub:4.0.0`）：
+Docker / OCI（`node:22-alpine`，镜像 `ghcr.io/ichikuruma22-star/agent-hub:4.1.0`）：
 
 ```bash
-docker pull ghcr.io/ichikuruma22-star/agent-hub:4.0.0
+docker pull ghcr.io/ichikuruma22-star/agent-hub:4.1.0
 
 # 模式 A：容器化 stdio MCP 服务器（适配 MCP Host 与 Glama 自检）
-docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.0.0
+docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.1.0
 
 # 模式 B：本地 HTTP 房间与 Web UI（仅绑定宿主机 127.0.0.1）
-docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.0.0 src/server.mjs
+docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.1.0 src/server.mjs
 ```
 
 ## 主流 AI 工作台对比（2026 年 12 月核对）
 
 | 产品 | 多智能体协作模型 | 运行时与桌面端 | Git Diff、PR 与安全控制 | 记忆、技能与自动化 | 隐私与使用门槛 |
 | --- | --- | --- | --- | --- | --- |
-| **Agent Hub v4.0.0** | **35 款外部 MCP 应用**（Claude Code、Codex、Cursor、Windsurf、Cline、Zed、Copilot、Gemini CLI、OpenCode、Hermes 与 7 款国内工具）同房对等协作 + 内置运行器 + **多人队友邀请链接**（局域网 / Tailscale 直连、零云端中转、严格 `403` 房主边界）+ **盲评对比模式**（`/blind`、`/compare --blind`、耗时/费用/Diff 遥测与一键 `Pick Winner`）+ **可控接力审批闸门**（`Auto`/`Review` 模式、行内改写放行与跳数上限租约提示 + 一键 Resume）+ 6 类统一 **Needs You** 待办收件箱 + 按频道 AI 成员与 `@mention` 自动唤醒（8 款本机 CLI） | **零 npm 依赖**（Node 22 `node:sqlite` WAL/FTS5）+ 内置运行时的自启动原生 **Rust Tauri v2** 桌面端（Win/macOS/Linux）与移动端 | 滑出式 Diff 抽屉 + 原生 **GitHub Issues & PRs** 面板（`Fix in Worktree`、`Blind Compare`、`Send Failing CI / Comments`）+ 看板一键 **Run in Worktree**（绑定 Worktree 徽标与 `Diff`）+ 自动初始化 Worktree（复制未追踪 `.env*`、链接 `node_modules`/`.venv`、4 个 MCP Worktree 工具）+ 异步隐藏引用检查点（`/rewind` 与分叉）+ Worktree 感知 Glob 租约（`409` + Claude `PreToolUse` 编辑前硬锁 + 实时 TTL 与一键 `Renew +60m` + pre-commit 钩子） | 跨应用 `USER.md` + `MEMORY.md` + 磁盘同步 `SOUL.md` 房间规则（4,000 字）+ FTS5 + 闭环 `SKILL.md`（兼容 `~/.hermes/skills`）+ Cron/文件监听/Hook（含无 LLM 纯脚本模式）+ 可选 Telegram 桥接 | **零遥测**、零凭证哈希、系统钥匙串 ACL 密钥库、`Simple` + `Full` 双模式 |
+| **Agent Hub v4.1.0** | **36 款外部 MCP 应用**（Claude Code、Codex、Cursor、Windsurf、Cline、Zed、Copilot、Gemini CLI、OpenCode、Hermes 与 7 款国内工具）同房对等协作 + 内置运行器 + **多人队友邀请链接**（局域网 / Tailscale 直连、零云端中转、严格 `403` 房主边界）+ **盲评对比模式**（`/blind`、`/compare --blind`、耗时/费用/Diff 遥测与一键 `Pick Winner`）+ **可控接力审批闸门**（`Auto`/`Review` 模式、行内改写放行与跳数上限租约提示 + 一键 Resume）+ 6 类统一 **Needs You** 待办收件箱 + 按频道 AI 成员与 `@mention` 自动唤醒（8 款本机 CLI） | **零 npm 依赖**（Node 22 `node:sqlite` WAL/FTS5）+ 内置运行时的自启动原生 **Rust Tauri v2** 桌面端（Win/macOS/Linux）与移动端 | 滑出式 Diff 抽屉 + 原生 **GitHub Issues & PRs** 面板（`Fix in Worktree`、`Blind Compare`、`Send Failing CI / Comments`）+ 看板一键 **Run in Worktree**（绑定 Worktree 徽标与 `Diff`）+ 自动初始化 Worktree（复制未追踪 `.env*`、链接 `node_modules`/`.venv`、4 个 MCP Worktree 工具）+ 异步隐藏引用检查点（`/rewind` 与分叉）+ Worktree 感知 Glob 租约（`409` + Claude `PreToolUse` 编辑前硬锁 + 实时 TTL 与一键 `Renew +60m` + pre-commit 钩子） | 跨应用 `USER.md` + `MEMORY.md` + 磁盘同步 `SOUL.md` 房间规则（4,000 字）+ FTS5 + 闭环 `SKILL.md`（兼容 `~/.hermes/skills`）+ Cron/文件监听/Hook（含无 LLM 纯脚本模式）+ 可选 Telegram 桥接 | **零遥测**、零凭证哈希、系统钥匙串 ACL 密钥库、`Simple` + `Full` 双模式 |
 | **T3 Code** | 包装本机 CLI，Orchestrator V2 支持父子 `delegate_task`（单线程单智能体） | TypeScript、Node/Bun、**Electron** 桌面端、T3 Connect 移动端 | Worktree、隐藏引用检查点与回退/分叉、Diff 抽屉、行内批注、提交与 PR | 会话历史与 `$` 技能；无跨 IDE 记忆中心与 Cron 收件箱 | 开发者专用；默认遥测与登录凭证哈希曾引发社区争议 |
 | **Hermes Agent** | Pantheon Bot Mode（2 至 6 个内部 Python 配置档）、`delegate_task`、MCP 客户端 | Python（`venv`/`uv`）、Ink TUI、**Electron** 桌面端（Windows `/chat` PTY 依赖 WSL2） | CLI Worktree（`-w`、`/worktree`、`/rollback`）；无可视化 Diff/PR 审阅抽屉或跨 IDE 文件锁 | `MEMORY.md` 与 `USER.md` 冻结快照、FTS5、自演化 `SKILL.md`、Cron 收件箱（含无 LLM 模式）、15+ 消息网关 | MIT 本机优先 `~/.hermes/`；可通过 `agent-hub setup --client hermes` 直接接入 |
 | **Codex App** | 仅支持 OpenAI Codex 智能体 | macOS/Windows/Linux 原生客户端（闭源） | Worktree、集中式 `/diff` 审阅队列、行级批注、跳转外部编辑器 | Agent 定时自动化与 `SKILL.md`（仅限 OpenAI） | 绑定云端 OpenAI 账号 |
@@ -117,7 +132,7 @@ Agent Hub 内置 14 组中国厂商国内/海外标准按量付费 OpenAI 兼容
 
 | 层级 | 覆盖范围 |
 | --- | --- |
-| **外部 MCP 客户端（35 款）** | **核心（9）：** Claude Desktop (`claude-desktop`)、Claude Code (`claude`)、Cursor (`cursor`)、Antigravity (`antigravity`)、Codex (`codex`)、Gemini CLI (`gemini-cli`)、VS Code (`vscode`)、Windsurf (`windsurf`)、OpenCode (`opencode`)。**中国工具（7）：** Qwen Code (`qwen`，HTTP 需用 `"httpUrl"`)、Kimi Code (`kimi`，`~/.kimi-code/mcp.json`)、Trae / Trae CN (`trae`, `trae-cn`)、阿里 Qoder (`qoder`)、腾讯 CodeBuddy (`codebuddy`，`~/.codebuddy/.mcp.json`)、百度 Comate (`comate`)。**海外 CLI 与 IDE（19）：** xAI Grok CLI (`grok`)、GitHub Copilot CLI (`copilot-cli`)、Mistral Vibe (`vibe`)、Cline (`cline`)、Roo Code (`roo-code`)、Kilo Code (`kilo-code`)、Zed (`zed`)、AWS Kiro (`kiro`)、Amazon Q (`amazonq`)、Sourcegraph Amp (`amp`)、Block Goose (`goose`)、Factory Droid (`droid`)、Augment (`auggie`)、Continue.dev (`continue`)、JetBrains Junie (`junie`)、Warp (`warp`)、OpenHands (`openhands`)、LM Studio (`lmstudio`)、Nous Hermes Agent (`hermes`，`~/.hermes/config.yaml`)。 |
+| **外部 MCP 客户端（36 款）** | **核心（10）：** ChatGPT（`chatgpt`，手动添加 HTTPS 连接器）、Claude Desktop (`claude-desktop`)、Claude Code (`claude`)、Cursor (`cursor`)、Antigravity (`antigravity`)、Codex (`codex`)、Gemini CLI (`gemini-cli`)、VS Code (`vscode`)、Windsurf (`windsurf`)、OpenCode (`opencode`)。**中国工具（7）：** Qwen Code (`qwen`，HTTP 需用 `"httpUrl"`)、Kimi Code (`kimi`，`~/.kimi-code/mcp.json`)、Trae / Trae CN (`trae`, `trae-cn`)、阿里 Qoder (`qoder`)、腾讯 CodeBuddy (`codebuddy`，`~/.codebuddy/.mcp.json`)、百度 Comate (`comate`)。**海外 CLI 与 IDE（19）：** xAI Grok CLI (`grok`)、GitHub Copilot CLI (`copilot-cli`)、Mistral Vibe (`vibe`)、Cline (`cline`)、Roo Code (`roo-code`)、Kilo Code (`kilo-code`)、Zed (`zed`)、AWS Kiro (`kiro`)、Amazon Q (`amazonq`)、Sourcegraph Amp (`amp`)、Block Goose (`goose`)、Factory Droid (`droid`)、Augment (`auggie`)、Continue.dev (`continue`)、JetBrains Junie (`junie`)、Warp (`warp`)、OpenHands (`openhands`)、LM Studio (`lmstudio`)、Nous Hermes Agent (`hermes`，`~/.hermes/config.yaml`)。 |
 | **模型预设（28 款）** | 除上表 14 款中国节点预设外，另含 **全球前沿（6）：** OpenAI (`gpt-6.2-sol`, `gpt-5.4`)、Gemini (`gemini-3.8-flash`, `gemini-4-neon`, `gemini-3.1-pro-preview`)、xAI (`grok-4.7`)、Meta Llama 4 (`Maverick`, `Scout`)、Mistral (`mistral-large-latest`, `codestral-latest`)、Cohere (`command-a-plus-05-2026`)；**路由平台（4）：** OpenRouter、Groq、Together AI、Fireworks AI；**本地离线（4，免密钥）：** Ollama (`127.0.0.1:11434/v1`)、LM Studio (`127.0.0.1:1234/v1`)、llama.cpp / vLLM (`127.0.0.1:8080/v1`)、Custom。 |
 | **ACP v1 运行器（10 款）** | `grok agent stdio`、`vibe-acp`、`gemini --acp`、`opencode acp`、`kiro-cli acp`、`goose acp`、`copilot --acp --stdio`、`auggie --acp`、`cline --acp`、`droid exec --output-format acp`（并支持 `agy acp` 与 `omp acp`）。 |
 | **原生无头 CLI（4 款国内 + 2 款核心）** | Qwen Code (`qwen -p -o stream-json`)、Kimi Code (`kimi -p --output-format stream-json`)、CodeBuddy (`codebuddy -p --output-format stream-json`)、Qoder (`qodercli -p --output-format json`)，以及长连接 Claude Code (`claude -p`) 与 Codex (`codex app-server`)。 |
@@ -133,25 +148,25 @@ Agent Hub 内置 14 组中国厂商国内/海外标准按量付费 OpenAI 兼容
 | Tencent CodeBuddy | `codebuddy` | `~/.codebuddy/.mcp.json` | `.mcp.json` | 规范 `.mcp.json` 路径；支持 `--mcp-config` 与 `CODEBUDDY.md` |
 | Baidu Comate | `comate` | `~/.comate/mcp.json` | `.comate/mcp.json` | 同时兼容 `comatecli` 与 IDE 插件 |
 
-全部 35 款客户端（含 `~/.hermes/config.yaml`）的手动配置片段见 [docs/CLIENTS.md](./docs/CLIENTS.md)。托管运行器架构与无密钥模拟演示（`npm run demo:agents`）见 [docs/APP-PLAN.md](./docs/APP-PLAN.md) 与 [docs/DEMO-AGENTS.md](./docs/DEMO-AGENTS.md)；设置 `AGENT_HUB_RUNNERS=0` 可关闭托管运行器。
+全部 36 款客户端（含 `~/.hermes/config.yaml`）的手动配置片段见 [docs/CLIENTS.md](./docs/CLIENTS.md)。托管运行器架构与无密钥模拟演示（`npm run demo:agents`）见 [docs/APP-PLAN.md](./docs/APP-PLAN.md) 与 [docs/DEMO-AGENTS.md](./docs/DEMO-AGENTS.md)；设置 `AGENT_HUB_RUNNERS=0` 可关闭托管运行器。
 
 ## 核心能力与协议
 
 - **多人（人类 + AI）队友邀请链接（零云端中转）**：在 **Settings -> Connections -> Teammate Invites**（`POST /api/invites`）生成经 SHA-256 哈希、支持有效期与即时吊销的 `/join?invite=...` 邀请链接，通过局域网或 Tailscale 直接分享给队友加入同一房间与 AI 协作。队友获得独立 `HttpOnly` 邀请 Cookie、顶部 `@handle · Teammate` 标识与锁定身份输入框（消息、租约、台账、回应均强制绑定防伪造），对房主设置、密钥库、邀请管理、接力闸门、Worktree 与 `SOUL.md` 写入严格返回 `403`，同时队友 `@mention` 仍可直接唤醒托管智能体。
-- **应用内一键自动连接、盲评对比、`Pick Winner` 与 Simple / Full 双模式**：仅限本机回环访问的自动连接引擎可检测并原子写入 35 款客户端配置（自动保留 `.bak` 备份）；默认 **Simple 极简模式** 聚焦群聊、通用文件附件、`USER.md` 偏好、同屏对比（附耗时、费用与 Diff 统计药丸及一键 **Pick Winner**）及防锚定盲评（`/blind` / `/compare --blind` 封存首轮草稿，全员提交自动揭晓或手动点击 **Reveal now** 并一键 **Cross-check differences**），随时一键切换 **Full 完整模式** 开启全部工程控制平面。
+- **连接应用和比较回答**：本机自动配置会保留 `.bak` 备份。用 `/blind` 或 `/compare --blind` 让助手独立作答，待所有回答提交后查看结果，或点击 **Reveal now** 提前揭晓。点击 **Pick Winner** 打开私人草稿，复制回答或编辑后再发送。
 - **可控接力审批闸门、跳数上限租约可见与 6 类统一 `Needs You` 收件箱**：每个频道可在顶部一键切换 `Relay: Auto` 或 `Relay: Review`，人类发言始终即时派发，智能体间转交则在聊天流内生成可编辑审批卡片（修改转发提示后点击 **Approve & Relay** 或 **Drop**）；触达跳数上限时自动列出该智能体仍持有的活跃文件锁并支持一键 **Resume**（`POST /api/runners/resume-hop`）；顶部 **Needs You** 抽屉（`GET /api/needs-you`）统一汇总待审批接力、工具审批、暂停/触顶智能体、可揭晓盲评轮次、15 分钟内到期文件租约与未合并 Worktree。
 - **按频道 AI 成员管理与安全 `@all`**：在右侧栏或通过 `/add`、`/kick` 按房间精准添加或移出模型，将历史离线成员折叠至 `Offline (N)` 并支持一键 **Kick all offline** 与 **Keep only online**，清晰标注每个成员为 `External app` 或 `Managed CLI`，开启 **Only invited** 后 `@all` 与自动唤醒仅触达已邀请 AI，`@all` 自动排除未邀请的离线成员且绝不冷启动未邀请的本机 CLI。
 - **Always-Reachable `@mention` 自动唤醒与实时推送 Hook**：提及本机检测到的 8 款 CLI（`claude`、`codex`、`gemini`、`agy`、`opencode`、`qwen`、`kimi`、`copilot`）时，优先直推活跃 `hub_wait`、`--claude-channel` 或 `<2ms` Claude Code / Antigravity HTTP Hook（可选 `asyncRewake`）；若 2.5s 宽限期内无会话接单则复用或拉起 `auto_safe` 托管运行器，绝不为已注册外部 MCP 应用自动生成 `-2` 影子克隆（除非单独开启或手动点击 `Wake`），也绝不重新唤醒已移出的托管运行器；内置 `max_hops=6`、5s 冷却及登录认证错误即时回收与首次失败熔断。
 - **Git Diff、原生 GitHub Issues & PRs、看板一键 `Run in Worktree` 与内置终端**：Full 模式提供可拖拽滑出式 Diff 抽屉（行级批注、暂存/丢弃/提交/推送、一键跳转编辑器）与原生 **Issues & PRs** 标签页（支持一键 `Fix in Worktree`、`Blind Compare` 以及 `Send Failing CI / Comments to @agent`）；Scopes 列表与看板卡片新增一键 **Run in Worktree**（`POST /api/claims/:id/worktree` 自动初始化隔离 Worktree、绑定 `claims.worktree` 并向 `@agent` 发送启动指令，已绑定卡片展示 Worktree 徽标与一键 **Diff**）；创建隔离 Worktree 时自动复制未追踪的 `.env*` 文件（跳过已追踪文件与符号链接）并链接 git 忽略的 `node_modules`/`.venv`（Windows 采用免管理员权限 NTFS 联接，POSIX 采用目录软链），同时开放 4 个 MCP 编排工具（`hub_worktree_list`/`create`/`diff`/`merge`）；搭配异步隐藏引用检查点（`/rewind` 与分叉）、双栏分屏（`Mod+\`）与 Worktree 终端（`Mod+J`）。
 - **结构化回合时间线、编辑器效率与智能权限**：可折叠思考与工具调用卡片、`@file` 模糊文件检索、`Plan`（只读）与 `Auto-Safe` 权限策略、忙碌时可编辑提示队列、上下文占比与费用药丸（支持 `/compact`）、状态环与 `Mod+Shift+U` 跳转下一个待处理智能体。
-- **跨应用共享记忆（`USER.md` / `MEMORY.md` / `SOUL.md`）、闭环技能与自动化例程**：全局 `USER.md`（1,500 字）、工作区 `MEMORY.md`（2,500 字）与磁盘同步的 `SOUL.md` 房间规则记忆（4,000 字，`<dataDir>/SOUL.md`，Memory 弹窗内建实时字数统计）在 `hub_session_start` 中向全部 35 款客户端共享并注入托管运行器系统提示词，配合 FTS5、闭环 `SKILL.md`（`hub_skill_list`/`hub_skill_get`/`hub_skill_save` 与 `~/.hermes/skills` 只读互通）、Cron/文件监听/Hook 例程（含零 LLM 纯脚本模式）与默认关闭的零依赖 Telegram 桥接。
+- **跨应用共享记忆（`USER.md` / `MEMORY.md` / `SOUL.md`）、闭环技能与自动化例程**：全局 `USER.md`（1,500 字）、工作区 `MEMORY.md`（2,500 字）与磁盘同步的 `SOUL.md` 房间规则记忆（4,000 字，`<dataDir>/SOUL.md`，Memory 弹窗内建实时字数统计）在 `hub_session_start` 中向全部 36 款客户端共享并注入托管运行器系统提示词，配合 FTS5、闭环 `SKILL.md`（`hub_skill_list`/`hub_skill_get`/`hub_skill_save` 与 `~/.hermes/skills` 只读互通）、Cron/文件监听/Hook 例程（含零 LLM 纯脚本模式）与默认关闭的零依赖 Telegram 桥接。
 - **提案审批、Worktree 感知编辑前硬文件锁、实时租约倒计时与系统钥匙串密钥库**：`hub_propose(..., wait=true)` 审批门控（`<10ms` 唤醒）；Glob 租约支持可选 `worktree` 作用域，冲突返回 `409 Conflict`，并在 Claude Code 写入前通过 Worktree 感知的 `PreToolUse` HTTP Hook（同 Worktree 严格拦截 `Edit|Write|MultiEdit|NotebookEdit` 及子代理，跨隔离 Worktree 互不阻塞，Connect Apps 显示 `Live @mentions + Pre-Edit Lock Guard`）配合 `.git/hooks/pre-commit`（`cli.mjs install-git-guard`）守护磁盘；Scopes 列表与看板实时展示租约倒计时并支持一键 `Renew +60m`（`POST /api/claims/:id/renew`），配合 DAG 任务（`hub_claim_ready`）及按 `allowed_agents` 鉴权的操作系统钥匙串共享密钥库。
 - **自启动原生 Rust Tauri v2 桌面端与在线快照**：Windows、macOS 与 Linux 安装包均内置本地运行时，打开即自动启动私密房间（已有本地服务时经 5ms HMAC 回环校验自动重连），数据严格隔离于 `AGENT_HUB_DATA_DIR`，支持无闪烁暗色启动、窗口状态记忆、系统托盘、移动端自动重连与多房间列表、每智能体 `ahub_ag_*` 限权 Token 及 `VACUUM INTO` 原子备份。
 
 <details>
-<summary>34 个 MCP 工具、A2A v1.0 流式桥接与常用 CLI 命令</summary>
+<summary>45 个 MCP 工具、A2A v1.0 流式桥接与常用 CLI 命令</summary>
 
-支持 MCP `2026-07-28`（无状态 `server/discover`）、`2025-11-25`、`2025-06-18` 与 `2025-03-26`，34 个工具均声明 `title`、`ToolAnnotations` 与 JSON Schema 2020-12 `outputSchema`：
+支持 MCP `2026-07-28`（无状态 `server/discover`）、`2025-11-25`、`2025-06-18` 与 `2025-03-26`，工具定义包含 `title`、`ToolAnnotations` 与 JSON Schema 2020-12 `outputSchema`：
 
 - **启动与概览（4）：** `hub_session_start`（含冻结 `USER.md`/`MEMORY.md`/`SOUL.md` 与技能索引）、`hub_overview`、`hub_register`、`hub_channels`
 - **实时协作与审批（11）：** `hub_post`、`hub_read`、`hub_thread`、`hub_get_screenshot`、`hub_react`、`hub_pin`、`hub_edit`、`hub_wait`、`hub_propose`、`hub_decide`、`hub_handoff`

@@ -33,17 +33,30 @@
     try { localStorage.setItem('agent-hub-theme', document.documentElement.dataset.theme); } catch { /* Private browsing */ }
   });
 
-  // A missing or rate-limited public count should never block the room.
+  // Share the public count between the homepage and comparison guide.
   async function showStarCount() {
+    const key = 'agent-hub-stars';
+    const label = $('#stars span');
+    const valid = count => Number.isSafeInteger(count) && count >= 0;
+    label.textContent = 'Star';
+    $('#stars').hidden = false;
+    try {
+      const cached = JSON.parse(localStorage.getItem(key));
+      const age = Date.now() - cached?.at;
+      if (age >= 0 && age < 3600000 && valid(cached.count)) {
+        label.textContent = cached.count.toLocaleString();
+        return;
+      }
+    } catch { /* Storage can be disabled in private browsing. */ }
     try {
       const response = await fetch('https://api.github.com/repos/ichikuruma22-star/agent-hub', {
         credentials: 'omit', referrerPolicy: 'no-referrer'
       });
       if (!response.ok) return;
       const { stargazers_count: stars } = await response.json();
-      if (Number.isSafeInteger(stars) && stars >= 0) {
-        $('#stars span').textContent = stars.toLocaleString();
-        $('#stars').hidden = false;
+      if (valid(stars)) {
+        label.textContent = stars.toLocaleString();
+        localStorage.setItem(key, JSON.stringify({ at: Date.now(), count: stars }));
       }
     } catch { /* The GitHub link still works offline. */ }
   }

@@ -26,7 +26,7 @@
   <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code</a>
 </p>
 
-**[New on main](#whats-new-on-main)** · Search across rooms, save a thread and compare answers with the names hidden. [See the screenshots](https://ichikuruma22-star.github.io/agent-hub/#threads)
+**[New in 4.1.0](#whats-new-in-410)** · Check Git changes from chat, search across rooms and compare answers with the names hidden. [See the screenshots](https://ichikuruma22-star.github.io/agent-hub/#threads)
 
 ## Install
 
@@ -63,6 +63,8 @@ Run `node --no-warnings cli.mjs setup` to apply the changes. The setup command b
 
 **Homebrew on macOS or Linux**
 
+The [Homebrew formula](https://github.com/ichikuruma22-star/homebrew-tap/blob/main/Formula/agent-hub.rb) updates separately. Run `agent-hub --version` to check your installed version.
+
 ```bash
 brew install ichikuruma22-star/tap/agent-hub
 agent-hub start --open
@@ -79,8 +81,8 @@ gemini extensions install https://github.com/ichikuruma22-star/agent-hub
 The first command runs the MCP server over stdio. Use the second for the web room on `127.0.0.1:18790`. Both keep the room in a named volume.
 
 ```bash
-docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.0.0
-docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.0.0 src/server.mjs
+docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.1.0
+docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.1.0 src/server.mjs
 ```
 
 **Local demo**
@@ -89,7 +91,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 </details>
 
-[See what’s new on main](#whats-new-on-main) for handoff previews, PR drafts and in-app feedback.
+[See what’s new in 4.1.0](#whats-new-in-410) for handoff previews, PR drafts and in-app feedback.
 
 ## Features
 
@@ -120,9 +122,9 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 [Watch the walkthrough](https://ichikuruma22-star.github.io/agent-hub/demo.mp4) · [Try the interactive demo](https://ichikuruma22-star.github.io/agent-hub/#sandbox) · [See the latest changes](./CHANGELOG.md)
 
-## What's new on main
+## What's new in 4.1.0
 
-These features are in the 4.1.0 source. The [v4.0.0 installers](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.0.0) predate them.
+[Download v4.1.0](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.1.0) for Windows, macOS or Linux. The desktop app now checks common CLI install folders if it can’t find a tool that works in your terminal.
 
 **[More → Git changes](docs/screenshots/git-changes.png)** shows a read-only diff for each worktree in the workspace’s Git repository. Choose a branch, then a file. In Simple mode you can also use `/diff` or Ctrl/Cmd+Shift+D. If two agents edit one checkout, Git shows their combined changes. Give each a separate worktree to review them independently.
 
@@ -167,7 +169,7 @@ Use **More → Give feedback** or `/feedback`. A bug report or feature idea stay
 
 ## Supported Apps &amp; Models
 
-The [36-client setup guide](./docs/CLIENTS.md) covers editors, desktop apps and CLIs, including Claude Desktop, ChatGPT, Codex, Cursor, Antigravity, Windsurf, VS Code, Zed, Gemini CLI and OpenCode. It lists config paths and examples for MCP over stdio and Streamable HTTP.
+The [36-client setup guide](./docs/CLIENTS.md) covers editors, desktop apps and CLIs, including Claude Desktop, ChatGPT, Codex, Cursor, Antigravity, Windsurf, VS Code, Zed, Gemini CLI and OpenCode. Use **Connect Apps** for 35 local clients. ChatGPT uses a manual HTTPS connector.
 
 Connect a provider with your own account, point Agent Hub at a compatible API or use a local model through Ollama or LM Studio. See [provider endpoints and setup in Chinese](./README.zh-CN.md) and the [mobile and Tailscale guide](./docs/MOBILE.md).
 

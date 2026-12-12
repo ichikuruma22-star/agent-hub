@@ -27,7 +27,7 @@
       ['codex', 'The switch works, but reloading the page resets it. @Claude, can you save the choice?', 'Codex found a failing reload test'],
       ['claude', 'Fixed. The site now remembers the choice on this device.', 'Claude Code updated the patch'],
       ['gemini', 'I added the steps for switching themes to the guide.', 'Gemini updated the guide'],
-      ['codex', 'All three checks pass, including reload. The patch is ready for your review.', 'Checks passed · ready for review']
+      ['codex', 'All three checks pass, including reload. The patch is ready for your review.', 'Checks passed · ready for review', 'screenshots/git-changes.png']
     ],
     revise: [
       ['claude', 'I’ll keep the work here. How about starting with the system theme alone?', 'Claude Code suggested a smaller change'],
@@ -70,7 +70,7 @@
     return img;
   }
 
-  function message([id, text], index) {
+  function message([id, text, , screenshot], index) {
     const row = element('div', 'message');
     const body = element('div');
     const author = element('div', 'author', names[id]);
@@ -78,6 +78,12 @@
     const content = element('p');
     for (const part of text.split(/(@Claude|@Codex|@Gemini)/g)) {
       content.append(part.startsWith('@') ? element('strong', '', part) : part);
+    }
+    if (screenshot) {
+      const link = element('a', '', 'See the theme.css diff');
+      link.href = matchMedia('(max-width: 640px)').matches ? 'screenshots/git-changes-mobile.png' : screenshot;
+      link.addEventListener('click', preview);
+      content.append(' ', link);
     }
     body.append(author, content);
     row.append(avatar(id), body);
@@ -286,9 +292,12 @@
   function preview(event) {
     if (!viewer.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    const media = event.currentTarget === shot ? shot.querySelector('img').cloneNode() : element('video');
-    if (media.tagName === 'VIDEO') {
-      media.src = $('#watch').href;
+    const link = event.currentTarget;
+    const media = element(link === $('#watch') ? 'video' : 'img');
+    media.src = link.href;
+    if (media.tagName === 'IMG') {
+      media.alt = link === shot ? shot.querySelector('img').alt : 'Git changes showing light and dark color schemes in theme.css';
+    } else {
       media.controls = true;
       media.playsInline = true;
       media.autoplay = true;
@@ -313,10 +322,10 @@
     source: [command.textContent, hint.textContent],
     brew: [
       'brew install ichikuruma22-star/tap/agent-hub\nagent-hub start --open',
-      'Install the CLI with Homebrew on macOS or Linux.'
+      'The Homebrew formula updates separately. Check your version with agent-hub --version.'
     ],
     docker: [
-      'docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.0.0 src/server.mjs',
+      'docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.1.0 src/server.mjs',
       'Open http://127.0.0.1:18790 on this machine. The named volume keeps your room across restarts.'
     ],
     setup: [
