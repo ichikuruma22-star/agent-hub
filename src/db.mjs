@@ -187,6 +187,13 @@ function safeJson(s, dflt) {
   }
 }
 
+function automationEnabled(value, fallback) {
+  if (value === undefined) return Number(fallback);
+  if (value === true || value === 1) return 1;
+  if (value === false || value === 0) return 0;
+  throw statusError(400, 'enabled must be true or false');
+}
+
 /** An error the HTTP layer answers with this status (409 archived, 400 bad name…). */
 export function statusError(status, message) {
   const err = new Error(message);
@@ -761,6 +768,10 @@ export class HubDB {
       CREATE INDEX IF NOT EXISTS idx_human_invites_handle_revoked
         ON human_invites(handle, revoked_at);
     `);
+
+    // Before the server started the minute timer, even enabled schedules
+    // could sit dormant. Keep their settings intact until the owner opts in.
+    this.addColumnIfMissing('automations', 'schedule_confirmed', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   /**
@@ -6213,6 +6224,7 @@ export class HubDB {
 
   hydrateAutomation(r) {
     if (!r) return null;
+    const needsReview = r.trigger_type === 'cron' && Boolean(r.enabled) && !r.schedule_confirmed;
     const wsId = r.workspace_id || 'default';
     const ws = this.getWorkspace(wsId);
     const cwd = ws?.cwd || '';
@@ -6237,7 +6249,8 @@ export class HubDB {
       command: r.command || '',
       worktree: Boolean(r.worktree),
       max_retries: Number(r.max_retries || 0),
-      enabled: Boolean(r.enabled),
+      enabled: Boolean(r.enabled) && !needsReview,
+      schedule_review_required: needsReview,
       last_run_at: r.last_run_at || null,
       next_run_at: r.next_run_at || null,
       created_at: r.created_at || null,
@@ -6252,7 +6265,7 @@ export class HubDB {
       conds.push('workspace_id = ?');
       params.push(String(workspace_id).trim().toLowerCase());
     }
-    if (enabledOnly) conds.push('enabled = 1');
+    if (enabledOnly) conds.push("enabled = 1 AND (trigger_type != 'cron' OR schedule_confirmed = 1)");
     const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const rows = this.db.prepare(`SELECT * FROM automations ${whereSql} ORDER BY created_at DESC, name ASC`).all(...params);
     return rows.map((r) => this.hydrateAutomation(r));
@@ -6298,7 +6311,7 @@ export class HubDB {
     }
     const worktree = input.worktree ? 1 : 0;
     const maxRetries = Math.max(0, Math.min(5, Number(input.max_retries ?? 0) || 0));
-    const enabled = input.enabled === false || input.enabled === 0 ? 0 : 1;
+    const enabled = automationEnabled(input.enabled, true);
     const id =
       input.id && /^[a-z0-9][a-z0-9._-]{1,63}$/i.test(String(input.id).trim())
         ? String(input.id).trim()
@@ -6310,8 +6323,8 @@ export class HubDB {
         INSERT INTO automations (
           id, workspace_id, name, trigger_type, cron_expr, watch_glob, hook_event,
           action_type, channel, agent_id, model, prompt, command, worktree, max_retries,
-          enabled, last_run_at, next_run_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+          enabled, schedule_confirmed, last_run_at, next_run_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?)
       `)
       .run(
         id,
@@ -6373,7 +6386,8 @@ export class HubDB {
     const worktree = patch.worktree !== undefined ? (patch.worktree ? 1 : 0) : existing.worktree ? 1 : 0;
     const maxRetries =
       patch.max_retries !== undefined ? Math.max(0, Math.min(5, Number(patch.max_retries) || 0)) : existing.max_retries;
-    const enabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled ? 1 : 0;
+    const keepPending = existing.schedule_review_required && rawTrigger === 'cron' && patch.enabled === undefined;
+    const enabled = automationEnabled(patch.enabled, existing.enabled || keepPending);
     const lastRunAt = patch.last_run_at !== undefined ? patch.last_run_at : existing.last_run_at;
     const nextRunAt = patch.next_run_at !== undefined ? patch.next_run_at : existing.next_run_at;
 
@@ -6382,7 +6396,7 @@ export class HubDB {
         UPDATE automations
         SET workspace_id = ?, name = ?, trigger_type = ?, cron_expr = ?, watch_glob = ?, hook_event = ?,
             action_type = ?, channel = ?, agent_id = ?, model = ?, prompt = ?, command = ?,
-            worktree = ?, max_retries = ?, enabled = ?, last_run_at = ?, next_run_at = ?, updated_at = ?
+            worktree = ?, max_retries = ?, enabled = ?, schedule_confirmed = ?, last_run_at = ?, next_run_at = ?, updated_at = ?
         WHERE id = ?
       `)
       .run(
@@ -6401,6 +6415,7 @@ export class HubDB {
         worktree,
         maxRetries,
         enabled,
+        keepPending ? 0 : 1,
         lastRunAt,
         nextRunAt,
         nowIso(),
