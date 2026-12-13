@@ -325,7 +325,7 @@
       'The Homebrew formula updates separately. Check your version with agent-hub --version.'
     ],
     docker: [
-      'docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.1.0 src/server.mjs',
+      'docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.2.0 src/server.mjs',
       'Open http://127.0.0.1:18790 on this machine. The named volume keeps your room across restarts.'
     ],
     setup: [
