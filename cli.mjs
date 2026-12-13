@@ -301,7 +301,7 @@ export async function stopLocalHub({ config, baseUrl }, {
   const sign = (purpose) => roomStopProof(token, purpose, { nonce, instance, port: url.port || 80, pid, startId });
   const matches = health?.ok === true && health.service === 'agent-hub' && health.pid === pid && health.instance_id === instance;
   if (matches && startId === undefined && timingSafeTokenEqual(health.proof, crypto.createHmac('sha256', token).update(nonce).digest('hex'))) {
-    throw new Error('This room does not support graceful CLI stop. Quit it from its launcher or press Ctrl+C in its original terminal, then start the updated server once.');
+    throw new Error('This room does not support graceful CLI stop. Quit it from its launcher or press Ctrl+C in its original terminal. For a detached server, verify the room and command in your OS process manager before stopping it. Then start the updated server once.');
   }
   if (!matches || typeof startId !== 'string' || !/^[a-f0-9]{32}$/.test(startId)
       || !timingSafeTokenEqual(health.owner_proof, sign('owner'))) {

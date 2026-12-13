@@ -22,7 +22,7 @@ import {
   VERSION, compareSemver, ensureDataDir, loadConfig, loadOrCreateToken, normalizeAgent,
   normalizeChannel, nowIso, parseAllowedOrigins, resolveDefaultDataDir, roomInstanceId, timingSafeTokenEqual,
 } from './config.mjs';
-import { createRoomStop } from './room-stop.mjs';
+import { createRoomStop, removeOwnedPidFile } from './room-stop.mjs';
 import { DEFAULT_FILE_LEASE_TTL_MINUTES, HubDB, extractReplayCsp } from './db.mjs';
 import {
   checkoutBranch, commitChanges, createCheckpoint, createPr, diffCheckpoint, discardFiles,
@@ -5685,9 +5685,8 @@ function createOwnedHubServer(options, config, roomLock) {
         db.close();
         // Keep recovery information through shutdown and exclude a replacement until cleanup finishes.
         if (removePidFile) {
-          try {
-            if (fs.readFileSync(config.pidPath, 'utf8').trim() === String(process.pid)) fs.unlinkSync(config.pidPath);
-          } catch { /* best effort */ }
+          await removeOwnedPidFile(process.pid,
+            () => fs.readFileSync(config.pidPath, 'utf8'), () => fs.unlinkSync(config.pidPath));
         }
       } finally { roomLock.close(); }
     },

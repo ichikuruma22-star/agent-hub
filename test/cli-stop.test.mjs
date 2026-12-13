@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { stopLocalHub } from '../cli.mjs';
-import { createRoomStop } from '../src/room-stop.mjs';
+import { createRoomStop, removeOwnedPidFile } from '../src/room-stop.mjs';
 
 const runtime = { config: { dataDir: 'test-room' }, baseUrl: 'http://127.0.0.1:18790' };
 const token = 'test-only-room-secret';
@@ -161,4 +161,23 @@ test('CLI stop pins localhost, sends no secret and waits for server cleanup afte
   assert.deepEqual(calls, [
     [runtime.baseUrl, '/health', 'error', true], [runtime.baseUrl, '/api/room/stop', 'error', false],
   ]);
+});
+
+test('PID cleanup retries transient locks, stops on replacement and bounds persistent errors', async () => {
+  for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
+    let attempts = 0;
+    const delays = [];
+    await removeOwnedPidFile(1234, owner.readPid, () => {
+      if (++attempts === 1) throw failure(code);
+    }, (ms) => delays.push(ms));
+    assert.equal(attempts, 2);
+    assert.deepEqual(delays, [50]);
+  }
+  let pid = '1234', attempts = 0;
+  const busy = () => { attempts++; throw failure('EBUSY'); };
+  await removeOwnedPidFile(1234, () => pid, busy, () => { pid = '5678'; });
+  assert.equal(attempts, 1);
+  attempts = 0;
+  await removeOwnedPidFile(1234, owner.readPid, busy, () => {});
+  assert.equal(attempts, 4);
 });

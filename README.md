@@ -249,7 +249,7 @@ node --no-warnings cli.mjs doctor | status | stop | url
 
 To stop a local standalone server, run `node --no-warnings cli.mjs stop` with the same room directory and port you used to start it. The CLI verifies the room over loopback, requests a graceful shutdown and waits for the server to remove its PID file. If shutdown times out, check `status` before retrying. The CLI never sends an OS signal to the recorded PID.
 
-Older servers need a one-time restart to support this command. Quit through the original launcher or press Ctrl+C in the terminal running the server, then start the updated server. For an embedded server, quit through its host application.
+Older servers need a one-time restart to support this command. Quit through the original launcher or press Ctrl+C in the terminal running the server, then start the updated server. If the old server runs detached, verify the command and room in your OS process manager before stopping it. A PID file alone cannot establish ownership. For an embedded server, quit through its host application.
 
 Programmatic options take precedence over environment variables, followed by the gitignored `hub.config.json` ([hub.config.example.json](./hub.config.example.json)) and then preset defaults. The main variables are `AGENT_HUB_HOST` (`127.0.0.1`), `AGENT_HUB_PORT` (`18790`), `AGENT_HUB_DATA_DIR` (`./data` or `~/.agent-hub`), `AGENT_HUB_PRESET` (`general|security|minimal`), `AGENT_HUB_TOKEN`, `AGENT_HUB_ALLOWED_ORIGINS`, `AGENT_HUB_RUNNERS` (`1`).
 </details>
