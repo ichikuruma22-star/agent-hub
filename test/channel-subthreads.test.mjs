@@ -128,6 +128,18 @@ test('DB merge-back and Tidy enforce workspace and full ancestry before writes',
   assert.equal(db.getChannel('part-1').archived, true);
 });
 
+function abortMerge(db, child = false) {
+  // Fail after inserting the recap. A child failure also exercises rollback of the archive.
+  db.db.exec(`
+    CREATE TEMP TRIGGER abort_merge BEFORE UPDATE OF ${child ? 'parent_channel' : 'merged_into'} ON channels
+    BEGIN SELECT RAISE(ABORT, 'synthetic merge failure'); END;
+  `);
+}
+
+function recapCount(db) {
+  return db.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE channel = 'general' AND kind = 'handoff'").get().n;
+}
+
 test('HTTP API: temp sub-threads, pull-back merge (blind-safe & redacted), and bulk tidy', async (t) => {
   const dir = tempDir('ahub-sub-http-');
   const token = `subthread-owner-${crypto.randomUUID()}`;
@@ -297,6 +309,37 @@ test('HTTP API: temp sub-threads, pull-back merge (blind-safe & redacted), and b
   assert.equal(local.json.skipped.length, 1);
   assert.equal(hub.db.getLatestSeq(), baseline + 2);
   assert.equal(hub.db.getChannel('other__side-task').archived, false);
+
+  const handoffs = [];
+  hub.bridge.dispatchWebhook = (kind, message) => {
+    if (kind === 'handoff') handoffs.push(message.seq);
+  };
+  for (const viaTidy of [false, true]) {
+    const name = viaTidy ? 'tidy-retry' : 'rest-retry';
+    const child = `${name}-child`;
+    hub.db.ensureChannel(name, '', 'human', { parent_channel: 'general' });
+    hub.db.ensureChannel(child, '', 'human', { parent_channel: name });
+    const merge = () => viaTidy
+      ? req('POST', '/api/channels/tidy', { merge_back_channels: [name] })
+      : req('POST', `/api/channels/${name}/merge-back`, { wake: true, summary: 'Ready' });
+    const count = recapCount(hub.db);
+    const before = hub.db.getChannel(name);
+    abortMerge(hub.db, viaTidy);
+    assert.equal((await merge()).status, 500);
+    assert.equal(recapCount(hub.db), count);
+    assert.deepEqual(hub.db.getChannel(name), before);
+    assert.equal(hub.db.getChannel(child).parent_channel, name);
+    assert.deepEqual(handoffs, []);
+    hub.db.db.exec('DROP TRIGGER abort_merge');
+    const retry = await merge();
+    assert.equal(retry.status, 200);
+    const seq = viaTidy ? retry.json.merged_back[0].seq : retry.json.message.seq;
+    assert.equal(recapCount(hub.db), count + 1);
+    assert.equal(hub.db.getChannel(name).merged_seq, seq);
+    assert.equal(hub.db.getChannel(name).archived, true);
+    assert.equal(hub.db.getChannel(child).parent_channel, 'general');
+    assert.deepEqual(handoffs.splice(0), viaTidy ? [] : [seq]);
+  }
 });
 
 test('MCP hub_channels preserves 45 tools, defaults AI-created channels to temp sub-threads, and supports merge_back', async (t) => {
@@ -304,13 +347,17 @@ test('MCP hub_channels preserves 45 tools, defaults AI-created channels to temp 
 
   const dir = tempDir('ahub-sub-mcp-');
   const db = new HubDB(path.join(dir, 'hub.sqlite'));
+  // Observe committed data from outside the writer's transaction at broadcast time.
+  const reader = new DatabaseSync(path.join(dir, 'hub.sqlite'), { readOnly: true });
   t.after(() => {
+    reader.close();
     db.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   db.ensureChannel('general', 'Main room', 'system');
 
   const events = [];
+  const notifications = [];
   const runtime = {
     db,
     config: { defaultHuman: 'human', aliases: {}, dataDir: dir, rootDir: dir, hubName: 'Test Hub' },
@@ -318,6 +365,10 @@ test('MCP hub_channels preserves 45 tools, defaults AI-created channels to temp 
     runner: null,
     autoWake: null,
     broadcastEvent: (name, payload) => events.push({ name, payload }),
+    broadcastPostedMessage: (message, { wake }) => {
+      const row = reader.prepare('SELECT merged_seq FROM channels WHERE name = ?').get(message.meta.merged_from_channel);
+      notifications.push({ seq: message.seq, committed: row.merged_seq, wake });
+    },
     postAndBroadcast: (payload) => {
       const message = db.postMessage(payload);
       events.push({ name: 'message', payload: message });
@@ -376,6 +427,30 @@ test('MCP hub_channels preserves 45 tools, defaults AI-created channels to temp 
   assert.equal(merged.message.kind, 'handoff');
   assert.equal(merged.message.meta.merged_from_channel, 'desktop-check');
   assert.match(merged.message.body, /ready to ship/);
+  assert.deepEqual(notifications.splice(0), [{ seq: merged.message.seq, committed: merged.message.seq, wake: false }]);
+
+  // A keep-open merge still records metadata, and must not notify until it commits.
+  const keepOpen = () => executeTool(runtime, 'hub_channels', {
+    agent: 'codex', merge_back: 'architecture', keep_open: true, wake: true, summary: 'Keep working',
+  }, 'codex');
+  const count = recapCount(db);
+  const eventCount = events.length;
+  await assert.rejects(executeTool({ ...runtime, broadcastPostedMessage: undefined }, 'hub_channels', {
+    agent: 'codex', merge_back: 'architecture',
+  }, 'codex'), /delivery is unavailable/);
+  assert.equal(recapCount(db), count);
+  abortMerge(db);
+  await assert.rejects(keepOpen(), /synthetic merge failure/);
+  assert.equal(recapCount(db), count);
+  assert.equal(db.getChannel('architecture').merged_seq, null);
+  assert.deepEqual(notifications, []);
+  assert.equal(events.length, eventCount);
+  db.db.exec('DROP TRIGGER abort_merge');
+  const { message, merged: open } = await keepOpen();
+  assert.equal(recapCount(db), count + 1);
+  assert.equal(open.archived, false);
+  assert.equal(open.merged_seq, message.seq);
+  assert.deepEqual(notifications, [{ seq: message.seq, committed: message.seq, wake: true }]);
 
   // Kicked agent cannot merge_back a channel they are blocked from
   const temp2 = await executeTool(runtime, 'hub_channels', { agent: 'claude', create: 'claude-scratch' }, 'claude');

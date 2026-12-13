@@ -1200,6 +1200,10 @@ function createOwnedHubServer(options, config, roomLock) {
 
   function postAndBroadcast({ wake = true, forceWake = false, skipAutoWake = false, deferDelivery = false, ...msgParams }) {
     const message = db.postMessage({ ...msgParams, activeWaiters: getActiveWaiters() });
+    return broadcastPostedMessage(message, { wake, forceWake, skipAutoWake, deferDelivery });
+  }
+
+  function broadcastPostedMessage(message, { wake = true, forceWake = false, skipAutoWake = false, deferDelivery = false } = {}) {
     const isSealedBlindReply = message.meta?.blind_sealed === true;
     const canWake = wake && !isSealedBlindReply;
     let bus_delivered = [];
@@ -1472,7 +1476,7 @@ function createOwnedHubServer(options, config, roomLock) {
   const runtime = {
     db, config, bridge, terminalManager, browserCdp, computerUse, automationEngine, telegramBridge, autoWake,
     skillStorage, skillsHomeDir: options.skillsHomeDir, includeExternalSkills: options.includeExternalSkills !== false,
-    postAndBroadcast, waitForMessages, waitForProposalDecision, decideProposalAndNotify, broadcastAttention,
+    postAndBroadcast, broadcastPostedMessage, waitForMessages, waitForProposalDecision, decideProposalAndNotify, broadcastAttention,
     dispatchWebhookNotification, subscribeResource, unsubscribeResource, mcpTraces, secretKeychain,
     getBaseUrl: () => `http://${host}:${serverPort}`, broadcastEvent, getActiveWaiters, runner: null,
     onLeaseConflict: (payload) => fireAutomationHook('on_lease_conflict', {
@@ -2103,43 +2107,16 @@ function createOwnedHubServer(options, config, roomLock) {
     targetChannel = '', summary = '', workspaceId, sender = config.defaultHuman,
     archive = true, wake = false, actor = 'human', boundAgent = '',
   } = {}) => {
-    const prep = db.prepareChannelMergeBack(sourceName, { targetChannel, summary, workspaceId });
-    if (boundAgent) {
-      db.assertAgentAllowed(boundAgent, prep.source.name);
-      db.assertAgentAllowed(boundAgent, prep.target.name);
-      if (!db.isAgentAllowedInChannel(prep.source.name, boundAgent)) {
-        throw new HttpError(403, `Agent @${boundAgent} is not allowed in #${prep.source.name}`);
-      }
-      if (!db.isAgentAllowedInChannel(prep.target.name, boundAgent)) {
-        throw new HttpError(403, `Agent @${boundAgent} is not allowed in #${prep.target.name}`);
-      }
-    }
-    const sourceLabel = prep.source.display_name || prep.source.name;
-    const posted = postAndBroadcast({
-      channel: prep.target.name,
-      sender,
-      kind: 'handoff',
-      subject: `Pulled back from #${sourceLabel}`,
-      body: prep.summary,
-      wake: Boolean(wake),
-      meta: {
-        actor,
-        merged_from_channel: prep.source.name,
-        merged_from_label: sourceLabel,
-        merged_message_count: prep.message_count,
-        merged_source_last_seq: prep.last_seq,
-        ...(boundAgent ? { bound_agent: boundAgent } : {}),
-      },
+    const result = db.mergeChannelBack(sourceName, {
+      targetChannel, workspaceId, summary, sender, archive, agent: boundAgent,
+      meta: { actor, ...(boundAgent ? { bound_agent: boundAgent } : {}) },
+      activeWaiters: getActiveWaiters(),
     });
-    const updatedSource = db.completeChannelMergeBack(prep.source.name, {
-      targetChannel: prep.target.name,
-      mergedSeq: posted.message.seq,
-      archive: Boolean(archive),
-    });
-    if (updatedSource?.archived) {
-      autoWake?.cancelDisallowedPendingForChannel?.(updatedSource.name, 'channel_archived');
+    broadcastPostedMessage(result.message, { wake });
+    if (result.source.archived) {
+      autoWake?.cancelDisallowedPendingForChannel?.(result.source.name, 'channel_archived');
     }
-    return { source: updatedSource, target: prep.target.name, message: posted.message, summary: prep.summary };
+    return result;
   };
   const broadcastWorkspaces = () => {
     const workspaces = db.listWorkspaces({ includeArchived: true });
