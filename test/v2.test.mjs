@@ -57,7 +57,7 @@ import {
   renderPlaybookCards,
   renderScopesKanban,
 } from '../src/public/assets/views.js';
-import { compareSemver, createHubServer } from '../src/server.mjs';
+import { compareSemver, createHubServer, verifyAuditChainJsonl } from '../src/server.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -909,6 +909,14 @@ test('v2 Glob Leases & Scope DAG: overlapping exclusive claim returns 409, /clai
     });
     assert.equal(nonOverlap.status, 200);
 
+    const edit = await fetch(`${ctx.url}/api/claims/billing:ui`, {
+      method: 'PATCH',
+      headers: ctx.bearer,
+      body: JSON.stringify({ paths: ['src/auth/login.mjs'] }),
+    });
+    assert.equal(edit.status, 409);
+    assert.match((await edit.json()).error, /Lease conflict with @claude/);
+
     // 4c. GET /api/claims/check & MCP hub_claim_check report conflict for @codex, clear for @claude
     const checkCodex = await (
       await fetch(`${ctx.url}/api/claims/check?files=src/auth/login.mjs,src/docs/readme.md&agent=codex`, {
@@ -991,6 +999,56 @@ test('v2 Glob Leases & Scope DAG: overlapping exclusive claim returns 409, /clai
 // ---------------------------------------------------------------------------
 // 5. Secret-Redacted Standalone HTML Replay Export (SHA-256 CSP, zero unsafe-inline)
 // ---------------------------------------------------------------------------
+
+test('Transcript exports honor limits above one read page across all formats', async (t) => {
+  const ctx = await startTestHub({ seed: false });
+  t.after(ctx.cleanup);
+  const db = ctx.hub.db;
+  const seqs = [];
+  for (let i = 0; i < 265; i++) {
+    seqs.push(db.postMessage({ channel: 'work', sender: 'author', body: `Update ${i}` }).seq);
+    if (i % 10 === 0) db.postMessage({ channel: 'other', sender: 'author', body: 'Unrelated' });
+  }
+  const get = (format, suffix = '&limit=250') =>
+    fetch(`${ctx.url}/api/export?channel=work&format=${format}${suffix}`, { headers: ctx.owner });
+  const expected = seqs.slice(-250);
+  const json = await (await get('json')).json();
+  assert.equal(json.messages.length, 250);
+  assert.deepEqual(json.messages.map(m => m.seq), expected);
+  const md = await (await get('md')).text();
+  assert.deepEqual([...md.matchAll(/^### #(\d+) /gm)].map(m => Number(m[1])), expected);
+  const html = await (await get('replay')).text();
+  const replay = JSON.parse(html.match(/<script id="replay-data" type="application\/json">([^<]+)<\/script>/)[1]);
+  assert.deepEqual(replay.messages.map(m => m.seq), expected);
+  const audit = await (await get('audit-jsonl')).text();
+  assert.equal(verifyAuditChainJsonl(audit).ok, true);
+  assert.deepEqual(audit.trim().split('\n').slice(0, -1).map(line => JSON.parse(line).seq), expected);
+  assert.equal((await (await get('json', '')).json()).messages.length, 200);
+  assert.equal(db.readMessages({ channel: 'work', limit: 250 }).length, 201);
+  for (const invalid of ['0', '1.5', 'abc', '1001']) {
+    assert.equal((await get('json', `&limit=${invalid}`)).status, 400);
+  }
+});
+
+test('Transcript exports count only visible messages toward a scoped limit', async (t) => {
+  const ctx = await startTestHub();
+  t.after(ctx.cleanup);
+  const db = ctx.hub.db;
+  const visible = db.postMessage({ channel: 'work', sender: 'author', body: 'Visible' });
+  db.postMessage({ channel: 'other', sender: 'author', body: 'Excluded' });
+  db.upsertAgent({ id: 'claude' });
+  db.removeAgent('claude', { channel: 'other' });
+  const { token } = await (await fetch(`${ctx.url}/api/tokens`, {
+    method: 'POST', headers: ctx.owner, body: JSON.stringify({ agent_id: 'claude', label: 'export-test' }),
+  })).json();
+  const headers = { Authorization: `Bearer ${token}` };
+  const res = await fetch(`${ctx.url}/api/export?format=json&limit=1`, { headers });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).messages.map(m => m.seq), [visible.seq]);
+  const audit = await fetch(`${ctx.url}/api/export?format=audit-jsonl&limit=1`, { headers });
+  assert.equal(JSON.parse((await audit.text()).split('\n')[0]).seq, visible.seq);
+  assert.equal((await fetch(`${ctx.url}/api/export?format=md&channel=*`, { headers })).status, 403);
+});
 
 test('v2 HTML Replay Export: redacts embedded secrets and emits standalone HTML with exact SHA-256 CSP (zero unsafe-inline)', async () => {
   const ctx = await startTestHub();

@@ -692,7 +692,8 @@ Scopes, Leases & Shared Ledger:
           [--summary <text>] [--references <text>] [--tags <a,b>] [--notes <text>]
   findings [--project <p>] [--kind <k>] [--status <s>] [--query <fts>]
   register <agent> [--name <display>] [--model <m>] [--client <app>] [--role <r>] [--status <s>] [--focus <f>]
-  export [--format md|json|replay|audit-jsonl] [--channel <ch>] [--out <file>]
+  export [--format md|json|replay|audit-jsonl] [--channel <ch>] [--limit <1-1000>] [--out <file>]
+                                            Export newest messages in chronological order (default: 200, up to 50 MiB of message data)
   backup [--out <dir>] [--include-token] [--json]  Online SQLite VACUUM INTO snapshot + integrity check
   sync                                      Trigger immediate optional file-bus inbox scan`);
 }

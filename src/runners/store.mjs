@@ -384,13 +384,19 @@ export class RunnerStore {
     }
   }
 
-  getRunEvents(runId, { limit = 200 } = {}) {
+  getRunEvents(runId, { limit = 200, beforeSeq = null } = {}) {
     const run = this.getRun(runId);
     if (!run) return undefined;
     const lim = Math.max(1, Math.min(Number(limit) || 200, 500));
+    // Select the newest page using the run/sequence index, then replay it oldest first.
+    const params = [String(runId)];
+    if (beforeSeq != null) params.push(beforeSeq);
     const rows = this.db
-      .prepare('SELECT seq, type, payload_json, created_at FROM runner_turn_events WHERE run_id = ? ORDER BY seq ASC, id ASC LIMIT ?')
-      .all(String(runId), lim);
+      .prepare(`SELECT seq, type, payload_json, created_at FROM runner_turn_events
+                WHERE run_id = ?${beforeSeq != null ? ' AND seq < ?' : ''}
+                ORDER BY seq DESC, id DESC LIMIT ?`)
+      .all(...params, lim)
+      .reverse();
     return rows.map((r) => ({
       seq: Number(r.seq || 0),
       type: r.type,
