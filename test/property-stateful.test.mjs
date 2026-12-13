@@ -1263,6 +1263,9 @@ describe('Bug Class #16 & #17: One-way add_only reactions, A2A history page iden
           trialIdx += 1;
           hub.db.db.prepare('DELETE FROM runner_runs WHERE agent_id = ?').run(agentId);
           hub.db.db.prepare('DELETE FROM runner_usage WHERE agent_id = ?').run(agentId);
+          // Each trial starts with an independent room budget, even after detail deletion.
+          hub.db.db.prepare('DELETE FROM runner_budget_daily WHERE agent_id = ?').run(agentId);
+          hub.db.db.prepare('DELETE FROM runner_budget_lifetime WHERE agent_id = ?').run(agentId);
           const managedEntry = runner.agents.get(agentId);
           managedEntry.config.dailyBudgetUsd = dailyCap;
           managedEntry.config.maxBudgetUsd = totalCap;

@@ -25,7 +25,7 @@ const JOB_PATCH_COLS = [
   'pid', 'last_exit_code', 'restart_count', 'logs_json', 'last_started_at', 'last_stopped_at',
 ];
 const USAGE_AGG =
-  'COALESCE(SUM(cost_usd), 0) AS spent_usd, COUNT(*) AS runs, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens';
+  'COALESCE(SUM(cost_usd), 0) AS spent_usd, SUM(runs) AS runs, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens';
 
 const EXTRA_COLUMNS = [
   ['runner_runs', ['instance_uid', 'diff_json', 'output_json', 'timeline_json', 'checkpoint_before', 'checkpoint_after', 'model', 'error_kind'], "TEXT NOT NULL DEFAULT ''"],
@@ -153,6 +153,7 @@ export class RunnerStore {
       `);
     }
     this.db.exec(SCHEMA_SQL);
+    this.hub.ensureRunnerBudgets?.();
     for (const [table, names, def] of EXTRA_COLUMNS) {
       for (const col of names) this.hub.addColumnIfMissing(table, col, def);
     }
@@ -309,11 +310,11 @@ export class RunnerStore {
   }
 
   dailySpend(sinceIso) {
-    return this.#all('SELECT agent_id, COALESCE(SUM(cost_usd), 0) AS spent_usd, COUNT(*) AS runs FROM runner_runs WHERE started_at >= ? GROUP BY agent_id', sinceIso);
+    return this.#all('SELECT agent_id, ROUND(cost_usd, 6) AS spent_usd, runs FROM runner_budget_daily WHERE day = ?', sinceIso.slice(0, 10));
   }
 
   agentDailySpend(agentId, sinceIso) {
-    const r = this.#get('SELECT COALESCE(SUM(cost_usd), 0) AS spent_usd, COUNT(*) AS runs FROM runner_runs WHERE agent_id = ? AND started_at >= ?', agentId, sinceIso);
+    const r = this.#get('SELECT ROUND(cost_usd, 6) AS spent_usd, runs FROM runner_budget_daily WHERE day = ? AND agent_id = ?', sinceIso.slice(0, 10), agentId);
     return { spent_usd: Number(r?.spent_usd || 0), runs: Number(r?.runs || 0) };
   }
 
@@ -324,14 +325,14 @@ export class RunnerStore {
     const sinceMs = todayStart - (span - 1) * 86400_000;
     const sinceIso = new Date(sinceMs).toISOString();
     const todayIso = new Date(todayStart).toISOString();
-    const dayRows = this.#all(`SELECT substr(started_at, 1, 10) AS date, ${USAGE_AGG} FROM runner_runs WHERE started_at >= ? GROUP BY substr(started_at, 1, 10) ORDER BY date ASC`, sinceIso);
+    const dayRows = this.#all(`SELECT day AS date, ${USAGE_AGG} FROM runner_budget_daily WHERE day BETWEEN ? AND ? GROUP BY day ORDER BY day ASC`, sinceIso.slice(0, 10), todayIso.slice(0, 10));
     const byDate = new Map(dayRows.map((r) => [r.date, r]));
     const daily = Array.from({ length: span }, (_, i) => {
       const date = new Date(sinceMs + i * 86400_000).toISOString().slice(0, 10);
       const r = byDate.get(date);
       return { date, spent_usd: Number(Number(r?.spent_usd || 0).toFixed(6)), runs: Number(r?.runs || 0), input_tokens: Number(r?.input_tokens || 0), output_tokens: Number(r?.output_tokens || 0) };
     });
-    const agentRows = this.#all(`SELECT agent_id, ${USAGE_AGG} FROM runner_runs WHERE started_at >= ? GROUP BY agent_id`, sinceIso);
+    const agentRows = this.#all(`SELECT agent_id, ${USAGE_AGG} FROM runner_budget_daily WHERE day BETWEEN ? AND ? GROUP BY agent_id`, sinceIso.slice(0, 10), todayIso.slice(0, 10));
     return { days: span, since: sinceIso, today: todayIso.slice(0, 10), daily, agentRows, todayRows: this.dailySpend(todayIso) };
   }
 

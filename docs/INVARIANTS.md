@@ -406,6 +406,8 @@
   For any managed agent $a$:
   1. *(Hard lifetime cap)* Once lifetime spend `db.getAgentTotalSpend(a).cost_usd >= a.maxBudgetUsd` (for `maxBudgetUsd > 0`), `st.budgetPaused` becomes `true`, all queued runs for $a$ are cancelled, and no subsequent turn starts for $a$ until `maxBudgetUsd` is raised above `spent` or cleared (`null`). Passing `clearBudgetPause: true` while `spent >= maxBudgetUsd` CANNOT start a turn.
   2. *(Hard daily cap)* Once UTC-day spend `store.agentDailySpend(a, utcMidnight).spent_usd >= a.dailyBudgetUsd`, no new turn starts for $a$ during that UTC day.
+     - Both balances belong to the room. Removing workspace usage or pruning run history cannot refund either cap. Reusing a workspace ID starts with empty usage detail (INV-14b).
+     - Migration seeds lifetime totals from surviving usage and daily totals from surviving runs by UTC start date, before startup pruning. Older usage has no run key, so amounts already missing from either source cannot be reconstructed reliably.
   3. *(Sub-100% display invariant)* `budgetPercent(spent, cap, reached)` satisfies:
      - `!reached` $\implies$ `budgetPercent(spent, cap, false) <= 99.9`
      - `reached` $\implies$ `budgetPercent(spent, cap, true) >= 100`
