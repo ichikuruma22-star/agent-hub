@@ -76,6 +76,12 @@ test('A shared MCP connection can select a caller without borrowing its default 
   const agent = 'codex-qa';
   for (const id of [agent, 'codex']) db.upsertAgent({ id, display_name: 'Atlas' });
   const msg = db.postMessage({ sender: 'human', body: '@codex @codex-qa Check the menu' });
+  db.upsertAgent({ id: 'runner', metadata: { managed: true } });
+  for (const handle of ['all', 'team', 'human', 'system', 'runner']) {
+    await assert.rejects(call('hub_session_start', { agent: handle, use_for_session: true }), /reserved or managed/);
+  }
+  const selected = { selectedAgent: agent };
+  await assert.rejects(call('hub_edit', { seq: msg.seq, body: 'Changed' }, agent, selected), /cannot edit/);
   for (const suffix of ['read', 'thread', 'get_screenshot', 'channels', 'memory_save', 'memory_recall', 'pin', 'edit', 'release']) {
     const name = 'hub_' + suffix;
     const tool = MCP_TOOLS.find((s) => s.name === name);
@@ -100,6 +106,7 @@ test('A shared MCP connection can select a caller without borrowing its default 
   await assert.rejects(call('hub_edit', { agent, seq: msg.seq, body: 'Different' }), /cannot edit/);
   db.claim({ scope_key: 'layout', owner: 'codex', target: 'layout' });
   await assert.rejects(call('hub_release', { agent, scope_key: 'layout' }), /cannot release/);
+  await assert.rejects(call('hub_release', { scope_key: 'layout' }, agent, selected), /cannot release/);
 });
 
 async function testServer(t) {
@@ -156,12 +163,12 @@ test('Opt-in names stick to one HTTP session. A stateless request never changes 
   const msg = hub.db.postMessage({ sender: 'human', body: '@atlas Look here' });
   await rpc('hub_read', { agent: 'atlas', mark_read: false }, first.sid);
   assert.equal(trace(), 'atlas');
-  assert.equal(hub.autoWake.claimedSeq.has('atlas'), false);
+  assert.equal(hub.autoWake.claimedSeq.has('atlas#general'), false);
   await rpc('hub_read', { agent: 'atlas', query: 'no_such_phrase' }, first.sid);
-  assert.equal(hub.autoWake.claimedSeq.has('atlas'), false);
+  assert.equal(hub.autoWake.claimedSeq.has('atlas#general'), false);
   await rpc('hub_read', { agent: 'atlas' }, first.sid);
-  assert.equal(hub.autoWake.claimedSeq.get('atlas'), msg.seq);
-  assert.equal(hub.autoWake.claimedSeq.has('codex'), false);
+  assert.equal(hub.autoWake.claimedSeq.get('atlas#general'), msg.seq);
+  assert.equal(hub.autoWake.claimedSeq.has('codex#general'), false);
   await rpc('hub_claim', { owner: 'helper', scope_key: 'check', target: 'check' }, first.sid);
   assert.equal(trace(), 'helper');
   await rpc('hub_claims', { owner: 'helper' }, first.sid);
@@ -195,6 +202,14 @@ test('A stdio process can keep a distinct handle over stateless HTTP', { timeout
     await call('hub_register', { agent: 'another' });
     assert.equal((await call('hub_read')).you, 'atlas-qa');
     assert.equal((await call('hub_post', { body: 'From QA' })).message.sender, 'atlas-qa');
+    const batch = ['hub_register', 'hub_overview'].map((name, index) => ({
+      jsonrpc: '2.0', id: ++id, method: 'tools/call',
+      params: { name, arguments: index === 0 ? { id: 'atlas-ui', use_for_session: true } : {} },
+    }));
+    child.stdin.write(JSON.stringify(batch) + '\n');
+    const results = JSON.parse((await lines.next()).value);
+    assert.equal(results[1].result.structuredContent.you, 'atlas-ui');
+    assert.equal((await call('hub_read')).you, 'atlas-ui');
   } finally {
     const exited = child.exitCode === null && child.signalCode === null ? once(child, 'exit') : null;
     child.stdin.end();
@@ -217,7 +232,7 @@ test('Room waits keep other rooms unread and skip full pages already read elsewh
   };
   const peek = await rest('messages?agent=atlas-qa&channel=testing&mark_read=false');
   assert.equal(peek.messages.length, 60);
-  assert.equal(hub.autoWake.claimedSeq.has(agent), false);
+  assert.equal(hub.autoWake.claimedSeq.has(agent + '#testing'), false);
   const batch = await rest('wait?agent=atlas-qa&channel=testing&timeout=1');
   assert.equal(batch.messages.length, 50);
   assert.equal(db.getCursor(agent), 0);

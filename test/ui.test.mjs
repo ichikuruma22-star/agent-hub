@@ -1872,7 +1872,10 @@ test('Batch 5 hardening: markdown URL protection & streaming fences, recipients 
     publicConfig: { defaultHuman: 'human' },
     messages: [msg],
     deliveryBySeq: new Map([
-      [77, { delivered: [{ agent: 'codex', status: 'queued' }], undelivered: [{ agent: 'ghost', reason: 'not registered' }], warnings: [] }],
+      [77, {
+        delivered: [{ agent: 'codex', status: 'queued' }, { agent: 'docs', via: 'external_inbox' }, { agent: 'qa', via: 'waiter' }],
+        undelivered: [{ agent: 'ghost', reason: 'not registered' }], warnings: [],
+      }],
     ]),
   };
   const feedCard = renderMessageHtml(msg, msgState);
@@ -1880,6 +1883,8 @@ test('Batch 5 hardening: markdown URL protection & streaming fences, recipients 
   assert.doesNotMatch(feedCard, /href="\/api\/attachments\/att_123"/, 'attachments use authenticated button download');
   assert.match(feedCard, /@ghost<\/strong> not woken · not registered/);
   assert.match(feedCard, /Queued <strong>@codex<\/strong>/);
+  assert.match(feedCard, /Saved to inbox <strong>@docs<\/strong>/);
+  assert.match(feedCard, /Delivered to <strong>@qa<\/strong>/);
   assert.doesNotMatch(feedCard, /\sstyle=/i);
 
   const threadCard = renderMessageHtml(msg, msgState, { inThread: true });

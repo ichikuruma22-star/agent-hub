@@ -493,6 +493,7 @@ export function extractWakeableMentions(msg, { reachability = null, managed = {}
       continue;
     }
     const reach = reachById.get(id) || null;
+    if (reach?.named_external && !reach.auto_wake) continue;
     const managedEntry = managed && typeof managed === 'object' ? managed[id] : null;
     const wakeable = Boolean(
       reach?.cli_id ||

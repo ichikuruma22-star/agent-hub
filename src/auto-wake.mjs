@@ -361,9 +361,9 @@ export class AutoWakeEngine {
     this.consecutiveFailures = new Map();
     this.circuitOpen = new Map();
     // Single-flight mutex, pending grace timers, and coalesced follow-up queue per target agent
-    this.pendingTimers = new Map(); // agentId -> { timer, msg, channel, seqs, isHuman, pushActive }
+    this.pendingTimers = new Map(); // agentId#channel -> { targetId, timer, msg, channel, seqs, isHuman, pushActive }
     this.inFlight = new Set(); // agentId
-    this.queuedAfterInFlight = new Map(); // agentId -> { msg, isHuman }
+    this.queuedAfterInFlight = new Map(); // agentId#channel -> { targetId, msg, isHuman }
     // Remember auto-created managed runner IDs for targets whose exact handle was taken (e.g. agy -> agy-2)
     this.managedIdByTarget = new Map(); // targetId -> managedRunnerId
     this.targetByManagedId = new Map(); // managedRunnerId -> targetId
@@ -470,16 +470,14 @@ export class AutoWakeEngine {
       this.circuitOpen.clear();
       this.consecutiveFailures.clear();
     } else if (!next.enabled) {
-      for (const [agentId] of [...this.pendingTimers.entries()]) {
-        this.#cancelPendingTimer(agentId, 'auto_wake_disabled');
+      for (const key of this.pendingTimers.keys()) {
+        this.#cancelPendingTimer(key, 'auto_wake_disabled');
       }
     }
 
     // Cancel pending timer for any agent newly disabled in per_agent
-    for (const [agentId, enabled] of Object.entries(next.per_agent)) {
-      if (enabled === false && this.pendingTimers.has(agentId)) {
-        this.#cancelPendingTimer(agentId, 'agent_disabled');
-      }
+    for (const [key, pending] of this.pendingTimers) {
+      if (next.per_agent[pending.targetId] === false) this.#cancelPendingTimer(key, 'agent_disabled');
     }
 
     this.#saveSettings();
@@ -764,10 +762,10 @@ export class AutoWakeEngine {
 
   // ---------------- P1 & P2 Live Subscribers / Claims ----------------
 
-  hasActiveWaiter(agentId) {
+  hasActiveWaiter(agentId, channel = null) {
     const clean = cleanHandle(agentId);
     if (!clean) return false;
-    const active = this.getActiveWaiters();
+    const active = this.getActiveWaiters(channel);
     if (!active || active.size === 0) return false;
     if (active.has(clean)) return true;
     const spec = resolveCliSpec(clean);
@@ -848,6 +846,12 @@ export class AutoWakeEngine {
    * Called whenever an external session grabs/acknowledges/reads/posts a message so any
    * pending grace-window fallback wake for that agent is cancelled immediately.
    */
+  #isClaimed(agentId, msg) {
+    const global = this.claimedSeq.get(agentId) || 0;
+    const local = this.claimedSeq.get(`${agentId}#${msg.channel}`) || 0;
+    return Math.max(global, local) >= msg.seq;
+  }
+
   markClaimed(agentId, seq = 0, { channel = null, reason = 'claimed' } = {}) {
     const clean = cleanHandle(agentId);
     if (!clean) return false;
@@ -867,16 +871,15 @@ export class AutoWakeEngine {
 
     let cancelledAny = false;
     for (const k of keys) {
-      const prev = this.claimedSeq.get(k) || 0;
-      if (numSeq > prev) this.claimedSeq.set(k, numSeq);
-      const pending = this.pendingTimers.get(k);
-      if (pending) {
-        if (!channel || pending.channel === normalizeChannel(channel)) {
-          if (!numSeq || numSeq >= pending.msg.seq) {
-            this.#cancelPendingTimer(k, reason);
-            cancelledAny = true;
-          }
-        }
+      const key = channel ? `${k}#${normalizeChannel(channel)}` : k;
+      const prev = this.claimedSeq.get(key) || 0;
+      if (numSeq > prev) this.claimedSeq.set(key, numSeq);
+    }
+    for (const [key, pending] of this.pendingTimers) {
+      if (keys.has(pending.targetId) && (!channel || pending.channel === normalizeChannel(channel)) &&
+          (!numSeq || numSeq >= pending.msg.seq)) {
+        this.#cancelPendingTimer(key, reason);
+        cancelledAny = true;
       }
     }
     return cancelledAny;
@@ -926,15 +929,15 @@ export class AutoWakeEngine {
     if (mappedTarget) keys.add(mappedTarget);
 
     let cancelledAny = false;
-    for (const k of keys) {
-      const pending = this.pendingTimers.get(k);
-      if (pending && (!normCh || pending.channel === normCh)) {
-        this.#cancelPendingTimer(k, reason);
+    for (const [key, pending] of this.pendingTimers) {
+      if (keys.has(pending.targetId) && (!normCh || pending.channel === normCh)) {
+        this.#cancelPendingTimer(key, reason);
         cancelledAny = true;
       }
-      const queued = this.queuedAfterInFlight.get(k);
-      if (queued && (!normCh || normalizeChannel(queued.msg?.channel) === normCh)) {
-        this.queuedAfterInFlight.delete(k);
+    }
+    for (const [key, queued] of this.queuedAfterInFlight) {
+      if (keys.has(queued.targetId) && (!normCh || normalizeChannel(queued.msg?.channel) === normCh)) {
+        this.queuedAfterInFlight.delete(key);
       }
     }
     return cancelledAny;
@@ -946,29 +949,29 @@ export class AutoWakeEngine {
     const roster = this.db?.getChannelRoster?.(normCh, workspaceId);
     if (!roster) return false;
     let cancelledAny = false;
-    for (const [agentId, pending] of [...this.pendingTimers.entries()]) {
+    for (const [key, pending] of this.pendingTimers) {
       if (pending.channel !== normCh) continue;
-      if (!this.#isCandidateAllowedByRoster(roster, agentId, { viaBroadcastAll: Boolean(pending.viaBroadcastAll) })) {
-        this.#cancelPendingTimer(agentId, reason);
+      if (!this.#isCandidateAllowedByRoster(roster, pending.targetId, { viaBroadcastAll: Boolean(pending.viaBroadcastAll) })) {
+        this.#cancelPendingTimer(key, reason);
         cancelledAny = true;
       }
     }
-    for (const [agentId, queued] of [...this.queuedAfterInFlight.entries()]) {
+    for (const [key, queued] of this.queuedAfterInFlight) {
       if (normalizeChannel(queued.msg?.channel) !== normCh) continue;
-      if (!this.#isCandidateAllowedByRoster(roster, agentId, { viaBroadcastAll: Boolean(queued.viaBroadcastAll) })) {
-        this.queuedAfterInFlight.delete(agentId);
+      if (!this.#isCandidateAllowedByRoster(roster, queued.targetId, { viaBroadcastAll: Boolean(queued.viaBroadcastAll) })) {
+        this.queuedAfterInFlight.delete(key);
       }
     }
     return cancelledAny;
   }
 
-  #cancelPendingTimer(agentId, reason = 'cancelled') {
-    const pending = this.pendingTimers.get(agentId);
+  #cancelPendingTimer(key, reason = 'cancelled') {
+    const pending = this.pendingTimers.get(key);
     if (!pending) return;
     clearTimeout(pending.timer);
-    this.pendingTimers.delete(agentId);
+    this.pendingTimers.delete(key);
     this.#emitWakeStatus({
-      agent: agentId,
+      agent: pending.targetId,
       channel: pending.channel,
       seq: pending.msg.seq,
       phase: 'cancelled',
@@ -1341,13 +1344,6 @@ export class AutoWakeEngine {
         continue;
       }
 
-      // Shadow-Clone Protection: never auto-spawn a `-2` CLI clone or dispatch a shadow managed runner
-      // when a real external MCP app already owns this handle, unless explicitly opted in via per_agent[targetId] === true
-      if (this.#isShadowCloneBlocked(targetId, resolved, { manual: false })) {
-        recordBlocked(targetId, 'external_app_protected', viaBroadcastAll);
-        continue;
-      }
-
       // Skip removed or channel-excluded agents
       if (this.db?.isAgentRemoved?.(targetId)) {
         recordBlocked(targetId, 'agent_removed', viaBroadcastAll);
@@ -1359,8 +1355,21 @@ export class AutoWakeEngine {
       }
 
       // P1: Active hub_wait waiter (or just woken by hub_wait) -> NO duplicate wake
-      if (this.hasActiveWaiter(targetId) || wokenByWaiter.has(targetId) || wokenByWaiter.has(normalizeAgent(targetId, this.config?.aliases))) {
+      if (this.hasActiveWaiter(targetId, msg.channel) || wokenByWaiter.has(targetId) || wokenByWaiter.has(normalizeAgent(targetId, this.config?.aliases))) {
         outcomes.push({ agent: targetId, status: 'already_handled', reason: 'waiter', via: 'auto_wake' });
+        continue;
+      }
+
+      // An external app can receive this message without needing a separate CLI.
+      // Only show fallback controls when a local runner is actually available.
+      if (this.#isShadowCloneBlocked(targetId, resolved)) {
+        if (this.hasActivePushSubscriber(targetId)) {
+          outcomes.push({ agent: targetId, status: 'already_handled', reason: 'push', via: 'auto_wake' });
+        } else if (resolved.cliFound && resolveCliSpec(targetId)) {
+          recordBlocked(targetId, 'external_app_protected', viaBroadcastAll);
+        } else if (!viaBroadcastAll) {
+          outcomes.push({ agent: targetId, status: 'inbox', via: 'external_inbox' });
+        }
         continue;
       }
 
@@ -1404,7 +1413,7 @@ export class AutoWakeEngine {
       if ((this.lastWokenSeq.get(wmKey) || 0) >= msg.seq) continue;
 
       // Already claimed by an external session
-      if ((this.claimedSeq.get(targetId) || 0) >= msg.seq) continue;
+      if (this.#isClaimed(targetId, msg)) continue;
 
       // Circuit breaker guard
       if (this.circuitOpen.get(targetId)) {
@@ -1435,15 +1444,16 @@ export class AutoWakeEngine {
         }
       }
 
-      // Single-flight mutex: if currently executing a wake for this agent, coalesce into latest follow-up
+      // Coalesce bursts within a room, never across separate conversations.
+      const pendingKey = `${targetId}#${msg.channel}`;
       if (this.inFlight.has(targetId)) {
-        this.queuedAfterInFlight.set(targetId, { msg, isHuman, viaBroadcastAll });
+        this.queuedAfterInFlight.set(pendingKey, { targetId, msg, isHuman, viaBroadcastAll });
         outcomes.push({ agent: targetId, status: 'queued', via: 'auto_wake' });
         continue;
       }
 
       // Single-flight debounce: coalesce burst mentions into 1 grace timer / 1 wake turn
-      const existingPending = this.pendingTimers.get(targetId);
+      const existingPending = this.pendingTimers.get(pendingKey);
       if (existingPending) {
         clearTimeout(existingPending.timer);
         existingPending.msg = msg;
@@ -1460,6 +1470,7 @@ export class AutoWakeEngine {
       const delayMs = Math.max(this.settings.grace_ms, cooldownRemaining);
 
       const entry = existingPending || {
+        targetId,
         timer: null,
         msg,
         channel: msg.channel,
@@ -1481,11 +1492,11 @@ export class AutoWakeEngine {
       outcomes.push({ agent: targetId, status: 'grace', via: 'auto_wake' });
 
       entry.timer = setTimeout(() => {
-        this.pendingTimers.delete(targetId);
+        this.pendingTimers.delete(pendingKey);
         void this.#onGraceElapsed(targetId, entry).catch(() => {});
       }, delayMs);
       entry.timer.unref?.();
-      this.pendingTimers.set(targetId, entry);
+      this.pendingTimers.set(pendingKey, entry);
     }
     return outcomes;
   }
@@ -1535,7 +1546,7 @@ export class AutoWakeEngine {
       this.#emitWakeStatus({ agent: targetId, channel: msg.channel, seq: msg.seq, phase: 'cancelled', reason: 'disabled' });
       return;
     }
-    if (this.hasActiveWaiter(targetId) || (this.claimedSeq.get(targetId) || 0) >= msg.seq) {
+    if (this.hasActiveWaiter(targetId, msg.channel) || this.#isClaimed(targetId, msg)) {
       this.#emitWakeStatus({ agent: targetId, channel: msg.channel, seq: msg.seq, phase: 'cancelled', reason: 'claimed_during_grace' });
       return;
     }
@@ -1555,6 +1566,10 @@ export class AutoWakeEngine {
       }
     }
 
+    if (this.inFlight.has(targetId)) {
+      this.queuedAfterInFlight.set(`${targetId}#${msg.channel}`, entry);
+      return;
+    }
     await this.#executeWake(targetId, msg, { manual: false, isHuman });
   }
 
@@ -1570,6 +1585,11 @@ export class AutoWakeEngine {
       throw err;
     }
     const targetId = resolved.id;
+    if (this.#hasExternalAgentFor(targetId, resolved.dbAgent) && !resolveCliSpec(targetId) && !this.#isExplicitPerAgentOptIn(targetId)) {
+      const err = new Error(`@${targetId} uses a named external session. Check its inbox with hub_wait or explicitly configure Auto-Wake for this handle.`);
+      err.status = 409;
+      throw err;
+    }
     if (!resolved.cliFound && !resolved.managed) {
       const err = new Error(`Agent @${targetId} is not mapped to a detected local CLI or managed runner`);
       err.status = 404;
@@ -1578,13 +1598,14 @@ export class AutoWakeEngine {
 
     // Reset circuit breaker & cancel any pending grace timer
     this.resetCircuitBreaker(targetId);
-    if (this.pendingTimers.has(targetId)) {
-      const pending = this.pendingTimers.get(targetId);
+    const cleanCh = normalizeChannel(channel || 'general');
+    const pendingKey = `${targetId}#${cleanCh}`;
+    if (this.pendingTimers.has(pendingKey)) {
+      const pending = this.pendingTimers.get(pendingKey);
       clearTimeout(pending.timer);
-      this.pendingTimers.delete(targetId);
+      this.pendingTimers.delete(pendingKey);
     }
 
-    const cleanCh = normalizeChannel(channel || 'general');
     let msg = null;
     if (seq !== null && seq !== undefined && seq !== '') {
       const numSeq = Number(seq);
@@ -1650,10 +1671,9 @@ export class AutoWakeEngine {
       throw new Error(`External MCP app @${targetId} owns this handle (shadow CLI clone blocked)`);
     }
 
-    let existing =
-      resolved.managed ||
-      this.#findManagedRunnerFor(targetId, resolved.cli) ||
-      (resolved.cli ? this.#findManagedRunnerByProviderRole(resolved.cli.provider, resolved.cli.defaultRole || targetId, resolved.cli) : null);
+    // A shared client/provider is not a routing identity. A custom handle may
+    // reuse its own runner or role, never an unrelated session on that CLI.
+    let existing = resolved.managed || this.#findManagedRunnerFor(targetId, resolved.cli);
 
     if (!manual && this.#isManagedRunnerKickedInRoster(roster, targetId, existing)) {
       throw new Error(`Managed runner @${existing?.config?.id || targetId} is kicked from #${channel}`);
@@ -1719,7 +1739,7 @@ export class AutoWakeEngine {
       id: desiredId,
       display_name: cli.label || targetId,
       provider: cli.provider,
-      role: cli.defaultRole || targetId,
+      role: resolveCliSpec(targetId) ? cli.defaultRole || targetId : targetId,
       cwd: workspaceCwd,
       channels: [],
       trigger: 'mention',
@@ -1843,10 +1863,9 @@ export class AutoWakeEngine {
       return { ok: false, agent: targetId, channel, seq, error: reason };
     } finally {
       this.inFlight.delete(targetId);
-      const queued = this.queuedAfterInFlight.get(targetId);
-      if (queued && !this.closed) {
-        this.queuedAfterInFlight.delete(targetId);
-        // Re-evaluate the coalesced burst message for this target only
+      for (const [key, queued] of this.queuedAfterInFlight) {
+        if (queued.targetId !== targetId || this.closed) continue;
+        this.queuedAfterInFlight.delete(key);
         this.onMessage(queued.msg, { onlyTarget: targetId });
       }
     }
@@ -2037,7 +2056,7 @@ export class AutoWakeEngine {
       const cliId = rec.cli_id;
       const managed = rec.managed;
       const managedId = rec.managed_id || managed?.config?.id || null;
-      const waiterActive = this.hasActiveWaiter(id);
+      const waiterActive = this.hasActiveWaiter(id, cleanChannel);
       const pushActive = this.hasActivePushSubscriber(id);
       const pushKind = pushActive ? this.#getPushKind(id) : null;
       const circuitOpen = Boolean(this.circuitOpen.get(id));
@@ -2054,6 +2073,7 @@ export class AutoWakeEngine {
       const budgetPaused = Boolean(effectiveManaged?.state?.budget_paused);
       const isExternalUnopted =
         externalApp && !(Object.hasOwn(this.settings.per_agent, id) && this.settings.per_agent[id] === true) && !exactManaged;
+      const inboxOnly = isExternalUnopted && !waiterActive && !pushActive;
 
       let membership = 'default';
       if (kickedSet.has(id)) {
@@ -2101,10 +2121,10 @@ export class AutoWakeEngine {
           detail = pushKind === 'claude_channel' ? 'Connected via Claude Code live channel' : 'Connected via live push hook watcher';
         } else if (extOnline) {
           state = 'listening';
-          detail = "External MCP app online (Auto-Wake won't spawn a duplicate CLI clone)";
+          detail = "External MCP app online. Messages go to its inbox until it calls hub_wait. Auto-Wake won't spawn a duplicate CLI clone.";
         } else {
           state = 'manual';
-          detail = wakeable
+          detail = wakeable && resolveCliSpec(id)
             ? 'External MCP app registered — click Wake via CLI only if you want a separate CLI runner'
             : 'External app — check Agent Hub manually or call hub_wait';
         }
@@ -2150,6 +2170,9 @@ export class AutoWakeEngine {
         circuit_open: circuitOpen,
         membership,
         external_app: externalApp,
+        inbox_only: inboxOnly,
+        named_external: externalApp && !resolveCliSpec(id),
+        waiter_active: waiterActive,
         status,
         auth_paused: authPaused,
         budget_paused: budgetPaused,

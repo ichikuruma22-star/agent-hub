@@ -197,6 +197,7 @@ export function resolveRecipients(
       run,
       note,
       reachState,
+      inboxOnly: Boolean(reach?.inbox_only),
       reachDetail: reach?.detail || '',
       cliId: reach?.cli_id || null,
       managedId: reach?.managed_id || null,
@@ -419,6 +420,9 @@ function reachabilityPresentation(r) {
     };
   }
   const st = r.reachState;
+  if (r.inboxOnly) {
+    return { dot: 'manual', text: 'inbox', tip: r.reachDetail || 'This app can check its inbox with hub_wait.' };
+  }
   if (st === 'listening') {
     return {
       dot: 'listening',

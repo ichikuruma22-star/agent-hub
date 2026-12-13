@@ -933,9 +933,25 @@ export function createHubServer(options = {}) {
   const startedAtMs = Date.now();
   const startedAt = nowIso();
 
-  function getActiveWaiters() {
+  function claimReadMessages(agent, messages, reason) {
+    // A search in several rooms may omit a pending message in a different one.
+    const latest = new Map();
+    for (const msg of messages) {
+      if (msg.channel && msg.seq > (latest.get(msg.channel) || 0)) latest.set(msg.channel, msg.seq);
+    }
+    for (const [channel, seq] of latest) autoWake?.markClaimed(agent, seq, { channel, reason });
+  }
+
+  function getMessageWaiters(channel = null) {
     const set = new Set();
-    for (const w of waiters) set.add(w.agent);
+    for (const w of waiters) {
+      if (!channel || !w.channel || w.channel === channel) set.add(w.agent);
+    }
+    return set;
+  }
+
+  function getActiveWaiters() {
+    const set = getMessageWaiters();
     for (const pSet of proposalWaiters.values()) {
       for (const w of pSet) {
         if (w.agent) set.add(w.agent);
@@ -1621,7 +1637,9 @@ export function createHubServer(options = {}) {
     }
     for (const d of autoWakeDeliveries) {
       if (d.status === 'grace' || d.status === 'queued') markDelivered(d.agent, 'auto_wake');
-      else if (d.status === 'blocked') markUndelivered(d.agent, d.reason || 'blocked');
+      else if (d.status === 'inbox' && message.delivered_to?.some((entry) => entry.agent === d.agent)) {
+        markDelivered(d.agent, 'external_inbox');
+      } else if (d.status === 'blocked') markUndelivered(d.agent, d.reason || 'blocked');
     }
 
     const isMentionAll = Boolean(message.meta?.mention_all);
@@ -2014,7 +2032,7 @@ export function createHubServer(options = {}) {
     config,
     runnerManager: runner,
     broadcastEvent,
-    getActiveWaiters,
+    getActiveWaiters: getMessageWaiters,
     postAndBroadcast,
     env: options.runnerEnv || process.env,
     detectCliTools: options.autoWakeDetectCliTools || null,
@@ -3241,13 +3259,15 @@ export function createHubServer(options = {}) {
             if (!res.writableEnded) ac.abort();
           });
 
+          const stdioIdentity = transportName === 'stdio' && req.headers['x-hub-session-identity'];
+          const namedProxy = stdioIdentity === 'selected';
+          const toolAuth = { ...authCtx, selectedAgent: existingSession?.selectedAgent || (namedProxy ? explicitAgent : '') };
           const rpcOpts = {
             protocolVersion: headerProtocolVersion || undefined,
             sessionId: sid || '*',
             identityNotice(agent) {
               // A caller must actually reuse its session id before it counts as a peer.
               // One-off HTTP requests and old disconnected clients should not prompt renames.
-              if (!sid) return null;
               const cutoff = Date.now() - (Number(config.presence?.onlineMinutes) || 5) * 60000;
               const peers = new Set();
               for (const [key, peer] of mcpSessions) {
@@ -3259,7 +3279,8 @@ export function createHubServer(options = {}) {
               let suggestion;
               do {
                 suggestion = `${base}-${n++}`;
-              } while (peers.has(suggestion) || db.getAgent(suggestion));
+              } while (peers.has(suggestion) || normalizeAgent(suggestion, config.aliases) !== suggestion ||
+                runner?.agents?.has(suggestion) || db.getAgent(suggestion));
               return {
                 message: `Another recent connection uses @${agent}. For a separate inbox, choose a unique agent handle.`,
                 suggested_handle: suggestion,
@@ -3268,13 +3289,14 @@ export function createHubServer(options = {}) {
             selectAgent(agent) {
               if (!agent || boundAgent) return null;
               const session = sid && mcpSessions.get(sid);
-              const stdio = transportName === 'stdio' && req.headers['x-hub-session-identity'] === '1';
+              const stdio = namedProxy || stdioIdentity === '1';
               if (!session && !stdio) return null;
               if (session) {
                 session.agent = agent;
                 session.selectedAgent = agent;
               }
               agentParam = agent;
+              toolAuth.selectedAgent = agent;
               return { agent, scope: stdio ? 'stdio' : 'session' };
             },
           };
@@ -3282,7 +3304,7 @@ export function createHubServer(options = {}) {
           const dispatchAndTrace = async (item) => {
             const t0 = performance.now();
             const reqBytes = Buffer.byteLength(JSON.stringify(item || {}));
-            const r = await handleMcpRpc(runtime, item, agentParam, ac.signal, authCtx, rpcOpts);
+            const r = await handleMcpRpc(runtime, item, agentParam, ac.signal, toolAuth, rpcOpts);
             const serialized = r ? JSON.stringify(r) : '';
             const resBytes = serialized ? Buffer.byteLength(serialized, 'utf8') : 0;
             const itemVer =
@@ -3310,9 +3332,7 @@ export function createHubServer(options = {}) {
               // search must never acknowledge somebody else's pending wake.
               const sc = r?.result?.structuredContent;
               const msgs = sc?.messages || sc?.unread_mentions || [];
-              if (sc?.you && msgs.length) {
-                autoWake.markClaimed(sc.you, msgs.at(-1).seq, { channel: calledTool === 'hub_read' && callArgs.channel !== 'all' ? callArgs.channel : null, reason: `mcp:${calledTool}` });
-              }
+              if (sc?.you) claimReadMessages(sc.you, msgs, `mcp:${calledTool}`);
             }
             const trace = mcpTraces.record({
               agent: traceAgent,
@@ -7683,8 +7703,7 @@ export function createHubServer(options = {}) {
         );
         const claimTarget = normalizeAgent(readerAgent || '', config.aliases);
         if (markRead && autoWake && claimTarget && claimTarget !== config.defaultHuman && Array.isArray(data?.messages) && data.messages.length > 0) {
-          const channel = urlObj.searchParams.get('channel');
-          autoWake.markClaimed(claimTarget, data.messages.at(-1).seq, { channel: channel === 'all' ? null : channel, reason: 'http_read' });
+          claimReadMessages(claimTarget, data.messages, 'http_read');
         }
         return sendJson(res, 200, data);
       }

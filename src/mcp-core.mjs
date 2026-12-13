@@ -2531,8 +2531,16 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
   const boundAgent = authCtx?.boundAgent ? normalizeAgent(authCtx.boundAgent, aliases) : '';
   const effectiveDefault = boundAgent || defaultAgent;
   const caller = mcpCaller(toolName, args, effectiveDefault || 'system', aliases, boundAgent);
-  if (args.use_for_session === true && (toolName === 'hub_register' || toolName === 'hub_session_start') && !normalizeAgent(args.agent, aliases)) {
-    throw new Error('Provide an explicit agent handle to use_for_session');
+  if (args.use_for_session === true && (toolName === 'hub_register' || toolName === 'hub_session_start')) {
+    const requested = normalizeAgent(args.agent || (toolName === 'hub_register' ? args.id : ''), aliases);
+    if (!requested) throw new Error('Provide an explicit agent handle to use_for_session');
+    enforceBoundIdentity(boundAgent, requested, 'agent', aliases);
+    if (!boundAgent && (
+      ['system', 'human', 'all', 'team', 'everyone', config.defaultHuman].includes(requested) ||
+      runtime.runner?.agents?.has(requested) || db.getAgent(requested)?.metadata?.managed
+    )) {
+      throw new Error(`@${requested} is reserved or managed. Choose a separate agent handle.`);
+    }
   }
 
   switch (toolName) {
@@ -2601,7 +2609,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       const me = boundAgent || normalizeAgent(args.agent || effectiveDefault || '', aliases);
       if (me) {
         db.assertAgentAllowed(me);
-        if (args.focus !== undefined || args.client !== undefined || args.status !== undefined) {
+        if (args.focus !== undefined || args.client !== undefined || args.status !== undefined || args.use_for_session === true) {
           db.upsertAgent({
             id: me,
             focus: args.focus,
@@ -2965,7 +2973,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
 
     case 'hub_pin': {
       enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
-      const actor = boundAgent || normalizeAgent(args.agent, aliases);
+      const actor = boundAgent || normalizeAgent(args.agent || authCtx.selectedAgent, aliases);
       if (actor) {
         const existing = db.getMessage(args.seq);
         if (!existing) throw new Error(`Message #${args.seq} not found`);
@@ -2983,7 +2991,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
 
     case 'hub_edit': {
       enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
-      const actor = boundAgent || normalizeAgent(args.agent, aliases);
+      const actor = boundAgent || normalizeAgent(args.agent || authCtx.selectedAgent, aliases);
       if (actor) {
         const existing = db.getMessage(args.seq);
         if (!existing) throw new Error(`Message #${args.seq} not found`);
@@ -3076,7 +3084,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
 
     case 'hub_release': {
       enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
-      const actor = boundAgent || normalizeAgent(args.agent, aliases);
+      const actor = boundAgent || normalizeAgent(args.agent || authCtx.selectedAgent, aliases);
       const targetKey = args.scope_key ?? args.id ?? args.claim_id ?? args.key;
       const wsId = args.workspace_id || null;
       if (actor) {
@@ -3571,6 +3579,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
     }
 
     case 'hub_browser_screenshot': {
+      enforceBoundIdentity(boundAgent, args.from || args.sender, 'from', aliases);
       if (caller && caller !== 'system') db.assertAgentAllowed(caller);
       if (!runtime.browserCdp) throw statusError(503, 'Headless browser engine is unavailable');
       const shot = await runtime.browserCdp.screenshot({
@@ -3579,7 +3588,6 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       let postedSeq = null;
       let postedChannel = null;
       if (args.channel) {
-        enforceBoundIdentity(boundAgent, args.from || args.sender, 'from', aliases);
         const ch = normalizeChannel(args.channel);
         if (caller && caller !== 'system') db.assertAgentAllowed(caller, ch);
         const sender = boundAgent || normalizeAgent(args.from || args.sender || effectiveDefault || 'system', aliases);

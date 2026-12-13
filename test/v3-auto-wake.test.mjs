@@ -701,6 +701,58 @@ test('v3.0.1 anti-loop guards: self/status skip, last_woken_seq, max_hops + huma
   }
 });
 
+test('A named external inbox, a live waiter and a separate CLI have distinct receipts', async (t) => {
+  const ctx = await startWakeTestHub({ detectedClis: ['codex'], autoWakeGraceMs: 50 });
+  t.after(() => ctx.cleanup());
+  const { hub, req } = ctx;
+  await req('POST', '/api/agents', { agent: 'atlas-qa', display_name: 'Atlas', client: 'codex', status: 'online' });
+  const runner = await req('POST', '/api/runner/agents', {
+    id: 'codex-2', display_name: 'Other project', provider: 'codex', role: 'codex', enabled: true,
+  });
+  assert.equal(runner.status, 201);
+  const send = async (channel) => (await req('POST', '/api/messages', { channel, body: '@atlas-qa Please check' })).json;
+  const inbox = await send('general');
+  assert.deepEqual(inbox.delivery.delivered, [{ agent: 'atlas-qa', via: 'external_inbox' }]);
+  assert.deepEqual(inbox.delivery.warnings, []);
+  const wrongCli = await req('POST', '/api/agents/atlas-qa/wake', { channel: 'general', seq: inbox.message.seq });
+  assert.equal(wrongCli.status, 409);
+  const since = hub.db.getLatestSeq();
+  const waiting = hub.runtime.waitForMessages({ agent: 'atlas-qa', channel: 'general', since_seq: since, timeoutMs: 1500 });
+  assert.equal(hub.autoWake.hasActiveWaiter('atlas-qa', 'general'), true);
+  assert.equal(hub.autoWake.hasActiveWaiter('atlas-qa', 'docs'), false);
+  const other = await send('docs');
+  assert.equal(other.delivery.delivered[0].via, 'external_inbox');
+  const direct = await send('general');
+  assert.deepEqual((await waiting).messages.map((m) => m.seq), [direct.message.seq]);
+  assert.deepEqual(direct.delivery.delivered, [{ agent: 'atlas-qa', via: 'waiter' }]);
+  const outcomes = hub.autoWake.onMessage(direct.message, { wokenByWaiter: new Set(['atlas-qa']) });
+  assert.deepEqual(outcomes.map((entry) => entry.reason), ['waiter']);
+  assert.equal(ctx.createdSessions.length, 0);
+  await req('PUT', '/api/auto-wake', { per_agent: { 'atlas-qa': true } });
+  const opt = await send('general');
+  assert.equal(opt.delivery.delivered[0].via, 'auto_wake');
+  await waitFor(() => ctx.createdSessions.some((s) => s.turns.length), { label: 'dedicated fallback' });
+  assert.deepEqual(ctx.createdSessions.map((s) => s.opts.config.id), ['atlas-qa-2']);
+  assert.equal(ctx.createdSessions[0].opts.config.role, 'atlas-qa');
+});
+
+test('A read in one room does not cancel or merge a pending wake in another room', async (t) => {
+  const ctx = await startWakeTestHub({ detectedClis: ['codex'], autoWakeGraceMs: 600 });
+  t.after(() => ctx.cleanup());
+  const { hub, req } = ctx;
+  const send = (channel) => req('POST', '/api/messages', { channel, body: '@codex Check ' + channel });
+  await send('design');
+  await send('docs');
+  assert.equal(hub.autoWake.pendingTimers.size, 2);
+  await req('GET', '/api/messages?agent=codex&channel=docs&mark_read=false');
+  assert.equal(hub.autoWake.pendingTimers.size, 2);
+  await req('GET', '/api/messages?agent=codex&query=docs');
+  assert.deepEqual([...hub.autoWake.pendingTimers.values()].map((p) => p.channel), ['design']);
+  await waitFor(() => ctx.createdSessions.some((s) => s.turns.length), { label: 'design still receives its wake' });
+  assert.equal(ctx.createdSessions[0].turns.length, 1);
+  assert.match(JSON.stringify(ctx.createdSessions[0].turns[0]), /Check design/);
+});
+
 // ---------------------------------------------------------------------------
 // 5. P3 Claude Code & Antigravity Loopback HTTP Hooks (with Stop anti-loop cap)
 // ---------------------------------------------------------------------------

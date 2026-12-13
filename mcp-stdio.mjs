@@ -137,6 +137,7 @@ const CLAUDE_CHANNEL_INSTRUCTIONS =
 const opts = parseArgs(process.argv.slice(2));
 const { config, baseUrl, claudeChannel } = opts;
 let agent = opts.agent;
+let selectedAgent = false;
 let stdoutClosed = false;
 const activeHttpReqs = new Map();
 
@@ -507,7 +508,7 @@ async function forwardRpc(rpc) {
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
     'X-Hub-Transport': 'stdio',
-    'X-Hub-Session-Identity': '1',
+    'X-Hub-Session-Identity': selectedAgent ? 'selected' : '1',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
   if (mcpSessionId) headers['Mcp-Session-Id'] = mcpSessionId;
@@ -629,12 +630,16 @@ async function forwardRpc(rpc) {
 
     // Keep a chosen handle local to this proxy, including when upstream HTTP is stateless.
     // Registration on behalf of another agent, failed calls and older servers do not switch it.
-    const identity = parsed?.result?.structuredContent?.session_identity;
-    if (
-      rpc?.method === 'tools/call' && rpc.params?.arguments?.use_for_session === true &&
-      ['hub_register', 'hub_session_start'].includes(rpc.params.name) &&
-      identity?.scope === 'stdio' && identity.agent && identity.agent !== agent && !parsed.result.isError
-    ) {
+    const requests = Array.isArray(rpc) ? rpc : [rpc];
+    const replies = Array.isArray(parsed) ? new Map(parsed.map((r) => [r?.id, r])) : null;
+    for (const request of requests) {
+      if (request?.method !== 'tools/call' || request.params?.arguments?.use_for_session !== true ||
+          !['hub_register', 'hub_session_start'].includes(request.params.name)) continue;
+      const result = (replies ? replies.get(request.id) : parsed)?.result;
+      const identity = result?.structuredContent?.session_identity;
+      if (identity?.scope !== 'stdio' || !identity.agent || result.isError) continue;
+      selectedAgent = true;
+      if (identity.agent === agent) continue;
       agent = identity.agent;
       if (claudeChannel && channelStarted) {
         lastChannelSeq = 0;

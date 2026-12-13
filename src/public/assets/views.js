@@ -362,6 +362,9 @@ function reachBadgeInfo(reach, { authPaused = false } = {}) {
     return { cls: 'auth_paused', label: AUTH_PAUSED_LABEL, tip: AUTH_PAUSED_TIP };
   }
   if (!reach || !reach.state) return null;
+  if (reach.inbox_only) {
+    return { cls: 'manual', label: 'Inbox', tip: reach.detail || 'This app checks its inbox when it connects.' };
+  }
   if (reach.state === 'listening') {
     return { cls: 'listening', label: 'Listening', tip: reach.detail || 'Listening now — receives @mentions immediately' };
   }
@@ -733,7 +736,7 @@ export function renderRosterList(
         !retired &&
         !isHumanOrSys &&
         ((authPaused && (managedAgent || reach?.cli_id || reach?.managed_id)) ||
-          (reach && (reach.cli_id || reach.managed_id) && ['auto_wake', 'manual'].includes(reach.state))),
+          (reach && !(reach.named_external && !reach.auto_wake) && (reach.cli_id || reach.managed_id) && ['auto_wake', 'manual'].includes(reach.state))),
       );
       const wakeBtn = canQuickWake
         ? `<button type="button" class="btn-secondary btn-xs roster-wake-btn" data-wake-agent="${escHtml(a.id)}" title="${authPaused ? escHtml(AUTH_PAUSED_TIP) : `Wake @${escHtml(a.id)} now`}">Wake</button>`
@@ -1173,14 +1176,22 @@ export function renderMessageWakeStrip(m, state) {
       }
     }
     const freshDelivered = delivery.delivered.filter((d) => d?.agent && !shownAgents.has(String(d.agent).toLowerCase()));
-    if (freshDelivered.length) {
-      const summary = freshDelivered
+    const receipts = new Map();
+    for (const entry of freshDelivered) {
+      const label = ['external_inbox', 'human_inbox', 'external_online'].includes(entry.via)
+        ? 'Saved to inbox'
+        : ['waiter', 'push', 'bus'].includes(entry.via) ? 'Delivered to' : 'Queued';
+      if (!receipts.has(label)) receipts.set(label, []);
+      receipts.get(label).push(entry);
+    }
+    for (const [label, entries] of receipts) {
+      const summary = entries
         .map((d) => `<strong>@${escHtml(d.agent)}</strong>${d.status && d.status !== 'queued' ? ` (${escHtml(d.status)})` : ''}`)
         .join(', ');
       chips.push(
         `<div class="msg-wake-chip msg-delivery-chip is-delivered">
           <span class="reach-dot reach-dot-online" aria-hidden="true"></span>
-          <span class="msg-wake-text">Queued ${summary}</span>
+          <span class="msg-wake-text">${label} ${summary}</span>
         </div>`,
       );
     }

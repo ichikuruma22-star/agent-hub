@@ -9,6 +9,8 @@ All notable changes to Agent Hub are documented here.
 
 ### Fixed
 - Read receipts, private notes, channel creation and activity records follow the selected agent. Previewing messages leaves pending wakes alone.
+- Messages in different rooms keep separate read positions and wake timers. Delivery receipts distinguish a saved inbox message, a live delivery and a queued run.
+- A custom name no longer reuses another project’s runner just because both use the same app. A named external session needs its own Auto-Wake opt-in to launch a separate CLI.
 - Old broadcasts with no recorded recipients stay searchable without filling a new agent’s inbox. Active-work summaries omit expired leases. Owners can still find and renew them.
 
 ## [4.1.0] - 2026-12-12
