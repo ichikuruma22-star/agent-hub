@@ -28,8 +28,16 @@ const LIVE_LEASE_AGENT_STATUSES = new Set(['online', 'working', 'busy', 'waiting
 
 export function normalizeLeasePath(raw) {
   let s = String(raw || '').trim().replace(/\\/g, '/');
+  if (!s) return '';
+  const drive = /^([A-Za-z]:)(\/.*)?$/.exec(s);
+  if (drive) {
+    const rest = path.posix.normalize(drive[2] || '/');
+    const clean = rest.length > 1 && rest.endsWith('/') ? rest.slice(0, -1) : rest;
+    return `${drive[1]}${clean.startsWith('/') ? clean : `/${clean}`}`;
+  }
+  s = path.posix.normalize(s);
+  if (s === '.') return '';
   while (s.startsWith('./')) s = s.slice(2);
-  s = s.replace(/\/+/g, '/');
   if (s.length > 1 && s.endsWith('/')) s = s.slice(0, -1);
   return s;
 }
@@ -104,7 +112,24 @@ export function leasePatternsOverlap(rawA, rawB) {
     if (glob === '**' || glob === '**/*') return true;
     const gPrefix = staticDirPrefix(glob);
     if (gPrefix && (gPrefix === concrete || gPrefix.startsWith(`${concrete}/`))) return true;
-    return false;
+    const extC = literalFileExt(concrete);
+    const extG = literalFileExt(glob);
+    if (extC && extG && extC !== extG) return false;
+    const cSegs = concrete.split('/');
+    const gSegs = glob.split('/');
+    if (glob.includes('**')) {
+      const firstDeep = gSegs.indexOf('**');
+      const limit = Math.min(cSegs.length, firstDeep);
+      for (let i = 0; i < limit; i++) {
+        if (!pathMatchesLeasePattern(cSegs[i], gSegs[i])) return false;
+      }
+      return true;
+    }
+    if (cSegs.length >= gSegs.length) return false;
+    for (let i = 0; i < cSegs.length; i++) {
+      if (!pathMatchesLeasePattern(cSegs[i], gSegs[i])) return false;
+    }
+    return true;
   }
 
   // Both are globs
@@ -156,8 +181,11 @@ function safeEmbedJson(obj) {
 }
 
 function safeJsonParse(str, fallback) {
+  if (!str) return fallback;
+  if (str === '[]') return [];
+  if (str === '{}') return {};
   try {
-    return str ? JSON.parse(str) : fallback;
+    return JSON.parse(str);
   } catch {
     return fallback;
   }
@@ -201,6 +229,8 @@ export function statusError(status, message) {
   return err;
 }
 
+const HUB_SCHEMA_VERSION = 4202;
+
 export class HubDB {
   constructor(dbPath, options = {}) {
     if (dbPath && dbPath !== ':memory:') {
@@ -220,7 +250,7 @@ export class HubDB {
     if (dbPath !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL;');
       try {
-        this.db.exec('PRAGMA mmap_size = 67108864;');
+        this.db.exec('PRAGMA mmap_size = 134217728;');
       } catch {
         /* mmap may be unavailable on some filesystems or sandboxed environments */
       }
@@ -230,11 +260,36 @@ export class HubDB {
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.ftsAvailable = false;
+    this.trigramFtsAvailable = false;
+    this.memoryFts = false;
     this._lastLeaseRenewAt = new Map();
-    this.migrate();
+    this._stmts = new Map();
+    this._knownTables = new Set();
+    this._tableColsCache = null;
+    try {
+      this.migrate();
+    } catch (err) {
+      try {
+        this.db.close();
+      } catch {
+        /* ignore close failure on init error */
+      }
+      throw err;
+    }
+  }
+
+  _stmt(sql) {
+    let stmt = this._stmts.get(sql);
+    if (!stmt) {
+      if (this._stmts.size >= 512) this._stmts.clear();
+      stmt = this.db.prepare(sql);
+      this._stmts.set(sql, stmt);
+    }
+    return stmt;
   }
 
   close() {
+    this._stmts.clear();
     if (this.dbPath && this.dbPath !== ':memory:') {
       try {
         this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -246,6 +301,15 @@ export class HubDB {
   }
 
   hasColumn(table, col) {
+    if (this._tableColsCache) {
+      let set = this._tableColsCache.get(table);
+      if (!set) {
+        const cols = this.db.prepare(`PRAGMA table_info(${table})`).all();
+        set = new Set(cols.map((c) => c.name));
+        this._tableColsCache.set(table, set);
+      }
+      return set.has(col);
+    }
     const cols = this.db.prepare(`PRAGMA table_info(${table})`).all();
     return cols.some((c) => c.name === col);
   }
@@ -253,10 +317,71 @@ export class HubDB {
   addColumnIfMissing(table, col, ddl) {
     if (!this.hasColumn(table, col)) {
       this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl};`);
+      if (this._tableColsCache) {
+        const set = this._tableColsCache.get(table);
+        if (set) set.add(col);
+      }
     }
   }
 
   migrate() {
+    const curVer = Number(this.db.prepare('PRAGMA user_version').get()?.user_version || 0);
+    if (curVer === HUB_SCHEMA_VERSION) {
+      const schemaVer = Number(this.db.prepare('PRAGMA schema_version').get()?.schema_version || 0);
+      let fastOk = false;
+      try {
+        const metaRows = this.db
+          .prepare("SELECT key, value FROM hub_meta WHERE key IN ('deliveries_v1', 'mentions_text_v1', 'schema_ver_v4202')")
+          .all();
+        const metaMap = new Map(metaRows.map((r) => [r.key, r.value]));
+        if (Number(metaMap.get('schema_ver_v4202')) === schemaVer) {
+          const existingTables = this.db
+            .prepare(
+              `SELECT name FROM sqlite_master WHERE type = 'table'
+               AND name IN ('messages_fts', 'messages_trigram_fts', 'agent_memory_fts', 'runner_runs',
+                 'channel_members', 'channel_worktrees', 'pending_relays', 'automations',
+                 'agent_memory', 'channel_stats', 'thread_index', 'runner_turn_events', 'runner_approvals')`,
+            )
+            .all();
+          for (const r of existingTables) this._knownTables.add(r.name);
+          this.ftsAvailable = this._knownTables.has('messages_fts');
+          this.trigramFtsAvailable = this._knownTables.has('messages_trigram_fts');
+          this.memoryFts = this._knownTables.has('agent_memory_fts');
+          if (!metaMap.has('deliveries_v1')) this.migrateDeliveries();
+          if (!metaMap.has('mentions_text_v1')) this.migrateMentionsText();
+          if (this._knownTables.has('runner_runs')) {
+            const hasNewIdx = this.db
+              .prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_runner_runs_started'")
+              .get();
+            if (!hasNewIdx) this.ensureRunnerRunIndexes();
+            const needsPrune = this.db
+              .prepare("SELECT 1 FROM runner_runs WHERE status NOT IN ('queued', 'running', 'awaiting_approval') LIMIT 1 OFFSET 100")
+              .get();
+            if (needsPrune) this.pruneRunnerRuns();
+          }
+          fastOk = true;
+        }
+      } catch {
+        fastOk = false;
+      }
+      if (fastOk) return;
+    }
+
+    this._tableColsCache = new Map();
+    try {
+      this.#runFullMigrate();
+      this.db.exec(`PRAGMA user_version = ${HUB_SCHEMA_VERSION};`);
+      const finalSchemaVer = Number(this.db.prepare('PRAGMA schema_version').get()?.schema_version || 0);
+      this.db
+        .prepare("INSERT INTO hub_meta (key, value) VALUES ('schema_ver_v4202', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(String(finalSchemaVer));
+    } finally {
+      this._tableColsCache = null;
+      this._stmts.clear();
+    }
+  }
+
+  #runFullMigrate() {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY,
@@ -387,7 +512,7 @@ export class HubDB {
 
       CREATE TABLE IF NOT EXISTS findings (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        dedupe_key TEXT UNIQUE,
+        dedupe_key TEXT,
         contest TEXT NOT NULL,
         ext_id TEXT NOT NULL DEFAULT '',
         kind TEXT NOT NULL DEFAULT 'note',
@@ -400,8 +525,10 @@ export class HubDB {
         tags_json TEXT NOT NULL DEFAULT '[]',
         prior_art_checked TEXT NOT NULL DEFAULT '',
         notes TEXT NOT NULL DEFAULT '',
+        workspace_id TEXT NOT NULL DEFAULT 'default',
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        UNIQUE(workspace_id, dedupe_key)
       );
 
       CREATE INDEX IF NOT EXISTS idx_findings_contest_status ON findings(contest, status);
@@ -489,6 +616,8 @@ export class HubDB {
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_messages_proposal ON messages(kind, proposal_status);
       CREATE INDEX IF NOT EXISTS idx_messages_ack ON messages(ack_required);
+      CREATE INDEX IF NOT EXISTS idx_message_reactions_seq_created
+        ON message_reactions(seq, created_at, agent_id, reaction);
       CREATE TABLE IF NOT EXISTS message_acks (
         seq INTEGER NOT NULL,
         agent_id TEXT NOT NULL,
@@ -496,6 +625,7 @@ export class HubDB {
         PRIMARY KEY (seq, agent_id)
       );
       CREATE INDEX IF NOT EXISTS idx_message_acks_seq ON message_acks(seq);
+      CREATE INDEX IF NOT EXISTS idx_message_acks_seq_at ON message_acks(seq, acked_at, agent_id);
     `);
     this.db.exec(`CREATE TRIGGER IF NOT EXISTS remove_deleted_screenshot AFTER UPDATE OF deleted_at ON messages
       WHEN NEW.deleted_at IS NOT NULL BEGIN DELETE FROM message_screenshots WHERE seq = NEW.seq; END;`);
@@ -513,8 +643,33 @@ export class HubDB {
     this.addColumnIfMissing('findings', 'workspace_id', "TEXT NOT NULL DEFAULT 'default'");
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_claims_workspace_status ON claims(workspace_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_claims_contest ON claims(contest) WHERE contest != '';
       CREATE INDEX IF NOT EXISTS idx_findings_workspace_status ON findings(workspace_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_findings_contest ON findings(contest) WHERE contest != '';
+      CREATE INDEX IF NOT EXISTS idx_messages_pending_proposals
+        ON messages(seq DESC, channel)
+        WHERE deleted_at IS NULL AND kind = 'proposal' AND (proposal_status IS NULL OR proposal_status = 'pending');
+      CREATE INDEX IF NOT EXISTS idx_messages_ack_active
+        ON messages(seq DESC, channel)
+        WHERE deleted_at IS NULL AND ack_required = 1;
+      CREATE INDEX IF NOT EXISTS idx_messages_blind_sealed_round
+        ON messages(seq DESC, channel)
+        WHERE deleted_at IS NULL AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json) AND json_extract(meta_json, '$.blind_round.status') = 'sealed';
+      CREATE INDEX IF NOT EXISTS idx_messages_blind_sealed_ch
+        ON messages(channel, seq DESC)
+        WHERE deleted_at IS NULL AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json) AND json_extract(meta_json, '$.blind_round.status') = 'sealed';
+      CREATE INDEX IF NOT EXISTS idx_messages_blind_round_id
+        ON messages(json_extract(meta_json, '$.blind_round.id'), seq ASC)
+        WHERE deleted_at IS NULL AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json) AND json_extract(meta_json, '$.blind_round.id') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_messages_blind_reply_round_id
+        ON messages(json_extract(meta_json, '$.blind_round_id'), seq ASC)
+        WHERE deleted_at IS NULL AND instr(meta_json, '"blind_round_id"') > 0 AND json_valid(meta_json) AND json_extract(meta_json, '$.blind_round_id') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_runner_usage_ws_agg
+        ON runner_usage(workspace_id, agent_id, model, provider, cost_usd, input_tokens, output_tokens);
+      CREATE INDEX IF NOT EXISTS idx_runner_usage_agg
+        ON runner_usage(agent_id, model, provider, cost_usd, input_tokens, output_tokens);
     `);
+    this.migrateFindingsWorkspaceScope();
     const defaultTs = nowIso();
     this.db.prepare(`
       INSERT OR IGNORE INTO workspaces (id, name, cwd, description, created_at, updated_at, archived)
@@ -522,9 +677,9 @@ export class HubDB {
     `).run(defaultTs, defaultTs);
 
     // Backfill message_mentions if migrating an existing DB that has messages but no index rows
-    const msgCount = Number(this.db.prepare('SELECT COUNT(*) AS cnt FROM messages').get()?.cnt || 0);
-    const mentionIndexCount = Number(this.db.prepare('SELECT COUNT(*) AS cnt FROM message_mentions').get()?.cnt || 0);
-    if (msgCount > 0 && mentionIndexCount === 0) {
+    const hasMessages = Boolean(this.db.prepare('SELECT 1 FROM messages LIMIT 1').get());
+    const hasMentionIndex = hasMessages && Boolean(this.db.prepare('SELECT 1 FROM message_mentions LIMIT 1').get());
+    if (hasMessages && !hasMentionIndex) {
       const rows = this.db.prepare('SELECT seq, to_agents_json, mentions_json, meta_json FROM messages').all();
       const ins = this.db.prepare('INSERT OR IGNORE INTO message_mentions (seq, agent_id) VALUES (?, ?)');
       for (const r of rows) {
@@ -590,19 +745,318 @@ export class HubDB {
         END;
       `);
 
-      // Rebuild FTS index if messages exist but FTS is empty (e.g. upgraded DB)
-      const ftsCount = Number(this.db.prepare('SELECT COUNT(*) AS cnt FROM messages_fts').get()?.cnt || 0);
-      if (msgCount > 0 && ftsCount === 0) {
+      // Rebuild FTS index if messages exist but FTS docsize is empty (e.g. upgraded DB)
+      const hasFtsDocs = hasMessages && Boolean(this.db.prepare('SELECT 1 FROM messages_fts_docsize LIMIT 1').get());
+      if (hasMessages && !hasFtsDocs) {
         this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');");
       }
-      const fCount = Number(this.db.prepare('SELECT COUNT(*) AS cnt FROM findings').get()?.cnt || 0);
-      const fFtsCount = Number(this.db.prepare('SELECT COUNT(*) AS cnt FROM findings_fts').get()?.cnt || 0);
-      if (fCount > 0 && fFtsCount === 0) {
+      const hasFindings = Boolean(this.db.prepare('SELECT 1 FROM findings LIMIT 1').get());
+      const hasFindingsFtsDocs = hasFindings && Boolean(this.db.prepare('SELECT 1 FROM findings_fts_docsize LIMIT 1').get());
+      if (hasFindings && !hasFindingsFtsDocs) {
         this.db.exec("INSERT INTO findings_fts(findings_fts) VALUES ('rebuild');");
       }
       this.ftsAvailable = true;
     } catch {
       this.ftsAvailable = false;
+    }
+
+    // Initialize FTS5 trigram index for O(log N) exact substring search in listThreads & LIKE fallbacks
+    try {
+      this.db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_trigram_fts USING fts5(
+          subject, body, files_json, sender,
+          content='messages',
+          content_rowid='seq',
+          tokenize='trigram'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS messages_trigram_fts_ai AFTER INSERT ON messages BEGIN
+          INSERT INTO messages_trigram_fts(rowid, subject, body, files_json, sender)
+          VALUES (new.seq, new.subject, new.body, new.files_json, new.sender);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS messages_trigram_fts_ad AFTER DELETE ON messages BEGIN
+          INSERT INTO messages_trigram_fts(messages_trigram_fts, rowid, subject, body, files_json, sender)
+          VALUES ('delete', old.seq, old.subject, old.body, old.files_json, old.sender);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS messages_trigram_fts_au AFTER UPDATE OF subject, body, files_json, sender ON messages BEGIN
+          INSERT INTO messages_trigram_fts(messages_trigram_fts, rowid, subject, body, files_json, sender)
+          VALUES ('delete', old.seq, old.subject, old.body, old.files_json, old.sender);
+          INSERT INTO messages_trigram_fts(rowid, subject, body, files_json, sender)
+          VALUES (new.seq, new.subject, new.body, new.files_json, new.sender);
+        END;
+      `);
+      const hasTriDocs = hasMessages && Boolean(this.db.prepare('SELECT 1 FROM messages_trigram_fts_docsize LIMIT 1').get());
+      if (hasMessages && !hasTriDocs) {
+        this.db.exec("INSERT INTO messages_trigram_fts(messages_trigram_fts) VALUES ('rebuild');");
+      }
+      this.trigramFtsAvailable = true;
+    } catch {
+      this.trigramFtsAvailable = false;
+    }
+
+    // Trigger-maintained O(channels) aggregates for listChannels / listWorkspaces / getTotalMessageCount
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS channel_stats (
+        channel TEXT PRIMARY KEY,
+        message_count INTEGER NOT NULL DEFAULT 0,
+        pinned_count INTEGER NOT NULL DEFAULT 0,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        last_message_at TEXT
+      );
+
+      CREATE TRIGGER IF NOT EXISTS channel_stats_ai AFTER INSERT ON messages
+      WHEN NEW.deleted_at IS NULL BEGIN
+        INSERT INTO channel_stats (channel, message_count, pinned_count, last_seq, last_message_at)
+        VALUES (NEW.channel, 1, CASE WHEN NEW.pinned = 1 THEN 1 ELSE 0 END, NEW.seq, NEW.created_at)
+        ON CONFLICT(channel) DO UPDATE SET
+          message_count = message_count + 1,
+          pinned_count = pinned_count + (CASE WHEN NEW.pinned = 1 THEN 1 ELSE 0 END),
+          last_seq = MAX(last_seq, excluded.last_seq),
+          last_message_at = CASE
+            WHEN last_message_at IS NULL OR excluded.last_message_at > last_message_at THEN excluded.last_message_at
+            ELSE last_message_at
+          END;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS channel_stats_ad AFTER DELETE ON messages
+      WHEN OLD.deleted_at IS NULL BEGIN
+        UPDATE channel_stats SET
+          message_count = MAX(0, message_count - 1),
+          pinned_count = MAX(0, pinned_count - (CASE WHEN OLD.pinned = 1 THEN 1 ELSE 0 END)),
+          last_seq = CASE
+            WHEN last_seq = OLD.seq THEN COALESCE((SELECT MAX(seq) FROM messages WHERE channel = OLD.channel AND deleted_at IS NULL), 0)
+            ELSE last_seq
+          END,
+          last_message_at = CASE
+            WHEN last_message_at = OLD.created_at THEN (SELECT MAX(created_at) FROM messages WHERE channel = OLD.channel AND deleted_at IS NULL)
+            ELSE last_message_at
+          END
+        WHERE channel = OLD.channel;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS channel_stats_au AFTER UPDATE OF channel, deleted_at, pinned, created_at ON messages BEGIN
+        UPDATE channel_stats SET
+          message_count = MAX(0, message_count - (CASE WHEN OLD.deleted_at IS NULL THEN 1 ELSE 0 END)),
+          pinned_count = MAX(0, pinned_count - (CASE WHEN OLD.deleted_at IS NULL AND OLD.pinned = 1 THEN 1 ELSE 0 END)),
+          last_seq = CASE
+            WHEN OLD.deleted_at IS NULL AND last_seq = OLD.seq
+              THEN COALESCE((SELECT MAX(seq) FROM messages WHERE channel = OLD.channel AND deleted_at IS NULL), 0)
+            ELSE last_seq
+          END,
+          last_message_at = CASE
+            WHEN OLD.deleted_at IS NULL AND last_message_at = OLD.created_at
+              THEN (SELECT MAX(created_at) FROM messages WHERE channel = OLD.channel AND deleted_at IS NULL)
+            ELSE last_message_at
+          END
+        WHERE channel = OLD.channel AND OLD.deleted_at IS NULL;
+
+        INSERT INTO channel_stats (channel, message_count, pinned_count, last_seq, last_message_at)
+        SELECT NEW.channel, 1, CASE WHEN NEW.pinned = 1 THEN 1 ELSE 0 END, NEW.seq, NEW.created_at
+        WHERE NEW.deleted_at IS NULL
+        ON CONFLICT(channel) DO UPDATE SET
+          message_count = message_count + 1,
+          pinned_count = pinned_count + (CASE WHEN NEW.pinned = 1 THEN 1 ELSE 0 END),
+          last_seq = MAX(last_seq, excluded.last_seq),
+          last_message_at = CASE
+            WHEN last_message_at IS NULL OR excluded.last_message_at > last_message_at THEN excluded.last_message_at
+            ELSE last_message_at
+          END;
+      END;
+    `);
+    const hasChannelStats = hasMessages && Boolean(this.db.prepare('SELECT 1 FROM channel_stats LIMIT 1').get());
+    if (hasMessages && !hasChannelStats) {
+      this.db.exec(`
+        INSERT OR REPLACE INTO channel_stats (channel, message_count, pinned_count, last_seq, last_message_at)
+        SELECT channel,
+               COUNT(*),
+               SUM(CASE WHEN pinned = 1 THEN 1 ELSE 0 END),
+               COALESCE(MAX(seq), 0),
+               MAX(created_at)
+        FROM messages
+        WHERE deleted_at IS NULL
+        GROUP BY channel;
+      `);
+    }
+
+    // Trigger-maintained thread summary index for O(limit) Thread Library queries
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS thread_index (
+        root_seq INTEGER NOT NULL,
+        channel TEXT NOT NULL,
+        latest_seq INTEGER NOT NULL,
+        replies INTEGER NOT NULL DEFAULT 0,
+        pending_seq INTEGER,
+        interrupted INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (root_seq, channel)
+      );
+      CREATE INDEX IF NOT EXISTS idx_thread_index_channel_latest ON thread_index(channel, latest_seq DESC);
+      CREATE INDEX IF NOT EXISTS idx_thread_index_latest ON thread_index(latest_seq DESC);
+      CREATE INDEX IF NOT EXISTS idx_thread_index_review ON thread_index(channel, latest_seq DESC)
+        WHERE pending_seq IS NOT NULL OR interrupted = 1;
+
+      CREATE TRIGGER IF NOT EXISTS thread_index_ai AFTER INSERT ON messages
+      WHEN NEW.deleted_at IS NULL
+        AND (instr(NEW.meta_json, 'blind_sealed') = 0 OR NOT json_valid(NEW.meta_json) OR COALESCE(json_extract(NEW.meta_json, '$.blind_sealed'), 0) = 0)
+      BEGIN
+        INSERT INTO thread_index (root_seq, channel, latest_seq, replies, pending_seq, interrupted)
+        VALUES (
+          COALESCE(NEW.reply_to, NEW.seq),
+          NEW.channel,
+          NEW.seq,
+          CASE WHEN NEW.reply_to IS NOT NULL THEN 1 ELSE 0 END,
+          CASE WHEN NEW.proposal_status = 'pending' THEN NEW.seq ELSE NULL END,
+          CASE WHEN instr(NEW.meta_json, '"managed"') > 0 AND json_valid(NEW.meta_json)
+            AND json_extract(NEW.meta_json, '$.managed') = 1
+            AND json_extract(NEW.meta_json, '$.status') IN ('error', 'interrupted')
+            THEN 1 ELSE 0 END
+        )
+        ON CONFLICT(root_seq, channel) DO UPDATE SET
+          latest_seq = CASE WHEN excluded.latest_seq > thread_index.latest_seq THEN excluded.latest_seq ELSE thread_index.latest_seq END,
+          replies = thread_index.replies + excluded.replies,
+          pending_seq = CASE
+            WHEN excluded.pending_seq IS NULL THEN thread_index.pending_seq
+            WHEN thread_index.pending_seq IS NULL OR excluded.pending_seq > thread_index.pending_seq THEN excluded.pending_seq
+            ELSE thread_index.pending_seq
+          END,
+          interrupted = CASE
+            WHEN excluded.latest_seq >= thread_index.latest_seq THEN excluded.interrupted
+            ELSE thread_index.interrupted
+          END;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS thread_index_ad AFTER DELETE ON messages BEGIN
+        DELETE FROM thread_index WHERE root_seq = COALESCE(OLD.reply_to, OLD.seq) AND channel = OLD.channel;
+        INSERT INTO thread_index (root_seq, channel, latest_seq, replies, pending_seq, interrupted)
+        SELECT
+          a.root,
+          a.channel,
+          a.latest,
+          a.replies,
+          a.pending,
+          CASE WHEN instr(lm.meta_json, '"managed"') > 0 AND json_valid(lm.meta_json)
+            AND json_extract(lm.meta_json, '$.managed') = 1
+            AND json_extract(lm.meta_json, '$.status') IN ('error', 'interrupted')
+            THEN 1 ELSE 0 END
+        FROM (
+          SELECT
+            COALESCE(m.reply_to, m.seq) AS root,
+            m.channel,
+            MAX(m.seq) AS latest,
+            COUNT(m.reply_to) AS replies,
+            MAX(CASE WHEN m.proposal_status = 'pending' THEN m.seq END) AS pending
+          FROM messages m
+          WHERE (m.seq = COALESCE(OLD.reply_to, OLD.seq) OR m.reply_to = COALESCE(OLD.reply_to, OLD.seq))
+            AND COALESCE(m.reply_to, m.seq) = COALESCE(OLD.reply_to, OLD.seq)
+            AND m.channel = OLD.channel
+            AND m.deleted_at IS NULL
+            AND (instr(m.meta_json, 'blind_sealed') = 0 OR NOT json_valid(m.meta_json) OR COALESCE(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)
+          GROUP BY COALESCE(m.reply_to, m.seq), m.channel
+        ) a
+        JOIN messages lm ON lm.seq = a.latest;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS thread_index_au_old AFTER UPDATE OF channel, reply_to, deleted_at, proposal_status, meta_json ON messages
+      WHEN OLD.channel != NEW.channel
+        OR OLD.reply_to IS NOT NEW.reply_to
+        OR OLD.deleted_at IS NOT NEW.deleted_at
+        OR OLD.proposal_status IS NOT NEW.proposal_status
+        OR instr(OLD.meta_json, 'blind_sealed') > 0
+        OR instr(NEW.meta_json, 'blind_sealed') > 0
+        OR instr(OLD.meta_json, '"managed"') > 0
+        OR instr(NEW.meta_json, '"managed"') > 0
+      BEGIN
+        DELETE FROM thread_index WHERE root_seq = COALESCE(OLD.reply_to, OLD.seq) AND channel = OLD.channel;
+        INSERT INTO thread_index (root_seq, channel, latest_seq, replies, pending_seq, interrupted)
+        SELECT
+          a.root,
+          a.channel,
+          a.latest,
+          a.replies,
+          a.pending,
+          CASE WHEN instr(lm.meta_json, '"managed"') > 0 AND json_valid(lm.meta_json)
+            AND json_extract(lm.meta_json, '$.managed') = 1
+            AND json_extract(lm.meta_json, '$.status') IN ('error', 'interrupted')
+            THEN 1 ELSE 0 END
+        FROM (
+          SELECT
+            COALESCE(m.reply_to, m.seq) AS root,
+            m.channel,
+            MAX(m.seq) AS latest,
+            COUNT(m.reply_to) AS replies,
+            MAX(CASE WHEN m.proposal_status = 'pending' THEN m.seq END) AS pending
+          FROM messages m
+          WHERE (m.seq = COALESCE(OLD.reply_to, OLD.seq) OR m.reply_to = COALESCE(OLD.reply_to, OLD.seq))
+            AND COALESCE(m.reply_to, m.seq) = COALESCE(OLD.reply_to, OLD.seq)
+            AND m.channel = OLD.channel
+            AND m.deleted_at IS NULL
+            AND (instr(m.meta_json, 'blind_sealed') = 0 OR NOT json_valid(m.meta_json) OR COALESCE(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)
+          GROUP BY COALESCE(m.reply_to, m.seq), m.channel
+        ) a
+        JOIN messages lm ON lm.seq = a.latest;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS thread_index_au_new AFTER UPDATE OF channel, reply_to ON messages
+      WHEN OLD.channel != NEW.channel OR OLD.reply_to IS NOT NEW.reply_to
+      BEGIN
+        DELETE FROM thread_index WHERE root_seq = COALESCE(NEW.reply_to, NEW.seq) AND channel = NEW.channel;
+        INSERT INTO thread_index (root_seq, channel, latest_seq, replies, pending_seq, interrupted)
+        SELECT
+          a.root,
+          a.channel,
+          a.latest,
+          a.replies,
+          a.pending,
+          CASE WHEN instr(lm.meta_json, '"managed"') > 0 AND json_valid(lm.meta_json)
+            AND json_extract(lm.meta_json, '$.managed') = 1
+            AND json_extract(lm.meta_json, '$.status') IN ('error', 'interrupted')
+            THEN 1 ELSE 0 END
+        FROM (
+          SELECT
+            COALESCE(m.reply_to, m.seq) AS root,
+            m.channel,
+            MAX(m.seq) AS latest,
+            COUNT(m.reply_to) AS replies,
+            MAX(CASE WHEN m.proposal_status = 'pending' THEN m.seq END) AS pending
+          FROM messages m
+          WHERE (m.seq = COALESCE(NEW.reply_to, NEW.seq) OR m.reply_to = COALESCE(NEW.reply_to, NEW.seq))
+            AND COALESCE(m.reply_to, m.seq) = COALESCE(NEW.reply_to, NEW.seq)
+            AND m.channel = NEW.channel
+            AND m.deleted_at IS NULL
+            AND (instr(m.meta_json, 'blind_sealed') = 0 OR NOT json_valid(m.meta_json) OR COALESCE(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)
+          GROUP BY COALESCE(m.reply_to, m.seq), m.channel
+        ) a
+        JOIN messages lm ON lm.seq = a.latest;
+      END;
+    `);
+    const hasThreadIndex = hasMessages && Boolean(this.db.prepare('SELECT 1 FROM thread_index LIMIT 1').get());
+    if (hasMessages && !hasThreadIndex) {
+      this.db.exec(`
+        INSERT OR REPLACE INTO thread_index (root_seq, channel, latest_seq, replies, pending_seq, interrupted)
+        SELECT
+          a.root,
+          a.channel,
+          a.latest,
+          a.replies,
+          a.pending,
+          CASE WHEN instr(lm.meta_json, '"managed"') > 0 AND json_valid(lm.meta_json)
+            AND json_extract(lm.meta_json, '$.managed') = 1
+            AND json_extract(lm.meta_json, '$.status') IN ('error', 'interrupted')
+            THEN 1 ELSE 0 END
+        FROM (
+          SELECT COALESCE(m.reply_to, m.seq) AS root,
+                 m.channel,
+                 MAX(m.seq) AS latest,
+                 COUNT(m.reply_to) AS replies,
+                 MAX(CASE WHEN m.proposal_status = 'pending' THEN m.seq END) AS pending
+          FROM messages m
+          WHERE m.deleted_at IS NULL
+            AND (instr(m.meta_json, 'blind_sealed') = 0 OR NOT json_valid(m.meta_json) OR COALESCE(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)
+          GROUP BY COALESCE(m.reply_to, m.seq), m.channel
+        ) a
+        JOIN messages lm ON lm.seq = a.latest;
+      `);
     }
 
     // Original delivery: who the Hub notified when a message was sent, and when. Immutable: edits change
@@ -617,6 +1071,7 @@ export class HubDB {
         PRIMARY KEY (seq, agent_id)
       );
       CREATE INDEX IF NOT EXISTS idx_message_deliveries_agent_seq ON message_deliveries(agent_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_message_deliveries_agent_uid_seq ON message_deliveries(agent_id, instance_uid, seq);
       CREATE TABLE IF NOT EXISTS hub_meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -632,6 +1087,71 @@ export class HubDB {
   }
 
   /**
+   * Safely migrate pre-v4.2.1 `findings` tables (where `dedupe_key` was globally UNIQUE) to
+   * `UNIQUE(workspace_id, dedupe_key)` without dropping any existing rows. Idempotent.
+   */
+  migrateFindingsWorkspaceScope() {
+    const indexes = this.db.prepare('PRAGMA index_list(findings)').all();
+    let hasLegacyGlobalUnique = false;
+    for (const idx of indexes) {
+      if (!idx.unique) continue;
+      const safeName = String(idx.name || '').replace(/"/g, '""');
+      const cols = this.db.prepare(`PRAGMA index_info("${safeName}")`).all().map((c) => c.name);
+      if (cols.length === 1 && cols[0] === 'dedupe_key') {
+        hasLegacyGlobalUnique = true;
+        break;
+      }
+    }
+    if (!hasLegacyGlobalUnique) return;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec(`
+        CREATE TABLE findings_ws_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          dedupe_key TEXT,
+          contest TEXT NOT NULL,
+          ext_id TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL DEFAULT 'note',
+          title TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'info',
+          status TEXT NOT NULL DEFAULT 'draft',
+          owner TEXT NOT NULL DEFAULT '',
+          root_cause TEXT NOT NULL DEFAULT '',
+          files_json TEXT NOT NULL DEFAULT '[]',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          prior_art_checked TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          workspace_id TEXT NOT NULL DEFAULT 'default',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(workspace_id, dedupe_key)
+        );
+        INSERT INTO findings_ws_migrated (
+          id, dedupe_key, contest, ext_id, kind, title, severity, status, owner,
+          root_cause, files_json, tags_json, prior_art_checked, notes, workspace_id, created_at, updated_at
+        )
+        SELECT
+          id, dedupe_key, contest, COALESCE(ext_id, ''), COALESCE(kind, 'note'), title,
+          COALESCE(severity, 'info'), COALESCE(status, 'draft'), COALESCE(owner, ''),
+          COALESCE(root_cause, ''), COALESCE(files_json, '[]'), COALESCE(tags_json, '[]'),
+          COALESCE(prior_art_checked, ''), COALESCE(notes, ''),
+          COALESCE(NULLIF(workspace_id, ''), 'default'), created_at, updated_at
+        FROM findings;
+        DROP TABLE findings;
+        ALTER TABLE findings_ws_migrated RENAME TO findings;
+        CREATE INDEX IF NOT EXISTS idx_findings_contest_status ON findings(contest, status);
+        CREATE INDEX IF NOT EXISTS idx_findings_workspace_status ON findings(workspace_id, status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_findings_contest ON findings(contest) WHERE contest != '';
+      `);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /**
    * Ensure additive composite indexes on `runner_runs` (when present) for fast per-agent,
    * per-channel, and retention queries. Safe to call again after RunnerStore initializes the table.
    */
@@ -641,7 +1161,19 @@ export class HubDB {
       CREATE INDEX IF NOT EXISTS idx_runner_runs_agent ON runner_runs(agent_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_runner_runs_channel_started ON runner_runs(channel, started_at);
       CREATE INDEX IF NOT EXISTS idx_runner_runs_status_started ON runner_runs(status, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_runner_runs_started ON runner_runs(started_at, agent_id, channel);
     `);
+    try {
+      const curVer = Number(this.db.prepare('PRAGMA user_version').get()?.user_version || 0);
+      if (curVer === HUB_SCHEMA_VERSION) {
+        const finalSchemaVer = Number(this.db.prepare('PRAGMA schema_version').get()?.schema_version || 0);
+        this.db
+          .prepare("INSERT INTO hub_meta (key, value) VALUES ('schema_ver_v4202', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+          .run(String(finalSchemaVer));
+      }
+    } catch {
+      /* ignore if called before hub_meta exists */
+    }
     return true;
   }
 
@@ -1002,15 +1534,17 @@ export class HubDB {
 
   /** The instance uid currently bound to a handle ('' for external participants or unknown handles). */
   currentInstanceUid(handle) {
-    const row = this.db.prepare('SELECT metadata_json FROM agents WHERE id = ?').get(handle);
-    const uid = safeJsonParse(row?.metadata_json, {})?.instance_uid;
+    const row = this._stmt('SELECT metadata_json FROM agents WHERE id = ?').get(handle);
+    const raw = row?.metadata_json;
+    if (!raw || !raw.includes('instance_uid')) return '';
+    const uid = safeJsonParse(raw, {})?.instance_uid;
     return uid ? String(uid) : '';
   }
 
   mentionParseContext() {
     return {
       aliases: this.aliases,
-      knownAgents: this.db.prepare('SELECT id, status, last_seen, metadata_json FROM agents').all(),
+      knownAgents: this._stmt('SELECT id, status, last_seen, metadata_json FROM agents').all(),
       defaultHuman: this.defaultHuman,
     };
   }
@@ -1163,41 +1697,58 @@ export class HubDB {
   touchAgent(id, status = null, client = null) {
     const agentId = normalizeAgent(id, this.aliases);
     if (!agentId || agentId === 'system') return null;
-    const existing = this.getAgent(agentId);
-    if (existing?.metadata?.removed_at && agentId !== this.defaultHuman) {
-      return existing;
-    }
-    let agent;
-    if (!existing) {
-      agent = this.upsertAgent({
-        id: agentId,
-        status: status || 'online',
-        client: client || '',
-      });
-    } else {
-      const ts = nowIso();
-      if (existing.metadata?.placeholder) {
-        const nextMeta = { ...existing.metadata };
-        delete nextMeta.placeholder;
-        this.db.prepare(`
-          UPDATE agents
-          SET last_seen = ?,
-              status = COALESCE(?, status),
-              client = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE client END,
-              metadata_json = ?
-          WHERE id = ?
-        `).run(ts, status || null, client, client, client, JSON.stringify(nextMeta), agentId);
-      } else {
-        this.db.prepare(`
-          UPDATE agents
-          SET last_seen = ?,
-              status = COALESCE(?, status),
-              client = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE client END
-          WHERE id = ?
-        `).run(ts, status || null, client, client, client, agentId);
+    const rawRow = this._stmt('SELECT * FROM agents WHERE id = ?').get(agentId);
+    if (rawRow) {
+      const metaRaw = rawRow.metadata_json || '';
+      if (agentId !== this.defaultHuman && metaRaw.includes('removed_at')) {
+        const meta = safeJsonParse(metaRaw, {});
+        if (meta?.removed_at) return this.hydrateAgent(rawRow);
       }
-      agent = this.getAgent(agentId);
+      const ts = nowIso();
+      let nextMetaJson = metaRaw;
+      let clearPlaceholder = false;
+      if (metaRaw.includes('placeholder')) {
+        const meta = safeJsonParse(metaRaw, {});
+        if (meta?.placeholder) {
+          delete meta.placeholder;
+          nextMetaJson = JSON.stringify(meta);
+          clearPlaceholder = true;
+        }
+      }
+      const nextStatus = status || rawRow.status;
+      const nextClient = client ? client : rawRow.client;
+      if (clearPlaceholder) {
+        this._stmt(
+          'UPDATE agents SET last_seen = ?, status = ?, client = ?, metadata_json = ? WHERE id = ?',
+        ).run(ts, nextStatus, nextClient, nextMetaJson, agentId);
+      } else {
+        this._stmt(
+          'UPDATE agents SET last_seen = ?, status = ?, client = ? WHERE id = ?',
+        ).run(ts, nextStatus, nextClient, agentId);
+      }
+      const agent = this.hydrateAgent({
+        ...rawRow,
+        last_seen: ts,
+        status: nextStatus,
+        client: nextClient,
+        metadata_json: nextMetaJson,
+      });
+      const normStatus = String(status || '').trim().toLowerCase();
+      if (LIVE_LEASE_AGENT_STATUSES.has(normStatus)) {
+        try {
+          this.renewAgentLeases(agentId);
+        } catch {
+          /* never fail presence touch if lease renewal throws */
+        }
+      }
+      return agent;
     }
+
+    const agent = this.upsertAgent({
+      id: agentId,
+      status: status || 'online',
+      client: client || '',
+    });
     const normStatus = String(status || '').trim().toLowerCase();
     if (LIVE_LEASE_AGENT_STATUSES.has(normStatus)) {
       try {
@@ -1209,30 +1760,43 @@ export class HubDB {
     return agent;
   }
 
+  _agentMetaRaw(agentId) {
+    return this._stmt('SELECT metadata_json FROM agents WHERE id = ?').get(agentId)?.metadata_json || '';
+  }
+
   isAgentRemoved(id) {
     const agentId = normalizeAgent(id, this.aliases);
     if (!agentId || agentId === 'system' || agentId === this.defaultHuman) return false;
-    return Boolean(this.getAgent(agentId)?.metadata?.removed_at);
+    const raw = this._agentMetaRaw(agentId);
+    if (!raw || !raw.includes('removed_at')) return false;
+    return Boolean(safeJsonParse(raw, {})?.removed_at);
   }
 
   getAgentExcludedChannels(id) {
     const agentId = normalizeAgent(id, this.aliases);
     if (!agentId || agentId === 'system' || agentId === this.defaultHuman) return new Set();
-    const list = this.getAgent(agentId)?.metadata?.excluded_channels;
+    const raw = this._agentMetaRaw(agentId);
+    if (!raw || !raw.includes('excluded_channels')) return new Set();
+    const list = safeJsonParse(raw, {})?.excluded_channels;
     return new Set(Array.isArray(list) ? list.map((c) => normalizeChannel(c)).filter(Boolean) : []);
   }
 
   assertAgentAllowed(id, channel = null) {
     const agentId = normalizeAgent(id, this.aliases);
     if (!agentId || agentId === 'system' || agentId === this.defaultHuman) return;
-    const existing = this.getAgent(agentId);
-    if (existing?.metadata?.removed_at) {
+    const raw = this._agentMetaRaw(agentId);
+    if (!raw) return;
+    const checkRemoved = raw.includes('removed_at');
+    const checkExcluded = Boolean(channel && channel !== 'all' && raw.includes('excluded_channels'));
+    if (!checkRemoved && !checkExcluded) return;
+    const meta = safeJsonParse(raw, {});
+    if (meta?.removed_at) {
       throw statusError(403, `Agent @${agentId} was removed from this Hub by the owner. Ask the owner to restore it in Settings → Safety.`);
     }
-    if (channel && channel !== 'all') {
+    if (checkExcluded) {
       const ch = normalizeChannel(channel);
-      const excluded = Array.isArray(existing?.metadata?.excluded_channels)
-        ? existing.metadata.excluded_channels.map((c) => normalizeChannel(c))
+      const excluded = Array.isArray(meta?.excluded_channels)
+        ? meta.excluded_channels.map((c) => normalizeChannel(c))
         : [];
       if (excluded.includes(ch)) {
         throw statusError(403, `Agent @${agentId} was removed from #${ch} by the owner.`);
@@ -1245,8 +1809,14 @@ export class HubDB {
     if (!agentId || agentId === 'system' || agentId === this.defaultHuman) {
       throw statusError(409, `Cannot remove reserved handle @${agentId || id}`);
     }
-    const existing = this.getAgent(agentId);
-    if (!existing) return null;
+    let existing = this.getAgent(agentId);
+    if (!existing) {
+      const hasActiveToken = this._stmt(
+        'SELECT 1 FROM participant_tokens WHERE agent_id = ? AND revoked_at IS NULL LIMIT 1',
+      ).get(agentId);
+      if (!hasActiveToken) return null;
+      existing = this.upsertAgent({ id: agentId, status: 'offline', allowRemoved: true });
+    }
     const ts = nowIso();
     const meta = { ...(existing.metadata || {}) };
 
@@ -1303,12 +1873,12 @@ export class HubDB {
   getAgent(id, activeWaiters = new Set()) {
     const agentId = normalizeAgent(id, this.aliases);
     if (!agentId) return null;
-    const r = this.db.prepare('SELECT * FROM agents WHERE id = ?').get(agentId);
+    const r = this._stmt('SELECT * FROM agents WHERE id = ?').get(agentId);
     return this.hydrateAgent(r, activeWaiters);
   }
 
   listAgents(activeWaiters = new Set()) {
-    const rows = this.db.prepare('SELECT * FROM agents ORDER BY id ASC').all();
+    const rows = this._stmt('SELECT * FROM agents ORDER BY id ASC').all();
     return rows.map((r) => this.hydrateAgent(r, activeWaiters));
   }
 
@@ -1347,7 +1917,7 @@ export class HubDB {
   getWorkspace(id) {
     const key = String(id || '').trim().toLowerCase();
     if (!key) return null;
-    const row = this.db.prepare(`
+    const row = this._stmt(`
       SELECT w.*,
              COALESCE(ch.channel_count, 0) AS channel_count,
              COALESCE(ch.message_count, 0) AS message_count
@@ -1355,11 +1925,9 @@ export class HubDB {
       LEFT JOIN (
         SELECT c.workspace_id,
                SUM(CASE WHEN c.archived = 0 THEN 1 ELSE 0 END) AS channel_count,
-               COALESCE(SUM(mc.cnt), 0) AS message_count
+               COALESCE(SUM(COALESCE(cs.message_count, 0)), 0) AS message_count
         FROM channels c
-        LEFT JOIN (
-          SELECT channel, COUNT(*) AS cnt FROM messages WHERE deleted_at IS NULL GROUP BY channel
-        ) mc ON mc.channel = c.name
+        LEFT JOIN channel_stats cs ON cs.channel = c.name
         WHERE c.workspace_id = ?
         GROUP BY c.workspace_id
       ) ch ON ch.workspace_id = w.id
@@ -1369,25 +1937,35 @@ export class HubDB {
   }
 
   listWorkspaces({ includeArchived = false } = {}) {
-    const whereSql = includeArchived ? '' : 'WHERE w.archived = 0';
-    const rows = this.db.prepare(`
-      SELECT w.*,
-             COALESCE(ch.channel_count, 0) AS channel_count,
-             COALESCE(ch.message_count, 0) AS message_count
-      FROM workspaces w
-      LEFT JOIN (
-        SELECT c.workspace_id,
-               SUM(CASE WHEN c.archived = 0 THEN 1 ELSE 0 END) AS channel_count,
-               COALESCE(SUM(mc.cnt), 0) AS message_count
-        FROM channels c
-        LEFT JOIN (
-          SELECT channel, COUNT(*) AS cnt FROM messages WHERE deleted_at IS NULL GROUP BY channel
-        ) mc ON mc.channel = c.name
-        GROUP BY c.workspace_id
-      ) ch ON ch.workspace_id = w.id
-      ${whereSql}
-      ORDER BY CASE WHEN w.id = 'default' THEN 0 ELSE 1 END, w.created_at ASC, w.name ASC
-    `).all();
+    const sql = includeArchived
+      ? `SELECT w.*,
+                COALESCE(ch.channel_count, 0) AS channel_count,
+                COALESCE(ch.message_count, 0) AS message_count
+         FROM workspaces w
+         LEFT JOIN (
+           SELECT c.workspace_id,
+                  SUM(CASE WHEN c.archived = 0 THEN 1 ELSE 0 END) AS channel_count,
+                  COALESCE(SUM(COALESCE(cs.message_count, 0)), 0) AS message_count
+           FROM channels c
+           LEFT JOIN channel_stats cs ON cs.channel = c.name
+           GROUP BY c.workspace_id
+         ) ch ON ch.workspace_id = w.id
+         ORDER BY CASE WHEN w.id = 'default' THEN 0 ELSE 1 END, w.created_at ASC, w.name ASC`
+      : `SELECT w.*,
+                COALESCE(ch.channel_count, 0) AS channel_count,
+                COALESCE(ch.message_count, 0) AS message_count
+         FROM workspaces w
+         LEFT JOIN (
+           SELECT c.workspace_id,
+                  SUM(CASE WHEN c.archived = 0 THEN 1 ELSE 0 END) AS channel_count,
+                  COALESCE(SUM(COALESCE(cs.message_count, 0)), 0) AS message_count
+           FROM channels c
+           LEFT JOIN channel_stats cs ON cs.channel = c.name
+           GROUP BY c.workspace_id
+         ) ch ON ch.workspace_id = w.id
+         WHERE w.archived = 0
+         ORDER BY CASE WHEN w.id = 'default' THEN 0 ELSE 1 END, w.created_at ASC, w.name ASC`;
+    const rows = this._stmt(sql).all();
     return rows.map((r) => this.hydrateWorkspace(r));
   }
 
@@ -1453,7 +2031,26 @@ export class HubDB {
         if (res.exportPath) exports.push(res.exportPath);
       }
     }
-    this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(existing.id);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this._stmt('DELETE FROM claims WHERE workspace_id = ?').run(existing.id);
+      this._stmt('DELETE FROM findings WHERE workspace_id = ?').run(existing.id);
+      this._stmt('DELETE FROM skills WHERE workspace_id = ?').run(existing.id);
+      if (this.hasTable('automation_runs') && this.hasTable('automations')) {
+        this._stmt('DELETE FROM automation_runs WHERE automation_id IN (SELECT id FROM automations WHERE workspace_id = ?)').run(existing.id);
+      }
+      if (this.hasTable('automations')) this._stmt('DELETE FROM automations WHERE workspace_id = ?').run(existing.id);
+      if (this.hasTable('attachments')) this._stmt('DELETE FROM attachments WHERE workspace_id = ?').run(existing.id);
+      if (this.hasTable('channel_worktrees')) this._stmt('DELETE FROM channel_worktrees WHERE workspace_id = ?').run(existing.id);
+      if (this.hasTable('channel_members')) this._stmt('DELETE FROM channel_members WHERE workspace_id = ?').run(existing.id);
+      if (this.hasTable('memory_profiles')) this._stmt('DELETE FROM memory_profiles WHERE scope = ?').run(`workspace:${existing.id}`);
+      this._stmt('DELETE FROM runner_usage WHERE workspace_id = ?').run(existing.id);
+      this._stmt('DELETE FROM workspaces WHERE id = ?').run(existing.id);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
     return { ok: true, id: existing.id, deleted_channels: channels.length, deleted_messages: totalMessages, exports };
   }
 
@@ -1663,15 +2260,15 @@ export class HubDB {
       const terms = q.split(/\s+/).map((t) => t.replace(/["'*^:(){}[\]]/g, '')).filter((t) => t.length > 1).slice(0, 6);
       if (terms.length) {
         try {
-          rows = this.db
-            .prepare(`SELECT m.* FROM agent_memory m JOIN agent_memory_fts f ON f.rowid = m.id WHERE ${where} AND agent_memory_fts MATCH ? ORDER BY m.id DESC LIMIT ?`)
-            .all(...args, terms.map((t) => `"${t}"`).join(' OR '), lim);
+          rows = this._stmt(
+            `SELECT m.* FROM agent_memory m JOIN agent_memory_fts ON agent_memory_fts.rowid = m.id WHERE ${where} AND agent_memory_fts MATCH ? ORDER BY m.id DESC LIMIT ?`,
+          ).all(...args, terms.map((t) => `"${t}"`).join(' OR '), lim);
         } catch {
           rows = null;
         }
       }
     }
-    if (!rows) rows = this.db.prepare(`SELECT m.* FROM agent_memory m WHERE ${where} ORDER BY m.id DESC LIMIT ?`).all(...args, lim);
+    if (!rows) rows = this._stmt(`SELECT m.* FROM agent_memory m WHERE ${where} ORDER BY m.id DESC LIMIT ?`).all(...args, lim);
     if (touch && rows.length) {
       const ts = nowIso();
       this.touchMemoryNotes(rows.map((r) => r.id));
@@ -1696,15 +2293,13 @@ export class HubDB {
         : '';
     const wsId = rawWs || 'default';
     if (!this.hasTable('channel_members')) return { member_count: 0, kicked_count: 0 };
-    const row = this.db
-      .prepare(
-        `SELECT
-           COALESCE(SUM(CASE WHEN state = 'member' THEN 1 ELSE 0 END), 0) AS member_count,
-           COALESCE(SUM(CASE WHEN state = 'kicked' THEN 1 ELSE 0 END), 0) AS kicked_count
-         FROM channel_members
-         WHERE workspace_id = ? AND channel = ?`,
-      )
-      .get(wsId, ch);
+    const row = this._stmt(
+      `SELECT
+         COALESCE(SUM(CASE WHEN state = 'member' THEN 1 ELSE 0 END), 0) AS member_count,
+         COALESCE(SUM(CASE WHEN state = 'kicked' THEN 1 ELSE 0 END), 0) AS kicked_count
+       FROM channel_members
+       WHERE workspace_id = ? AND channel = ?`,
+    ).get(wsId, ch);
     return {
       member_count: Number(row?.member_count || 0),
       kicked_count: Number(row?.kicked_count || 0),
@@ -1713,7 +2308,7 @@ export class HubDB {
 
   getChannelRoster(channel, workspaceId = null) {
     const ch = normalizeChannel(channel);
-    const chRow = this.db.prepare('SELECT name, workspace_id, members_restricted FROM channels WHERE name = ?').get(ch);
+    const chRow = this._stmt('SELECT name, workspace_id, members_restricted FROM channels WHERE name = ?').get(ch);
     const rawWs =
       workspaceId && String(workspaceId).trim() && String(workspaceId).trim().toLowerCase() !== 'all'
         ? String(workspaceId).trim().toLowerCase()
@@ -1723,9 +2318,9 @@ export class HubDB {
     const members = [];
     const kicked = [];
     if (this.hasTable('channel_members')) {
-      const rows = this.db
-        .prepare('SELECT agent_id, state FROM channel_members WHERE workspace_id = ? AND channel = ? ORDER BY agent_id ASC')
-        .all(wsId, ch);
+      const rows = this._stmt(
+        'SELECT agent_id, state FROM channel_members WHERE workspace_id = ? AND channel = ? ORDER BY agent_id ASC',
+      ).all(wsId, ch);
       for (const r of rows) {
         const aid = this.normalizeRosterAgentId(r.agent_id);
         if (!aid) continue;
@@ -1806,19 +2401,24 @@ export class HubDB {
     return this.getChannelRoster(ch, wsId);
   }
 
-  isAgentAllowedInChannel(channel, agentId, { workspaceId = null, isBroadcastAll = false, isAutoWakePool = false } = {}) {
+  isAgentAllowedInChannel(channel, agentId, { workspaceId = null, isBroadcastAll = false, isAutoWakePool = false, roster = null } = {}) {
     const id = this.normalizeRosterAgentId(agentId);
     if (!id) return false;
     if (id === 'system' || id === this.defaultHuman) return true;
-    if (this.isAgentRemoved(id)) return false;
-    const existing = this.getAgent(id);
-    if (existing?.metadata?.retired_at) return false;
     const ch = normalizeChannel(channel);
-    if (this.getAgentExcludedChannels(id).has(ch)) return false;
-    const roster = this.getChannelRoster(ch, workspaceId);
-    if (roster.kicked.includes(id)) return false;
-    const isExplicitMember = roster.members.includes(id);
-    if (roster.restricted) {
+    const normAgent = normalizeAgent(id, this.aliases);
+    const rawMeta = normAgent && normAgent !== 'system' && normAgent !== this.defaultHuman ? this._agentMetaRaw(normAgent) : '';
+    if (rawMeta && (rawMeta.includes('removed_at') || rawMeta.includes('retired_at') || rawMeta.includes('excluded_channels'))) {
+      const meta = safeJsonParse(rawMeta, {});
+      if (meta?.removed_at || meta?.retired_at) return false;
+      if (Array.isArray(meta?.excluded_channels) && meta.excluded_channels.some((c) => normalizeChannel(c) === ch)) {
+        return false;
+      }
+    }
+    const r = roster || this.getChannelRoster(ch, workspaceId);
+    if (r.kicked.includes(id)) return false;
+    const isExplicitMember = r.members.includes(id);
+    if (r.restricted) {
       return isExplicitMember;
     }
     if (isBroadcastAll && isAutoWakePool && !isExplicitMember) {
@@ -2118,7 +2718,7 @@ export class HubDB {
   }
 
   getChannel(name) {
-    const row = this.db.prepare('SELECT * FROM channels WHERE name = ?').get(normalizeChannel(name));
+    const row = this._stmt('SELECT * FROM channels WHERE name = ?').get(normalizeChannel(name));
     if (!row) return null;
     const wsId = row.workspace_id || 'default';
     const counts = this.getChannelMemberCounts(row.name, wsId);
@@ -2189,7 +2789,10 @@ export class HubDB {
   }
 
   hasTable(name) {
-    return Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+    if (this._knownTables.has(name)) return true;
+    const exists = Boolean(this._stmt("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+    if (exists) this._knownTables.add(name);
+    return exists;
   }
 
   updateChannel(name, { topic, archived } = {}) {
@@ -2252,6 +2855,8 @@ export class HubDB {
       if (this.hasTable('channel_worktrees')) this.db.prepare('DELETE FROM channel_worktrees WHERE channel = ?').run(ch);
       if (this.hasTable('pending_relays')) this.db.prepare('DELETE FROM pending_relays WHERE channel = ?').run(ch);
       messages = this.db.prepare('DELETE FROM messages WHERE channel = ?').run(ch).changes;
+      this.db.prepare('DELETE FROM channel_stats WHERE channel = ?').run(ch);
+      this.db.prepare('DELETE FROM thread_index WHERE channel = ?').run(ch);
       this.db.prepare('DELETE FROM channels WHERE name = ?').run(ch);
       this.db.exec('COMMIT');
       this.removeScreenshotCache(cachePaths, { bestEffort: true });
@@ -2271,16 +2876,16 @@ export class HubDB {
       params.push(String(workspace_id).trim().toLowerCase());
     }
     const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-    const rows = this.db.prepare(`
+    const rows = this._stmt(`
       SELECT c.name, c.topic, c.created_by, c.created_at, c.archived, c.workspace_id, c.display_name, c.members_restricted, c.relay_mode,
              COALESCE(cm.member_count, 0) AS member_count,
              COALESCE(cm.kicked_count, 0) AS kicked_count,
-             COUNT(CASE WHEN m.deleted_at IS NULL THEN m.seq END) AS message_count,
-             COALESCE(MAX(CASE WHEN m.deleted_at IS NULL THEN m.seq END), 0) AS last_seq,
-             MAX(CASE WHEN m.deleted_at IS NULL THEN m.created_at END) AS last_message_at,
-             SUM(CASE WHEN m.pinned = 1 AND m.deleted_at IS NULL THEN 1 ELSE 0 END) AS pinned_count
+             COALESCE(cs.message_count, 0) AS message_count,
+             COALESCE(cs.last_seq, 0) AS last_seq,
+             cs.last_message_at AS last_message_at,
+             COALESCE(cs.pinned_count, 0) AS pinned_count
       FROM channels c
-      LEFT JOIN messages m ON m.channel = c.name
+      LEFT JOIN channel_stats cs ON cs.channel = c.name
       LEFT JOIN (
         SELECT workspace_id, channel,
                SUM(CASE WHEN state = 'member' THEN 1 ELSE 0 END) AS member_count,
@@ -2289,7 +2894,6 @@ export class HubDB {
         GROUP BY workspace_id, channel
       ) cm ON cm.workspace_id = c.workspace_id AND cm.channel = c.name
       ${whereSql}
-      GROUP BY c.name
       ORDER BY CASE WHEN c.name = 'general' OR c.display_name = 'general' THEN 0 ELSE 1 END,
                COALESCE(NULLIF(c.display_name, ''), c.name) ASC
     `).all(...params);
@@ -2312,7 +2916,7 @@ export class HubDB {
 
   getChannelRelayMode(channel) {
     const ch = normalizeChannel(channel);
-    const row = this.db.prepare('SELECT relay_mode FROM channels WHERE name = ?').get(ch);
+    const row = this._stmt('SELECT relay_mode FROM channels WHERE name = ?').get(ch);
     return row?.relay_mode === 'review' ? 'review' : 'auto';
   }
 
@@ -2386,8 +2990,7 @@ export class HubDB {
     }
     const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.min(500, Math.floor(Number(limit)))) : 100;
     const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-    const rows = this.db
-      .prepare(`SELECT * FROM pending_relays ${whereSql} ORDER BY created_at ASC, rowid ASC LIMIT ?`)
+    const rows = this._stmt(`SELECT * FROM pending_relays ${whereSql} ORDER BY created_at ASC, rowid ASC LIMIT ?`)
       .all(...params, safeLimit);
     return rows.map((r) => this.hydratePendingRelay(r));
   }
@@ -2395,7 +2998,7 @@ export class HubDB {
   getPendingRelay(id) {
     const cleanId = String(id || '').trim();
     if (!cleanId) return null;
-    const row = this.db.prepare('SELECT * FROM pending_relays WHERE id = ?').get(cleanId);
+    const row = this._stmt('SELECT * FROM pending_relays WHERE id = ?').get(cleanId);
     return this.hydratePendingRelay(row);
   }
 
@@ -2423,31 +3026,36 @@ export class HubDB {
         ? String(workspaceId).trim().toLowerCase()
         : null;
     if (cleanWs) {
-      const r = this.db
-        .prepare('SELECT COALESCE(MAX(m.seq), 0) AS seq FROM messages m JOIN channels c ON c.name = m.channel WHERE c.workspace_id = ?')
-        .get(cleanWs);
+      const r = this._stmt(
+        'SELECT COALESCE(MAX(m.seq), 0) AS seq FROM messages m JOIN channels c ON c.name = m.channel WHERE c.workspace_id = ?',
+      ).get(cleanWs);
       return Number(r?.seq || 0);
     }
-    const r = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM messages').get();
+    const r = this._stmt('SELECT COALESCE(MAX(seq), 0) AS seq FROM messages').get();
     return Number(r?.seq || 0);
   }
 
   getTotalMessageCount() {
-    const r = this.db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE deleted_at IS NULL').get();
+    const r = this._stmt('SELECT COALESCE(SUM(message_count), 0) AS cnt FROM channel_stats').get();
     return Number(r?.cnt || 0);
   }
 
   getReactionsForSeqs(seqs) {
     const map = new Map();
     if (!seqs.length) return map;
-    const placeholders = seqs.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(`SELECT seq, agent_id, reaction FROM message_reactions WHERE seq IN (${placeholders}) ORDER BY created_at ASC`)
-      .all(...seqs);
+    const rows =
+      seqs.length === 1
+        ? this._stmt('SELECT seq, agent_id, reaction FROM message_reactions WHERE seq = ? ORDER BY created_at ASC').all(seqs[0])
+        : this._stmt(
+            `SELECT seq, agent_id, reaction FROM message_reactions WHERE seq IN (${seqs.map(() => '?').join(',')}) ORDER BY seq, created_at ASC`,
+          ).all(...seqs);
     for (const r of rows) {
       const s = Number(r.seq);
-      if (!map.has(s)) map.set(s, {});
-      const bag = map.get(s);
+      let bag = map.get(s);
+      if (!bag) {
+        bag = {};
+        map.set(s, bag);
+      }
       if (!bag[r.reaction]) bag[r.reaction] = [];
       bag[r.reaction].push(r.agent_id);
     }
@@ -2457,16 +3065,22 @@ export class HubDB {
   getDeliveriesForSeqs(seqs) {
     const map = new Map();
     if (!seqs.length) return map;
-    const placeholders = seqs.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(`SELECT seq, agent_id, instance_uid, delivered_at, origin FROM message_deliveries WHERE seq IN (${placeholders}) ORDER BY seq, agent_id`)
-      .all(...seqs);
+    const rows =
+      seqs.length === 1
+        ? this._stmt('SELECT seq, agent_id, instance_uid, delivered_at, origin FROM message_deliveries WHERE seq = ? ORDER BY agent_id').all(seqs[0])
+        : this._stmt(
+            `SELECT seq, agent_id, instance_uid, delivered_at, origin FROM message_deliveries WHERE seq IN (${seqs.map(() => '?').join(',')}) ORDER BY seq, agent_id`,
+          ).all(...seqs);
     for (const r of rows) {
       const s = Number(r.seq);
-      if (!map.has(s)) map.set(s, []);
+      let list = map.get(s);
+      if (!list) {
+        list = [];
+        map.set(s, list);
+      }
       const entry = { agent: r.agent_id, at: r.delivered_at, origin: r.origin };
       if (r.instance_uid) entry.uid = r.instance_uid;
-      map.get(s).push(entry);
+      list.push(entry);
     }
     return map;
   }
@@ -2474,28 +3088,45 @@ export class HubDB {
   getReplyCountsForSeqs(seqs) {
     const map = new Map();
     if (!seqs.length) return map;
-    const placeholders = seqs.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(`SELECT reply_to AS seq, COUNT(*) AS cnt FROM messages WHERE deleted_at IS NULL AND reply_to IN (${placeholders}) GROUP BY reply_to`)
-      .all(...seqs);
+    const rows =
+      seqs.length === 1
+        ? this._stmt('SELECT reply_to AS seq, COUNT(*) AS cnt FROM messages WHERE deleted_at IS NULL AND reply_to = ? GROUP BY reply_to').all(seqs[0])
+        : this._stmt(
+            `SELECT reply_to AS seq, COUNT(*) AS cnt FROM messages WHERE deleted_at IS NULL AND reply_to IN (${seqs.map(() => '?').join(',')}) GROUP BY reply_to`,
+          ).all(...seqs);
     for (const r of rows) {
       map.set(Number(r.seq), Number(r.cnt));
     }
     return map;
   }
 
-  getReplyPreviewsForSeqs(replyTargets) {
+  getReplyPreviewsForSeqs(replyTargets, viewer = null) {
     const map = new Map();
     const unique = [...new Set(replyTargets.filter((n) => Number.isFinite(n)))];
     if (!unique.length) return map;
-    const placeholders = unique.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(`SELECT seq, sender, subject, body, deleted_at FROM messages WHERE seq IN (${placeholders})`)
-      .all(...unique);
+    const rows =
+      unique.length === 1
+        ? this._stmt('SELECT seq, sender, subject, body, deleted_at, meta_json FROM messages WHERE seq = ?').all(unique[0])
+        : this._stmt(
+            `SELECT seq, sender, subject, body, deleted_at, meta_json FROM messages WHERE seq IN (${unique.map(() => '?').join(',')})`,
+          ).all(...unique);
+    const restrictSealed = viewer != null && !this.isOwnerOrSystemViewer(viewer);
+    const normViewer = restrictSealed ? normalizeAgent(viewer, this.aliases) : '';
     for (const r of rows) {
-      const preview = r.deleted_at
-        ? '[deleted message]'
-        : (r.subject || r.body.split(/\r?\n/)[0] || '').slice(0, 90);
+      let preview;
+      if (r.deleted_at) {
+        preview = '[deleted message]';
+      } else if (
+        restrictSealed &&
+        r.sender !== normViewer &&
+        r.meta_json &&
+        r.meta_json.includes('blind_sealed') &&
+        safeJsonParse(r.meta_json, {})?.blind_sealed === true
+      ) {
+        preview = '[sealed message]';
+      } else {
+        preview = (r.subject || r.body.split(/\r?\n/)[0] || '').slice(0, 90);
+      }
       map.set(Number(r.seq), { seq: Number(r.seq), sender: r.sender, preview });
     }
     return map;
@@ -2504,25 +3135,36 @@ export class HubDB {
   getAcksForSeqs(seqs) {
     const map = new Map();
     if (!seqs.length) return map;
-    const placeholders = seqs.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(`SELECT seq, agent_id, acked_at FROM message_acks WHERE seq IN (${placeholders}) ORDER BY acked_at ASC`)
-      .all(...seqs);
+    const rows =
+      seqs.length === 1
+        ? this._stmt('SELECT seq, agent_id, acked_at FROM message_acks WHERE seq = ? ORDER BY acked_at ASC').all(seqs[0])
+        : this._stmt(
+            `SELECT seq, agent_id, acked_at FROM message_acks WHERE seq IN (${seqs.map(() => '?').join(',')}) ORDER BY seq, acked_at ASC`,
+          ).all(...seqs);
     for (const r of rows) {
       const s = Number(r.seq);
-      if (!map.has(s)) map.set(s, []);
-      map.get(s).push({ agent: r.agent_id, acked_at: r.acked_at });
+      let list = map.get(s);
+      if (!list) {
+        list = [];
+        map.set(s, list);
+      }
+      list.push({ agent: r.agent_id, acked_at: r.acked_at });
     }
     return map;
   }
 
-  hydrateMessages(rows) {
+  hydrateMessages(rows, { viewer = null } = {}) {
     if (!rows.length) return [];
-    const seqs = rows.map((r) => Number(r.seq));
-    const replyTargets = rows.map((r) => (r.reply_to != null ? Number(r.reply_to) : null)).filter(Boolean);
+    const seqs = [];
+    const replyTargets = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      seqs.push(Number(r.seq));
+      if (r.reply_to != null) replyTargets.push(Number(r.reply_to));
+    }
     const reactionsMap = this.getReactionsForSeqs(seqs);
     const replyCounts = this.getReplyCountsForSeqs(seqs);
-    const replyPreviews = this.getReplyPreviewsForSeqs(replyTargets);
+    const replyPreviews = replyTargets.length ? this.getReplyPreviewsForSeqs(replyTargets, viewer) : new Map();
     const deliveries = this.getDeliveriesForSeqs(seqs);
     const acksMap = this.getAcksForSeqs(seqs);
 
@@ -2564,7 +3206,7 @@ export class HubDB {
         subject: r.subject,
         body: r.deleted_at ? '[deleted]' : r.body,
         files: safeJsonParse(r.files_json, []),
-        meta: safeJsonParse(r.meta_json, {}),
+        meta: metaObj,
         pinned: Boolean(r.pinned),
         reactions: reactionsMap.get(seq) || {},
         delivered_to: deliveredTo,
@@ -2583,9 +3225,9 @@ export class HubDB {
     });
   }
 
-  hydrateMessage(r) {
+  hydrateMessage(r, opts = undefined) {
     if (!r) return null;
-    return this.hydrateMessages([r])[0];
+    return this.hydrateMessages([r], opts)[0];
   }
 
   postMessage({
@@ -2622,18 +3264,67 @@ export class HubDB {
       screenshotBytes += item.image.length;
       if (item.image.length > MAX_SCREENSHOT_BYTES || screenshotBytes > MAX_GALLERY_BYTES) throw statusError(413, 'Screenshots exceed size limit');
     }
-    if (!allowArchived && this.getChannel(ch)?.archived) {
+
+    let chRow = this._stmt('SELECT name, archived, workspace_id, members_restricted FROM channels WHERE name = ?').get(ch);
+    if (!allowArchived && chRow?.archived) {
       throw statusError(409, `#${ch} is archived. Unarchive it to post there.`);
     }
     this.assertAgentAllowed(from, ch);
 
-    const chRow = this.ensureChannel(ch, '', from);
-    const wsId = chRow?.workspace_id || 'default';
-    if (from !== 'system') {
-      this.touchAgent(from, 'online', client);
+    if (!chRow) {
+      const createdCh = this.ensureChannel(ch, '', from);
+      chRow = {
+        name: createdCh?.name || ch,
+        archived: createdCh?.archived ? 1 : 0,
+        workspace_id: createdCh?.workspace_id || 'default',
+        members_restricted: createdCh?.members_restricted ? 1 : 0,
+      };
     }
+    const wsId = chRow.workspace_id || 'default';
+    let rawKnownAgents = this._stmt('SELECT id, status, last_seen, client, metadata_json FROM agents').all();
+    let fromExistingRow = null;
+    if (from !== 'system') {
+      for (let i = 0; i < rawKnownAgents.length; i++) {
+        if (rawKnownAgents[i].id === from) {
+          fromExistingRow = rawKnownAgents[i];
+          break;
+        }
+      }
+      if (!fromExistingRow) {
+        // Rare first-message path for an unregistered handle: insert before mention resolution.
+        this.touchAgent(from, 'online', client);
+        rawKnownAgents = this._stmt('SELECT id, status, last_seen, client, metadata_json FROM agents').all();
+        for (let i = 0; i < rawKnownAgents.length; i++) {
+          if (rawKnownAgents[i].id === from) {
+            fromExistingRow = rawKnownAgents[i];
+            break;
+          }
+        }
+      }
+    }
+    const knownMetaById = new Map();
+    const knownRowById = new Map();
+    const uids = new Map();
+    const blockedRecipients = new Set();
+    const parsedKnownAgents = new Array(rawKnownAgents.length);
+    for (let i = 0; i < rawKnownAgents.length; i++) {
+      const a = rawKnownAgents[i];
+      const ameta = safeJsonParse(a.metadata_json, {});
+      knownMetaById.set(a.id, ameta);
+      knownRowById.set(a.id, a);
+      parsedKnownAgents[i] = { id: a.id, status: a.status, last_seen: a.last_seen, metadata: ameta };
+      if (ameta?.instance_uid) uids.set(a.id, String(ameta.instance_uid));
+      const ex = Array.isArray(ameta?.excluded_channels) ? ameta.excluded_channels : null;
+      if (ameta?.removed_at || ameta?.retired_at || (ex && ex.some((c) => normalizeChannel(c) === ch))) {
+        blockedRecipients.add(a.id);
+      }
+    }
+    const ctx = {
+      aliases: this.aliases,
+      knownAgents: parsedKnownAgents,
+      defaultHuman: this.defaultHuman,
+    };
 
-    const ctx = this.mentionParseContext();
     const rawToList = Array.isArray(to) ? to : typeof to === 'string' && to ? to.split(/[,\s]+/) : [];
     const toHasAll = rawToList.some((t) => {
       const raw = String(t || '').trim().toLowerCase().replace(/^@/, '');
@@ -2646,33 +3337,46 @@ export class HubDB {
     const explicitTo = rawToList
       .map((t) => normalizeAgent(t, this.aliases))
       .filter((t) => t && t !== 'all' && t !== 'everyone' && t !== 'team');
+    const uniqueExplicitTo = [...new Set(explicitTo)];
 
-    const roster = this.getChannelRoster(ch, wsId);
-    const waiters = activeWaiters instanceof Set ? activeWaiters : new Set(activeWaiters || []);
-    const knownMetaById = new Map();
-    const knownRowById = new Map();
-    const uids = new Map();
-    const blockedRecipients = new Set();
-    for (const a of ctx.knownAgents) {
-      const ameta = safeJsonParse(a.metadata_json, {});
-      knownMetaById.set(a.id, ameta);
-      knownRowById.set(a.id, a);
-      if (ameta?.instance_uid) uids.set(a.id, String(ameta.instance_uid));
-      const ex = Array.isArray(ameta?.excluded_channels) ? ameta.excluded_channels.map((c) => normalizeChannel(c)) : [];
-      if (ameta?.removed_at || ameta?.retired_at || ex.includes(ch)) blockedRecipients.add(a.id);
+    const memberSet = new Set();
+    const kickedSet = new Set();
+    const restricted = Boolean(chRow.members_restricted);
+    if (this.hasTable('channel_members')) {
+      const rosterRows = this._stmt(
+        'SELECT agent_id, state FROM channel_members WHERE workspace_id = ? AND channel = ?',
+      ).all(wsId, ch);
+      for (const r of rosterRows) {
+        const aid = this.normalizeRosterAgentId(r.agent_id);
+        if (!aid) continue;
+        if (r.state === 'member') memberSet.add(aid);
+        else if (r.state === 'kicked') kickedSet.add(aid);
+      }
     }
 
+    const isAllowedInChannelFast = (agentId) => {
+      const cleanId = this.normalizeRosterAgentId(agentId);
+      if (!cleanId) return false;
+      if (cleanId === 'system' || cleanId === this.defaultHuman) return true;
+      const normId = normalizeAgent(cleanId, this.aliases);
+      if (blockedRecipients.has(cleanId) || (normId && blockedRecipients.has(normId))) return false;
+      if (kickedSet.has(cleanId)) return false;
+      if (restricted) return memberSet.has(cleanId);
+      return true;
+    };
+
+    const waiters = activeWaiters instanceof Set ? activeWaiters : new Set(activeWaiters || []);
     let finalMentions;
     const directMentionSet = new Set(rawTextMentions.filter((m) => m !== from));
     if (mentionAll) {
       const expanded = new Set(directMentionSet);
-      const allCandidates = new Set([...knownMetaById.keys(), ...roster.members, ...waiters]);
+      const allCandidates = new Set([...knownMetaById.keys(), ...memberSet, ...waiters]);
       for (const id of allCandidates) {
         if (!id || id === 'system' || id === this.defaultHuman || id === from) continue;
         if (blockedRecipients.has(id)) continue;
         const ameta = knownMetaById.get(id);
         const arow = knownRowById.get(id);
-        const isExplicitMember = roster.members.includes(id);
+        const isExplicitMember = memberSet.has(id);
         if (ameta?.placeholder && !isExplicitMember) continue;
         if (!isExplicitMember) {
           if (!ameta?.managed) {
@@ -2683,8 +3387,8 @@ export class HubDB {
           }
         }
         const role = ameta?.managed && ameta?.role ? String(ameta.role).toLowerCase() : '';
-        if (role && role !== id && !isExplicitMember && roster.kicked.includes(role)) continue;
-        if (this.isAgentAllowedInChannel(ch, id, { workspaceId: wsId, isBroadcastAll: true })) {
+        if (role && role !== id && !isExplicitMember && kickedSet.has(role)) continue;
+        if (isAllowedInChannelFast(id)) {
           expanded.add(id);
         }
       }
@@ -2696,6 +3400,7 @@ export class HubDB {
     const id = crypto.randomUUID();
     const ts = created_at || nowIso();
     const cleanKind = String(kind || 'chat');
+    const cleanSubject = String(subject || '').slice(0, 240);
     const cleanAckReq = ack_required ? 1 : 0;
     const cleanDeliveryMode = String(delivery_mode || 'steer').trim().toLowerCase() === 'queue' ? 'queue' : 'steer';
     const cleanProposalStatus =
@@ -2719,7 +3424,7 @@ export class HubDB {
         [from, 'human', this.defaultHuman, 'system', 'all', 'everyone', 'team', '*'].filter(Boolean),
       );
       const blindTargets = [];
-      for (const t of [...explicitTo, ...finalMentions]) {
+      for (const t of [...uniqueExplicitTo, ...finalMentions]) {
         const norm = normalizeAgent(t, this.aliases);
         if (norm && !excludedTargets.has(norm) && !blindTargets.includes(norm)) {
           blindTargets.push(norm);
@@ -2754,9 +3459,30 @@ export class HubDB {
     // Unmatched bare @tokens (excluding common code/JSDoc/CSS annotations) surfaced as delivery warnings.
     if (unknown && unknown.length) metaObj.unknown_mentions = unknown;
 
+    const deliveredTo = [];
+    let autoRevealed = false;
     this.db.exec('BEGIN IMMEDIATE');
     let seq;
     try {
+      if (from !== 'system' && fromExistingRow) {
+        const touchTs = nowIso();
+        const nextClient = client ? client : fromExistingRow.client || '';
+        const metaRaw = fromExistingRow.metadata_json || '';
+        if (metaRaw.includes('placeholder')) {
+          const fromMeta = safeJsonParse(metaRaw, {});
+          if (fromMeta?.placeholder) {
+            delete fromMeta.placeholder;
+            this._stmt('UPDATE agents SET last_seen = ?, status = ?, client = ?, metadata_json = ? WHERE id = ?')
+              .run(touchTs, 'online', nextClient, JSON.stringify(fromMeta), from);
+          } else {
+            this._stmt('UPDATE agents SET last_seen = ?, status = ?, client = ? WHERE id = ?')
+              .run(touchTs, 'online', nextClient, from);
+          }
+        } else {
+          this._stmt('UPDATE agents SET last_seen = ?, status = ?, client = ? WHERE id = ?')
+            .run(touchTs, 'online', nextClient, from);
+        }
+      }
       const isAiSender =
         from !== this.defaultHuman &&
         from !== 'human' &&
@@ -2768,13 +3494,15 @@ export class HubDB {
       let matchedBlindPromptMeta = null;
       if (isAiSender) {
         if (requestedBlindRoundId) {
-          const escapedId = requestedBlindRoundId.replace(/[\\%_]/g, '\\$&');
-          const cands = this.db
-            .prepare(
-              `SELECT * FROM messages WHERE deleted_at IS NULL AND channel = ? AND meta_json LIKE ? ESCAPE '\\' ORDER BY seq ASC`,
-            )
-            .all(ch, `%"id":"${escapedId}"%`);
+          const cands = this._stmt(
+            `SELECT * FROM messages INDEXED BY idx_messages_blind_round_id
+             WHERE deleted_at IS NULL AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json)
+               AND json_extract(meta_json, '$.blind_round.id') IS NOT NULL
+               AND json_extract(meta_json, '$.blind_round.id') = ?
+             ORDER BY seq ASC`,
+          ).all(requestedBlindRoundId);
           for (const r of cands) {
+            if (r.channel !== ch) continue;
             const rm = safeJsonParse(r.meta_json, {});
             const br = rm?.blind_round;
             if (
@@ -2790,23 +3518,23 @@ export class HubDB {
           }
         }
         if (!matchedBlindPromptRow && replyToNum != null) {
-          const parentRow = this.db
-            .prepare('SELECT * FROM messages WHERE seq = ? AND deleted_at IS NULL')
-            .get(replyToNum);
-          if (parentRow && parentRow.channel === ch) {
+          const parentRow = this._stmt('SELECT * FROM messages WHERE seq = ? AND deleted_at IS NULL').get(replyToNum);
+          if (parentRow && parentRow.channel === ch && parentRow.meta_json && parentRow.meta_json.includes('blind_round')) {
             const pm = safeJsonParse(parentRow.meta_json, {});
             const pbr = pm?.blind_round;
             if (pbr?.status === 'sealed' && Array.isArray(pbr.targets) && pbr.targets.includes(from)) {
               matchedBlindPromptRow = parentRow;
               matchedBlindPromptMeta = pm;
             } else if (typeof pm?.blind_round_id === 'string' && pm.blind_round_id) {
-              const escapedPid = pm.blind_round_id.replace(/[\\%_]/g, '\\$&');
-              const cands = this.db
-                .prepare(
-                  `SELECT * FROM messages WHERE deleted_at IS NULL AND channel = ? AND meta_json LIKE ? ESCAPE '\\' ORDER BY seq ASC`,
-                )
-                .all(ch, `%"id":"${escapedPid}"%`);
+              const cands = this._stmt(
+                `SELECT * FROM messages INDEXED BY idx_messages_blind_round_id
+                 WHERE deleted_at IS NULL AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json)
+                   AND json_extract(meta_json, '$.blind_round.id') IS NOT NULL
+                   AND json_extract(meta_json, '$.blind_round.id') = ?
+                 ORDER BY seq ASC`,
+              ).all(pm.blind_round_id);
               for (const r of cands) {
+                if (r.channel !== ch) continue;
                 const rm = safeJsonParse(r.meta_json, {});
                 const br = rm?.blind_round;
                 if (
@@ -2824,15 +3552,13 @@ export class HubDB {
           }
         }
         if (!matchedBlindPromptRow) {
-          const activeRows = this.db
-            .prepare(
-              `SELECT * FROM messages
-               WHERE deleted_at IS NULL AND channel = ?
-                 AND meta_json LIKE '%"blind_round"%'
-                 AND meta_json LIKE '%"sealed"%'
-               ORDER BY seq DESC`,
-            )
-            .all(ch);
+          const activeRows = this._stmt(
+            `SELECT * FROM messages INDEXED BY idx_messages_blind_sealed_ch
+             WHERE deleted_at IS NULL AND channel = ?
+               AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json)
+               AND json_extract(meta_json, '$.blind_round.status') = 'sealed'
+             ORDER BY seq DESC`,
+          ).all(ch);
           for (const r of activeRows) {
             const rm = safeJsonParse(r.meta_json, {});
             const br = rm?.blind_round;
@@ -2858,70 +3584,76 @@ export class HubDB {
         }
       }
 
-    const info = this.db.prepare(`
-      INSERT INTO messages (id, channel, sender, to_agents_json, mentions_json, reply_to, kind, subject, body, files_json, meta_json, ack_required, delivery_mode, proposal_status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      ch,
-      from,
-      JSON.stringify([...new Set(explicitTo)]),
-      JSON.stringify(finalMentions),
-      replyToNum,
-      cleanKind,
-      String(subject || '').slice(0, 240),
-      text,
-      JSON.stringify(cleanFiles),
-      JSON.stringify(metaObj),
-      cleanAckReq,
-      cleanDeliveryMode,
-      cleanProposalStatus,
-      ts,
-    );
+      const info = this._stmt(`
+        INSERT INTO messages (id, channel, sender, to_agents_json, mentions_json, reply_to, kind, subject, body, files_json, meta_json, ack_required, delivery_mode, proposal_status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        ch,
+        from,
+        JSON.stringify(uniqueExplicitTo),
+        JSON.stringify(finalMentions),
+        replyToNum,
+        cleanKind,
+        cleanSubject,
+        text,
+        JSON.stringify(cleanFiles),
+        JSON.stringify(metaObj),
+        cleanAckReq,
+        cleanDeliveryMode,
+        cleanProposalStatus,
+        ts,
+      );
 
-    seq = Number(info.lastInsertRowid);
-    if (screenshots.length) {
-      const [first, ...rest] = screenshots;
-      this.db.prepare('INSERT INTO message_screenshots (seq, mime, image) VALUES (?, ?, ?)').run(seq, first.mime, first.image);
-      if (rest.length) {
-        const insert = this.db.prepare('INSERT INTO message_screenshot_items (seq, position, mime, image) VALUES (?, ?, ?, ?)');
-        rest.forEach((item, i) => insert.run(seq, i + 1, item.mime, item.image));
+      seq = Number(info.lastInsertRowid);
+      if (screenshots.length) {
+        const [first, ...rest] = screenshots;
+        this._stmt('INSERT INTO message_screenshots (seq, mime, image) VALUES (?, ?, ?)').run(seq, first.mime, first.image);
+        if (rest.length) {
+          const insert = this._stmt('INSERT INTO message_screenshot_items (seq, position, mime, image) VALUES (?, ?, ?, ?)');
+          rest.forEach((item, i) => insert.run(seq, i + 1, item.mime, item.image));
+        }
       }
-    }
-    const mentionTargets = new Set([...finalMentions, ...explicitTo]);
-    if (mentionAll) mentionTargets.add('*');
-    if (mentionTargets.size > 0) {
-      const ins = this.db.prepare('INSERT OR IGNORE INTO message_mentions (seq, agent_id) VALUES (?, ?)');
-      for (const target of mentionTargets) {
-        ins.run(seq, target);
+      const mentionTargets = new Set([...finalMentions, ...uniqueExplicitTo]);
+      if (mentionAll) mentionTargets.add('*');
+      if (mentionTargets.size > 0) {
+        const ins = this._stmt('INSERT OR IGNORE INTO message_mentions (seq, agent_id) VALUES (?, ?)');
+        for (const target of mentionTargets) {
+          ins.run(seq, target);
+        }
       }
-    }
 
-    // Replying to an ack_required message automatically acknowledges it for the replying participant.
-    if (replyToNum != null && from !== 'system') {
-      const parent = this.db.prepare('SELECT ack_required FROM messages WHERE seq = ? AND deleted_at IS NULL').get(replyToNum);
-      if (parent && parent.ack_required) {
-        this.db.prepare('INSERT OR IGNORE INTO message_acks (seq, agent_id, acked_at) VALUES (?, ?, ?)').run(replyToNum, from, ts);
+      // Replying to an ack_required message automatically acknowledges it for the replying participant.
+      if (replyToNum != null && from !== 'system') {
+        const parent = this._stmt('SELECT ack_required FROM messages WHERE seq = ? AND deleted_at IS NULL').get(replyToNum);
+        if (parent && parent.ack_required) {
+          this._stmt('INSERT OR IGNORE INTO message_acks (seq, agent_id, acked_at) VALUES (?, ?, ?)').run(replyToNum, from, ts);
+        }
       }
-    }
 
-    // Original audience, snapshotted now (an @all expands to the members allowed in this channel at send time;
-    // later signups gain nothing). One row per recipient, deduplicated across text and To, with the instance identity.
-    const deliver = this.db.prepare(
-      "INSERT OR IGNORE INTO message_deliveries (seq, agent_id, instance_uid, delivered_at, origin) VALUES (?, ?, ?, ?, 'send')",
-    );
-    for (const target of new Set([...finalMentions, ...explicitTo])) {
-      if (!target || target === from || target === '*' || blockedRecipients.has(target)) continue;
-      const ameta = knownMetaById.get(target);
-      const isExplicitMember = roster.members.includes(target);
-      const role = ameta?.managed && ameta?.role ? String(ameta.role).toLowerCase() : '';
-      const roleKicked = Boolean(role && role !== target && !isExplicitMember && roster.kicked.includes(role));
-      if (roleKicked) continue;
-      const isBroadcastTarget = mentionAll && !directMentionSet.has(target) && !explicitTo.includes(target);
-      if (this.isAgentAllowedInChannel(ch, target, { workspaceId: wsId, isBroadcastAll: isBroadcastTarget })) {
-        deliver.run(seq, target, uids.get(target) || '', ts);
+      // Original audience, snapshotted now (an @all expands to the members allowed in this channel at send time;
+      // later signups gain nothing). One row per recipient, deduplicated across text and To, with the instance identity.
+      const deliverTargets = new Set([...finalMentions, ...uniqueExplicitTo]);
+      if (deliverTargets.size > 0) {
+        const deliver = this._stmt(
+          "INSERT OR IGNORE INTO message_deliveries (seq, agent_id, instance_uid, delivered_at, origin) VALUES (?, ?, ?, ?, 'send')",
+        );
+        for (const target of deliverTargets) {
+          if (!target || target === from || target === '*' || blockedRecipients.has(target)) continue;
+          const ameta = knownMetaById.get(target);
+          const isExplicitMember = memberSet.has(target);
+          const role = ameta?.managed && ameta?.role ? String(ameta.role).toLowerCase() : '';
+          const roleKicked = Boolean(role && role !== target && !isExplicitMember && kickedSet.has(role));
+          if (roleKicked) continue;
+          if (isAllowedInChannelFast(target)) {
+            const uid = uids.get(target) || '';
+            deliver.run(seq, target, uid, ts);
+            const entry = { agent: target, at: ts, origin: 'send' };
+            if (uid) entry.uid = uid;
+            deliveredTo.push(entry);
+          }
+        }
       }
-    }
 
       // Record submission on matched blind round and auto-unseal once every target has submitted.
       if (matchedBlindPromptRow && matchedBlindPromptMeta?.blind_round) {
@@ -2932,8 +3664,7 @@ export class HubDB {
           ...round,
           submitted: nextSubmitted,
         };
-        this.db
-          .prepare('UPDATE messages SET meta_json = ? WHERE seq = ?')
+        this._stmt('UPDATE messages SET meta_json = ? WHERE seq = ?')
           .run(JSON.stringify(matchedBlindPromptMeta), Number(matchedBlindPromptRow.seq));
         const allSubmitted =
           Array.isArray(round.targets) &&
@@ -2941,12 +3672,21 @@ export class HubDB {
           round.targets.every((t) => nextSubmitted.includes(t));
         if (allSubmitted) {
           this.revealBlindRound(round.id, { revealedBy: 'auto', inTransaction: true });
+          autoRevealed = true;
         }
       }
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
+    }
+
+    if (from !== 'system' && fromExistingRow) {
+      try {
+        this.renewAgentLeases(from);
+      } catch {
+        /* never fail postMessage if throttled lease renewal throws */
+      }
     }
 
     // Best-effort disk cache after SQLite COMMIT so write locks are never held across disk I/O.
@@ -2960,61 +3700,105 @@ export class HubDB {
       });
     }
 
-    const row = this.db.prepare('SELECT * FROM messages WHERE seq = ?').get(seq);
-    return this.hydrateMessage(row);
+    if (autoRevealed) {
+      const row = this._stmt('SELECT * FROM messages WHERE seq = ?').get(seq);
+      return this.hydrateMessage(row);
+    }
+
+    deliveredTo.sort((a, b) => (a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0));
+    const replyPreview = replyToNum != null ? this.getReplyPreviewsForSeqs([replyToNum]).get(replyToNum) || null : null;
+    const ackRequiredBool = Boolean(cleanAckReq);
+    let awaitingAck = [];
+    if (ackRequiredBool) {
+      const targets = new Set();
+      for (const d of deliveredTo) {
+        if (d.agent && d.agent !== '*' && d.agent !== from) targets.add(d.agent);
+      }
+      awaitingAck = [...targets];
+    }
+    return {
+      seq,
+      id,
+      channel: ch,
+      sender: from,
+      to: uniqueExplicitTo,
+      mentions: finalMentions,
+      reply_to: replyToNum,
+      reply_count: 0,
+      reply_preview: replyPreview,
+      kind: cleanKind,
+      subject: cleanSubject,
+      body: text,
+      files: cleanFiles,
+      meta: metaObj,
+      pinned: false,
+      reactions: {},
+      delivered_to: deliveredTo,
+      ack_required: ackRequiredBool,
+      delivery_mode: cleanDeliveryMode,
+      acks: [],
+      awaiting_ack: awaitingAck,
+      proposal_status: cleanProposalStatus || (cleanKind === 'proposal' ? 'pending' : null),
+      proposal_decided_by: null,
+      proposal_decision_note: null,
+      proposal_decided_at: null,
+      edited_at: null,
+      deleted_at: null,
+      created_at: ts,
+    };
   }
 
   getMessage(seq) {
-    const row = this.db.prepare('SELECT * FROM messages WHERE seq = ?').get(Number(seq));
+    const row = this._stmt('SELECT * FROM messages WHERE seq = ?').get(Number(seq));
     return this.hydrateMessage(row);
   }
 
   // ---------------- Blind Compare Mode (Anti-Anchoring Sealed Rounds) ----------------
 
   isOwnerOrSystemViewer(viewerAgent, { defaultHuman = this.defaultHuman } = {}) {
-    const raw = String(viewerAgent || '').trim().toLowerCase().replace(/^@/, '');
-    if (!raw || raw === 'human' || raw === 'system') return true;
+    if (viewerAgent == null) return true;
+    const trimmed = String(viewerAgent).trim();
+    if (!trimmed) return true;
+    const raw = trimmed.toLowerCase().replace(/^@/, '');
+    if (!raw) return false;
+    if (raw === 'human' || raw === 'system') return true;
     const norm = normalizeAgent(raw, this.aliases);
+    if (!norm) return false;
     const human = normalizeAgent(defaultHuman || this.defaultHuman || 'human', this.aliases) || 'human';
-    return !norm || norm === human || norm === 'human' || norm === 'system';
+    return norm === human || norm === 'human' || norm === 'system';
   }
 
   filterMessagesForViewer(messages, viewerAgent, { defaultHuman = this.defaultHuman } = {}) {
     if (!Array.isArray(messages)) return [];
     if (this.isOwnerOrSystemViewer(viewerAgent, { defaultHuman })) return messages;
     const viewer = normalizeAgent(viewerAgent, this.aliases);
-    if (!viewer) return messages;
-    return messages.filter((m) => !(m?.meta?.blind_sealed === true && m.sender !== viewer));
+    return messages.filter((m) => !(m?.meta?.blind_sealed === true && (!viewer || m.sender !== viewer)));
   }
 
   isMessageHiddenForViewer(message, viewerAgent, { defaultHuman = this.defaultHuman } = {}) {
     if (!message || message.meta?.blind_sealed !== true) return false;
     if (this.isOwnerOrSystemViewer(viewerAgent, { defaultHuman })) return false;
     const viewer = normalizeAgent(viewerAgent, this.aliases);
-    return Boolean(viewer && message.sender !== viewer);
+    return !viewer || message.sender !== viewer;
   }
 
   getActiveBlindRounds(channel = null) {
     const hasCh = Boolean(channel && channel !== 'all' && channel !== '*');
     const rows = hasCh
-      ? this.db
-          .prepare(
-            `SELECT * FROM messages
-             WHERE deleted_at IS NULL AND channel = ?
-               AND meta_json LIKE '%"blind_round"%'
-               AND meta_json LIKE '%"sealed"%'
-             ORDER BY seq DESC`,
-          )
-          .all(normalizeChannel(channel))
-      : this.db
-          .prepare(
-            `SELECT * FROM messages
-             WHERE deleted_at IS NULL
-               AND meta_json LIKE '%"blind_round"%'
-               AND meta_json LIKE '%"sealed"%'
-             ORDER BY seq DESC`,
-          )
-          .all();
+      ? this._stmt(
+          `SELECT * FROM messages INDEXED BY idx_messages_blind_sealed_ch
+           WHERE deleted_at IS NULL AND channel = ?
+             AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json)
+             AND json_extract(meta_json, '$.blind_round.status') = 'sealed'
+           ORDER BY seq DESC`,
+        ).all(normalizeChannel(channel))
+      : this._stmt(
+          `SELECT * FROM messages INDEXED BY idx_messages_blind_sealed_round
+           WHERE deleted_at IS NULL
+             AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json)
+             AND json_extract(meta_json, '$.blind_round.status') = 'sealed'
+           ORDER BY seq DESC`,
+        ).all();
     return this.hydrateMessages(rows).filter(
       (m) => m.meta?.blind_round?.status === 'sealed' && typeof m.meta.blind_round.id === 'string',
     );
@@ -3023,29 +3807,28 @@ export class HubDB {
   getBlindRoundById(roundId) {
     const cleanId = String(roundId || '').trim();
     if (!cleanId) return null;
-    const escapedId = cleanId.replace(/[\\%_]/g, '\\$&');
-    const promptCandidates = this.db
-      .prepare(
-        `SELECT * FROM messages
-         WHERE deleted_at IS NULL
-           AND meta_json LIKE ? ESCAPE '\\'
-         ORDER BY seq ASC`,
-      )
-      .all(`%"id":"${escapedId}"%`);
+    const promptCandidates = this._stmt(
+      `SELECT * FROM messages INDEXED BY idx_messages_blind_round_id
+       WHERE deleted_at IS NULL
+         AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json)
+         AND json_extract(meta_json, '$.blind_round.id') IS NOT NULL
+         AND json_extract(meta_json, '$.blind_round.id') = ?
+       ORDER BY seq ASC`,
+    ).all(cleanId);
     const promptRow = promptCandidates.find((r) => {
       const m = safeJsonParse(r.meta_json, {});
       return m?.blind_round?.id === cleanId;
     });
     if (!promptRow) return null;
     const prompt = this.hydrateMessage(promptRow);
-    const replyCandidates = this.db
-      .prepare(
-        `SELECT * FROM messages
-         WHERE deleted_at IS NULL
-           AND meta_json LIKE ? ESCAPE '\\'
-         ORDER BY seq ASC`,
-      )
-      .all(`%"blind_round_id":"${escapedId}"%`);
+    const replyCandidates = this._stmt(
+      `SELECT * FROM messages INDEXED BY idx_messages_blind_reply_round_id
+       WHERE deleted_at IS NULL
+         AND instr(meta_json, '"blind_round_id"') > 0 AND json_valid(meta_json)
+         AND json_extract(meta_json, '$.blind_round_id') IS NOT NULL
+         AND json_extract(meta_json, '$.blind_round_id') = ?
+       ORDER BY seq ASC`,
+    ).all(cleanId);
     const replyRows = replyCandidates.filter((r) => {
       const m = safeJsonParse(r.meta_json, {});
       return m?.blind_round_id === cleanId;
@@ -3061,21 +3844,20 @@ export class HubDB {
   revealBlindRound(roundId, { revealedBy = 'human', inTransaction = false } = {}) {
     const cleanId = String(roundId || '').trim();
     if (!cleanId) return null;
-    const escapedId = cleanId.replace(/[\\%_]/g, '\\$&');
     const revealer =
       revealedBy === 'auto'
         ? 'auto'
         : normalizeAgent(revealedBy || this.defaultHuman || 'human', this.aliases) || 'human';
 
     const doReveal = () => {
-      const promptCandidates = this.db
-        .prepare(
-          `SELECT * FROM messages
-           WHERE deleted_at IS NULL
-             AND meta_json LIKE ? ESCAPE '\\'
-           ORDER BY seq ASC`,
-        )
-        .all(`%"id":"${escapedId}"%`);
+      const promptCandidates = this._stmt(
+        `SELECT * FROM messages INDEXED BY idx_messages_blind_round_id
+         WHERE deleted_at IS NULL
+           AND instr(meta_json, '"blind_round"') > 0 AND json_valid(meta_json)
+           AND json_extract(meta_json, '$.blind_round.id') IS NOT NULL
+           AND json_extract(meta_json, '$.blind_round.id') = ?
+         ORDER BY seq ASC`,
+      ).all(cleanId);
       const promptRow = promptCandidates.find((r) => {
         const m = safeJsonParse(r.meta_json, {});
         return m?.blind_round?.id === cleanId;
@@ -3092,18 +3874,17 @@ export class HubDB {
           revealed_at: ts,
           revealed_by: revealer,
         };
-        this.db
-          .prepare('UPDATE messages SET meta_json = ? WHERE seq = ?')
+        this._stmt('UPDATE messages SET meta_json = ? WHERE seq = ?')
           .run(JSON.stringify(promptMeta), Number(promptRow.seq));
       }
-      const replyCandidates = this.db
-        .prepare(
-          `SELECT seq, meta_json FROM messages
-           WHERE deleted_at IS NULL
-             AND meta_json LIKE ? ESCAPE '\\'`,
-        )
-        .all(`%"blind_round_id":"${escapedId}"%`);
-      const upd = this.db.prepare('UPDATE messages SET meta_json = ? WHERE seq = ?');
+      const replyCandidates = this._stmt(
+        `SELECT seq, meta_json FROM messages INDEXED BY idx_messages_blind_reply_round_id
+         WHERE deleted_at IS NULL
+           AND instr(meta_json, '"blind_round_id"') > 0 AND json_valid(meta_json)
+           AND json_extract(meta_json, '$.blind_round_id') IS NOT NULL
+           AND json_extract(meta_json, '$.blind_round_id') = ?`,
+      ).all(cleanId);
+      const upd = this._stmt('UPDATE messages SET meta_json = ? WHERE seq = ?');
       for (const r of replyCandidates) {
         const rm = safeJsonParse(r.meta_json, {});
         if (rm?.blind_round_id !== cleanId) continue;
@@ -3291,64 +4072,357 @@ export class HubDB {
   listThreads({ workspace, query = '', review = false, saved = null, before = null, limit = 30 }) {
     const size = Math.max(1, Math.min(60, Math.trunc(Number(limit)) || 30));
     const search = String(query).trim().slice(0, 160);
-    const rows = this.db.prepare(`
-      WITH activity AS (
-        SELECT coalesce(m.reply_to, m.seq) AS root, m.channel, max(m.seq) AS latest,
-          count(m.reply_to) AS replies,
-          max(CASE WHEN m.proposal_status = 'pending' THEN m.seq END) AS pending,
-          max(CASE WHEN $query = '' OR instr(lower(m.subject), lower($query))
-            OR instr(lower(m.body), lower($query)) OR instr(lower('@' || m.sender), lower($query))
-            OR instr(lower('#' || coalesce(nullif(c.display_name,''),m.channel)), lower($query)) THEN m.seq END) AS matched
-        FROM messages m JOIN channels c ON m.channel = c.name
-        WHERE c.workspace_id = $ws AND c.archived = 0 AND m.deleted_at IS NULL
-          AND coalesce(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0
-        GROUP BY coalesce(m.reply_to, m.seq), m.channel
-      ), threads AS (
+    const activeChannels = this._stmt(
+      'SELECT name, display_name FROM channels WHERE workspace_id = ? AND archived = 0',
+    ).all(workspace);
+    if (!activeChannels.length) return { threads: [], next: null };
+
+    const savedIds = Array.isArray(saved) ? saved : null;
+    if (savedIds !== null && savedIds.length === 0) return { threads: [], next: null };
+
+    const answersSql = `CASE WHEN t.replies >= 2 AND (json_type(r.meta_json, '$.compare.agents') = 'array'
+        OR json_extract(r.meta_json, '$.blind_round.status') = 'revealed') THEN (
+          SELECT count(DISTINCT v.sender) FROM messages v
+          WHERE v.reply_to = r.seq AND v.deleted_at IS NULL AND v.channel = r.channel
+            AND coalesce(json_extract(v.meta_json, '$.blind_sealed'), 0) = 0 AND trim(v.body) <> ''
+            AND v.sender IN (SELECT value FROM json_each(coalesce(
+              json_extract(r.meta_json, '$.compare.agents'), json_extract(r.meta_json, '$.blind_round.targets'))))
+      ) ELSE 0 END AS answers`;
+
+    const rootVisibleCond = `r.deleted_at IS NULL AND r.reply_to IS NULL
+      AND (instr(r.meta_json, 'blind_sealed') = 0 OR NOT json_valid(r.meta_json) OR coalesce(json_extract(r.meta_json, '$.blind_sealed'), 0) = 0)
+      AND (t.replies > 0 OR r.sender <> 'system' OR t.pending_seq IS NOT NULL)`;
+
+    // Fast path 1: no text query & no saved filter -> 2-phase lightweight index merge, hydrating only top (size + 1)!
+    if (!search && savedIds === null) {
+      const reviewCond = review ? 'AND (t.pending_seq IS NOT NULL OR t.interrupted = 1)' : '';
+      const beforeCond = before !== null ? 'AND t.latest_seq < ?' : '';
+      const want = size + 1;
+      const perChLimit = want + 10;
+      const indexStmt = this._stmt(`
+        SELECT t.root_seq, t.channel, t.latest_seq, t.replies, t.pending_seq, t.interrupted
+        FROM thread_index t
+        WHERE t.channel = ?
+          ${beforeCond}
+          ${reviewCond}
+        ORDER BY t.latest_seq DESC
+        LIMIT ?
+      `);
+      let indexRows = [];
+      let anyCapped = false;
+      for (let i = 0; i < activeChannels.length; i++) {
+        const chName = activeChannels[i].name;
+        const rows = before !== null ? indexStmt.all(chName, before, perChLimit) : indexStmt.all(chName, perChLimit);
+        if (rows.length === perChLimit) anyCapped = true;
+        if (rows.length) {
+          if (indexRows.length === 0) indexRows = rows;
+          else indexRows.push(...rows);
+        }
+      }
+      if (activeChannels.length > 1 && indexRows.length > 1) {
+        indexRows.sort((a, b) => b.latest_seq - a.latest_seq);
+      }
+      const hydrateOneStmt = this._stmt(`
         SELECT r.seq, r.id, r.channel, r.sender,
-          substr(coalesce(nullif(json_extract(r.meta_json,'$.compare.prompt'),''), nullif(r.subject, ''),r.body), 1, 180) AS title,
-          CASE WHEN a.replies >= 2 AND (json_type(r.meta_json, '$.compare.agents') = 'array'
-            OR json_extract(r.meta_json, '$.blind_round.status') = 'revealed') THEN (
-              SELECT count(DISTINCT v.sender) FROM messages v
-              WHERE v.reply_to = r.seq AND v.deleted_at IS NULL AND v.channel = r.channel
-                AND coalesce(json_extract(v.meta_json, '$.blind_sealed'), 0) = 0 AND trim(v.body) <> ''
-                AND v.sender IN (SELECT value FROM json_each(coalesce(
-                  json_extract(r.meta_json, '$.compare.agents'), json_extract(r.meta_json, '$.blind_round.targets'))))
-          ) ELSE 0 END AS answers,
-          a.replies, a.latest, a.pending, a.matched, last.sender AS last_sender, last.created_at AS updated,
-          hit.sender AS match_sender, substr(hit.body, 1, 220) AS preview,
-          CASE WHEN json_extract(last.meta_json,'$.managed') = 1
-            AND json_extract(last.meta_json,'$.status') IN ('error','interrupted') THEN 1 ELSE 0 END AS interrupted
-        FROM activity a
-        JOIN messages r ON r.seq = a.root AND r.channel = a.channel
-        JOIN messages last ON last.seq = a.latest
-        JOIN messages hit ON hit.seq = a.matched
-        WHERE r.deleted_at IS NULL AND r.reply_to IS NULL
-          AND coalesce(json_extract(r.meta_json,'$.blind_sealed'), 0) = 0
-          AND ($saved IS NULL OR r.id IN (SELECT value FROM json_each($saved)))
-          AND ($before IS NULL OR a.latest < $before)
-          AND (a.replies > 0 OR r.sender <> 'system' OR a.pending IS NOT NULL)
-      )
-      SELECT * FROM threads WHERE $review = 0 OR pending IS NOT NULL OR interrupted = 1
-      ORDER BY latest DESC LIMIT $size
-    `).all({
-      $ws: workspace, $query: search, $before: before, $review: review ? 1 : 0,
-      $saved: saved === null ? null : JSON.stringify(saved), $size: size + 1,
+          substr(coalesce(nullif(json_extract(r.meta_json,'$.compare.prompt'),''), nullif(r.subject, ''), r.body), 1, 180) AS title,
+          ${answersSql},
+          t.replies, t.latest_seq AS latest, t.pending_seq AS pending, t.latest_seq AS matched,
+          last.sender AS last_sender, last.created_at AS updated,
+          last.sender AS match_sender, substr(last.body, 1, 220) AS preview,
+          t.interrupted
+        FROM thread_index t
+        JOIN messages r ON r.seq = t.root_seq AND r.channel = t.channel
+        JOIN messages last ON last.seq = t.latest_seq
+        WHERE t.root_seq = ? AND t.channel = ?
+          AND ${rootVisibleCond}
+      `);
+      const collected = [];
+      for (let i = 0; i < indexRows.length && collected.length < want; i++) {
+        const cand = indexRows[i];
+        const row = hydrateOneStmt.get(cand.root_seq, cand.channel);
+        if (row) collected.push(row);
+      }
+      if (collected.length >= want || !anyCapped) {
+        return { threads: collected.slice(0, size), next: collected.length > size ? collected[size - 1].latest : null };
+      }
+      // Rare fallback if >10 consecutive standalone system messages were skipped on a capped channel.
+      const perChSql = `
+        SELECT r.seq, r.id, r.channel, r.sender,
+          substr(coalesce(nullif(json_extract(r.meta_json,'$.compare.prompt'),''), nullif(r.subject, ''), r.body), 1, 180) AS title,
+          ${answersSql},
+          t.replies, t.latest_seq AS latest, t.pending_seq AS pending, t.latest_seq AS matched,
+          last.sender AS last_sender, last.created_at AS updated,
+          last.sender AS match_sender, substr(last.body, 1, 220) AS preview,
+          t.interrupted
+        FROM thread_index t
+        JOIN messages r ON r.seq = t.root_seq AND r.channel = t.channel
+        JOIN messages last ON last.seq = t.latest_seq
+        WHERE t.channel = ?
+          ${beforeCond}
+          ${reviewCond}
+          AND ${rootVisibleCond}
+        ORDER BY t.latest_seq DESC
+        LIMIT ?
+      `;
+      const stmt = this._stmt(perChSql);
+      let merged = [];
+      for (let i = 0; i < activeChannels.length; i++) {
+        const chName = activeChannels[i].name;
+        const rows = before !== null ? stmt.all(chName, before, want) : stmt.all(chName, want);
+        if (rows.length) {
+          if (merged.length === 0) merged = rows;
+          else merged.push(...rows);
+        }
+      }
+      if (activeChannels.length > 1 && merged.length > 1) {
+        merged.sort((a, b) => b.latest - a.latest);
+      }
+      const sliced = merged.slice(0, want);
+      return { threads: sliced.slice(0, size), next: sliced.length > size ? sliced[size - 1].latest : null };
+    }
+
+    // Fast path 2: saved list without text query -> drive directly from UNIQUE messages(id)!
+    if (!search && savedIds !== null) {
+      const chSet = new Set(activeChannels.map((c) => c.name));
+      const placeholders = savedIds.map(() => '?').join(',');
+      const beforeCond = before !== null ? 'AND t.latest_seq < ?' : '';
+      const reviewCond = review ? 'AND (t.pending_seq IS NOT NULL OR t.interrupted = 1)' : '';
+      const sql = `
+        SELECT r.seq, r.id, r.channel, r.sender,
+          substr(coalesce(nullif(json_extract(r.meta_json,'$.compare.prompt'),''), nullif(r.subject, ''), r.body), 1, 180) AS title,
+          ${answersSql},
+          t.replies, t.latest_seq AS latest, t.pending_seq AS pending, t.latest_seq AS matched,
+          last.sender AS last_sender, last.created_at AS updated,
+          last.sender AS match_sender, substr(last.body, 1, 220) AS preview,
+          t.interrupted
+        FROM messages r
+        JOIN thread_index t ON t.root_seq = r.seq AND t.channel = r.channel
+        JOIN messages last ON last.seq = t.latest_seq
+        WHERE r.id IN (${placeholders})
+          ${beforeCond}
+          ${reviewCond}
+          AND ${rootVisibleCond}
+        ORDER BY t.latest_seq DESC
+      `;
+      const params = before !== null ? [...savedIds, before] : [...savedIds];
+      const rows = this._stmt(sql).all(...params).filter((row) => chSet.has(row.channel));
+      const want = size + 1;
+      const sliced = rows.slice(0, want);
+      return { threads: sliced.slice(0, size), next: sliced.length > size ? sliced[size - 1].latest : null };
+    }
+
+    // Path 3: Text search (accelerated via FTS5 trigram index + thread_index, with exact instr(lower()) verification)
+    const qLow = search.toLowerCase();
+    const matchedChannels = [];
+    const otherChannels = [];
+    for (const c of activeChannels) {
+      const label = `#${c.display_name || c.name}`.toLowerCase();
+      if (label.includes(qLow)) matchedChannels.push(c.name);
+      else otherChannels.push(c.name);
+    }
+
+    const want = size + 1;
+    const savedSet = savedIds !== null ? new Set(savedIds) : null;
+    const reviewCond = review ? 'AND (t.pending_seq IS NOT NULL OR t.interrupted = 1)' : '';
+    const beforeCond = before !== null ? 'AND t.latest_seq < ?' : '';
+    const candidatesByKey = new Map(); // `${root}:${channel}` -> { root, channel, matched, latest }
+
+    if (matchedChannels.length > 0 && savedIds === null) {
+      const chStmt = this._stmt(`
+        SELECT t.root_seq, t.channel, t.latest_seq
+        FROM thread_index t
+        WHERE t.channel = ? ${beforeCond} ${reviewCond}
+        ORDER BY t.latest_seq DESC
+        LIMIT ?
+      `);
+      for (const chName of matchedChannels) {
+        const rows = before !== null ? chStmt.all(chName, before, want * 2) : chStmt.all(chName, want * 2);
+        for (const r of rows) {
+          candidatesByKey.set(`${r.root_seq}\0${r.channel}`, {
+            root: r.root_seq,
+            channel: r.channel,
+            matched: r.latest_seq,
+            latest: r.latest_seq,
+          });
+        }
+      }
+    } else if (matchedChannels.length > 0 && savedIds !== null) {
+      const chSet = new Set(matchedChannels);
+      const placeholders = savedIds.map(() => '?').join(',');
+      const rows = this._stmt(`
+        SELECT t.root_seq, t.channel, t.latest_seq
+        FROM messages r
+        JOIN thread_index t ON t.root_seq = r.seq AND t.channel = r.channel
+        WHERE r.id IN (${placeholders})
+          ${beforeCond}
+          ${reviewCond}
+      `).all(...(before !== null ? [...savedIds, before] : savedIds));
+      for (const r of rows) {
+        if (chSet.has(r.channel)) {
+          candidatesByKey.set(`${r.root_seq}\0${r.channel}`, {
+            root: r.root_seq,
+            channel: r.channel,
+            matched: r.latest_seq,
+            latest: r.latest_seq,
+          });
+        }
+      }
+    }
+
+    let searchRowsCapped = false;
+    const searchLimit = savedIds === null ? want + 16 : 0;
+    const runOtherChannelsSearch = (capLimit) => {
+      const chPlaceholders = otherChannels.map(() => '?').join(',');
+      const charLen = [...search].length;
+      const canUseTrigram =
+        this.trigramFtsAvailable &&
+        charLen >= 3 &&
+        !(search.startsWith('@') && charLen < 4);
+      const limitClause = capLimit > 0 ? 'LIMIT ?' : '';
+      const extraArgs = [];
+      if (before !== null) extraArgs.push(before);
+      if (capLimit > 0) extraArgs.push(capLimit);
+
+      let matchRows = null;
+      if (canUseTrigram) {
+        const esc = search.replace(/"/g, '""');
+        const triExpr = search.startsWith('@')
+          ? `{subject body} : "${esc}" OR sender : "${search.slice(1).replace(/"/g, '""')}"`
+          : `{subject body sender} : "${esc}"`;
+        try {
+          matchRows = this._stmt(`
+            SELECT t.root_seq AS root, t.channel, t.latest_seq AS latest, max(m.seq) AS matched
+            FROM messages_trigram_fts
+            JOIN messages m ON m.seq = messages_trigram_fts.rowid
+            JOIN thread_index t ON t.root_seq = coalesce(m.reply_to, m.seq) AND t.channel = m.channel
+            WHERE messages_trigram_fts MATCH ?
+              AND m.channel IN (${chPlaceholders})
+              AND m.deleted_at IS NULL
+              AND (instr(m.meta_json, 'blind_sealed') = 0 OR NOT json_valid(m.meta_json) OR coalesce(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)
+              AND (instr(lower(m.subject), ?) OR instr(lower(m.body), ?) OR instr(lower('@' || m.sender), ?))
+              ${beforeCond}
+              ${reviewCond}
+            GROUP BY t.root_seq, t.channel
+            ORDER BY t.latest_seq DESC
+            ${limitClause}
+          `).all(triExpr, ...otherChannels, qLow, qLow, qLow, ...extraArgs);
+        } catch {
+          matchRows = null;
+        }
+      }
+      if (!matchRows) {
+        matchRows = this._stmt(`
+          SELECT t.root_seq AS root, t.channel, t.latest_seq AS latest, max(m.seq) AS matched
+          FROM messages m
+          JOIN thread_index t ON t.root_seq = coalesce(m.reply_to, m.seq) AND t.channel = m.channel
+          WHERE m.channel IN (${chPlaceholders})
+            AND m.deleted_at IS NULL
+            AND (instr(m.meta_json, 'blind_sealed') = 0 OR NOT json_valid(m.meta_json) OR coalesce(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)
+            AND (instr(lower(m.subject), ?) OR instr(lower(m.body), ?) OR instr(lower('@' || m.sender), ?))
+            ${beforeCond}
+            ${reviewCond}
+          GROUP BY t.root_seq, t.channel
+          ORDER BY t.latest_seq DESC
+          ${limitClause}
+        `).all(...otherChannels, qLow, qLow, qLow, ...extraArgs);
+      }
+      return matchRows;
+    };
+
+    if (otherChannels.length > 0) {
+      const matchRows = runOtherChannelsSearch(searchLimit);
+      if (searchLimit > 0 && matchRows.length === searchLimit) searchRowsCapped = true;
+      for (const r of matchRows) {
+        candidatesByKey.set(`${r.root}\0${r.channel}`, {
+          root: r.root,
+          channel: r.channel,
+          matched: r.matched,
+          latest: r.latest,
+        });
+      }
+    }
+
+    if (candidatesByKey.size === 0) return { threads: [], next: null };
+
+    const lookupStmt = this._stmt(`
+      SELECT r.seq, r.id, r.channel, r.sender,
+        substr(coalesce(nullif(json_extract(r.meta_json,'$.compare.prompt'),''), nullif(r.subject, ''), r.body), 1, 180) AS title,
+        ${answersSql},
+        t.replies, t.latest_seq AS latest, t.pending_seq AS pending,
+        last.sender AS last_sender, last.created_at AS updated,
+        t.interrupted
+      FROM thread_index t
+      JOIN messages r ON r.seq = t.root_seq AND r.channel = t.channel
+      JOIN messages last ON last.seq = t.latest_seq
+      WHERE t.root_seq = ? AND t.channel = ?
+        AND ${rootVisibleCond}
+    `);
+    const hitStmt = this._stmt('SELECT sender, substr(body, 1, 220) AS preview FROM messages WHERE seq = ?');
+
+    const hydrateRanked = (list) => {
+      list.sort((a, b) => b.latest - a.latest);
+      const out = [];
+      for (let i = 0; i < list.length && out.length < want; i++) {
+        const cand = list[i];
+        const row = lookupStmt.get(cand.root, cand.channel);
+        if (!row) continue;
+        if (savedSet && !savedSet.has(row.id)) continue;
+        out.push({ row, matched: cand.matched });
+      }
+      return out;
+    };
+
+    let sliced = hydrateRanked([...candidatesByKey.values()]);
+    if (sliced.length < want && searchRowsCapped && otherChannels.length > 0) {
+      const fullRows = runOtherChannelsSearch(0);
+      for (const r of fullRows) {
+        candidatesByKey.set(`${r.root}\0${r.channel}`, {
+          root: r.root,
+          channel: r.channel,
+          matched: r.matched,
+          latest: r.latest,
+        });
+      }
+      sliced = hydrateRanked([...candidatesByKey.values()]);
+    }
+    const threads = sliced.slice(0, size).map(({ row, matched }) => {
+      const hit = hitStmt.get(matched);
+      return {
+        seq: row.seq,
+        id: row.id,
+        channel: row.channel,
+        sender: row.sender,
+        title: row.title,
+        answers: row.answers,
+        replies: row.replies,
+        latest: row.latest,
+        pending: row.pending,
+        matched,
+        last_sender: row.last_sender,
+        updated: row.updated,
+        match_sender: hit?.sender ?? row.last_sender,
+        preview: hit?.preview ?? '',
+        interrupted: row.interrupted,
+      };
     });
-    return { threads: rows.slice(0, size), next: rows.length > size ? rows[size - 1].latest : null };
+    return { threads, next: sliced.length > size ? threads[size - 1].latest : null };
   }
 
-  getThread(seq) {
+  getThread(seq, { viewer = null } = {}) {
     const num = Number(seq);
-    const target = this.getMessage(num);
-    if (!target) return null;
+    const targetRow = this._stmt('SELECT * FROM messages WHERE seq = ?').get(num);
+    if (!targetRow) return null;
+    const target = this.hydrateMessage(targetRow, { viewer });
     const rootSeq = target.reply_to || target.seq;
-    const root = rootSeq === target.seq ? target : this.getMessage(rootSeq) || target;
-    const replyRows = this.db
-      .prepare('SELECT * FROM messages WHERE reply_to = ? AND deleted_at IS NULL ORDER BY seq ASC')
+    const root =
+      rootSeq === target.seq
+        ? target
+        : this.hydrateMessage(this._stmt('SELECT * FROM messages WHERE seq = ?').get(rootSeq), { viewer }) || target;
+    const replyRows = this._stmt('SELECT * FROM messages WHERE reply_to = ? AND deleted_at IS NULL ORDER BY seq ASC')
       .all(root.seq);
     return {
       root,
-      replies: this.hydrateMessages(replyRows),
+      replies: this.hydrateMessages(replyRows, { viewer }),
     };
   }
 
@@ -3496,52 +4570,71 @@ export class HubDB {
   getAttentionSummary(humanAgent = this.defaultHuman, opts = {}) {
     const human = normalizeAgent(humanAgent || this.defaultHuman, this.aliases) || this.defaultHuman;
     const rawWs = typeof opts === 'string' ? opts : (opts?.workspaceId ?? opts?.workspace_id ?? null);
+    const includeUnread = typeof opts === 'object' && opts?.includeUnread === false ? false : true;
+    const includeBlocked = typeof opts === 'object' && opts?.includeBlocked === false ? false : true;
     const workspaceId =
       rawWs && String(rawWs).trim() && String(rawWs).trim().toLowerCase() !== 'all'
         ? String(rawWs).trim().toLowerCase()
         : null;
 
     const proposalRows = workspaceId
-      ? this.db
-          .prepare(
-            "SELECT m.* FROM messages m JOIN channels c_ws ON c_ws.name = m.channel WHERE m.deleted_at IS NULL AND m.kind = 'proposal' AND (m.proposal_status IS NULL OR m.proposal_status = 'pending') AND c_ws.workspace_id = ? ORDER BY m.seq DESC LIMIT 50",
-          )
-          .all(workspaceId)
-      : this.db
-          .prepare(
-            "SELECT * FROM messages WHERE deleted_at IS NULL AND kind = 'proposal' AND (proposal_status IS NULL OR proposal_status = 'pending') ORDER BY seq DESC LIMIT 50",
-          )
-          .all();
-    const proposals = this.filterMessagesForViewer(this.hydrateMessages(proposalRows), human);
+      ? this._stmt(
+          "SELECT m.* FROM messages m INDEXED BY idx_messages_pending_proposals JOIN channels c_ws ON c_ws.name = m.channel WHERE m.deleted_at IS NULL AND m.kind = 'proposal' AND (m.proposal_status IS NULL OR m.proposal_status = 'pending') AND c_ws.workspace_id = ? ORDER BY m.seq DESC LIMIT 50",
+        ).all(workspaceId)
+      : this._stmt(
+          "SELECT * FROM messages INDEXED BY idx_messages_pending_proposals WHERE deleted_at IS NULL AND kind = 'proposal' AND (proposal_status IS NULL OR proposal_status = 'pending') ORDER BY seq DESC LIMIT 50",
+        ).all();
+    const proposals = this.filterMessagesForViewer(this.hydrateMessages(proposalRows, { viewer: human }), human);
     const proposalSeqs = new Set(proposals.map((p) => p.seq));
 
-    const cursor = this.getEffectiveCursor(human);
-    const unread_mentions = this.readUnreadMentions(human, {
-      limit: 50,
-      workspace_id: workspaceId,
-    }).filter((m) => !proposalSeqs.has(m.seq));
+    const cursor = includeUnread ? this.getEffectiveCursor(human) : 0;
+    const unread_mentions = includeUnread
+      ? this.readUnreadMentions(human, {
+          limit: 50,
+          workspace_id: workspaceId,
+        }).filter((m) => !proposalSeqs.has(m.seq))
+      : [];
 
     const ackRows = workspaceId
-      ? this.db
-          .prepare(
-            'SELECT m.* FROM messages m JOIN channels c_ws ON c_ws.name = m.channel WHERE m.deleted_at IS NULL AND m.ack_required = 1 AND c_ws.workspace_id = ? ORDER BY m.seq DESC LIMIT 100',
-          )
-          .all(workspaceId)
-      : this.db
-          .prepare('SELECT * FROM messages WHERE deleted_at IS NULL AND ack_required = 1 ORDER BY seq DESC LIMIT 100')
-          .all();
-    const pending_acks = this.filterMessagesForViewer(this.hydrateMessages(ackRows), human).filter(
+      ? this._stmt(
+          `SELECT m.* FROM (
+             SELECT m.* FROM messages m INDEXED BY idx_messages_ack_active
+             JOIN channels c_ws ON c_ws.name = m.channel
+             WHERE m.deleted_at IS NULL AND m.ack_required = 1 AND c_ws.workspace_id = ?
+             ORDER BY m.seq DESC LIMIT 100
+           ) m
+           WHERE m.sender != ?
+             AND NOT EXISTS (SELECT 1 FROM message_acks ma WHERE ma.seq = m.seq AND ma.agent_id = ?)
+             AND (
+               EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND md.agent_id = ?)
+               OR instr(m.meta_json, '"delivery_checked"') = 0
+             )`,
+        ).all(workspaceId, human, human, human)
+      : this._stmt(
+          `SELECT m.* FROM (
+             SELECT * FROM messages INDEXED BY idx_messages_ack_active
+             WHERE deleted_at IS NULL AND ack_required = 1
+             ORDER BY seq DESC LIMIT 100
+           ) m
+           WHERE m.sender != ?
+             AND NOT EXISTS (SELECT 1 FROM message_acks ma WHERE ma.seq = m.seq AND ma.agent_id = ?)
+             AND (
+               EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND md.agent_id = ?)
+               OR instr(m.meta_json, '"delivery_checked"') = 0
+             )`,
+        ).all(human, human, human);
+    const pending_acks = this.filterMessagesForViewer(this.hydrateMessages(ackRows, { viewer: human }), human).filter(
       (m) => m.sender !== human && Array.isArray(m.awaiting_ack) && m.awaiting_ack.includes(human),
     );
 
-    const blocked_claims = this.listClaims({ status: 'blocked', workspace_id: workspaceId });
+    const blocked_claims = includeBlocked ? this.listClaims({ status: 'blocked', workspace_id: workspaceId }) : [];
     const count = proposals.length + unread_mentions.length + pending_acks.length + blocked_claims.length;
 
     return {
       count,
       agent: human,
       cursor,
-      latest_seq: this.getLatestSeq(workspaceId),
+      latest_seq: includeUnread ? this.getLatestSeq(workspaceId) : 0,
       workspace_id: workspaceId || 'all',
       proposals,
       unread_mentions,
@@ -3636,6 +4729,7 @@ export class HubDB {
     delivered_for = null,
     after_channel_cursor = false,
     sender = null,
+    exclude_sender = null,
     reply_to = null,
     kind = null,
     pinned = null,
@@ -3667,7 +4761,7 @@ export class HubDB {
     // Apply the same blind-round visibility rule as isMessageHiddenForViewer before LIMIT.
     // A page of sealed answers should not hide the next visible message.
     if (viewer && !this.isOwnerOrSystemViewer(viewer)) {
-      conds.push("(m.sender = ? OR COALESCE(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)");
+      conds.push("(m.sender = ? OR instr(m.meta_json, 'blind_sealed') = 0 OR NOT json_valid(m.meta_json) OR COALESCE(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)");
       params.push(normalizeAgent(viewer, this.aliases));
     }
     if (since_seq != null && Number.isFinite(Number(since_seq))) {
@@ -3682,6 +4776,10 @@ export class HubDB {
       conds.push('m.sender = ?');
       params.push(normalizeAgent(sender, this.aliases));
     }
+    if (exclude_sender) {
+      conds.push('m.sender != ?');
+      params.push(normalizeAgent(exclude_sender, this.aliases));
+    }
     if (kind && kind !== 'all') {
       conds.push('m.kind = ?');
       params.push(String(kind).trim().toLowerCase());
@@ -3694,14 +4792,20 @@ export class HubDB {
       params.push(Number(reply_to), Number(reply_to));
     }
     if (delivered_for) {
-      // Original delivery (notifications, waits, unread counts), matched on identity = (handle, instance uid):
-      // - a managed instance sees only rows stamped with its own uid, so a new participant under a reused or
-      //   reclaimed handle never inherits its predecessor's notifications (direct or broadcast);
-      // - external participants have an empty uid. A reconstructed '*' proves a broadcast happened,
-      //   not who received it. Leave it in history and mention search, never in a personal inbox.
+      // Original delivery (notifications, waits, unread counts), matched on identity = (handle, instance uid).
+      // Primary key is (seq, agent_id), so JOIN guarantees zero row duplication while driving from idx_message_deliveries_agent_uid_seq.
       const target = normalizeAgent(delivered_for, this.aliases);
-      conds.push('EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND md.agent_id = ? AND md.instance_uid = ?)');
+      baseJoins.push('JOIN message_deliveries md ON md.seq = m.seq');
+      conds.push('md.agent_id = ? AND md.instance_uid = ?');
       params.push(target, this.currentInstanceUid(target));
+      if (since_seq != null && Number.isFinite(Number(since_seq))) {
+        conds.push('md.seq > ?');
+        params.push(Number(since_seq));
+      }
+      if (before_seq != null && Number.isFinite(Number(before_seq))) {
+        conds.push('md.seq < ?');
+        params.push(Number(before_seq));
+      }
     }
     if (after_channel_cursor && (viewer || delivered_for)) {
       conds.push(`NOT EXISTS (
@@ -3735,49 +4839,68 @@ export class HubDB {
     }
 
     const cappedLimit = Math.max(1, Math.min(Number(limit) || 50, 201));
+    const hasSince = since_seq != null && Number.isFinite(Number(since_seq));
     const baseJoinSql = baseJoins.join(' ');
     const joinSql = [...baseJoins, ...joins].join(' ');
     const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
-    const runQuery = (jSql, wSql, pList) => {
-      if (since_seq != null && Number.isFinite(Number(since_seq))) {
-        return this.db
-          .prepare(`SELECT m.* FROM messages m ${jSql} ${wSql} ORDER BY m.seq ASC LIMIT ?`)
+    const runQuery = (jSql, wSql, pList, orderCol = 'm.seq') => {
+      if (hasSince) {
+        return this._stmt(`SELECT m.* FROM messages m ${jSql} ${wSql} ORDER BY ${orderCol} ASC LIMIT ?`)
           .all(...pList, cappedLimit);
       }
-      return this.db
-        .prepare(`SELECT m.* FROM messages m ${jSql} ${wSql} ORDER BY m.seq DESC LIMIT ?`)
+      return this._stmt(`SELECT m.* FROM messages m ${jSql} ${wSql} ORDER BY ${orderCol} DESC LIMIT ?`)
         .all(...pList, cappedLimit)
         .reverse();
     };
 
+    const runLikeFallback = (fbConds, fbParams) => {
+      const q = `%${qRaw}%`;
+      if (this.trigramFtsAvailable) {
+        // Sound trigram superset: split on LIKE wildcards % and _ into literal segments of >= 3 chars.
+        // Any row matching LIKE '%qRaw%' MUST contain every literal segment.
+        const pieces = qRaw.split(/[%_]+/).filter((p) => [...p].length >= 3).slice(0, 8);
+        if (pieces.length > 0) {
+          const triExpr = pieces.map((p) => `{subject body files_json} : "${p.replace(/"/g, '""')}"`).join(' AND ');
+          const triJoinSql = [baseJoinSql, 'JOIN messages_trigram_fts ON messages_trigram_fts.rowid = m.seq'].filter(Boolean).join(' ');
+          const triConds = [...fbConds, 'messages_trigram_fts MATCH ?', '(m.body LIKE ? OR m.subject LIKE ? OR m.files_json LIKE ?)'];
+          const triParams = [...fbParams, triExpr, q, q, q];
+          try {
+            return runQuery(triJoinSql, `WHERE ${triConds.join(' AND ')}`, triParams, 'messages_trigram_fts.rowid');
+          } catch {
+            /* fall through to plain LIKE */
+          }
+        }
+      }
+      const plainConds = [...fbConds, '(m.body LIKE ? OR m.subject LIKE ? OR m.files_json LIKE ?)'];
+      return runQuery(baseJoinSql, `WHERE ${plainConds.join(' AND ')}`, [...fbParams, q, q, q]);
+    };
+
+    const primaryOrderCol = usedFts && !delivered_for ? 'messages_fts.rowid' : delivered_for ? 'md.seq' : 'm.seq';
     let rows;
     try {
-      rows = runQuery(joinSql, whereSql, params);
+      rows = runQuery(joinSql, whereSql, params, primaryOrderCol);
       // Fallback to substring LIKE if FTS returns 0 for punctuation-heavy substring searches like "/src/server"
       if (usedFts && rows.length === 0) {
         const fallbackConds = conds.filter((c) => c !== 'messages_fts MATCH ?');
         const fallbackParams = params.slice(0, -1);
-        const q = `%${qRaw}%`;
-        fallbackConds.push('(m.body LIKE ? OR m.subject LIKE ? OR m.files_json LIKE ?)');
-        fallbackParams.push(q, q, q);
-        rows = runQuery(baseJoinSql, `WHERE ${fallbackConds.join(' AND ')}`, fallbackParams);
+        rows = runLikeFallback(fallbackConds, fallbackParams);
       }
     } catch {
       const fallbackConds = conds.filter((c) => c !== 'messages_fts MATCH ?');
       const fallbackParams = usedFts ? params.slice(0, -1) : params;
       if (usedFts) {
-        const q = `%${qRaw}%`;
-        fallbackConds.push('(m.body LIKE ? OR m.subject LIKE ? OR m.files_json LIKE ?)');
-        fallbackParams.push(q, q, q);
+        rows = runLikeFallback(fallbackConds, fallbackParams);
+      } else {
+        rows = runQuery(baseJoinSql, fallbackConds.length ? `WHERE ${fallbackConds.join(' AND ')}` : '', fallbackParams);
       }
-      rows = runQuery(baseJoinSql, fallbackConds.length ? `WHERE ${fallbackConds.join(' AND ')}` : '', fallbackParams);
     }
 
-    const hydrated = this.hydrateMessages(rows);
+    const hydrated = this.hydrateMessages(rows, { viewer });
     if (mentions_for) {
       const target = this.normalizeRosterAgentId(mentions_for);
       const normTarget = normalizeAgent(mentions_for, this.aliases);
+      const rosterCache = new Map();
       return hydrated.filter((m) => {
         if (m.meta?.mention_all !== true) return true;
         const directHit =
@@ -3786,7 +4909,12 @@ export class HubDB {
           (m.mentions || []).includes(target) ||
           (m.to || []).includes(target);
         if (directHit) return true;
-        return this.isAgentAllowedInChannel(m.channel, target, { isBroadcastAll: true });
+        let roster = rosterCache.get(m.channel);
+        if (!roster) {
+          roster = this.getChannelRoster(m.channel);
+          rosterCache.set(m.channel, roster);
+        }
+        return this.isAgentAllowedInChannel(m.channel, target, { isBroadcastAll: true, roster });
       });
     }
     return hydrated;
@@ -3794,7 +4922,7 @@ export class HubDB {
 
   getCursor(agentId) {
     const norm = normalizeAgent(agentId, this.aliases);
-    const r = this.db.prepare('SELECT last_read_seq FROM agent_cursors WHERE agent_id = ?').get(norm);
+    const r = this._stmt('SELECT last_read_seq FROM agent_cursors WHERE agent_id = ?').get(norm);
     return Number(r?.last_read_seq || 0);
   }
 
@@ -3803,7 +4931,7 @@ export class HubDB {
     const ch = normalizeChannel(channel);
     const globalSeq = this.getCursor(norm);
     if (!norm || !ch) return globalSeq;
-    const r = this.db.prepare('SELECT last_read_seq FROM channel_cursors WHERE agent_id = ? AND channel = ?').get(norm, ch);
+    const r = this._stmt('SELECT last_read_seq FROM channel_cursors WHERE agent_id = ? AND channel = ?').get(norm, ch);
     return Math.max(globalSeq, Number(r?.last_read_seq || 0));
   }
 
@@ -3811,7 +4939,7 @@ export class HubDB {
     const norm = normalizeAgent(agentId, this.aliases);
     const map = new Map();
     if (!norm) return map;
-    const rows = this.db.prepare('SELECT channel, last_read_seq FROM channel_cursors WHERE agent_id = ?').all(norm);
+    const rows = this._stmt('SELECT channel, last_read_seq FROM channel_cursors WHERE agent_id = ?').all(norm);
     for (const r of rows) {
       map.set(r.channel, Number(r.last_read_seq || 0));
     }
@@ -3822,7 +4950,7 @@ export class HubDB {
     const norm = normalizeAgent(agentId, this.aliases);
     if (!norm) return 0;
     const globalSeq = this.getCursor(norm);
-    const r = this.db.prepare('SELECT MAX(last_read_seq) AS m FROM channel_cursors WHERE agent_id = ?').get(norm);
+    const r = this._stmt('SELECT MAX(last_read_seq) AS m FROM channel_cursors WHERE agent_id = ?').get(norm);
     return Math.max(globalSeq, Number(r?.m || 0));
   }
 
@@ -3831,7 +4959,7 @@ export class HubDB {
     const ch = normalizeChannel(channel);
     if (!norm || !ch) return 0;
     const val = Math.max(0, Number(seq) || 0);
-    this.db.prepare(`
+    this._stmt(`
       INSERT INTO channel_cursors (agent_id, channel, last_read_seq, updated_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(agent_id, channel) DO UPDATE SET
@@ -3854,6 +4982,7 @@ export class HubDB {
         since_seq: since,
         viewer: norm,
         delivered_for: norm,
+        exclude_sender: norm,
         after_channel_cursor: true,
         exclude_channels: excluded,
         workspace_id,
@@ -3873,22 +5002,57 @@ export class HubDB {
   }
 
   summarizeUnreadByChannel(agentId, { excludeChannel = null, excludedChannels = null, workspace_id = null } = {}) {
-    const unread = this.readUnreadMentions(agentId, { limit: 100, excludeChannel, excludedChannels, workspace_id });
-    const byCh = new Map();
-    for (const m of unread) {
-      const prev = byCh.get(m.channel) || { channel: m.channel, count: 0, latest_seq: 0 };
-      prev.count += 1;
-      if (m.seq > prev.latest_seq) prev.latest_seq = m.seq;
-      byCh.set(m.channel, prev);
+    const norm = normalizeAgent(agentId, this.aliases);
+    if (!norm) return [];
+    const since = this.getCursor(norm);
+    const uid = this.currentInstanceUid(norm);
+    const excluded = excludedChannels instanceof Set ? new Set(excludedChannels) : this.getAgentExcludedChannels(norm);
+    if (excludeChannel) excluded.add(normalizeChannel(excludeChannel));
+    const isOwner = this.isOwnerOrSystemViewer(norm);
+
+    const joins = ['JOIN messages m ON m.seq = md.seq'];
+    const conds = ['md.agent_id = ?', 'md.instance_uid = ?', 'md.seq > ?', 'm.deleted_at IS NULL', 'm.sender != ?'];
+    const params = [norm, uid, since, norm];
+
+    if (workspace_id && workspace_id !== 'all') {
+      joins.push('JOIN channels c_ws ON c_ws.name = m.channel');
+      conds.push('c_ws.workspace_id = ?');
+      params.push(String(workspace_id).trim().toLowerCase());
     }
-    return [...byCh.values()].sort((a, b) => b.latest_seq - a.latest_seq);
+    if (excluded.size) {
+      conds.push('m.channel NOT IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify([...excluded]));
+    }
+    if (!isOwner) {
+      conds.push("(instr(m.meta_json, 'blind_sealed') = 0 OR NOT json_valid(m.meta_json) OR COALESCE(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)");
+    }
+    conds.push(`NOT EXISTS (
+      SELECT 1 FROM channel_cursors cc
+      WHERE cc.agent_id = ? AND cc.channel = m.channel AND cc.last_read_seq >= m.seq
+    )`);
+    params.push(norm);
+
+    const rows = this._stmt(`
+      SELECT channel, COUNT(*) AS count, MAX(seq) AS latest_seq
+      FROM (
+        SELECT m.seq, m.channel
+        FROM message_deliveries md
+        ${joins.join(' ')}
+        WHERE ${conds.join(' AND ')}
+        ORDER BY md.seq ASC
+        LIMIT 100
+      )
+      GROUP BY channel
+      ORDER BY latest_seq DESC
+    `).all(...params);
+    return rows.map((r) => ({ channel: r.channel, count: Number(r.count), latest_seq: Number(r.latest_seq) }));
   }
 
   setCursor(agentId, seq) {
     const norm = normalizeAgent(agentId, this.aliases);
     if (!norm) return 0;
     const val = Math.max(0, Number(seq) || 0);
-    this.db.prepare(`
+    this._stmt(`
       INSERT INTO agent_cursors (agent_id, last_read_seq, updated_at)
       VALUES (?, ?, ?)
       ON CONFLICT(agent_id) DO UPDATE SET
@@ -4068,91 +5232,102 @@ export class HubDB {
     const cleanPriority = ['urgent', 'high', 'medium', 'low'].includes(rawPri) ? rawPri : 'medium';
     const cleanWorktree = typeof worktree === 'string' ? worktree.trim().slice(0, 120) : '';
 
-    const existing = this.db.prepare('SELECT * FROM claims WHERE scope_key = ? AND workspace_id = ?').get(key, cleanWs);
-    const isExpired = existing?.expires_at && Date.parse(existing.expires_at) < Date.now();
-    if (existing && existing.status === 'active' && !isExpired && existing.owner !== normOwner && !force) {
-      return {
-        ok: false,
-        conflict: true,
-        owner: existing.owner,
-        message: `Scope '${key}' is already actively claimed by @${existing.owner} (${existing.summary || existing.target}). Pass force=true to take over.`,
-        claim: this.hydrateClaim(existing),
-      };
-    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this._stmt('SELECT * FROM claims WHERE scope_key = ? AND workspace_id = ?').get(key, cleanWs);
+      const isExpired = existing?.expires_at && Date.parse(existing.expires_at) < Date.now();
+      if (existing && existing.status === 'active' && !isExpired && existing.owner !== normOwner && !force) {
+        this.db.exec('ROLLBACK');
+        return {
+          ok: false,
+          conflict: true,
+          owner: existing.owner,
+          message: `Scope '${key}' is already actively claimed by @${existing.owner} (${existing.summary || existing.target}). Pass force=true to take over.`,
+          claim: this.hydrateClaim(existing),
+        };
+      }
 
-    // Reclaiming a scope can retain paths that were omitted from this request.
-    const nextFilePath = cleanFilePath || existing?.file_path || '';
-    const existingPaths = safeJsonParse(existing?.paths_json, []);
-    const nextPaths = cleanPaths.length > 0 || (Array.isArray(paths) && paths.length > 0) ? cleanPaths : existingPaths;
-    if (!force) {
-      const conflict = this.#leaseConflict({
-        scope_key: key, workspace_id: cleanWs, owner: normOwner, mode: cleanMode, paths: nextPaths, file_path: nextFilePath,
-      });
-      if (conflict) return { ...conflict, message: conflict.message + ' Pass force=true to override.' };
-    }
+      // Reclaiming a scope can retain paths that were omitted from this request.
+      const nextFilePath = cleanFilePath || existing?.file_path || '';
+      const existingPaths = safeJsonParse(existing?.paths_json, []);
+      const nextPaths = cleanPaths.length > 0 || (Array.isArray(paths) && paths.length > 0) ? cleanPaths : existingPaths;
+      if (!force) {
+        const conflict = this.#leaseConflict({
+          scope_key: key, workspace_id: cleanWs, owner: normOwner, mode: cleanMode, paths: nextPaths, file_path: nextFilePath,
+        });
+        if (conflict) {
+          this.db.exec('ROLLBACK');
+          return { ...conflict, message: conflict.message + ' Pass force=true to override.' };
+        }
+      }
 
-    if (existing) {
-      const nextHash = cleanHash || (cleanFilePath ? this.computeFileSha256(cleanFilePath) : existing.content_hash || '');
-      const existingDeps = safeJsonParse(existing.depends_on_json, []);
-      const nextDeps = cleanDependsOn.length > 0 || (Array.isArray(depends_on) && depends_on.length > 0) ? cleanDependsOn : existingDeps;
-      const nextHasFileLease = nextPaths.length > 0 || Boolean(nextFilePath);
-      const nextExpiresAt = explicitNoExpiry
-        ? null
-        : expiresAt !== null
-          ? expiresAt
-          : nextHasFileLease
-            ? new Date(Date.now() + DEFAULT_FILE_LEASE_TTL_MINUTES * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z')
-            : null;
-      const nextWorktree = worktree !== undefined ? cleanWorktree : existing.worktree || '';
-      this.db.prepare(`
-        UPDATE claims
-        SET contest = ?, target = ?, owner = ?, status = 'active', summary = ?, notes = ?, file_path = ?, content_hash = ?,
-            paths_json = ?, mode = ?, depends_on_json = ?, priority = ?, worktree = ?, expires_at = ?, updated_at = ?
-        WHERE id = ?
-      `).run(
-        cleanProject || existing.contest,
-        cleanTarget,
-        normOwner,
-        summary !== '' ? String(summary) : existing.summary,
-        notes !== '' ? String(notes) : existing.notes,
-        nextFilePath,
-        nextHash,
-        JSON.stringify(nextPaths),
-        cleanMode,
-        JSON.stringify(nextDeps),
-        cleanPriority,
-        nextWorktree,
-        nextExpiresAt,
-        ts,
-        existing.id,
-      );
-    } else {
-      this.db.prepare(`
-        INSERT INTO claims (scope_key, contest, target, owner, status, summary, notes, file_path, content_hash, paths_json, mode, depends_on_json, priority, worktree, expires_at, workspace_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        key,
-        cleanProject,
-        cleanTarget,
-        normOwner,
-        String(summary || ''),
-        String(notes || ''),
-        cleanFilePath,
-        cleanHash,
-        JSON.stringify(cleanPaths),
-        cleanMode,
-        JSON.stringify(cleanDependsOn),
-        cleanPriority,
-        cleanWorktree,
-        expiresAt,
-        cleanWs,
-        ts,
-        ts,
-      );
-    }
+      if (existing) {
+        const nextHash = cleanHash || (cleanFilePath ? this.computeFileSha256(cleanFilePath) : existing.content_hash || '');
+        const existingDeps = safeJsonParse(existing.depends_on_json, []);
+        const nextDeps = cleanDependsOn.length > 0 || (Array.isArray(depends_on) && depends_on.length > 0) ? cleanDependsOn : existingDeps;
+        const nextHasFileLease = nextPaths.length > 0 || Boolean(nextFilePath);
+        const nextExpiresAt = explicitNoExpiry
+          ? null
+          : expiresAt !== null
+            ? expiresAt
+            : nextHasFileLease
+              ? new Date(Date.now() + DEFAULT_FILE_LEASE_TTL_MINUTES * 60000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+              : null;
+        const nextWorktree = worktree !== undefined ? cleanWorktree : existing.worktree || '';
+        this._stmt(`
+          UPDATE claims
+          SET contest = ?, target = ?, owner = ?, status = 'active', summary = ?, notes = ?, file_path = ?, content_hash = ?,
+              paths_json = ?, mode = ?, depends_on_json = ?, priority = ?, worktree = ?, expires_at = ?, updated_at = ?
+          WHERE id = ?
+        `).run(
+          cleanProject || existing.contest,
+          cleanTarget,
+          normOwner,
+          summary !== '' ? String(summary) : existing.summary,
+          notes !== '' ? String(notes) : existing.notes,
+          nextFilePath,
+          nextHash,
+          JSON.stringify(nextPaths),
+          cleanMode,
+          JSON.stringify(nextDeps),
+          cleanPriority,
+          nextWorktree,
+          nextExpiresAt,
+          ts,
+          existing.id,
+        );
+      } else {
+        this._stmt(`
+          INSERT INTO claims (scope_key, contest, target, owner, status, summary, notes, file_path, content_hash, paths_json, mode, depends_on_json, priority, worktree, expires_at, workspace_id, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          key,
+          cleanProject,
+          cleanTarget,
+          normOwner,
+          String(summary || ''),
+          String(notes || ''),
+          cleanFilePath,
+          cleanHash,
+          JSON.stringify(cleanPaths),
+          cleanMode,
+          JSON.stringify(cleanDependsOn),
+          cleanPriority,
+          cleanWorktree,
+          expiresAt,
+          cleanWs,
+          ts,
+          ts,
+        );
+      }
 
-    const claim = this.db.prepare('SELECT * FROM claims WHERE scope_key = ? AND workspace_id = ?').get(key, cleanWs);
-    return { ok: true, conflict: false, claim: this.hydrateClaim(claim) };
+      const claim = this._stmt('SELECT * FROM claims WHERE scope_key = ? AND workspace_id = ?').get(key, cleanWs);
+      this.db.exec('COMMIT');
+      return { ok: true, conflict: false, claim: this.hydrateClaim(claim) };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
   }
 
   renewAgentLeases(
@@ -4369,48 +5544,59 @@ export class HubDB {
       patch.workspace_id && String(patch.workspace_id).trim() && String(patch.workspace_id).trim().toLowerCase() !== 'all'
         ? String(patch.workspace_id).trim().toLowerCase()
         : null;
-    const existing = this.getClaim(idOrKey, cleanWs);
-    if (!existing) return null;
-    const validStatuses = ['active', 'done', 'released', 'blocked'];
-    const nextStatus = patch.status && validStatuses.includes(patch.status) ? patch.status : existing.status;
-    const nextProject = patch.project !== undefined ? String(patch.project) : patch.contest !== undefined ? String(patch.contest) : existing.contest;
-    const nextTarget = patch.target !== undefined ? String(patch.target).trim() || existing.target : existing.target;
-    const nextOwner = patch.owner !== undefined ? normalizeAgent(patch.owner, this.aliases) || existing.owner : existing.owner;
-    const nextSummary = patch.summary !== undefined ? String(patch.summary) : existing.summary;
-    const nextNotes = patch.notes !== undefined ? String(patch.notes) : existing.notes;
-    const nextPaths = patch.paths === undefined
-      ? existing.paths
-      : parseStringList(patch.paths, 50).map((p) => normalizeLeasePath(p)).filter(Boolean);
-    const nextPathsJson = JSON.stringify(nextPaths);
-    const nextMode =
-      patch.mode !== undefined
-        ? String(patch.mode).trim().toLowerCase() === 'shared'
-          ? 'shared'
-          : 'exclusive'
-        : existing.mode || 'exclusive';
-    const leaseChanged = nextOwner !== existing.owner || nextMode !== existing.mode || nextPathsJson !== existing.paths_json;
-    const expired = existing.expires_at && Date.parse(existing.expires_at) < Date.now();
-    if (nextStatus === 'active' && !expired && (existing.status !== 'active' || leaseChanged)) {
-      this.#assertLeaseAvailable({ ...existing, owner: nextOwner, mode: nextMode, paths: nextPaths });
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.getClaim(idOrKey, cleanWs);
+      if (!existing) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      const validStatuses = ['active', 'done', 'released', 'blocked'];
+      const nextStatus = patch.status && validStatuses.includes(patch.status) ? patch.status : existing.status;
+      const nextProject = patch.project !== undefined ? String(patch.project) : patch.contest !== undefined ? String(patch.contest) : existing.contest;
+      const nextTarget = patch.target !== undefined ? String(patch.target).trim() || existing.target : existing.target;
+      const nextOwner = patch.owner !== undefined ? normalizeAgent(patch.owner, this.aliases) || existing.owner : existing.owner;
+      const nextSummary = patch.summary !== undefined ? String(patch.summary) : existing.summary;
+      const nextNotes = patch.notes !== undefined ? String(patch.notes) : existing.notes;
+      const nextPaths = patch.paths === undefined
+        ? existing.paths
+        : parseStringList(patch.paths, 50).map((p) => normalizeLeasePath(p)).filter(Boolean);
+      const nextPathsJson = JSON.stringify(nextPaths);
+      const nextMode =
+        patch.mode !== undefined
+          ? String(patch.mode).trim().toLowerCase() === 'shared'
+            ? 'shared'
+            : 'exclusive'
+          : existing.mode || 'exclusive';
+      const leaseChanged = nextOwner !== existing.owner || nextMode !== existing.mode || nextPathsJson !== existing.paths_json;
+      const expired = existing.expires_at && Date.parse(existing.expires_at) < Date.now();
+      if (nextStatus === 'active' && !expired && (existing.status !== 'active' || leaseChanged)) {
+        this.#assertLeaseAvailable({ ...existing, owner: nextOwner, mode: nextMode, paths: nextPaths });
+      }
+      const nextDependsJson =
+        patch.depends_on !== undefined
+          ? JSON.stringify(
+              parseStringList(patch.depends_on, 50)
+                .map((d) => d.toLowerCase())
+                .filter((d) => d && d !== existing.scope_key),
+            )
+          : existing.depends_on_json || '[]';
+      const rawPri = patch.priority !== undefined ? String(patch.priority).trim().toLowerCase() : existing.priority || 'medium';
+      const nextPriority = ['urgent', 'high', 'medium', 'low'].includes(rawPri) ? rawPri : 'medium';
+      const nextWorktree = patch.worktree !== undefined ? String(patch.worktree || '').trim().slice(0, 120) : existing.worktree || '';
+      this._stmt(`
+        UPDATE claims
+        SET contest = ?, target = ?, owner = ?, status = ?, summary = ?, notes = ?,
+            paths_json = ?, mode = ?, depends_on_json = ?, priority = ?, worktree = ?, updated_at = ?
+        WHERE id = ?
+      `).run(nextProject, nextTarget, nextOwner, nextStatus, nextSummary, nextNotes, nextPathsJson, nextMode, nextDependsJson, nextPriority, nextWorktree, nowIso(), existing.id);
+      const updated = this._stmt('SELECT * FROM claims WHERE id = ?').get(existing.id);
+      this.db.exec('COMMIT');
+      return this.hydrateClaim(updated);
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
     }
-    const nextDependsJson =
-      patch.depends_on !== undefined
-        ? JSON.stringify(
-            parseStringList(patch.depends_on, 50)
-              .map((d) => d.toLowerCase())
-              .filter((d) => d && d !== existing.scope_key),
-          )
-        : existing.depends_on_json || '[]';
-    const rawPri = patch.priority !== undefined ? String(patch.priority).trim().toLowerCase() : existing.priority || 'medium';
-    const nextPriority = ['urgent', 'high', 'medium', 'low'].includes(rawPri) ? rawPri : 'medium';
-    const nextWorktree = patch.worktree !== undefined ? String(patch.worktree || '').trim().slice(0, 120) : existing.worktree || '';
-    this.db.prepare(`
-      UPDATE claims
-      SET contest = ?, target = ?, owner = ?, status = ?, summary = ?, notes = ?,
-          paths_json = ?, mode = ?, depends_on_json = ?, priority = ?, worktree = ?, updated_at = ?
-      WHERE id = ?
-    `).run(nextProject, nextTarget, nextOwner, nextStatus, nextSummary, nextNotes, nextPathsJson, nextMode, nextDependsJson, nextPriority, nextWorktree, nowIso(), existing.id);
-    return this.hydrateClaim(this.db.prepare('SELECT * FROM claims WHERE id = ?').get(existing.id));
   }
 
   updateClaimWorktree(idOrKey, worktree, workspaceId = null) {
@@ -4471,7 +5657,7 @@ export class HubDB {
       params.push(normalizeAgent(owner, this.aliases));
     }
     const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-    const rows = this.db.prepare(`SELECT * FROM claims ${whereSql} ORDER BY updated_at DESC, id DESC`).all(...params);
+    const rows = this._stmt(`SELECT * FROM claims ${whereSql} ORDER BY updated_at DESC, id DESC`).all(...params);
     const claims = rows.map((r) => this.hydrateClaim(r));
     return status === 'active' && !include_expired ? claims.filter((c) => !c.expired) : claims;
   }
@@ -4530,13 +5716,13 @@ export class HubDB {
         : null;
 
     if (key) {
-      const existing = this.db.prepare('SELECT * FROM findings WHERE dedupe_key = ?').get(key);
+      const existing = this._stmt('SELECT * FROM findings WHERE dedupe_key = ? AND workspace_id = ?').get(key, cleanWs);
       if (existing) {
-        this.db.prepare(`
+        this._stmt(`
           UPDATE findings
           SET contest = ?, ext_id = ?, kind = ?, title = ?, severity = ?, status = ?, owner = ?,
               root_cause = ?, files_json = ?, tags_json = ?, prior_art_checked = ?, notes = ?, updated_at = ?
-          WHERE dedupe_key = ?
+          WHERE dedupe_key = ? AND workspace_id = ?
         `).run(
           cleanProject,
           String(ext_id || existing.ext_id),
@@ -4552,8 +5738,9 @@ export class HubDB {
           String(notes || existing.notes),
           ts,
           key,
+          cleanWs,
         );
-        return this.hydrateFinding(this.db.prepare('SELECT * FROM findings WHERE dedupe_key = ?').get(key));
+        return this.hydrateFinding(this._stmt('SELECT * FROM findings WHERE dedupe_key = ? AND workspace_id = ?').get(key, cleanWs));
       }
     }
 
@@ -4629,10 +5816,13 @@ export class HubDB {
   }
 
   listProjects() {
-    const fromFindings = this.db.prepare("SELECT DISTINCT contest AS name FROM findings WHERE contest != ''").all();
-    const fromClaims = this.db.prepare("SELECT DISTINCT contest AS name FROM claims WHERE contest != ''").all();
-    const set = new Set([...fromFindings, ...fromClaims].map((r) => r.name));
-    return [...set].sort();
+    const rows = this._stmt(`
+      SELECT DISTINCT contest AS name FROM findings WHERE contest != ''
+      UNION
+      SELECT DISTINCT contest AS name FROM claims WHERE contest != ''
+      ORDER BY name ASC
+    `).all();
+    return rows.map((r) => r.name);
   }
 
   searchFindings({ contest = null, project = null, workspace_id = null, kind = null, status = null, severity = null, query = null, limit = 100 } = {}) {
@@ -4779,13 +5969,11 @@ export class HubDB {
       return null;
     }
     const candidateHash = crypto.createHash('sha256').update(raw).digest('hex');
-    const row = this.db
-      .prepare('SELECT id, agent_id, label, token_hash, revoked_at FROM participant_tokens WHERE token_hash = ?')
-      .get(candidateHash);
+    const row = this._stmt('SELECT id, agent_id, label, token_hash, revoked_at FROM participant_tokens WHERE token_hash = ?').get(candidateHash);
     if (!row || row.revoked_at || !timingSafeTokenEqual(row.token_hash, candidateHash)) {
       return null;
     }
-    this.db.prepare('UPDATE participant_tokens SET last_used_at = ? WHERE id = ?').run(nowIso(), row.id);
+    this._stmt('UPDATE participant_tokens SET last_used_at = ? WHERE id = ?').run(nowIso(), row.id);
     return { id: Number(row.id), agent_id: row.agent_id, label: row.label || '' };
   }
 
@@ -4864,11 +6052,9 @@ export class HubDB {
       return null;
     }
     const candidateHash = crypto.createHash('sha256').update(trimmed).digest('hex');
-    const row = this.db
-      .prepare(
-        'SELECT id, handle, display_name, token_hash, created_by, created_at, expires_at, revoked_at, last_used_at FROM human_invites WHERE token_hash = ?',
-      )
-      .get(candidateHash);
+    const row = this._stmt(
+      'SELECT id, handle, display_name, token_hash, created_by, created_at, expires_at, revoked_at, last_used_at FROM human_invites WHERE token_hash = ?',
+    ).get(candidateHash);
     if (!row || !timingSafeTokenEqual(row.token_hash, candidateHash)) {
       return null;
     }
@@ -4879,7 +6065,7 @@ export class HubDB {
     if (row.expires_at != null && Number(row.expires_at) <= now) {
       return null;
     }
-    this.db.prepare('UPDATE human_invites SET last_used_at = ? WHERE id = ?').run(now, row.id);
+    this._stmt('UPDATE human_invites SET last_used_at = ? WHERE id = ?').run(now, row.id);
     return this.hydrateHumanInvite({ ...row, last_used_at: now });
   }
 
@@ -4913,7 +6099,7 @@ export class HubDB {
   }
 
   bridgeStats() {
-    const rows = this.db.prepare('SELECT direction, COUNT(*) AS cnt FROM bridge_files GROUP BY direction').all();
+    const rows = this._stmt('SELECT direction, COUNT(*) AS cnt FROM bridge_files GROUP BY direction').all();
     const out = { inbound: 0, outbound: 0 };
     for (const r of rows) out[r.direction] = Number(r.cnt);
     return out;
@@ -5173,11 +6359,26 @@ export class HubDB {
     }
     let st;
     try {
-      st = fs.statSync(fullPath);
+      st = fs.lstatSync(fullPath);
     } catch {
       return null;
     }
+    if (st.isSymbolicLink()) {
+      throw statusError(403, 'Forbidden backup symlink');
+    }
     if (!st.isFile()) return null;
+    try {
+      const realpathFn = fs.realpathSync.native || fs.realpathSync;
+      const rootReal = realpathFn(rootResolved);
+      const fileReal = realpathFn(fullPath);
+      const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+      if (norm(path.dirname(fileReal)) !== norm(rootReal)) {
+        throw statusError(403, 'Forbidden backup path');
+      }
+    } catch (err) {
+      if (err?.status === 403) throw err;
+      return null;
+    }
     return { name, fullPath, size_bytes: st.size };
   }
 
@@ -5835,26 +7036,22 @@ export class HubDB {
         ? String(workspace_id).trim().toLowerCase()
         : null;
     const row = cleanWs
-      ? this.db
-          .prepare(`
+      ? this._stmt(`
             SELECT COALESCE(SUM(cost_usd), 0) AS cost_usd,
                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
                    COUNT(*) AS turns
             FROM runner_usage
             WHERE agent_id = ? AND workspace_id = ?
-          `)
-          .get(agent, cleanWs)
-      : this.db
-          .prepare(`
+          `).get(agent, cleanWs)
+      : this._stmt(`
             SELECT COALESCE(SUM(cost_usd), 0) AS cost_usd,
                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
                    COUNT(*) AS turns
             FROM runner_usage
             WHERE agent_id = ?
-          `)
-          .get(agent);
+          `).get(agent);
     return {
       cost_usd: Number(Number(row?.cost_usd || 0).toFixed(6)),
       input_tokens: Number(row?.input_tokens || 0),
@@ -5868,48 +7065,32 @@ export class HubDB {
       workspace_id && String(workspace_id).trim() && String(workspace_id).trim().toLowerCase() !== 'all'
         ? String(workspace_id).trim().toLowerCase()
         : null;
-    const whereSql = cleanWs ? 'WHERE workspace_id = ?' : '';
-    const params = cleanWs ? [cleanWs] : [];
 
-    const totalRow = this.db
-      .prepare(`
-        SELECT COALESCE(SUM(cost_usd), 0) AS cost_usd,
-               COALESCE(SUM(input_tokens), 0) AS input_tokens,
-               COALESCE(SUM(output_tokens), 0) AS output_tokens,
-               COUNT(*) AS turns
-        FROM runner_usage
-        ${whereSql}
-      `)
-      .get(...params);
-
-    const agentRows = this.db
-      .prepare(`
-        SELECT agent_id,
-               COALESCE(SUM(cost_usd), 0) AS cost_usd,
-               COALESCE(SUM(input_tokens), 0) AS input_tokens,
-               COALESCE(SUM(output_tokens), 0) AS output_tokens,
-               COUNT(*) AS turns
-        FROM runner_usage
-        ${whereSql}
-        GROUP BY agent_id
-        ORDER BY cost_usd DESC, turns DESC, agent_id ASC
-      `)
-      .all(...params);
-
-    const modelRows = this.db
-      .prepare(`
-        SELECT model,
-               provider,
-               COALESCE(SUM(cost_usd), 0) AS cost_usd,
-               COALESCE(SUM(input_tokens), 0) AS input_tokens,
-               COALESCE(SUM(output_tokens), 0) AS output_tokens,
-               COUNT(*) AS turns
-        FROM runner_usage
-        ${whereSql}
-        GROUP BY model, provider
-        ORDER BY cost_usd DESC, turns DESC, model ASC
-      `)
-      .all(...params);
+    // Single covering-index aggregation pass computing totals, per-agent, and per-model rollups together.
+    const groupedRows = cleanWs
+      ? this._stmt(`
+          SELECT agent_id,
+                 model,
+                 provider,
+                 COALESCE(SUM(cost_usd), 0) AS cost_usd,
+                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                 COUNT(*) AS turns
+          FROM runner_usage
+          WHERE workspace_id = ?
+          GROUP BY agent_id, model, provider
+        `).all(cleanWs)
+      : this._stmt(`
+          SELECT agent_id,
+                 model,
+                 provider,
+                 COALESCE(SUM(cost_usd), 0) AS cost_usd,
+                 COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                 COUNT(*) AS turns
+          FROM runner_usage
+          GROUP BY agent_id, model, provider
+        `).all();
 
     const runnerMetaById = new Map();
     for (const entry of runnerAgents || []) {
@@ -5921,22 +7102,64 @@ export class HubDB {
       });
     }
 
-    const byAgentMap = new Map();
-    for (const r of agentRows) {
-      const meta = runnerMetaById.get(r.agent_id) || { max_budget_usd: null, budget_paused: false };
-      byAgentMap.set(r.agent_id, {
-        agent_id: r.agent_id,
-        cost_usd: Number(Number(r.cost_usd || 0).toFixed(6)),
-        input_tokens: Number(r.input_tokens || 0),
-        output_tokens: Number(r.output_tokens || 0),
-        turns: Number(r.turns || 0),
-        max_budget_usd: meta.max_budget_usd,
-        budget_paused: meta.budget_paused,
-      });
+    let totalCost = 0;
+    let totalIn = 0;
+    let totalOut = 0;
+    let totalTurns = 0;
+    const byAgentAcc = new Map();
+    const byModelAcc = new Map();
+
+    for (const r of groupedRows) {
+      const cost = Number(r.cost_usd || 0);
+      const inTok = Number(r.input_tokens || 0);
+      const outTok = Number(r.output_tokens || 0);
+      const turns = Number(r.turns || 0);
+      totalCost += cost;
+      totalIn += inTok;
+      totalOut += outTok;
+      totalTurns += turns;
+
+      let ag = byAgentAcc.get(r.agent_id);
+      if (!ag) {
+        const meta = runnerMetaById.get(r.agent_id) || { max_budget_usd: null, budget_paused: false };
+        ag = {
+          agent_id: r.agent_id,
+          cost_usd: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          turns: 0,
+          max_budget_usd: meta.max_budget_usd,
+          budget_paused: meta.budget_paused,
+        };
+        byAgentAcc.set(r.agent_id, ag);
+      }
+      ag.cost_usd += cost;
+      ag.input_tokens += inTok;
+      ag.output_tokens += outTok;
+      ag.turns += turns;
+
+      const mKey = `${r.model || ''}\0${r.provider || ''}`;
+      let mod = byModelAcc.get(mKey);
+      if (!mod) {
+        mod = {
+          model: r.model || '(default)',
+          provider: r.provider || '',
+          cost_usd: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          turns: 0,
+        };
+        byModelAcc.set(mKey, mod);
+      }
+      mod.cost_usd += cost;
+      mod.input_tokens += inTok;
+      mod.output_tokens += outTok;
+      mod.turns += turns;
     }
+
     for (const [id, meta] of runnerMetaById.entries()) {
-      if (!byAgentMap.has(id)) {
-        byAgentMap.set(id, {
+      if (!byAgentAcc.has(id)) {
+        byAgentAcc.set(id, {
           agent_id: id,
           cost_usd: 0,
           input_tokens: 0,
@@ -5948,25 +7171,20 @@ export class HubDB {
       }
     }
 
-    const by_agent = [...byAgentMap.values()].sort(
-      (a, b) => b.cost_usd - a.cost_usd || b.turns - a.turns || a.agent_id.localeCompare(b.agent_id),
-    );
-    const by_model = modelRows.map((r) => ({
-      model: r.model || '(default)',
-      provider: r.provider || '',
-      cost_usd: Number(Number(r.cost_usd || 0).toFixed(6)),
-      input_tokens: Number(r.input_tokens || 0),
-      output_tokens: Number(r.output_tokens || 0),
-      turns: Number(r.turns || 0),
-    }));
+    const by_agent = [...byAgentAcc.values()]
+      .map((a) => ({ ...a, cost_usd: Number(a.cost_usd.toFixed(6)) }))
+      .sort((a, b) => b.cost_usd - a.cost_usd || b.turns - a.turns || a.agent_id.localeCompare(b.agent_id));
+    const by_model = [...byModelAcc.values()]
+      .map((m) => ({ ...m, cost_usd: Number(m.cost_usd.toFixed(6)) }))
+      .sort((a, b) => b.cost_usd - a.cost_usd || b.turns - a.turns || a.model.localeCompare(b.model));
 
     return {
       ok: true,
       workspace_id: cleanWs || 'all',
-      total_cost_usd: Number(Number(totalRow?.cost_usd || 0).toFixed(6)),
-      total_input_tokens: Number(totalRow?.input_tokens || 0),
-      total_output_tokens: Number(totalRow?.output_tokens || 0),
-      turns: Number(totalRow?.turns || 0),
+      total_cost_usd: Number(totalCost.toFixed(6)),
+      total_input_tokens: totalIn,
+      total_output_tokens: totalOut,
+      turns: totalTurns,
       by_agent,
       by_model,
     };
@@ -6295,8 +7513,7 @@ export class HubDB {
     if (!r) return null;
     const needsReview = r.trigger_type === 'cron' && Boolean(r.enabled) && !r.schedule_confirmed;
     const wsId = r.workspace_id || 'default';
-    const ws = this.getWorkspace(wsId);
-    const cwd = ws?.cwd || '';
+    const cwd = r._workspace_cwd !== undefined ? r._workspace_cwd || '' : this.getWorkspace(wsId)?.cwd || '';
     return {
       id: r.id,
       workspace_id: wsId,
@@ -6331,17 +7548,28 @@ export class HubDB {
     const conds = [];
     const params = [];
     if (workspace_id && workspace_id !== 'all') {
-      conds.push('workspace_id = ?');
+      conds.push('a.workspace_id = ?');
       params.push(String(workspace_id).trim().toLowerCase());
     }
-    if (enabledOnly) conds.push("enabled = 1 AND (trigger_type != 'cron' OR schedule_confirmed = 1)");
+    if (enabledOnly) conds.push("a.enabled = 1 AND (a.trigger_type != 'cron' OR a.schedule_confirmed = 1)");
     const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-    const rows = this.db.prepare(`SELECT * FROM automations ${whereSql} ORDER BY created_at DESC, name ASC`).all(...params);
+    const rows = this._stmt(`
+      SELECT a.*, COALESCE(w.cwd, '') AS _workspace_cwd
+      FROM automations a
+      LEFT JOIN workspaces w ON w.id = COALESCE(NULLIF(a.workspace_id, ''), 'default')
+      ${whereSql}
+      ORDER BY a.created_at DESC, a.name ASC
+    `).all(...params);
     return rows.map((r) => this.hydrateAutomation(r));
   }
 
   getAutomation(id) {
-    const row = this.db.prepare('SELECT * FROM automations WHERE id = ?').get(String(id || '').trim());
+    const row = this._stmt(`
+      SELECT a.*, COALESCE(w.cwd, '') AS _workspace_cwd
+      FROM automations a
+      LEFT JOIN workspaces w ON w.id = COALESCE(NULLIF(a.workspace_id, ''), 'default')
+      WHERE a.id = ?
+    `).get(String(id || '').trim());
     return this.hydrateAutomation(row);
   }
 
