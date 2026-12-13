@@ -184,6 +184,17 @@ function httpRequest(urlStr, { method = 'GET', headers = {}, body = null, timeou
     if (bodyBuf) reqHeaders['Content-Length'] = String(bodyBuf.length);
 
     let gotHeaders = false;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      activeHttpReqs.delete(req);
+      err.connectionRefused = !gotHeaders && err.code === 'ECONNREFUSED';
+      reject(err);
+    };
+    const interrupted = () => {
+      if (!settled) fail(Object.assign(new Error('Incomplete HTTP response'), { code: 'ECONNRESET' }));
+    };
     const req = lib.request(
       {
         hostname: u.hostname,
@@ -197,7 +208,13 @@ function httpRequest(urlStr, { method = 'GET', headers = {}, body = null, timeou
         gotHeaders = true;
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
+        res.on('aborted', interrupted);
+        res.on('error', fail);
+        res.on('close', interrupted);
         res.on('end', () => {
+          if (settled) return;
+          if (res.complete === false) return interrupted();
+          settled = true;
           activeHttpReqs.delete(req);
           resolve({
             status: res.statusCode || 0,
@@ -211,13 +228,9 @@ function httpRequest(urlStr, { method = 'GET', headers = {}, body = null, timeou
     req.setTimeout(timeoutMs, () => {
       req.destroy(new Error('Request timed out'));
     });
-    req.on('error', (err) => {
-      activeHttpReqs.delete(req);
-      err.beforeHeaders = !gotHeaders;
-      reject(err);
-    });
+    req.on('error', fail);
     req.on('close', () => {
-      activeHttpReqs.delete(req);
+      if (!gotHeaders) interrupted();
     });
     if (bodyBuf) req.write(bodyBuf);
     req.end();
@@ -489,18 +502,21 @@ function startClaudeChannelStream() {
   connectClaudeChannelSse(1000);
 }
 
+// A reset before headers can still follow a commit. Even reads can advance a
+// cursor, and server/discover updates presence. Only replay known pure methods.
+const replayableMethods = new Set(['ping', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list']);
+
+function writeRpcError(rpc, code, message) {
+  const requests = Array.isArray(rpc) ? rpc : [rpc];
+  const replies = requests
+    .filter((r) => r?.id !== undefined)
+    .map(({ id }) => ({ jsonrpc: '2.0', id, error: { code, message } }));
+  if (replies.length) writeMessage(Array.isArray(rpc) ? replies : replies[0]);
+}
+
 async function forwardRpc(rpc) {
   const ready = await ensureServerRunning();
-  if (!ready) {
-    if (rpc && rpc.id !== undefined) {
-      writeMessage({
-        jsonrpc: '2.0',
-        id: rpc.id,
-        error: { code: -32001, message: `Agent Hub server unreachable at ${baseUrl}` },
-      });
-    }
-    return;
-  }
+  if (!ready) return writeRpcError(rpc, -32001, `Agent Hub server unreachable at ${baseUrl}`);
 
   const token = sanitizeAuthToken(readExistingToken(config));
   const targetUrl = agent ? `${baseUrl}/mcp?agent=${encodeURIComponent(agent)}` : `${baseUrl}/mcp`;
@@ -540,38 +556,25 @@ async function forwardRpc(rpc) {
       ? Math.max(330000, (Math.min(argTimeoutSec || 60, 300) + 30) * 1000)
       : Math.max(130000, (Math.min(argTimeoutSec || 60, 300) + 30) * 1000);
 
+  const requests = Array.isArray(rpc) ? rpc : [rpc];
+  const replayable = requests.every((request) => replayableMethods.has(request?.method));
+  const warning = replayable ? '' : 'Outcome unknown. The hub may have processed the request. Check hub state before retrying. ';
+  const post = () => httpRequest(targetUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(outboundRpc),
+    timeoutMs: rpcTimeoutMs,
+    longPoll: isLongPoll,
+  });
+
   try {
     let res;
     try {
-      res = await httpRequest(targetUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(outboundRpc),
-        timeoutMs: rpcTimeoutMs,
-        longPoll: isLongPoll,
-      });
-    } catch (firstErr) {
-      if (
-        firstErr?.beforeHeaders &&
-        (firstErr?.code === 'ECONNREFUSED' || firstErr?.code === 'ECONNRESET') &&
-        !stdoutClosed &&
-        !(isLongPoll && stdinEnded)
-      ) {
-        const restarted = await ensureServerRunning();
-        if (restarted) {
-          res = await httpRequest(targetUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(outboundRpc),
-            timeoutMs: rpcTimeoutMs,
-            longPoll: isLongPoll,
-          });
-        } else {
-          throw firstErr;
-        }
-      } else {
-        throw firstErr;
-      }
+      res = await post();
+    } catch (err) {
+      const retry = err.connectionRefused || (replayable && err.code === 'ECONNRESET');
+      if (!retry || stdoutClosed || (isLongPoll && stdinEnded) || !(await ensureServerRunning())) throw err;
+      res = await post();
     }
     const newSid = res.headers['mcp-session-id'];
     if (newSid) mcpSessionId = Array.isArray(newSid) ? newSid[0] : newSid;
@@ -584,31 +587,17 @@ async function forwardRpc(rpc) {
       }
       return;
     }
-    if (!res.text.trim()) return;
 
     let parsed;
     try {
       parsed = JSON.parse(res.text);
     } catch {
-      if (rpc && rpc.id !== undefined) {
-        writeMessage({
-          jsonrpc: '2.0',
-          id: rpc.id,
-          error: { code: -32003, message: `HTTP ${res.status}: ${res.text.slice(0, 200)}` },
-        });
-      }
-      return;
+      // A close-delimited response can look complete even if its JSON was cut short.
+      return writeRpcError(rpc, -32003, `${warning}HTTP ${res.status}: invalid or empty JSON response`);
     }
 
-    if (res.status >= 400 && !parsed.jsonrpc) {
-      if (rpc && rpc.id !== undefined) {
-        writeMessage({
-          jsonrpc: '2.0',
-          id: rpc.id,
-          error: { code: -32003, message: parsed.error || `HTTP ${res.status}` },
-        });
-      }
-      return;
+    if (res.status >= 400 && !parsed?.jsonrpc && !Array.isArray(parsed)) {
+      return writeRpcError(rpc, -32003, parsed?.error || `HTTP ${res.status}`);
     }
 
     if (claudeChannel && rpc?.method === 'initialize' && parsed?.result) {
@@ -630,7 +619,6 @@ async function forwardRpc(rpc) {
 
     // Keep a chosen handle local to this proxy, including when upstream HTTP is stateless.
     // Registration on behalf of another agent, failed calls and older servers do not switch it.
-    const requests = Array.isArray(rpc) ? rpc : [rpc];
     const replies = Array.isArray(parsed) ? new Map(parsed.map((r) => [r?.id, r])) : null;
     for (const request of requests) {
       if (request?.method !== 'tools/call' || request.params?.arguments?.use_for_session !== true ||
@@ -649,13 +637,7 @@ async function forwardRpc(rpc) {
     }
     writeMessage(parsed);
   } catch (err) {
-    if (rpc && rpc.id !== undefined) {
-      writeMessage({
-        jsonrpc: '2.0',
-        id: rpc.id,
-        error: { code: -32002, message: `Hub proxy error: ${err.message}` },
-      });
-    }
+    writeRpcError(rpc, -32002, `Hub proxy error: ${err.connectionRefused ? '' : warning}${err.message}`);
   }
 }
 
