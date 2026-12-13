@@ -427,6 +427,55 @@ test('HubDB indexed mentions_for remains exact beyond 550 intervening messages',
   }
 });
 
+for (const mode of ['browse', 'channel name', 'message text']) {
+  test(`HubDB pages past ineligible roots when merging threads by ${mode}`, (t) => {
+    const db = new HubDB(':memory:');
+    t.after(() => db.close());
+    db.ensureChannel('project', '', 'human', { display_name: 'Lab' });
+    db.ensureChannel('other');
+    const [busy, quiet] = mode === 'message text' ? ['other', 'project'] : ['project', 'other'];
+    const query = mode === 'browse' ? '' : '#lab';
+    const post = (channel, body, extra = {}) => db.postMessage({ channel, sender: 'human', body, ...extra });
+
+    // Record the expected visible roots independently of the index. Both channels
+    // match the search, one via its display name and the other via message text.
+    const expected = [];
+    for (let i = 0; i < 32; i++) {
+      const root = post(quiet, `#lab older ${i}`, { kind: 'proposal' });
+      expected.unshift({ ...root, latest: root.seq, matched: root.seq });
+    }
+    const recent = post(busy, 'new discussion', { to: ['alpha', 'beta'], meta: { blind_compare: true } });
+    const hit = post(busy, '#lab update', { reply_to: recent.seq, kind: 'proposal' });
+    const last = post(busy, 'follow-up', { reply_to: recent.seq });
+    expected.unshift({ ...recent, latest: last.seq, matched: mode === 'message text' ? hit.seq : last.seq });
+
+    const sealed = post(busy, '#lab private', { sender: 'alpha', reply_to: recent.seq });
+    assert.equal(sealed.meta.blind_sealed, true);
+    const deleted = post(busy, 'removed');
+    post(busy, '#lab orphan', { reply_to: deleted.seq });
+    db.deleteMessage(deleted.seq);
+    for (let i = 0; i < 80; i++) {
+      post(busy, `#lab notice ${i}`, { sender: 'system', kind: 'status', meta: { managed: true, status: 'interrupted' } });
+    }
+
+    const saved = expected.filter((_, i) => i % 2 === 0);
+    const keys = ({ seq, latest, matched }) => [seq, latest, matched];
+    for (const limit of [1, 2, 30]) {
+      for (const filters of [{}, { review: true }, { saved: saved.map(r => r.id) }]) {
+        const visible = filters.saved ? saved : expected;
+        let before = null;
+        for (let offset = 0; offset < visible.length; offset += limit) {
+          const page = db.listThreads({ workspace: 'default', query, before, limit, ...filters });
+          const rows = visible.slice(offset, offset + limit);
+          assert.deepEqual(page.threads.map(keys), rows.map(keys));
+          assert.equal(page.next, offset + limit < visible.length ? rows.at(-1).latest : null);
+          before = page.next;
+        }
+      }
+    }
+  });
+}
+
 test('HubDB presence decay, reactions, threads, pins, edit/delete, and claim TTL work accurately', () => {
   const db = new HubDB(':memory:', { presence: { onlineMinutes: 5, idleMinutes: 30 } });
   try {

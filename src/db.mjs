@@ -2874,27 +2874,29 @@ export class HubDB {
     // Fast path 1: no text query & no saved filter -> 2-phase lightweight index merge, hydrating only top (size + 1).
     if (!search && savedIds === null) {
       const fanOut = (stmt, perChLimit, sortKey) => {
-        let out = [], capped = false;
+        let out = [], newestTail = null;
         for (const c of activeChannels) {
           const rows = before !== null ? stmt.all(c.name, before, perChLimit) : stmt.all(c.name, perChLimit);
-          if (rows.length === perChLimit) capped = true;
+          if (rows.length === perChLimit) newestTail = Math.max(newestTail ?? 0, rows.at(-1)[sortKey]);
           if (rows.length) out = out.length ? (out.push(...rows), out) : rows;
         }
         if (activeChannels.length > 1 && out.length > 1) out.sort((a, b) => b[sortKey] - a[sortKey]);
-        return { rows: out, capped };
+        return { rows: out, newestTail };
       };
       const indexStmt = this._stmt(
         `SELECT t.root_seq, t.channel, t.latest_seq, t.replies, t.pending_seq, t.interrupted
          FROM thread_index t WHERE t.channel = ? ${beforeCond} ${reviewCond} ORDER BY t.latest_seq DESC LIMIT ?`,
       );
-      const { rows: indexRows, capped: anyCapped } = fanOut(indexStmt, want + 10, 'latest_seq');
+      const { rows: indexRows, newestTail } = fanOut(indexStmt, want + 10, 'latest_seq');
       const hydrateOneStmt = this._stmt(`SELECT ${coreCols}, ${latestMatchCols} ${threadFrom} WHERE t.root_seq = ? AND t.channel = ? AND ${rootVisibleCond}`);
       const collected = [];
       for (let i = 0; i < indexRows.length && collected.length < want; i++) {
         const row = hydrateOneStmt.get(indexRows[i].root_seq, indexRows[i].channel);
         if (row) collected.push(row);
       }
-      if (collected.length >= want || !anyCapped) return paginate(collected);
+      // Each capped channel may still have unseen roots just below its last
+      // candidate. Older rows from other channels cannot safely fill that gap.
+      if (newestTail === null || (collected.length === want && collected.at(-1).latest >= newestTail)) return paginate(collected);
       const perChStmt = this._stmt(
         `SELECT ${coreCols}, ${latestMatchCols} ${threadFrom}
          WHERE t.channel = ? ${beforeCond} ${reviewCond} AND ${rootVisibleCond} ORDER BY t.latest_seq DESC LIMIT ?`,
@@ -2926,10 +2928,12 @@ export class HubDB {
 
     if (matchedChannels.length > 0 && savedIds === null) {
       const chStmt = this._stmt(
-        `SELECT t.root_seq, t.channel, t.latest_seq FROM thread_index t WHERE t.channel = ? ${beforeCond} ${reviewCond} ORDER BY t.latest_seq DESC LIMIT ?`,
+        `SELECT t.root_seq, t.channel, t.latest_seq FROM thread_index t
+         JOIN messages r ON r.seq = t.root_seq AND r.channel = t.channel
+         WHERE t.channel = ? ${beforeCond} ${reviewCond} AND ${rootVisibleCond} ORDER BY t.latest_seq DESC LIMIT ?`,
       );
       for (const chName of matchedChannels) {
-        for (const r of before !== null ? chStmt.all(chName, before, want * 2) : chStmt.all(chName, want * 2)) {
+        for (const r of before !== null ? chStmt.all(chName, before, want) : chStmt.all(chName, want)) {
           addCand(r.root_seq, r.channel, r.latest_seq, r.latest_seq);
         }
       }
@@ -2942,9 +2946,9 @@ export class HubDB {
       for (const r of rows) if (chSet.has(r.channel)) addCand(r.root_seq, r.channel, r.latest_seq, r.latest_seq);
     }
 
-    let searchRowsCapped = false;
+    let searchTail = null;
     const searchLimit = savedIds === null ? want + 16 : 0;
-    const runOtherChannelsSearch = (capLimit) => {
+    const runOtherChannelsSearch = (capLimit, visibleOnly = false) => {
       const chPh = sqlPlaceholders(otherChannels.length), charLen = [...search].length;
       const canUseTrigram = this.trigramFtsAvailable && charLen >= 3 && !(search.startsWith('@') && charLen < 4);
       const limitClause = capLimit > 0 ? 'LIMIT ?' : '';
@@ -2953,9 +2957,10 @@ export class HubDB {
         SELECT t.root_seq AS root, t.channel, t.latest_seq AS latest, max(m.seq) AS matched
         FROM ${fromJoin}
         JOIN thread_index t ON t.root_seq = coalesce(m.reply_to, m.seq) AND t.channel = m.channel
+        ${visibleOnly ? 'JOIN messages r ON r.seq = t.root_seq AND r.channel = t.channel' : ''}
         WHERE ${extraWhere}m.channel IN (${chPh}) AND m.deleted_at IS NULL AND ${blindVisibleSql('m')}
           AND (instr(lower(m.subject), ?) OR instr(lower(m.body), ?) OR instr(lower('@' || m.sender), ?))
-          ${beforeCond} ${reviewCond}
+          ${beforeCond} ${reviewCond} ${visibleOnly ? `AND ${rootVisibleCond}` : ''}
         GROUP BY t.root_seq, t.channel ORDER BY t.latest_seq DESC ${limitClause}
       `;
       if (canUseTrigram) {
@@ -2974,7 +2979,7 @@ export class HubDB {
 
     if (otherChannels.length > 0) {
       const matchRows = runOtherChannelsSearch(searchLimit);
-      if (searchLimit > 0 && matchRows.length === searchLimit) searchRowsCapped = true;
+      if (searchLimit > 0 && matchRows.length === searchLimit) searchTail = matchRows.at(-1).latest;
       for (const r of matchRows) addCand(r.root, r.channel, r.matched, r.latest);
     }
     if (candidatesByKey.size === 0) return { threads: [], next: null };
@@ -2991,8 +2996,10 @@ export class HubDB {
       return out;
     };
     let sliced = hydrateRanked([...candidatesByKey.values()]);
-    if (sliced.length < want && searchRowsCapped && otherChannels.length > 0) {
-      for (const r of runOtherChannelsSearch(0)) addCand(r.root, r.channel, r.matched, r.latest);
+    // Older channel-name matches can mask unseen text hits. Only on retry,
+    // check root visibility before LIMIT so the result set stays bounded.
+    if (searchTail !== null && (sliced.length < want || sliced.at(-1).row.latest < searchTail)) {
+      for (const r of runOtherChannelsSearch(want, true)) addCand(r.root, r.channel, r.matched, r.latest);
       sliced = hydrateRanked([...candidatesByKey.values()]);
     }
     const threads = sliced.slice(0, size).map(({ row, matched }) => {
