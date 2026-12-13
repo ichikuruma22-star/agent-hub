@@ -3915,6 +3915,53 @@ export class HubDB {
     return this.claimTarget(params);
   }
 
+  #leaseConflict(claim) {
+    const patterns = (c) => {
+      const paths = new Set(c.paths);
+      if (c.file_path) paths.add(normalizeLeasePath(c.file_path));
+      return paths;
+    };
+    const requested = patterns(claim);
+    if (!requested.size) return null;
+
+    const others = this.db
+      .prepare("SELECT * FROM claims WHERE status = 'active' AND scope_key != ? AND workspace_id = ?")
+      .all(claim.scope_key, claim.workspace_id);
+    for (const row of others) {
+      const other = this.hydrateClaim(row);
+      if (other.expired || other.owner === claim.owner) continue;
+      if (other.mode !== 'exclusive' && claim.mode !== 'exclusive') continue;
+      const held = patterns(other);
+      const overlapping = [];
+      for (const mine of requested) {
+        for (const theirs of held) {
+          if (leasePatternsOverlap(mine, theirs)) {
+            overlapping.push({ requested: mine, held: theirs });
+          }
+        }
+      }
+      if (overlapping.length > 0) {
+        const overlapPaths = [...new Set(overlapping.map((o) => o.requested))];
+        return {
+          ok: false,
+          conflict: true,
+          reason: 'lease_overlap',
+          owner: other.owner,
+          overlapping_paths: overlapPaths,
+          overlaps: overlapping,
+          message: `Lease conflict with @${other.owner} on '${other.scope_key}' (overlapping paths: ${overlapPaths.join(', ')}).`,
+          claim: other,
+        };
+      }
+    }
+    return null;
+  }
+
+  #assertLeaseAvailable(claim) {
+    const conflict = this.#leaseConflict(claim);
+    if (conflict) throw statusError(409, conflict.message);
+  }
+
   claimTarget({
     scope_key,
     contest = '',
@@ -3991,54 +4038,19 @@ export class HubDB {
       };
     }
 
-    // Glob/prefix lease overlap check against other active unexpired exclusive leases
-    const candidatePatterns = [...cleanPaths];
-    if (cleanFilePath && !candidatePatterns.includes(normalizeLeasePath(cleanFilePath))) {
-      candidatePatterns.push(normalizeLeasePath(cleanFilePath));
-    }
-    if (!force && candidatePatterns.length > 0) {
-      const others = this.db
-        .prepare("SELECT * FROM claims WHERE status = 'active' AND scope_key != ? AND workspace_id = ?")
-        .all(key, cleanWs);
-      for (const row of others) {
-        const other = this.hydrateClaim(row);
-        if (other.expired || other.owner === normOwner) continue;
-        // Conflict if the existing lease is exclusive (or if incoming is exclusive against another active lease).
-        if (other.mode !== 'exclusive' && cleanMode !== 'exclusive') continue;
-        const otherPatterns = [...other.paths];
-        if (other.file_path && !otherPatterns.includes(normalizeLeasePath(other.file_path))) {
-          otherPatterns.push(normalizeLeasePath(other.file_path));
-        }
-        if (!otherPatterns.length) continue;
-        const overlapping = [];
-        for (const mine of candidatePatterns) {
-          for (const theirs of otherPatterns) {
-            if (leasePatternsOverlap(mine, theirs)) {
-              overlapping.push({ requested: mine, held: theirs });
-            }
-          }
-        }
-        if (overlapping.length > 0) {
-          const overlapPaths = [...new Set(overlapping.map((o) => o.requested))];
-          return {
-            ok: false,
-            conflict: true,
-            reason: 'lease_overlap',
-            owner: other.owner,
-            overlapping_paths: overlapPaths,
-            overlaps: overlapping,
-            message: `Lease conflict with @${other.owner} on '${other.scope_key}' (overlapping paths: ${overlapPaths.join(', ')}). Pass force=true to override.`,
-            claim: other,
-          };
-        }
-      }
+    // Reclaiming a scope can retain paths that were omitted from this request.
+    const nextFilePath = cleanFilePath || existing?.file_path || '';
+    const existingPaths = safeJsonParse(existing?.paths_json, []);
+    const nextPaths = cleanPaths.length > 0 || (Array.isArray(paths) && paths.length > 0) ? cleanPaths : existingPaths;
+    if (!force) {
+      const conflict = this.#leaseConflict({
+        scope_key: key, workspace_id: cleanWs, owner: normOwner, mode: cleanMode, paths: nextPaths, file_path: nextFilePath,
+      });
+      if (conflict) return { ...conflict, message: conflict.message + ' Pass force=true to override.' };
     }
 
     if (existing) {
-      const nextFilePath = cleanFilePath || existing.file_path || '';
       const nextHash = cleanHash || (cleanFilePath ? this.computeFileSha256(cleanFilePath) : existing.content_hash || '');
-      const existingPaths = safeJsonParse(existing.paths_json, []);
-      const nextPaths = cleanPaths.length > 0 || (Array.isArray(paths) && paths.length > 0) ? cleanPaths : existingPaths;
       const existingDeps = safeJsonParse(existing.depends_on_json, []);
       const nextDeps = cleanDependsOn.length > 0 || (Array.isArray(depends_on) && depends_on.length > 0) ? cleanDependsOn : existingDeps;
       const nextHasFileLease = nextPaths.length > 0 || Boolean(nextFilePath);
@@ -4156,6 +4168,7 @@ export class HubDB {
     if (!existing || existing.status !== 'active') return null;
     if (cleanWs && existing.workspace_id && existing.workspace_id !== cleanWs) return null;
 
+    if (existing.expired) this.#assertLeaseAvailable(existing);
     const rawTtl =
       ttl_minutes === null || ttl_minutes === undefined || ttl_minutes === ''
         ? DEFAULT_FILE_LEASE_TTL_MINUTES
@@ -4330,16 +4343,21 @@ export class HubDB {
     const nextOwner = patch.owner !== undefined ? normalizeAgent(patch.owner, this.aliases) || existing.owner : existing.owner;
     const nextSummary = patch.summary !== undefined ? String(patch.summary) : existing.summary;
     const nextNotes = patch.notes !== undefined ? String(patch.notes) : existing.notes;
-    const nextPathsJson =
-      patch.paths !== undefined
-        ? JSON.stringify(parseStringList(patch.paths, 50).map((p) => normalizeLeasePath(p)).filter(Boolean))
-        : existing.paths_json || '[]';
+    const nextPaths = patch.paths === undefined
+      ? existing.paths
+      : parseStringList(patch.paths, 50).map((p) => normalizeLeasePath(p)).filter(Boolean);
+    const nextPathsJson = JSON.stringify(nextPaths);
     const nextMode =
       patch.mode !== undefined
         ? String(patch.mode).trim().toLowerCase() === 'shared'
           ? 'shared'
           : 'exclusive'
         : existing.mode || 'exclusive';
+    const leaseChanged = nextOwner !== existing.owner || nextMode !== existing.mode || nextPathsJson !== existing.paths_json;
+    const expired = existing.expires_at && Date.parse(existing.expires_at) < Date.now();
+    if (nextStatus === 'active' && !expired && (existing.status !== 'active' || leaseChanged)) {
+      this.#assertLeaseAvailable({ ...existing, owner: nextOwner, mode: nextMode, paths: nextPaths });
+    }
     const nextDependsJson =
       patch.depends_on !== undefined
         ? JSON.stringify(
@@ -4386,6 +4404,9 @@ export class HubDB {
     const existing = this.getClaim(key, workspace_id);
     if (!existing) return { ok: false, message: `Claim '${key}' not found` };
     const newStatus = ['done', 'released', 'blocked', 'active'].includes(status) ? status : 'done';
+    if (newStatus === 'active' && existing.status !== 'active') {
+      return { ok: true, claim: this.updateClaim(existing.id, { status: newStatus, notes: notes || existing.notes }) };
+    }
     const ts = nowIso();
     this.db.prepare(`
       UPDATE claims SET status = ?, notes = CASE WHEN ? != '' THEN ? ELSE notes END, updated_at = ?

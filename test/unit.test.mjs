@@ -999,6 +999,43 @@ test('v3.1.0 Hook endpoint browser/CSRF hardening without user-controlled auth b
   assert.equal(fwdRes.status, 403);
 });
 
+test('Exclusive leases cannot be acquired by editing or reactivating a conflicting claim', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const first = { scope_key: 'one', owner: 'alice', paths: ['src/**'] };
+  const second = { scope_key: 'two', owner: 'bob', paths: ['src/app.js'] };
+  assert.ok(db.claimTarget(first).ok);
+  assert.ok(db.claimTarget({ ...second, paths: ['lib/**'] }).ok);
+  const before = db.getClaim('two');
+  assert.throws(() => db.updateClaim('two', { paths: second.paths, notes: 'changed' }), { status: 409 });
+  assert.deepEqual(db.getClaim('two'), before);
+
+  db.releaseClaim({ scope_key: 'one' });
+  db.updateClaim('two', { paths: second.paths });
+  assert.throws(() => db.updateClaim('one', { status: 'active' }), { status: 409 });
+  assert.throws(() => db.releaseClaim({ scope_key: 'one', status: 'active' }), { status: 409 });
+  assert.equal(db.claimTarget({ scope_key: 'one', owner: 'alice' }).conflict, true);
+  assert.equal(db.getClaim('one').status, 'done');
+
+  assert.ok(db.claimTarget({ ...first, workspace_id: 'other' }).ok);
+  assert.ok(db.claimTarget({ ...first, force: true }).ok);
+});
+
+test('Exclusive lease checks respect shared mode, ownership and expiry', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const shared = { paths: ['src/**'], mode: 'shared' };
+  db.claimTarget({ ...shared, scope_key: 'one', owner: 'alice' });
+  db.claimTarget({ ...shared, scope_key: 'two', owner: 'bob' });
+  assert.throws(() => db.updateClaim('two', { mode: 'exclusive' }), { status: 409 });
+  db.updateClaim('two', { mode: 'exclusive', owner: 'alice' });
+  assert.throws(() => db.updateClaim('two', { owner: 'bob' }), { status: 409 });
+  db.db.prepare('UPDATE claims SET expires_at = ? WHERE scope_key = ?').run('2000-01-01T00:00:00Z', 'two');
+  db.updateClaim('one', { owner: 'bob' });
+  assert.throws(() => db.renewClaim('two'), { status: 409 });
+  assert.ok(db.getClaim('two').expired);
+});
+
 test('v3.2.0 Auto-expiring 60m file leases with live-session heartbeat renewal and crash expiry takeover', (t) => {
   const db = new HubDB(':memory:');
   t.after(() => db.close());
