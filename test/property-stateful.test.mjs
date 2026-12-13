@@ -765,7 +765,7 @@ describe('Bug Class #14: Auto-Wake delay clamping, clock jumps, invalid timers, 
           graceMs: gen.int(0, 30_000),
           cooldownMs: gen.pick([0, 5000, 30_000, 60_000, 600_000, 9_999_999]),
           clocks: clocksGen,
-          corruptGrace: gen.pick([30_001, Number.NaN, Number.POSITIVE_INFINITY]),
+          corruptGrace: gen.pick([-30_000, -5, -1, 30_001, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]),
         }),
         ({ graceMs, cooldownMs, clocks, corruptGrace }) => {
           resetMessagesAndClaims(db);

@@ -369,6 +369,161 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
       rmDirSafe(tmp);
     }
   });
+
+  it('blocks static asset symlink escapes outside publicDir (CE-11)', async () => {
+    const tmp = makeTempDir('static-symlink');
+    const hub = createHubServer({
+      port: 0,
+      dataDir: tmp,
+      runnersEnabled: false,
+      automationsAutoStart: false,
+    });
+    const { url: baseUrl } = await hub.listen();
+    const createdLinks = [];
+    const origPublicDir = hub.config.publicDir;
+
+    try {
+      const outsideDir = path.join(tmp, 'outside-secret');
+      fs.mkdirSync(outsideDir, { recursive: true });
+      const outsideFile = path.join(outsideDir, 'outside.secret');
+      const canary = `STATIC_SYMLINK_CANARY_${hub.token}`;
+      fs.writeFileSync(outsideFile, canary, 'utf8');
+
+      // Prefer an isolated temp publicDir when serveStaticAsset reads config.publicDir dynamically;
+      // fall back to uniquely-named temp symlinks inside origPublicDir/assets if publicRoot was hoisted.
+      const tempPublic = path.join(tmp, 'temp-public');
+      fs.mkdirSync(path.join(tempPublic, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(tempPublic, 'assets', 'probe.js'), '/* probe */\n', 'utf8');
+      hub.config.publicDir = tempPublic;
+      const probeRes = await fetch(`${baseUrl}/assets/probe.js`);
+      let activePublicDir = tempPublic;
+      if (probeRes.status !== 200) {
+        hub.config.publicDir = origPublicDir;
+        activePublicDir = origPublicDir;
+      }
+
+      const tag = `_proptest_ce11_${process.pid}_${Date.now()}`;
+      const assetsDir = path.join(activePublicDir, 'assets');
+      const cases = [];
+
+      const fileLinkName = `${tag}_leak.js`;
+      const fileLinkPath = path.join(assetsDir, fileLinkName);
+      try {
+        fs.symlinkSync(outsideFile, fileLinkPath, 'file');
+        createdLinks.push(fileLinkPath);
+        cases.push(`/assets/${fileLinkName}`);
+      } catch {
+        /* unprivileged Windows cannot create file symlinks */
+      }
+
+      const dirLinkName = `${tag}_dir`;
+      const dirLinkPath = path.join(assetsDir, dirLinkName);
+      try {
+        fs.symlinkSync(outsideDir, dirLinkPath, process.platform === 'win32' ? 'junction' : 'dir');
+        createdLinks.push(dirLinkPath);
+        cases.push(`/assets/${dirLinkName}/outside.secret`);
+      } catch {
+        /* skip if symlinks/junctions are disallowed */
+      }
+
+      if (cases.length > 0) {
+        await forAllAsync(
+          gen.pick(cases),
+          async (symlinkUrl) => {
+            const r = await fetch(`${baseUrl}${symlinkUrl}`);
+            const body = await r.text();
+            assert.ok(
+              [400, 403, 404].includes(r.status),
+              `static symlink escape ${symlinkUrl} returned HTTP ${r.status}`,
+            );
+            assert.ok(!body.includes(canary), `static symlink escape ${symlinkUrl} leaked outside file contents`);
+          },
+          { name: 'http-static-symlink-escape-ce11', trials: 20 },
+        );
+      }
+    } finally {
+      hub.config.publicDir = origPublicDir;
+      for (const p of createdLinks) {
+        try {
+          fs.rmSync(p, { force: true, recursive: true });
+        } catch {
+          /* ignore */
+        }
+      }
+      await hub.close();
+      rmDirSafe(tmp);
+    }
+  });
+
+  it('blocks symlinked backup files in resolveBackupFile and /api/backups/:name/download (CE-12)', async () => {
+    const tmp = makeTempDir('backup-symlink');
+    const hub = createHubServer({
+      port: 0,
+      dataDir: tmp,
+      runnersEnabled: false,
+      automationsAutoStart: false,
+    });
+    const { url: baseUrl } = await hub.listen();
+
+    try {
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: hub.token }),
+      });
+      assert.equal(loginRes.status, 200);
+      const ownerCookie = String(loginRes.headers.get('set-cookie') || '').split(';')[0];
+
+      const backupsDir = path.join(tmp, 'backups');
+      fs.mkdirSync(backupsDir, { recursive: true });
+      const secretTokenPath = path.join(tmp, 'secret.token');
+      assert.ok(fs.existsSync(secretTokenPath), 'expected secret.token in hub dataDir');
+
+      const linkNames = ['evil.sqlite', 'leak-1.sqlite', 'backup_sym.sqlite'];
+      const createdNames = [];
+      for (const name of linkNames) {
+        try {
+          fs.symlinkSync(secretTokenPath, path.join(backupsDir, name), 'file');
+          createdNames.push(name);
+        } catch {
+          /* skip if unprivileged Windows forbids file symlinks */
+        }
+      }
+
+      if (createdNames.length > 0) {
+        await forAllAsync(
+          gen.pick(createdNames),
+          async (symName) => {
+            let resolved = null;
+            let threw = false;
+            try {
+              resolved = hub.db.resolveBackupFile(backupsDir, symName);
+            } catch {
+              threw = true;
+            }
+            assert.ok(
+              threw || resolved === null,
+              `resolveBackupFile followed symlink '${symName}' -> ${JSON.stringify(resolved)}`,
+            );
+
+            const dlRes = await fetch(`${baseUrl}/api/backups/${encodeURIComponent(symName)}/download`, {
+              headers: { Cookie: ownerCookie },
+            });
+            const body = await dlRes.text();
+            assert.ok(
+              [400, 403, 404].includes(dlRes.status),
+              `backup symlink download '${symName}' returned HTTP ${dlRes.status}`,
+            );
+            assert.ok(!body.includes(hub.token), `backup symlink download '${symName}' leaked secret.token!`);
+          },
+          { name: 'http-backup-symlink-escape-ce12', trials: 20 },
+        );
+      }
+    } finally {
+      await hub.close();
+      rmDirSafe(tmp);
+    }
+  });
 });
 
 describe('Bug Class #21: FTS5 query injection & malformed query resilience (src/db.mjs, src/runners/store.mjs)', () => {
