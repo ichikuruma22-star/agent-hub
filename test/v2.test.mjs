@@ -21,7 +21,7 @@ import {
   setupClients,
   upsertTomlSection,
 } from '../cli.mjs';
-import { buildAgentCard } from '../src/a2a.mjs';
+import { buildAgentCard, handleA2aRpc } from '../src/a2a.mjs';
 import { VERSION, loadConfig, resolveDefaultDataDir } from '../src/config.mjs';
 import { PRESETS } from '../src/presets.mjs';
 import { EVERYDAY_CLIENT_ORDER } from '../src/setup-clients.mjs';
@@ -469,6 +469,47 @@ test('v2 MCP 2026-07-28: server/discover, -32022 version errors, stateless /mcp,
 // ---------------------------------------------------------------------------
 // 2. A2A v1.0 Discovery & JSON-RPC Bridge
 // ---------------------------------------------------------------------------
+
+test('GetTask keeps the proposal ID and pending state when replies fill the history page', async (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const runtime = { db, config: { defaultHuman: 'human' } };
+  const proposal = db.postMessage({ channel: 'work', sender: 'author', kind: 'proposal', body: 'Review changes' });
+  const id = String(proposal.seq);
+  const read = async (method) => {
+    const rpc = { jsonrpc: '2.0', id: 1, method, params: { id, historyLength: 2 } };
+    const { result, error } = await handleA2aRpc(runtime, rpc);
+    assert.equal(error, undefined);
+    assert.equal(result.history.length, 2);
+    assert.equal(result.status.message.messageId, result.history.at(-1).messageId);
+    return [result.id, result.status.state, result.metadata.proposal_status];
+  };
+
+  db.postMessage({ channel: 'work', sender: 'peer', reply_to: proposal.seq, body: 'Checking the tests' });
+  const pending = [id, 'TASK_STATE_INPUT_REQUIRED', 'pending'];
+  assert.deepEqual(await read('GetTask'), pending);
+  db.postMessage({ channel: 'work', sender: 'peer', reply_to: proposal.seq, body: 'One question' });
+  assert.deepEqual(await read('GetTask'), pending);
+  assert.deepEqual(await read('tasks/get'), pending);
+
+  db.decideProposal(proposal.seq, { decision: 'approved' });
+  assert.deepEqual(await read('GetTask'), [id, 'TASK_STATE_COMPLETED', 'approved']);
+});
+
+test('GetTask does not substitute a visible reply for a sealed or deleted task', async (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const runtime = { db, config: { defaultHuman: 'human' } };
+  const prompt = db.postMessage({ sender: 'human', to: ['alice', 'bob'], body: 'Compare', meta: { blind: true } });
+  const task = db.postMessage({ sender: 'alice', reply_to: prompt.seq, body: 'First answer' });
+  db.postMessage({ sender: 'human', reply_to: task.seq, body: 'Follow-up' });
+  const rpc = { jsonrpc: '2.0', id: 1, method: 'GetTask', params: { id: String(task.seq), historyLength: 1 } };
+  const get = (boundAgent) => handleA2aRpc(runtime, rpc, '', { boundAgent });
+  assert.equal((await get('alice')).result.id, String(task.seq));
+  assert.equal((await get('bob')).error.code, -32001);
+  db.deleteMessage(task.seq);
+  assert.equal((await get('alice')).error.code, -32001);
+});
 
 test('v2 A2A v1.0: agent-card.json + agent.json alias, auth-gated agents.json, and POST /a2a/v1 message/send & tasks/get', async () => {
   const ctx = await startTestHub();
