@@ -25,7 +25,7 @@ npm test
 
 ## Browser checks
 
-Full CI runs also open a temporary room in Chromium and WebKit. These tests check same-name mentions, blind comparisons and scrolling with a phone keyboard open. To run them locally from the repository root, install Playwright in the test directory.
+Full CI runs also open a temporary room in Chromium and WebKit. The tests cover same-name mentions, blind comparisons, scrolling above the keyboard, routine drafts and project switches while a response is delayed. To run them locally from the repository root, install Playwright in the test directory.
 
 ```bash
 npm install --prefix test/browser --no-save --no-package-lock --ignore-scripts --no-fund --no-audit playwright@1.63.0

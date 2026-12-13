@@ -70,6 +70,81 @@ export function renderMemoryProfileEditor({
   </form>`;
 }
 
+/** Local wall time on the server is the clock used by matchesCron(). */
+export function scheduleExpression(repeat, time, custom = '') {
+  if (repeat === 'custom') return String(custom).trim();
+  const match = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) return '';
+  const days = { weekdays: '1-5', daily: '*', monday: '1' }[repeat];
+  return days ? `${Number(match[2])} ${Number(match[1])} * * ${days}` : '';
+}
+
+function scheduleLabel(expr) {
+  const text = String(expr || '').trim();
+  const match = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(\*|1-5|[0-7])$/.exec(text);
+  if (!match) return text || 'No schedule';
+  const [, minutes, hours, days] = match;
+  const day = days === '*' ? 'Daily' : days === '1-5' ? 'Weekdays'
+    : ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][Number(days) % 7];
+  return `${day} at ${hours.padStart(2, '0')}:${minutes.padStart(2, '0')}`;
+}
+
+function routineTrigger(a, status) {
+  if (a.trigger_type === 'cron') {
+    const schedule = `${scheduleLabel(a.cron_expr)} · ${status?.timeZone || 'Server time'}`;
+    return ['clock', schedule, status?.cronActive === false ? 'Scheduler off' : 'Scheduled'];
+  }
+  if (a.trigger_type === 'file_watch' || a.trigger_type === 'watch') {
+    const active = !Array.isArray(status?.watching) || status.watching.includes(a.id);
+    return ['file', a.watch_glob || 'All project files', active ? 'Watching' : 'Watch inactive'];
+  }
+  if (a.trigger_type === 'hook') {
+    return ['plug', HOOK_EVENTS.find(h => h.id === a.hook_event)?.label || a.hook_event || 'Project event', 'Active'];
+  }
+  if (a.trigger_type === 'webhook') return ['plug', 'Incoming webhook', 'Active'];
+  return ['play', 'Run by hand', 'Manual'];
+}
+
+function routineCard(a, channels, status, pending) {
+  const review = Boolean(a.schedule_review_required);
+  const enabled = !review && a.enabled !== 0 && a.enabled !== false;
+  const running = status?.inFlight?.includes(a.id) || pending.has(`run:${a.id}`);
+  const [icon, trigger, mode] = routineTrigger(a, status);
+  const manual = a.trigger_type === 'manual';
+  const script = a.action_type === 'command' || a.action_type === 'script';
+  const label = running ? 'Running' : !enabled ? 'Paused' : mode;
+  const active = ['Running', 'Watching', 'Active', 'Scheduled'].includes(label);
+  const dest = channels.find(ch => ch.name === a.channel)?.display_name || a.channel;
+  const sender = script ? 'Command' : a.agent_id ? '@' + a.agent_id : 'Message';
+  const action = String(script ? a.command || '' : a.prompt || '');
+  const content = `<div class="routine-prompt${script ? ' mono-meta' : ''}">${escHtml(action)}</div>`;
+  const id = escHtml(a.id);
+  const disabled = pending.has(`change:${a.id}`) ? ' disabled' : '';
+  return `<article class="routine-item" data-auto-id="${id}">
+    <div class="routine-top">
+      <h3>${escHtml(a.name)}</h3>
+      <span class="routine-state${active ? ' is-active' : ''}">${escHtml(label)}</span>
+    </div>
+    <div class="routine-trigger"${a.cron_expr ? ` title="${escHtml(a.cron_expr)}"` : ''}>${iconSvg(icon)}<span>${escHtml(trigger)}</span></div>
+    ${review ? '<p class="routine-note">Paused after upgrade. Review the schedule and action before enabling it. Missed runs will stay skipped.</p>' : ''}
+    ${enabled && mode === 'Watch inactive' ? '<p class="routine-note">Check the project folder. This file watcher is not running.</p>' : ''}
+    <div class="routine-body">
+      <span class="routine-destination">${escHtml(sender)}${dest ? ` → #${escHtml(dest)}` : ''}${a.worktree ? ' · Git worktree' : ''}</span>
+      ${action.length > 300 || action.split('\n').length > 4
+        ? `<details${review ? ' open' : ''}><summary>View ${script ? 'command' : 'message'}</summary>${content}</details>`
+        : content}
+    </div>
+    <div class="routine-footer">
+      <span>${a.last_run_at ? `Last run ${escHtml(formatRelativeTime(a.last_run_at))}` : 'No runs yet'}${active && a.next_run_at ? ` · Next ${escHtml(formatRelativeTime(a.next_run_at))}` : ''}</span>
+      <div class="entry-actions">
+        <button type="button" class="btn-secondary btn-xs" data-auto-run="${id}"${running ? ' disabled' : ''}>${iconSvg('play')}<span>${running ? 'Running…' : 'Run now'}</span></button>
+        ${manual ? '' : `<button type="button" class="btn-secondary btn-xs" data-auto-toggle-enabled="${id}" data-enabled="${enabled ? '1' : '0'}"${disabled}>${enabled ? 'Pause' : review ? 'Enable schedule' : 'Enable'}</button>`}
+        <button type="button" class="btn-ghost-danger btn-xs" data-auto-delete="${id}"${running || disabled ? ' disabled' : ''}>Delete</button>
+      </div>
+    </div>
+  </article>`;
+}
+
 /**
  * Render the Full-mode Automations, Cron Inbox & Skills view (`#viewAutomations`).
  */
@@ -83,21 +158,24 @@ export function renderAutomationsView({
   showCreateForm = false,
   showSkillForm = false,
   loading = false,
+  status = null,
+  pending = new Set(),
+  unavailable = [],
 } = {}) {
   const activeRunsCount = (runs || []).length;
   const routinesCount = (automations || []).length;
   const skillsCount = (skills || []).length;
 
   const tabsHtml = `<div class="ledger-subtabs" role="tablist" aria-label="Routines and skills sections">
-    <button type="button" class="ledger-subtab${activeTab === 'routines' ? ' active' : ''}" data-auto-tab="routines" role="tab" aria-selected="${activeTab === 'routines'}">
+    <button type="button" class="ledger-subtab${activeTab === 'routines' ? ' active' : ''}" data-auto-tab="routines" role="tab" tabindex="${activeTab === 'routines' ? 0 : -1}" aria-selected="${activeTab === 'routines'}">
       <span>Routines</span>
       <span class="subtab-count">${routinesCount}</span>
     </button>
-    <button type="button" class="ledger-subtab${activeTab === 'inbox' ? ' active' : ''}" data-auto-tab="inbox" role="tab" aria-selected="${activeTab === 'inbox'}">
-      <span>Cron Inbox</span>
+    <button type="button" class="ledger-subtab${activeTab === 'inbox' ? ' active' : ''}" data-auto-tab="inbox" role="tab" tabindex="${activeTab === 'inbox' ? 0 : -1}" aria-selected="${activeTab === 'inbox'}">
+      <span>Runs</span>
       <span class="subtab-count">${activeRunsCount}</span>
     </button>
-    <button type="button" class="ledger-subtab${activeTab === 'skills' ? ' active' : ''}" data-auto-tab="skills" role="tab" aria-selected="${activeTab === 'skills'}">
+    <button type="button" class="ledger-subtab${activeTab === 'skills' ? ' active' : ''}" data-auto-tab="skills" role="tab" tabindex="${activeTab === 'skills' ? 0 : -1}" aria-selected="${activeTab === 'skills'}">
       <span>Skills</span>
       <span class="subtab-count">${skillsCount}</span>
     </button>
@@ -119,55 +197,69 @@ export function renderAutomationsView({
       ? `<form class="create-panel" data-auto-create-form="1" autocomplete="off">
           <div class="form-grid two-col">
             <label class="field-label">
-              <span>Routine name</span>
-              <input class="field-input" name="name" type="text" required maxlength="80" placeholder="e.g. Nightly test check, Post-turn formatter" />
+              <span>Name</span>
+              <input class="field-input" name="name" type="text" required maxlength="80" placeholder="Morning brief" />
             </label>
             <label class="field-label">
-              <span>Trigger type</span>
+              <span>When</span>
               <select class="field-select" name="trigger_type" data-auto-trigger-type="1">
-                <option value="cron">Cron schedule</option>
-                <option value="file_watch">File watch glob</option>
-                <option value="hook">Workspace hook</option>
+                <option value="manual">Only when I run it</option>
+                <option value="cron">On a schedule</option>
+                <option value="file_watch">When files change</option>
+                <option value="hook">On a project event</option>
               </select>
             </label>
-            <label class="field-label" data-auto-field-cron="1">
-              <span>Cron expression (5-field)</span>
-              <input class="field-input mono-input" name="cron_expr" type="text" placeholder="0 9 * * 1-5" />
+            <label class="field-label hidden" data-auto-field-cron="1">
+              <span>Repeat</span>
+              <select class="field-select" name="repeat">
+                <option value="weekdays">Weekdays</option>
+                <option value="daily">Every day</option>
+                <option value="monday">Every Monday</option>
+                <option value="custom">Custom cron</option>
+              </select>
+            </label>
+            <label class="field-label hidden" data-auto-field-time="1">
+              <span>Time · ${escHtml(status?.timeZone || 'Server time')}</span>
+              <input class="field-input" name="time" type="time" />
+            </label>
+            <label class="field-label hidden" data-auto-field-custom="1">
+              <span>Cron expression · ${escHtml(status?.timeZone || 'Server time')}</span>
+              <input class="field-input mono-input" name="cron_expr" type="text" placeholder="0 9 * * 1-5" maxlength="120" />
             </label>
             <label class="field-label hidden" data-auto-field-watch="1">
-              <span>Watch file glob</span>
+              <span>Files to watch</span>
               <input class="field-input mono-input" name="watch_glob" type="text" placeholder="src/**/*.mjs" />
             </label>
             <label class="field-label hidden" data-auto-field-hook="1">
-              <span>Hook event</span>
+              <span>Event</span>
               <select class="field-select" name="hook_event">${hookOptions}</select>
             </label>
             <label class="field-label">
-              <span>Action mode</span>
+              <span>Action</span>
               <select class="field-select" name="action_type" data-auto-action-type="1">
-                <option value="agent">Agent Run (LLM turn)</option>
-                <option value="command">No-Agent Script (zero-LLM stdout)</option>
+                <option value="agent">Send a message</option>
+                <option value="command">Run a command</option>
               </select>
             </label>
             <label class="field-label">
-              <span>Target room</span>
-              <select class="field-select" name="channel">${chOptions || '<option value="general">#general</option>'}</select>
+              <span>Post in</span>
+              <select class="field-select" name="channel" required>${chOptions || '<option value="">Choose an active room</option>'}</select>
             </label>
             <label class="field-label" data-auto-field-agent="1">
-              <span>Runner agent</span>
-              <select class="field-select" name="agent_id">${agentOptions || '<option value="">Any enabled runner</option>'}</select>
+              <span>Notify</span>
+              <select class="field-select" name="agent_id"><option value="">Use @mentions</option>${agentOptions}</select>
             </label>
           </div>
           <label class="field-label" data-auto-field-prompt="1">
             <span>Prompt</span>
-            <textarea class="field-textarea" name="prompt" rows="2" placeholder="Summarize overnight changes and flag failing checks."></textarea>
+            <textarea class="field-textarea" name="prompt" rows="2" required maxlength="32000" placeholder="Summarize overnight changes and flag failing checks."></textarea>
           </label>
           <label class="field-label hidden" data-auto-field-command="1">
-            <span>Shell command (No-Agent script)</span>
-            <input class="field-input mono-input" name="command" type="text" placeholder="npm test" />
+            <span>Shell command</span>
+            <input class="field-input mono-input" name="command" type="text" maxlength="4096" placeholder="npm test" />
           </label>
           <div class="form-actions">
-            <label class="check-row"><input type="checkbox" name="worktree" /><span>Run in isolated worktree</span></label>
+            <label class="check-row"><input type="checkbox" name="worktree" /><span>Create a separate Git worktree</span></label>
             <span class="flex-1"></span>
             <button type="button" class="btn-secondary btn-sm" data-auto-toggle-form="0">Cancel</button>
             <button type="submit" class="btn-primary btn-sm">Create Routine</button>
@@ -175,68 +267,22 @@ export function renderAutomationsView({
         </form>`
       : '';
 
-    const cards = (automations || []).length
-      ? automations
-          .map((a) => {
-            const review = Boolean(a.schedule_review_required);
-            const enabled = !review && a.enabled !== 0 && a.enabled !== false;
-            const triggerDesc =
-              a.trigger_type === 'cron'
-                ? `cron: ${a.cron_expr || 'manual'}`
-                : a.trigger_type === 'file_watch' || a.trigger_type === 'watch'
-                  ? `watch: ${a.watch_glob || '*'}`
-                  : `hook: ${a.hook_event || 'on_turn_done'}`;
-            const isScript = a.action_type === 'command' || a.action_type === 'script';
-            const modeTag = isScript
-              ? '<span class="tag-pill">No-Agent Script</span>'
-              : `<span class="tag-pill tag-hub-tools">Agent${a.agent_id ? ` · @${escHtml(a.agent_id)}` : ''}</span>`;
-            return `<article class="entry-row${enabled ? '' : ' is-archived'}" data-auto-id="${escHtml(a.id)}">
-              <div class="entry-head">
-                <div class="entry-title-group">
-                  <span class="entry-title">${escHtml(a.name)}</span>
-                  <code class="scope-path-chip">${escHtml(triggerDesc)}</code>
-                </div>
-                <div class="entry-badges">
-                  ${modeTag}
-                  ${a.channel ? `<span class="tag-pill">#${escHtml(channels.find((ch) => ch.name === a.channel)?.display_name || a.channel)}</span>` : ''}
-                  <span class="tag-pill ${enabled ? 'st-active' : ''}">${enabled ? 'Active' : 'Paused'}</span>
-                </div>
-              </div>
-              <div class="entry-body">
-                ${review ? '<p class="entry-detail-line">Paused after upgrade. Review the schedule and action before enabling it. Missed runs will stay skipped.</p>' : ''}
-                <div class="entry-detail-line mono-meta">${escHtml(isScript ? a.command || '' : a.prompt || '')}</div>
-              </div>
-              <div class="entry-foot">
-                <div class="entry-meta-items">
-                  ${a.last_run_at ? `<span>last run: ${escHtml(formatRelativeTime(a.last_run_at))}</span>` : '<span>never run</span>'}
-                  ${enabled && a.next_run_at ? `<span>next: ${escHtml(formatRelativeTime(a.next_run_at))}</span>` : ''}
-                </div>
-                <div class="entry-actions">
-                  <button type="button" class="btn-primary btn-xs" data-auto-run="${escHtml(a.id)}">${iconSvg('play')}<span>Run now</span></button>
-                  <button type="button" class="btn-secondary btn-xs" data-auto-toggle-enabled="${escHtml(a.id)}" data-enabled="${enabled ? '1' : '0'}">${enabled ? 'Pause' : review ? 'Enable schedule' : 'Enable'}</button>
-                  <button type="button" class="btn-ghost-danger btn-xs" data-auto-delete="${escHtml(a.id)}">Delete</button>
-                </div>
-              </div>
-            </article>`;
-          })
-          .join('')
-      : `<div class="empty-state">
-          <h3>No routines configured yet</h3>
-          <p>Schedule recurring Cron jobs, file-watch checks, or deterministic workspace hooks. Supports both Agent runs and zero-LLM No-Agent scripts.</p>
-          <div class="empty-state-actions">
-            <button type="button" class="btn-primary btn-xs" data-auto-toggle-form="1">${iconSvg('plus')}<span>New Routine</span></button>
-          </div>
+    const cards = automations.length
+      ? automations.map(a => routineCard(a, channels, status, pending)).join('')
+      : showCreateForm ? '' : `<div class="empty-state">
+          <h3>What do you do on repeat?</h3>
+          <p>Save a message or command here. Run it by hand, on a schedule or when project files change.</p>
         </div>`;
 
     bodyHtml = `<div class="pane-toolbar">
       <div class="toolbar-group"><span class="mono-meta">${routinesCount} ${routinesCount === 1 ? 'routine' : 'routines'}</span></div>
       <div class="toolbar-group">
         <button type="button" class="btn-secondary btn-xs" data-auto-refresh="1">${iconSvg('refresh')}<span>Refresh</span></button>
-        <button type="button" class="btn-primary btn-sm" data-auto-toggle-form="${showCreateForm ? '0' : '1'}">${iconSvg('plus')}<span>New Routine</span></button>
+        ${showCreateForm ? '' : `<button type="button" class="btn-primary btn-sm" data-auto-toggle-form="1">${iconSvg('plus')}<span>New routine</span></button>`}
       </div>
     </div>
     ${createForm}
-    <div class="entry-list">${loading && !routinesCount ? '<p class="mono-meta">Loading routines…</p>' : cards}</div>`;
+    <div class="entry-list routine-list">${unavailable.includes('routines') ? '' : loading && !routinesCount ? '<p class="mono-meta">Loading routines…</p>' : cards}</div>`;
   } else if (activeTab === 'inbox') {
     const byId = new Map((automations || []).map((a) => [a.id, a]));
     const rows = (runs || []).length
@@ -248,7 +294,9 @@ export function renderAutomationsView({
             const ok = stNorm === 'ok' || stNorm === 'done' || stNorm === 'success' || stNorm === 'succeeded' || stNorm === 'completed';
             const running = stNorm === 'running';
             const statusCls = ok ? 'st-active' : running ? 'st-working' : 'sev-high';
-            const output = String(r.output || r.error || '').trim();
+            const output = String(r.output || '').trim();
+            const error = String(r.error || '').trim();
+            const channel = r.channel || parent?.channel || '';
             return `<article class="entry-row">
               <div class="entry-head">
                 <div class="entry-title-group">
@@ -257,10 +305,12 @@ export function renderAutomationsView({
                 </div>
                 <div class="entry-badges">
                   <span class="tag-pill ${statusCls}">${escHtml(r.status || 'done')}</span>
-                  ${r.message_seq ? `<button type="button" class="tag-pill clickable" data-jump-seq="${Number(r.message_seq)}">#${Number(r.message_seq)}</button>` : ''}
+                  ${r.message_seq ? `<button type="button" class="tag-pill clickable" data-jump-seq="${Number(r.message_seq)}" data-run-channel="${escHtml(channel)}" aria-label="Open message #${Number(r.message_seq)}">#${Number(r.message_seq)}</button>` : ''}
                 </div>
               </div>
-              ${output ? `<div class="entry-body"><pre class="auto-run-output">${escHtml(output.slice(0, 1200))}</pre></div>` : ''}
+              ${error && error !== output ? `<p class="routine-note">${escHtml(error)}</p>` : ''}
+              ${output ? `<pre class="auto-run-output" tabindex="0">${escHtml(output.slice(0, 1200))}</pre>` : ''}
+              ${output.length > 1200 ? `<details><summary>Show remaining output</summary><pre class="auto-run-output" tabindex="0">${escHtml(output.slice(1200))}</pre></details>` : ''}
               <div class="entry-foot">
                 <div class="entry-meta-items">
                   <span>started ${escHtml(formatRelativeTime(r.started_at))}</span>
@@ -271,8 +321,8 @@ export function renderAutomationsView({
           })
           .join('')
       : `<div class="empty-state">
-          <h3>Cron Inbox is quiet</h3>
-          <p>Completed routine runs and No-Agent script outputs appear here as they run.</p>
+          <h3>No runs yet</h3>
+          <p>Results and errors from this project will appear here.</p>
         </div>`;
 
     bodyHtml = `<div class="pane-toolbar">
@@ -281,24 +331,24 @@ export function renderAutomationsView({
         <button type="button" class="btn-secondary btn-xs" data-auto-refresh="1">${iconSvg('refresh')}<span>Refresh</span></button>
       </div>
     </div>
-    <div class="entry-list">${rows}</div>`;
+    <div class="entry-list">${unavailable.includes('inbox') ? '' : loading && !activeRunsCount ? '<p class="mono-meta">Loading runs…</p>' : rows}</div>`;
   } else {
     // Skills tab
     const skillForm = showSkillForm
       ? `<form class="create-panel" data-skill-create-form="1" autocomplete="off">
           <div class="form-grid two-col">
             <label class="field-label">
-              <span>Skill name / slash slug</span>
-              <input class="field-input mono-input" name="name" type="text" required maxlength="64" placeholder="e.g. review-pr, security-checklist" />
+              <span>Slash command</span>
+              <input class="field-input mono-input" name="name" type="text" required maxlength="64" placeholder="review-pr" />
             </label>
             <label class="field-label">
               <span>Short description</span>
-              <input class="field-input" name="description" type="text" maxlength="160" placeholder="Shown in / autocomplete and MCP progressive disclosure" />
+              <input class="field-input" name="description" type="text" maxlength="160" placeholder="When to use this skill" />
             </label>
           </div>
           <label class="field-label">
             <span>Skill prompt / instructions (supports <code>$ARGUMENTS</code>)</span>
-            <textarea class="field-textarea mono-input" name="prompt" rows="4" required placeholder="Inspect the diff for edge cases and cite file:line. Target: $ARGUMENTS"></textarea>
+            <textarea class="field-textarea mono-input" name="prompt" rows="4" required placeholder="Review $ARGUMENTS and point to the lines that need a change."></textarea>
           </label>
           <div class="form-actions">
             <button type="button" class="btn-secondary btn-sm" data-skill-toggle-form="0">Cancel</button>
@@ -320,7 +370,7 @@ export function renderAutomationsView({
                   : src === 'db' || src === 'sqlite'
                     ? 'workspace db'
                     : '.agent-hub';
-            const deletable = !src.includes('hermes') && !src.includes('agents') && s.readOnly !== true;
+            const deletable = ['db', 'sqlite', 'workspace-hub', 'workspace-skill'].includes(src) && s.readOnly !== true;
             const slug = s.id || s.slug || s.name;
             return `<article class="entry-row" data-skill-id="${escHtml(slug)}">
               <div class="entry-head">
@@ -348,26 +398,26 @@ export function renderAutomationsView({
             </article>`;
           })
           .join('')
-      : `<div class="empty-state">
-          <h3>No skills discovered yet</h3>
-          <p>Create reusable <code>SKILL.md</code> prompts or save any completed AI reply as a skill in one click. Skills in <code>.agent-hub/</code>, <code>.claude/</code>, and <code>~/.hermes/skills/</code> appear automatically.</p>
-          <div class="empty-state-actions">
-            <button type="button" class="btn-primary btn-xs" data-skill-toggle-form="1">${iconSvg('plus')}<span>Create Skill</span></button>
-          </div>
+      : showSkillForm ? '' : `<div class="empty-state">
+          <h3>No saved skills yet</h3>
+          <p>Save a prompt you use often. Type / in chat to find it again.</p>
         </div>`;
 
     bodyHtml = `<div class="pane-toolbar">
       <div class="toolbar-group"><span class="mono-meta">${skillsCount} ${skillsCount === 1 ? 'skill' : 'skills'} available via /</span></div>
       <div class="toolbar-group">
         <button type="button" class="btn-secondary btn-xs" data-auto-refresh="1">${iconSvg('refresh')}<span>Refresh</span></button>
-        <button type="button" class="btn-primary btn-sm" data-skill-toggle-form="${showSkillForm ? '0' : '1'}">${iconSvg('plus')}<span>New Skill</span></button>
+        ${showSkillForm ? '' : `<button type="button" class="btn-primary btn-sm" data-skill-toggle-form="1">${iconSvg('plus')}<span>New skill</span></button>`}
       </div>
     </div>
     ${skillForm}
-    <div class="entry-list">${skillCards}</div>`;
+    <div class="entry-list">${unavailable.includes('skills') ? '' : loading && !skillsCount ? '<p class="mono-meta">Loading skills…</p>' : skillCards}</div>`;
   }
 
-  return `${tabsHtml}${bodyHtml}`;
+  const notice = unavailable.includes(activeTab)
+    ? '<p class="routine-note" role="alert">Couldn’t load this section. Refresh to try again.</p>'
+    : '';
+  return `${tabsHtml}${notice}${bodyHtml}`;
 }
 
 /**

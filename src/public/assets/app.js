@@ -49,6 +49,7 @@ import {
   USER_PROFILE_LIMIT,
   WORKSPACE_MEMORY_LIMIT,
   renderAutomationsView,
+  scheduleExpression,
   renderMemoryProfileEditor,
 } from './automations-ui.js';
 import { MAX_SCREENSHOTS, MAX_SCREENSHOT_BYTES, MAX_GALLERY_BYTES } from './chat-images.js';
@@ -378,8 +379,8 @@ const state = {
   automationsTab: 'routines',
   automations: [],
   automationRuns: [],
-  automationsShowForm: false,
-  skillsShowForm: false,
+  automationStatus: null,
+  automationsUnavailable: [],
   automationsLoading: false,
   settingsTelegramBridge: null,
   telegramTestResult: null,
@@ -904,6 +905,15 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
     state.usageData = null;
     state.usageWindows = null;
     state.needsYou = null;
+    state.automations = [];
+    state.automationRuns = [];
+    state.automationStatus = null;
+    state.automationsUnavailable = [];
+    state.automationsLoading = false;
+    state.skills = [];
+    routinesRequest++;
+    skillsRequest++;
+    $('viewAutomations')?.replaceChildren();
     state.messages = [];
     state.claims = [];
     state.findings = [];
@@ -955,7 +965,9 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
   if (state.view === 'radar') renderRadar();
 
   if (load) {
-    if (state.view === 'board') await loadBoardData();
+    if (state.view !== 'automations') loadWorkspaceSkills().catch(() => {});
+    if (state.view === 'automations') await loadAutomationsData();
+    else if (state.view === 'board') await loadBoardData();
     else if (state.view === 'radar') await loadRadarData();
     else if (state.view === 'claims') {
       if (state.claimsViewMode === 'worktrees') await loadWorktrees();
@@ -1038,6 +1050,8 @@ function bindWorkspaceDialog() {
       if (Array.isArray(res.workspaces)) state.workspaces = res.workspaces;
       if (Array.isArray(res.channels)) state.channels = res.channels;
       $('workspaceDialog').close();
+      routineDrafts.delete(routineDraftKey('routine', ws.id));
+      routineDrafts.delete(routineDraftKey('skill', ws.id));
       await selectWorkspace('default');
       showToast(`Session "${ws.name}" deleted (exports saved)`, 'info', 3000);
     } catch (err) {
@@ -6653,210 +6667,264 @@ async function attachAnyFiles(fileList, target = 'room') {
   }
 }
 
+let skillsRequest = 0;
+let routinesRequest = 0;
+const routineDrafts = new Map();
+const pendingRoutines = new Set();
+
 async function loadWorkspaceSkills() {
-  try {
-    const res = await api(`/api/skills?workspace=${encodeURIComponent(state.workspaceId || 'default')}`);
-    state.skills = Array.isArray(res?.skills) ? res.skills : [];
-  } catch {
-    state.skills = [];
-  }
+  const ws = state.workspaceId || 'default';
+  const request = ++skillsRequest;
+  const res = await api(`/api/skills?workspace=${encodeURIComponent(ws)}`).catch(() => null);
+  if (ws !== state.workspaceId || request !== skillsRequest) return false;
+  state.skills = Array.isArray(res?.skills) ? res.skills : [];
+  return Array.isArray(res?.skills);
 }
 
-// ---------- Automations / Routines / Cron Inbox / Skills View ----------
+function routineDraftKey(kind, workspace = state.workspaceId) {
+  return `${workspace}:${kind}`;
+}
+
+function syncRoutineFields(form) {
+  const type = form.elements.trigger_type.value;
+  const scheduled = type === 'cron';
+  const custom = form.elements.repeat.value === 'custom';
+  const script = form.elements.action_type.value === 'command';
+  const visible = {
+    cron: scheduled, custom: scheduled && custom, time: scheduled && !custom,
+    watch: type === 'file_watch', hook: type === 'hook',
+    agent: !script, prompt: !script, command: script,
+  };
+  for (const [name, show] of Object.entries(visible)) {
+    const field = form.querySelector(`[data-auto-field-${name}]`);
+    field.classList.toggle('hidden', !show);
+    const input = field.querySelector('input,textarea');
+    if (input) input.required = show;
+  }
+}
 
 function renderAutomationsUI() {
   const el = $('viewAutomations');
   if (!el || state.view !== 'automations') return;
+  const active = el.contains(document.activeElement) ? document.activeElement : null;
+  const editing = active?.form && active.name
+    ? { name: active.name, start: active.selectionStart, end: active.selectionEnd } : null;
+  const wasTab = active?.dataset.autoTab;
+  const scrollTop = el.scrollTop;
+  el.setAttribute('aria-busy', String(state.automationsLoading));
   el.innerHTML = renderAutomationsView({
     activeTab: state.automationsTab,
     automations: state.automations,
     runs: state.automationRuns,
     skills: state.skills,
-    channels: workspaceChannels(),
+    channels: workspaceChannels().length ? workspaceChannels() : [{ name: defaultChannelForWorkspace(), display_name: 'general' }],
     agents: runnerSnapshot().agents || [],
-    showCreateForm: state.automationsShowForm,
-    showSkillForm: state.skillsShowForm,
+    showCreateForm: routineDrafts.has(routineDraftKey('routine')),
+    showSkillForm: routineDrafts.has(routineDraftKey('skill')),
     loading: state.automationsLoading,
+    unavailable: state.automationsUnavailable,
+    status: state.automationStatus,
+    pending: pendingRoutines,
   });
+  // Keep form values in memory only. Never share a prompt or command across projects.
+  const form = el.querySelector('form');
+  if (form) {
+    const routine = form.hasAttribute('data-auto-create-form');
+    const key = routineDraftKey(routine ? 'routine' : 'skill');
+    const values = routineDrafts.get(key) || {};
+    for (const [name, value] of Object.entries(values)) {
+      const input = form.elements.namedItem(name);
+      if (!input) continue;
+      if (input.type === 'checkbox') input.checked = value === 'on';
+      else input.value = value;
+    }
+    if (routine) syncRoutineFields(form);
+    form.querySelector('[type="submit"]').disabled = pendingRoutines.has(key);
+    if (editing) {
+      const input = form.elements.namedItem(editing.name);
+      input?.focus({ preventScroll: true });
+      if (input && editing.start != null) input.setSelectionRange(editing.start, editing.end);
+    }
+  }
+  if (wasTab) el.querySelector('[data-auto-tab][aria-selected="true"]')?.focus({ preventScroll: true });
+  if (active?.hasAttribute('data-auto-refresh')) el.querySelector('[data-auto-refresh]')?.focus({ preventScroll: true });
+  el.scrollTop = scrollTop;
 }
 
 async function loadAutomationsData() {
+  const ws = state.workspaceId || 'default';
+  const query = encodeURIComponent(ws);
+  const request = ++routinesRequest;
   state.automationsLoading = true;
+  state.automationsUnavailable = [];
   renderAutomationsUI();
-  const wsQs = encodeURIComponent(state.workspaceId || 'default');
-  try {
-    const [autoRes, runsRes, skillsRes] = await Promise.all([
-      api(`/api/automations?workspace=${wsQs}`).catch(() => null),
-      api('/api/automations/runs?limit=50').catch(() => null),
-      api(`/api/skills?workspace=${wsQs}`).catch(() => null),
-    ]);
-    if (Array.isArray(autoRes?.automations)) state.automations = autoRes.automations;
-    if (Array.isArray(runsRes?.runs)) state.automationRuns = runsRes.runs;
-    if (Array.isArray(skillsRes?.skills)) state.skills = skillsRes.skills;
-  } finally {
-    state.automationsLoading = false;
-    renderAutomationsUI();
-  }
+  const [items, history, skillsLoaded] = await Promise.all([
+    api(`/api/automations?workspace=${query}`).catch(() => null),
+    api(`/api/automations/runs?workspace=${query}&limit=50`).catch(() => null),
+    loadWorkspaceSkills(),
+  ]);
+  if (request !== routinesRequest || ws !== state.workspaceId) return;
+  state.automationsLoading = false;
+  state.automationStatus = items?.status || null;
+  if (!Array.isArray(items?.automations)) state.automationsUnavailable.push('routines');
+  if (!Array.isArray(history?.runs)) state.automationsUnavailable.push('inbox');
+  if (!skillsLoaded) state.automationsUnavailable.push('skills');
+  state.automations = Array.isArray(items?.automations) ? items.automations : [];
+  // Older servers ignore the workspace filter. Never display another room's output.
+  const ids = new Set(state.automations.map(a => a.id));
+  state.automationRuns = Array.isArray(history?.runs)
+    ? history.runs.filter(r => r.workspace_id ? r.workspace_id === ws : ids.has(r.automation_id)) : [];
+  renderAutomationsUI();
 }
 
 function bindAutomationsEvents() {
   const el = $('viewAutomations');
   if (!el) return;
-  el.addEventListener('change', (e) => {
-    const trig = e.target.closest('[data-auto-trigger-type]');
-    if (trig) {
-      const form = trig.closest('form');
-      form?.querySelector('[data-auto-field-cron]')?.classList.toggle('hidden', trig.value !== 'cron');
-      form?.querySelector('[data-auto-field-watch]')?.classList.toggle('hidden', trig.value !== 'file_watch');
-      form?.querySelector('[data-auto-field-hook]')?.classList.toggle('hidden', trig.value !== 'hook');
-      return;
-    }
-    const act = e.target.closest('[data-auto-action-type]');
-    if (act) {
-      const form = act.closest('form');
-      const isCmd = act.value === 'command';
-      form?.querySelector('[data-auto-field-agent]')?.classList.toggle('hidden', isCmd);
-      form?.querySelector('[data-auto-field-prompt]')?.classList.toggle('hidden', isCmd);
-      form?.querySelector('[data-auto-field-command]')?.classList.toggle('hidden', !isCmd);
-    }
+  const saveDraft = (e) => {
+    const form = e.target.form;
+    if (!form) return;
+    const routine = form.hasAttribute('data-auto-create-form');
+    if (routine && e.type === 'change') syncRoutineFields(form);
+    routineDrafts.set(routineDraftKey(routine ? 'routine' : 'skill'), Object.fromEntries(new FormData(form)));
+  };
+  el.addEventListener('input', saveDraft);
+  el.addEventListener('change', saveDraft);
+  el.addEventListener('keydown', (e) => {
+    const tab = e.target.closest('[data-auto-tab]');
+    if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const tabs = [...el.querySelectorAll('[data-auto-tab]')];
+    const delta = e.key === 'ArrowRight' ? 1 : -1;
+    const i = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1
+      : (tabs.indexOf(tab) + delta + tabs.length) % tabs.length;
+    tabs[i].click();
   });
   el.addEventListener('click', async (e) => {
     const tab = e.target.closest('[data-auto-tab]');
     if (tab) {
       state.automationsTab = tab.dataset.autoTab;
       renderAutomationsUI();
+      el.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
       return;
     }
     if (e.target.closest('[data-auto-refresh]')) {
       await loadAutomationsData();
       return;
     }
-    const toggleAuto = e.target.closest('[data-auto-toggle-form]');
-    if (toggleAuto) {
-      state.automationsShowForm = toggleAuto.dataset.autoToggleForm === '1';
+    const toggle = e.target.closest('[data-auto-toggle-form], [data-skill-toggle-form]');
+    if (toggle) {
+      const routine = toggle.dataset.autoToggleForm != null;
+      const open = (toggle.dataset.autoToggleForm ?? toggle.dataset.skillToggleForm) === '1';
+      const key = routineDraftKey(routine ? 'routine' : 'skill');
+      if (open) routineDrafts.set(key, {});
+      else routineDrafts.delete(key);
       renderAutomationsUI();
-      return;
-    }
-    const toggleSkill = e.target.closest('[data-skill-toggle-form]');
-    if (toggleSkill) {
-      state.skillsShowForm = toggleSkill.dataset.skillToggleForm === '1';
-      renderAutomationsUI();
-      return;
-    }
-    const runBtn = e.target.closest('[data-auto-run]');
-    if (runBtn) {
-      runBtn.disabled = true;
-      try {
-        await api(`/api/automations/${encodeURIComponent(runBtn.dataset.autoRun)}/run`, { method: 'POST', body: '{}' });
-        showToast('Routine triggered', 'success');
-        await loadAutomationsData();
-      } catch (err) {
-        showToast(err.message, 'error');
-        if (runBtn.isConnected) runBtn.disabled = false;
-      }
-      return;
-    }
-    const enBtn = e.target.closest('[data-auto-toggle-enabled]');
-    if (enBtn) {
-      const next = enBtn.dataset.enabled !== '1';
-      try {
-        await api(`/api/automations/${encodeURIComponent(enBtn.dataset.autoToggleEnabled)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ enabled: next }),
-        });
-        await loadAutomationsData();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const delAuto = e.target.closest('[data-auto-delete]');
-    if (delAuto) {
-      if (!armDestructiveButton(delAuto)) return;
-      try {
-        await api(`/api/automations/${encodeURIComponent(delAuto.dataset.autoDelete)}`, { method: 'DELETE' });
-        showToast('Routine deleted', 'info');
-        await loadAutomationsData();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      el.querySelector(open ? 'form [name="name"]' : '[data-auto-toggle-form="1"], [data-skill-toggle-form="1"]')?.focus();
       return;
     }
     const useSkill = e.target.closest('[data-skill-use]');
     if (useSkill) {
       switchView('chat');
       const box = $('msgInput');
-      box.value = `/${useSkill.dataset.skillUse} `;
+      const prefix = `/${useSkill.dataset.skillUse} `;
+      if (!box.value.startsWith(prefix)) box.value = prefix + box.value;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
       return;
     }
-    const delSkill = e.target.closest('[data-skill-delete]');
-    if (delSkill) {
-      if (!armDestructiveButton(delSkill)) return;
-      try {
-        await api(`/api/skills/${encodeURIComponent(delSkill.dataset.skillDelete)}`, { method: 'DELETE' });
-        showToast('Skill removed', 'info');
-        await loadAutomationsData();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+    const jump = e.target.closest('[data-jump-seq]');
+    if (jump) {
+      await jumpToMessageInChannel(Number(jump.dataset.jumpSeq), jump.dataset.runChannel);
       return;
     }
-    const jumpSeq = e.target.closest('[data-jump-seq]');
-    if (jumpSeq) {
-      switchView('chat');
-      jumpToMessage(Number(jumpSeq.dataset.jumpSeq));
+    const button = e.target.closest('[data-auto-run], [data-auto-toggle-enabled], [data-auto-delete], [data-skill-delete]');
+    if (!button) return;
+    const { autoRun, autoToggleEnabled, autoDelete, skillDelete, enabled } = button.dataset;
+    if ((autoDelete || skillDelete) && !armDestructiveButton(button)) return;
+    const ws = state.workspaceId;
+    const id = autoRun || autoToggleEnabled || autoDelete || skillDelete;
+    const key = `${autoRun ? 'run' : skillDelete ? 'skill-delete' : 'change'}:${id}`;
+    if (pendingRoutines.has(key)) return;
+    pendingRoutines.add(key);
+    button.disabled = true;
+    const url = `/api/automations/${encodeURIComponent(id)}`;
+    try {
+      if (autoRun) {
+        const response = await api(`${url}/run`, { method: 'POST', body: '{}' });
+        if (ws !== state.workspaceId) return;
+        if (response.skipped && response.reason === 'already_running') {
+          showToast('This routine is already running.', 'info');
+        } else if (!response.ok || response.skipped) {
+          showToast(response.run?.error || response.reason || 'Routine failed. Check Runs for details.', 'error');
+        } else {
+          const routine = state.automations.find(a => a.id === autoRun);
+          showToast(routine?.action_type === 'agent' ? 'Message posted' : 'Command completed', 'success');
+        }
+      } else if (autoToggleEnabled) {
+        await api(url, { method: 'PATCH', body: JSON.stringify({ enabled: enabled !== '1' }) });
+      } else {
+        const endpoint = skillDelete ? `/api/skills/${encodeURIComponent(id)}?workspace=${encodeURIComponent(ws)}` : url;
+        await api(endpoint, { method: 'DELETE' });
+        if (ws === state.workspaceId) showToast(skillDelete ? 'Skill removed' : 'Routine deleted', 'info');
+      }
+    } catch (err) {
+      if (ws === state.workspaceId) showToast(err.message, 'error');
+    } finally {
+      pendingRoutines.delete(key);
+      if (ws === state.workspaceId) await loadAutomationsData();
     }
   });
   el.addEventListener('submit', async (e) => {
-    const autoForm = e.target.closest('[data-auto-create-form]');
-    if (autoForm) {
-      e.preventDefault();
-      const fd = new FormData(autoForm);
-      const payload = {
-        workspace_id: state.workspaceId || 'default',
-        name: String(fd.get('name') || '').trim(),
-        trigger_type: String(fd.get('trigger_type') || 'cron'),
-        cron_expr: String(fd.get('cron_expr') || '').trim(),
-        watch_glob: String(fd.get('watch_glob') || '').trim(),
-        hook_event: String(fd.get('hook_event') || '').trim(),
-        action_type: String(fd.get('action_type') || 'agent'),
-        channel: String(fd.get('channel') || composerChannel() || 'general'),
-        agent_id: String(fd.get('agent_id') || '').trim(),
-        prompt: String(fd.get('prompt') || '').trim(),
-        command: String(fd.get('command') || '').trim(),
-        worktree: autoForm.querySelector('input[name="worktree"]')?.checked === true,
-      };
-      try {
-        await api('/api/automations', { method: 'POST', body: JSON.stringify(payload) });
-        state.automationsShowForm = false;
-        showToast(`Created routine "${payload.name}"`, 'success');
-        await loadAutomationsData();
-      } catch (err) {
-        showToast(err.message, 'error');
+    const form = e.target.closest('[data-auto-create-form], [data-skill-create-form]');
+    if (!form) return;
+    e.preventDefault();
+    const ws = state.workspaceId;
+    const routine = form.hasAttribute('data-auto-create-form');
+    const key = routineDraftKey(routine ? 'routine' : 'skill', ws);
+    if (pendingRoutines.has(key)) return;
+    const draft = routineDrafts.get(key);
+    const fields = new FormData(form);
+    const value = name => String(fields.get(name) || '').trim();
+    const trigger = value('trigger_type');
+    const script = value('action_type') === 'command';
+    const payload = { workspace_id: ws, name: value('name'), prompt: script ? '' : value('prompt') };
+    if (routine) {
+      const cron = trigger === 'cron' ? scheduleExpression(value('repeat'), value('time'), value('cron_expr')) : '';
+      if (trigger === 'cron' && !cron) {
+        showToast('Choose a time or enter a cron expression.', 'error');
+        return;
       }
-      return;
+      Object.assign(payload, {
+        trigger_type: trigger,
+        cron_expr: cron,
+        watch_glob: trigger === 'file_watch' ? value('watch_glob') : '',
+        hook_event: trigger === 'hook' ? value('hook_event') : '',
+        action_type: script ? 'command' : 'agent',
+        channel: value('channel'),
+        agent_id: script ? '' : value('agent_id'),
+        command: script ? value('command') : '',
+        worktree: fields.has('worktree'),
+      });
+    } else {
+      Object.assign(payload, { description: value('description'), kind: 'skill' });
     }
-    const skillForm = e.target.closest('[data-skill-create-form]');
-    if (skillForm) {
-      e.preventDefault();
-      const fd = new FormData(skillForm);
-      const payload = {
-        workspace_id: state.workspaceId || 'default',
-        name: String(fd.get('name') || '').trim(),
-        description: String(fd.get('description') || '').trim(),
-        prompt: String(fd.get('prompt') || '').trim(),
-        kind: 'skill',
-      };
-      try {
-        await api('/api/skills', { method: 'POST', body: JSON.stringify(payload) });
-        state.skillsShowForm = false;
-        showToast(`Saved skill /${payload.name}`, 'success');
-        await loadAutomationsData();
-      } catch (err) {
-        showToast(err.message, 'error');
+    pendingRoutines.add(key);
+    form.querySelector('[type="submit"]').disabled = true;
+    try {
+      const result = await api(routine ? '/api/automations' : '/api/skills', {
+        method: 'POST', body: JSON.stringify(payload),
+      });
+      // A slow save must not erase a new draft in either project.
+      if (routineDrafts.get(key) === draft) routineDrafts.delete(key);
+      if (ws === state.workspaceId) {
+        showToast(routine ? `Created routine “${payload.name}”` : `Saved skill /${result.skill?.id || payload.name}`, 'success');
       }
+    } catch (err) {
+      if (ws === state.workspaceId) showToast(err.message, 'error');
+    } finally {
+      pendingRoutines.delete(key);
+      if (ws === state.workspaceId) await loadAutomationsData();
     }
   });
 }
@@ -8789,6 +8857,27 @@ function connectSSE() {
   es.addEventListener('job_updated', () => {
     if (state.view === 'board') loadBoardData();
   });
+
+  let routineRefresh = null;
+  const onRoutineChange = (event) => {
+    const data = JSON.parse(event.data);
+    const ws = state.workspaceId;
+    if (data.workspace_id && data.workspace_id !== ws && data.previous_workspace_id !== ws) return;
+    if (state.view !== 'automations') {
+      if (event.type === 'skills_updated') loadWorkspaceSkills().catch(() => {});
+      return;
+    }
+    // Our own action reloads after the server responds. Batch updates from other windows.
+    if (pendingRoutines.has(`run:${data.automationId}`) || pendingRoutines.has(`change:${data.id}`) ||
+        pendingRoutines.has(routineDraftKey(event.type === 'skills_updated' ? 'skill' : 'routine'))) return;
+    clearTimeout(routineRefresh);
+    routineRefresh = setTimeout(() => {
+      if (ws === state.workspaceId && state.view === 'automations') loadAutomationsData();
+    }, 150);
+  };
+  for (const event of ['automation_run', 'automations_updated', 'skills_updated']) {
+    es.addEventListener(event, onRoutineChange);
+  }
 
   es.addEventListener('usage_updated', () => {
     loadUsageData().catch(() => {});

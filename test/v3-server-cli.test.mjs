@@ -815,6 +815,109 @@ test('Server cron starts on listen, respects opt-out and stops on close', async 
   }
 });
 
+test('A disconnected inbox does not try to send results after Git discovery', async () => {
+  const ctx = await startTestHub();
+  try {
+    const { server } = ctx.hub;
+    const [handle] = server.listeners('request');
+    const handlers = [];
+    let writes = 0;
+    // Capture completion of the async handler even though the client has gone away.
+    server.off('request', handle);
+    server.on('request', (req, res) => {
+      const send = res.writeHead;
+      res.writeHead = function (...args) {
+        writes++;
+        return send.apply(this, args);
+      };
+      handlers.push(handle(req, res));
+      res.destroy();
+    });
+    await assert.rejects(ctx.req('GET', '/api/needs-you?include_usage_windows=true'));
+    assert.ok(handlers.length > 0);
+    await Promise.all(handlers);
+    assert.equal(writes, 0);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('Routine history filters by project before limits and combines with a routine id', async () => {
+  const ctx = await startTestHub({ automationsAutoStart: false });
+  try {
+    const db = ctx.hub.db;
+    db.createWorkspace({ id: 'beta', name: 'Guide' });
+    const add = (id, workspace_id) => db.createAutomation({
+      id, workspace_id, name: id, prompt: 'Review changes', trigger_type: 'manual',
+    });
+    add('brief', 'default');
+    add('notes', 'beta');
+    db.recordAutomationRun({ automation_id: 'brief', output: 'First project' });
+    for (let i = 0; i < 52; i++) db.recordAutomationRun({ automation_id: 'notes', output: `Guide ${i}` });
+    const list = async query => {
+      const result = await ctx.req('GET', '/api/automations/runs?' + query);
+      assert.equal(result.status, 200);
+      return result.json.runs;
+    };
+    assert.equal((await list('')).length, 50);
+    assert.equal((await list('workspace=all&limit=100')).length, 53);
+    const first = await list('workspace=default&limit=1');
+    assert.equal(first.length, 1);
+    assert.equal(first[0].workspace_id, 'default');
+    assert.equal(first[0].output, 'First project');
+    assert.equal((await list('workspace_id=beta&automation_id=notes&limit=1'))[0].output, 'Guide 51');
+    assert.deepEqual(await list('workspace=beta&automation_id=brief'), []);
+    const status = (await ctx.req('GET', '/api/automations?workspace=beta')).json.status;
+    assert.equal(status.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
+    assert.equal(status.cronActive, false);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('A requested routine worktree must exist before posting a prompt or starting a command', async () => {
+  const ctx = await startTestHub({ automationsAutoStart: false });
+  try {
+    const db = ctx.hub.db;
+    db.updateWorkspace('default', { cwd: ctx.rootDir });
+    for (const action_type of ['agent', 'command']) {
+      const auto = db.createAutomation({
+        name: 'Isolated review', worktree: true, trigger_type: 'manual', action_type,
+        command: 'node --version', prompt: 'Review the latest changes',
+      });
+      const result = await ctx.req('POST', `/api/automations/${auto.id}/run`, {});
+      assert.equal(result.status, 200);
+      assert.equal(result.json.ok, false);
+      assert.equal(result.json.run.status, 'failed');
+      assert.match(result.json.run.error, /not a git repository/i);
+      assert.equal(db.readMessages().some(m => m.meta?.automation_id === auto.id), false);
+    }
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('An isolated command runs in its requested worktree and leaves the source tree alone', async () => {
+  const ctx = await startTestHub({ automationsAutoStart: false });
+  try {
+    initTempGitRepo(ctx.rootDir);
+    ctx.hub.db.updateWorkspace('default', { cwd: ctx.rootDir });
+    const auto = ctx.hub.db.createAutomation({
+      name: 'Check isolated folder', trigger_type: 'manual', action_type: 'command', worktree: true,
+      command: 'node -e "require(\'node:fs\').writeFileSync(\'routine-check.txt\', \'ok\')"',
+    });
+    const result = await ctx.req('POST', `/api/automations/${auto.id}/run`, {});
+    assert.equal(result.json.ok, true, result.json.run?.error);
+    assert.equal(fs.existsSync(path.join(ctx.rootDir, 'routine-check.txt')), false);
+    const dirs = path.join(ctx.rootDir, '.agent-hub-worktrees');
+    const children = fs.readdirSync(dirs);
+    assert.equal(children.length, 1);
+    assert.equal(fs.readFileSync(path.join(dirs, children[0], 'routine-check.txt'), 'utf8'), 'ok');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 test('v3.0 Automations: cron validation, No-Agent zero-LLM script routine, webhook & on_proposal hook', async () => {
   const ctx = await startTestHub();
   try {

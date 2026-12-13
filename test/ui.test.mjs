@@ -724,6 +724,42 @@ test('Agent Kitchen Inspector renders native harness telemetry for managed and e
   assert.match(extHtml, /#99/);
 });
 
+test('Routines explain server time, show actual triggers and keep failed output visible', async () => {
+  const { renderAutomationsView, scheduleExpression } = await import('../src/public/assets/automations-ui.js');
+  assert.equal(scheduleExpression('daily', '00:00'), '0 0 * * *');
+  assert.equal(scheduleExpression('weekdays', '09:05'), '5 9 * * 1-5');
+  assert.equal(scheduleExpression('monday', '23:59'), '59 23 * * 1');
+  assert.equal(scheduleExpression('custom', '', ' @hourly '), '@hourly');
+  assert.equal(scheduleExpression('daily', ''), '');
+  assert.equal(scheduleExpression('daily', '24:60'), '');
+  const options = {
+    status: { cronActive: false, timeZone: 'Australia/Perth', watching: [], inFlight: ['manual'] },
+    automations: [
+      { name: 'Morning', id: 'week', trigger_type: 'cron', cron_expr: '5 9 * * 1-5', prompt: '<hello>' },
+      { name: 'Manual', id: 'manual', trigger_type: 'manual' },
+      { name: 'Watch', id: 'watch', trigger_type: 'file_watch', watch_glob: 'src/*.js' },
+      { name: 'Incoming', id: 'web', trigger_type: 'webhook' },
+    ],
+    showCreateForm: true,
+  };
+  const html = renderAutomationsView(options);
+  assert.match(html, /Weekdays at 09:05 · Australia\/Perth/);
+  assert.match(html, /Scheduler off/);
+  assert.match(html, /data-auto-run="manual" disabled/);
+  assert.match(html, /Watch inactive/);
+  assert.match(html, /Incoming webhook/);
+  assert.match(html, /&lt;hello&gt;/);
+  assert.doesNotMatch(html, /on_turn_done<|<hello>|>Active<.*>Morning</);
+  const output = renderAutomationsView({
+    activeTab: 'inbox',
+    runs: [{ status: 'failed', output: 'a'.repeat(1400) + 'final line', error: 'Missing <link>', message_seq: 4, channel: 'release' }],
+  });
+  assert.match(output, /Missing &lt;link&gt;/);
+  assert.match(output, /final line/);
+  assert.match(output, /data-run-channel="release"/);
+  assert.match(renderAutomationsView({ unavailable: ['routines'] }), /Couldn’t load/);
+});
+
 test('Routines mark pre-upgrade schedules as paused and offer an explicit choice', async () => {
   const { renderAutomationsView } = await import('../src/public/assets/automations-ui.js');
   const item = {

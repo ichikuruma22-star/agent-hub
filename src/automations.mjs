@@ -1107,6 +1107,7 @@ export function createAutomationEngine({
     const entry = {
       id: runId,
       automationId: auto.id,
+      workspace_id: auto.workspaceId || 'default',
       name: auto.name,
       trigger: context.trigger,
       event: context.event || '',
@@ -1354,7 +1355,9 @@ export function createAutomationEngine({
     return {
       running: !closed,
       cronActive: Boolean(cronTimer),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       watcherCount: watchers.size,
+      watching: [...watchers.keys()],
       inFlight: [...inFlight],
     };
   }

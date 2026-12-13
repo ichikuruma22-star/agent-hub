@@ -9,7 +9,7 @@ import { chromium, webkit } from 'playwright';
 import { createHubServer } from '../../src/server.mjs';
 import { Keychain, memoryBackend } from '../../src/runners/keychain.mjs';
 
-async function withRoom(t, engine, check) {
+async function withRoom(t, engine, check, mode = 'simple') {
   const root = mkdtempSync(path.join(os.tmpdir(), 'ahub-ui-'));
   const token = randomBytes(24).toString('hex');
   let hub, browser;
@@ -24,7 +24,7 @@ async function withRoom(t, engine, check) {
   hub = createHubServer({
     host: '127.0.0.1', port: 0, token, seed: false, writePidFile: false,
     rootDir: root, homeDir: root, setupHomeDir: root, dataDir: path.join(root, 'room'),
-    configPath: path.join(root, 'hub.config.json'),
+    configPath: path.join(root, 'hub.config.json'), skillsHomeDir: root, includeExternalSkills: false,
     autoWakeEnabled: false, runnersEnabled: false, bridgeEnabled: false, automationsAutoStart: false,
     secretKeychain: new Keychain({ backend: memoryBackend() }),
   });
@@ -44,10 +44,10 @@ async function withRoom(t, engine, check) {
     return response;
   };
   await post('/api/auth/login', { token });
-  await page.addInitScript(() => {
+  await page.addInitScript((mode) => {
     window.__ahubChangeRoom = () => {};
-    localStorage.setItem('ahub_workspace_mode_v1', 'simple');
-  });
+    localStorage.setItem('ahub_workspace_mode_v1', mode);
+  }, mode);
   await check({ page, post, db: hub.db, url });
   assert.deepEqual(errors, []);
 }
@@ -166,7 +166,99 @@ async function compare({ page, url, post, db }) {
   assert.equal(await box.inputValue(), '');
 }
 
+async function switchProjects({ page, url, post, db }) {
+  db.ensureChannel('general');
+  db.createWorkspace({ id: 'beta', name: 'Guide' });
+  for (const [id, workspace_id] of [['brief', 'default'], ['guide', 'beta']]) {
+    db.createAutomation({ id, workspace_id, name: id, prompt: 'Review', trigger_type: 'manual' });
+    db.recordAutomationRun({ automation_id: id, output: `${id} result` });
+    db.upsertSkill({ name: `${id}-check`, prompt: `${id} prompt`, workspace_id });
+  }
+  await post('/api/onboarding/dismiss', {});
+  await page.setViewportSize({ width: 1360, height: 840 });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+  await page.locator('.view-tab[data-view="automations"]').first().click();
+  const pane = page.locator('#viewAutomations');
+  const tab = name => pane.locator(`[data-auto-tab="${name}"]`);
+  const workspace = page.locator('#workspaceSelect');
+  const form = pane.locator('[data-auto-create-form]');
+  const input = name => form.locator(`[name="${name}"]`);
+  await pane.locator('[data-auto-id="brief"]').waitFor();
+  await tab('inbox').click();
+  assert.match(await pane.innerText(), /brief result/);
+  assert.doesNotMatch(await pane.innerText(), /guide result/);
+  await tab('routines').click();
+  await pane.locator('[data-auto-toggle-form="1"]').first().click();
+  await input('name').fill('Weekday review');
+  await input('trigger_type').selectOption('cron');
+  await input('repeat').selectOption('weekdays');
+  await input('time').fill('07:09');
+  await input('prompt').fill('Review navigation.');
+  await input('worktree').check();
+  // An edit from another window updates the list without losing the current draft.
+  await input('prompt').focus();
+  await post('/api/automations', { name: 'Shared routine', trigger_type: 'manual', prompt: 'Review' });
+  await pane.getByText('Shared routine', { exact: true }).waitFor();
+  assert.equal(await input('prompt').inputValue(), 'Review navigation.');
+  assert.equal(await input('prompt').evaluate(el => document.activeElement === el), true);
+  await tab('skills').click();
+  await tab('routines').click();
+  assert.equal(await input('prompt').inputValue(), 'Review navigation.');
+
+  // Return a complete response from project A only after B is on screen.
+  const blocked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const history = '**/api/automations/runs?workspace=default&*';
+  await page.route(history, async route => {
+    const response = await route.fetch();
+    blocked.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await pane.locator('[data-auto-refresh]').click();
+    await blocked.promise;
+    await workspace.selectOption('beta');
+    await pane.locator('[data-auto-id="guide"]').waitFor();
+    assert.equal(await form.count(), 0);
+    const stale = page.waitForResponse(history);
+    release.resolve();
+    await (await stale).finished();
+    await tab('inbox').click();
+    assert.match(await pane.innerText(), /guide result/);
+    assert.doesNotMatch(await pane.innerText(), /brief result/);
+    await tab('skills').click();
+    assert.match(await pane.innerText(), /guide-check/);
+    assert.doesNotMatch(await pane.innerText(), /brief-check/);
+  } finally {
+    release.resolve();
+  }
+  await workspace.selectOption('default');
+  await pane.locator('[data-skill-id="brief-check"]').waitFor();
+  await tab('routines').click();
+  assert.equal(await input('time').inputValue(), '07:09');
+  assert.equal(await input('worktree').isChecked(), true);
+  await form.locator('[type="submit"]').click();
+  await form.waitFor({ state: 'detached' });
+  const created = db.listAutomations({ workspace_id: 'default' }).filter(a => a.name === 'Weekday review');
+  assert.equal(created.length, 1);
+  assert.equal(created[0].cron_expr, '9 7 * * 1-5');
+  assert.equal(created[0].channel, 'general');
+  assert.equal(created[0].worktree, true);
+  assert.equal(created[0].prompt, 'Review navigation.');
+
+  // The isolated test workspace is deliberately not a Git repository.
+  await pane.locator(`[data-auto-run="${created[0].id}"]`).click();
+  await page.locator('#toastRegion .toast-error').filter({ hasText: /not a git repository/i }).waitFor();
+  assert.doesNotMatch(await page.locator('#toastRegion').innerText(), /Message posted|Routine completed/);
+  await tab('inbox').click();
+  await pane.getByText(/not a git repository/i).first().waitFor();
+}
+
 for (const engine of [chromium, webkit]) {
+  test(`${engine.name()} • keep routine drafts and history within each project`, { timeout: 35_000 },
+    t => withRoom(t, engine, switchProjects, 'full'));
   test(`${engine.name()} • follow new posts until the reader scrolls back`, t => withRoom(t, engine, firstMessage));
   test(`${engine.name()} • address same-name agents and compare on a short screen`, t => withRoom(t, engine, compare));
 }

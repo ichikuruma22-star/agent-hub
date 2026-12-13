@@ -1831,6 +1831,20 @@ function createOwnedHubServer(options, config, roomLock) {
     fetchImpl: options.telegramFetchImpl || null,
   });
 
+  async function routineWorktree(auto) {
+    if (!auto.worktree) return '';
+    const workspace = auto.workspace_id || 'default';
+    const root = db.getWorkspace(workspace)?.cwd || (workspace === 'default' ? config.rootDir : '');
+    if (!root) throw new Error('Choose a project folder before requesting a Git worktree.');
+    const wt = await createWorktree(
+      root,
+      { agent: auto.agent_id || auto.agent || 'automation', slug: `auto-${Date.now().toString(36)}` },
+      { env: options.runnerEnv || process.env },
+    );
+    if (!wt?.worktree?.path) throw new Error('Could not create the requested Git worktree.');
+    return wt.worktree.path;
+  }
+
   automationEngine = createAutomationEngine({
     listAutomations: () => db.listAutomations(),
     recordRun: (entry) => db.recordAutomationRun(entry),
@@ -1840,7 +1854,7 @@ function createOwnedHubServer(options, config, roomLock) {
       const wsId = auto.workspace_id || 'default';
       const channel = auto.channel || (wsId === 'default' ? 'general' : `${wsId}__general`);
       const ws = db.getWorkspace(wsId);
-      const effectiveCwd = cwd || ws?.cwd || config.rootDir || process.cwd();
+      const effectiveCwd = (await routineWorktree(auto)) || cwd || ws?.cwd || config.rootDir || process.cwd();
       const started = await terminalManager.run({
         cwd: effectiveCwd,
         command,
@@ -1886,21 +1900,8 @@ function createOwnedHubServer(options, config, roomLock) {
       const wsId = auto.workspace_id || 'default';
       const channel = auto.channel || (wsId === 'default' ? 'general' : `${wsId}__general`);
       const agentId = auto.agent_id || auto.agent || '';
-      let worktreeCwd = '';
-      if (auto.worktree) {
-        const ws = db.getWorkspace(wsId);
-        const repoHint = ws?.cwd || config.rootDir || process.cwd();
-        try {
-          const wt = await createWorktree(
-            repoHint,
-            { agent: agentId || 'automation', slug: `auto-${Date.now().toString(36)}` },
-            { env: options.runnerEnv || process.env },
-          );
-          worktreeCwd = wt?.worktree?.path || '';
-        } catch {
-          worktreeCwd = '';
-        }
-      }
+      // A failed worktree request must not send the task to the main checkout.
+      const worktreeCwd = await routineWorktree(auto);
       const promptBody =
         agentId && !new RegExp(`(?:^|\\s)@${agentId}\\b`, 'i').test(auto.prompt || '')
           ? `@${agentId} ${auto.prompt || ''}`
@@ -5637,8 +5638,10 @@ function createOwnedHubServer(options, config, roomLock) {
       if (pathname === '/api/automations/runs' && req.method === 'GET') {
         requireOwner('Viewing automation runs is limited to the owner in the web UI');
         const autoId = urlObj.searchParams.get('automation_id') || null;
+        const wsId = urlObj.searchParams.get('workspace') || urlObj.searchParams.get('workspace_id') || null;
         const limit = Number(urlObj.searchParams.get('limit') || 50);
-        return sendJson(res, 200, { ok: true, runs: db.listAutomationRuns({ automation_id: autoId, limit }) });
+        const runs = db.listAutomationRuns({ automation_id: autoId, workspace_id: wsId, limit });
+        return sendJson(res, 200, { ok: true, runs });
       }
 
       const autoWebhookMatch = /^\/api\/automations\/webhook\/([^/]+)$/.exec(pathname);
@@ -5667,7 +5670,10 @@ function createOwnedHubServer(options, config, roomLock) {
         const body = await readJsonBody(req).catch(() => ({}));
         const resRun = await automationEngine.triggerManual(autoId, body);
         if (resRun?.notFound) throw new HttpError(404, resRun.error || `Automation '${autoId}' not found`);
-        return sendJson(res, 200, { ok: Boolean(resRun?.ok), skipped: Boolean(resRun?.skipped), run: resRun?.run || null, reason: resRun?.reason || null });
+        return sendJson(res, 200, {
+          ok: Boolean(resRun?.ok), skipped: Boolean(resRun?.skipped), run: resRun?.run || null,
+          reason: resRun?.reason || resRun?.error || null,
+        });
       }
 
       if (pathname === '/api/automations' && req.method === 'GET') {
@@ -5690,7 +5696,7 @@ function createOwnedHubServer(options, config, roomLock) {
         }
         const automation = db.createAutomation(body);
         await automationEngine.reload().catch(() => {});
-        broadcastEvent('automations_updated', { id: automation.id, action: 'created' }, null, true);
+        broadcastEvent('automations_updated', { id: automation.id, workspace_id: automation.workspace_id, action: 'created' }, null, true);
         return sendJson(res, 201, { ok: true, automation });
       }
 
@@ -5710,15 +5716,18 @@ function createOwnedHubServer(options, config, roomLock) {
           }
           const automation = db.updateAutomation(autoId, body);
           await automationEngine.reload().catch(() => {});
-          broadcastEvent('automations_updated', { id: automation.id, action: 'updated' }, null, true);
+          broadcastEvent('automations_updated', {
+            id: automation.id, workspace_id: automation.workspace_id, previous_workspace_id: existing.workspace_id, action: 'updated',
+          }, null, true);
           return sendJson(res, 200, { ok: true, automation });
         }
         if (req.method === 'DELETE') {
           requireOwner('Deleting automations is limited to the owner in the web UI (set AGENT_HUB_API_ADMIN=1 for automation)');
+          const existing = db.getAutomation(autoId);
           const deleted = db.deleteAutomation(autoId);
           if (!deleted) throw new HttpError(404, `Automation '${autoId}' not found`);
           await automationEngine.reload().catch(() => {});
-          broadcastEvent('automations_updated', { id: autoId, action: 'deleted' }, null, true);
+          broadcastEvent('automations_updated', { id: autoId, workspace_id: existing.workspace_id, action: 'deleted' }, null, true);
           return sendJson(res, 200, { ok: true, deleted: true, id: autoId });
         }
       }
@@ -6848,6 +6857,9 @@ function createOwnedHubServer(options, config, roomLock) {
           unmerged_worktrees = [];
         }
 
+        // Git discovery may outlive the request or the hub itself during a restart.
+        // Do not read from a closed database or write to an abandoned response.
+        if (hubClosed || res.destroyed || res.writableEnded) return;
         const computer_approvals = computerUse ? computerUse.listPendingApprovals() : [];
         const usage = computeUsageWindowsPayload({ workspaceId: wsId });
         const { alerts: usage_alerts, generated_at: usage_generated_at } = usage;

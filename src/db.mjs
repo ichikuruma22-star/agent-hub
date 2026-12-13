@@ -6499,30 +6499,28 @@ export class HubDB {
     return this.db.prepare('SELECT * FROM automation_runs WHERE id = ?').get(id);
   }
 
-  listAutomationRuns({ automation_id = null, limit = 50 } = {}) {
-    const lim = Math.max(1, Math.min(Number(limit) || 50, 200));
-    const cleanId = automation_id && String(automation_id).trim() ? String(automation_id).trim() : null;
-    const rows = cleanId
-      ? this.db
-          .prepare(
-            `SELECT r.*, a.name AS automation_name, a.action_type, a.trigger_type, a.channel
-             FROM automation_runs r
-             LEFT JOIN automations a ON a.id = r.automation_id
-             WHERE r.automation_id = ?
-             ORDER BY r.started_at DESC, r.rowid DESC
-             LIMIT ?`,
-          )
-          .all(cleanId, lim)
-      : this.db
-          .prepare(
-            `SELECT r.*, a.name AS automation_name, a.action_type, a.trigger_type, a.channel
-             FROM automation_runs r
-             LEFT JOIN automations a ON a.id = r.automation_id
-             ORDER BY r.started_at DESC, r.rowid DESC
-             LIMIT ?`,
-          )
-          .all(lim);
-    return rows;
+  listAutomationRuns({ automation_id = null, workspace_id = null, limit = 50 } = {}) {
+    const lim = Math.max(1, Math.min(Math.trunc(Number(limit) || 50), 200));
+    const id = String(automation_id || '').trim();
+    const workspace = String(workspace_id || '').trim().toLowerCase();
+    const conditions = [];
+    const params = [];
+    if (id) {
+      conditions.push('r.automation_id = ?');
+      params.push(id);
+    }
+    if (workspace && workspace !== 'all') {
+      conditions.push("a.id IS NOT NULL AND COALESCE(NULLIF(a.workspace_id, ''), 'default') = ?");
+      params.push(workspace);
+    }
+    // Filter before applying the limit. A busy project must not crowd out another one.
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    return this.db.prepare(`
+      SELECT r.*, a.name AS automation_name, a.action_type, a.trigger_type, a.channel, a.workspace_id
+      FROM automation_runs r LEFT JOIN automations a ON a.id = r.automation_id
+      ${where}
+      ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?
+    `).all(...params, lim);
   }
 
   // ---------------- v3.0 Channel Worktree Bindings ----------------

@@ -5,6 +5,7 @@ All notable changes to Agent Hub are documented here.
 ## [Unreleased]
 
 ### Added
+- Create a routine you can run by hand or choose a time for weekdays, every day or Mondays. Scheduled routines show the server’s time zone and still accept custom cron expressions.
 - Give a dedicated MCP connection a name with `use_for_session` on `hub_register` or `hub_session_start`. Shared connections can select a handle per call. [See the two-window example](./docs/CLIENTS.md#two-sessions-of-the-same-app).
 - Set up a second window in Connect Apps, then find it by handle, name, role, model or task in the mention picker and larger rosters. Tap the handle to address a draft.
 
@@ -12,6 +13,8 @@ All notable changes to Agent Hub are documented here.
 - Schedules saved before this update stay paused until you review them. In Full mode, open **Routines**, check the time and action, then choose **Enable schedule**. Missed runs stay skipped. File watchers and manual runs keep their settings.
 
 ### Fixed
+- Routines, run history and skills follow the selected project. Unfinished forms stay in the current window through refreshes, tab changes and project switches. Failed runs show their errors alongside any output.
+- Routines that request a Git worktree stop if it cannot be created. Shell commands now honor this choice too.
 - On short phone screens, tap the recipient count to review everyone without hiding Send. Opening a comparison dismisses the keyboard and closing it returns to chat.
 - Runner history opens on the latest events and lets you page back. Transcript exports now honor the selected message limit across formats.
 - Only completed work in the same workspace can clear a claim prerequisite. File leases check for conflicts on edits and renewals.

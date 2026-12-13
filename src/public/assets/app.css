@@ -9140,6 +9140,62 @@ body.is-resizing-panel {
 }
 
 /* Automations / Routines / Cron Inbox */
+#viewAutomations { overflow-wrap: anywhere; }
+#viewAutomations .field-label, #viewAutomations .field-label > :is(input, select, textarea) { min-width: 0; }
+#viewAutomations .form-actions { flex-wrap: wrap; align-items: center; }
+#viewAutomations .ledger-subtabs { margin-bottom: 12px; }
+#viewAutomations .entry-actions { gap: 8px; }
+#viewAutomations .scope-path-chip { white-space: normal; }
+.routine-list { gap: 0; }
+.routine-item {
+  padding: 18px 0;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.routine-top, .routine-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.routine-top h3 { font-size: 16px; line-height: 1.3; font-weight: 650; margin: 0; }
+.routine-state, .routine-trigger { display: inline-flex; align-items: center; gap: 7px; }
+.routine-state, .routine-footer > span { color: var(--text-muted); font-size: 12px; }
+.routine-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.routine-state.is-active { color: var(--green); }
+.routine-trigger { color: var(--text-secondary); font-size: 13px; }
+.routine-trigger .icon { flex: 0 0 15px; height: 15px; }
+.routine-body {
+  background: var(--bg-surface);
+  border-left: 2px solid var(--border-strong);
+  padding: 9px 12px;
+  margin: 2px 0;
+  min-width: 0;
+}
+.routine-destination { color: var(--text-secondary); font-weight: 600; font-size: 12px; }
+.routine-prompt { white-space: pre-wrap; line-height: 1.5; font-size: 13px; margin-top: 3px; }
+.routine-note {
+  margin: 6px 0;
+  color: var(--amber);
+  font-size: 13px;
+  line-height: 1.5;
+}
+#viewAutomations details > summary { cursor: pointer; font-size: 13px; padding-block: 6px; }
+@media (max-width: 780px) {
+  #viewAutomations button { min-height: 40px; }
+  #viewAutomations .entry-actions, #viewAutomations .form-actions { width: 100%; gap: 6px; }
+  #viewAutomations .entry-actions > button { flex: 1 1 auto; }
+  #viewAutomations .form-actions .check-row { width: 100%; margin-bottom: 6px; }
+  #viewAutomations .create-panel { padding: 13px; }
+  #viewAutomations .form-grid { grid-template-columns: 1fr; }
+  #viewAutomations :is(.field-input, .field-select, .field-textarea) { font-size: 16px; }
+  #viewAutomations .pane-toolbar > .toolbar-group:has([data-auto-refresh]) { flex: 1; justify-content: flex-end; }
+  .routine-item { padding: 16px 0; }
+  .routine-footer { gap: 12px; }
+}
 .auto-run-output {
   margin: 4px 0 0;
   padding: 8px 10px;
