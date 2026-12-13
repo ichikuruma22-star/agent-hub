@@ -417,6 +417,131 @@ test('channel deletion exports the same messages it removes while another writer
   assert.equal(room.deleteChannel('art', { exportDir: dir }), null);
 });
 
+for (const fault of ['second export', 'child cleanup', 'parent delete']) {
+  test(`workspace deletion rolls back on failure during ${fault} and can be retried`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-workspace-delete-'));
+    const exportDir = path.join(dir, 'exports');
+    const room = new HubDB(':memory:', { screenshotDir: path.join(dir, 'screenshots') });
+    t.after(() => {
+      room.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    room.createWorkspace({ id: 'art', name: 'Art' });
+    room.ensureChannel('draft', '', 'artist', { workspace_id: 'art', parent_channel: 'art__general' });
+    const channels = ['art__general', 'art__draft'];
+    const caches = channels.map(channel => {
+      const screenshots = [{ mime: 'image/png', image: Buffer.from(channel) }];
+      const { seq } = room.postMessage({ channel, sender: 'artist', body: channel, screenshots });
+      return room.screenshotPath(seq, 0, 'image/png');
+    });
+    room.updateChannel('art__draft', { archived: true });
+    const contents = ({ channel, messages, screenshots }) => ({ channel, bodies: messages.map(m => m.body), screenshots });
+    const snapshot = () => channels.map(name => {
+      const data = room.exportChannel(name);
+      assert.ok(data, `missing channel ${name}`);
+      return contents(data);
+    });
+    const before = snapshot();
+    fs.mkdirSync(exportDir);
+    fs.writeFileSync(path.join(exportDir, 'previous.json'), '{}');
+    if (fault === 'second export') {
+      const write = fs.writeFileSync;
+      let writes = 0;
+      t.mock.method(fs, 'writeFileSync', (file, data, options) => {
+        if (++writes !== 2) return write(file, data, options);
+        write(file, 'partial', options);
+        throw new Error('injected failure');
+      });
+    } else {
+      const target = fault === 'child cleanup' ? "messages WHEN OLD.channel = 'art__draft'" : 'workspaces';
+      room.db.exec(`CREATE TRIGGER fault BEFORE DELETE ON ${target} BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+    }
+    assert.throws(() => room.deleteWorkspace('art', { exportDir }), /injected failure/);
+    t.mock.restoreAll();
+    room.db.exec('DROP TRIGGER IF EXISTS fault');
+    assert.ok(room.getWorkspace('art'));
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(fs.readdirSync(exportDir), ['previous.json']);
+    assert.ok(caches.every(file => fs.existsSync(file)));
+
+    const result = room.deleteWorkspace('art', { exportDir });
+    assert.equal(result.deleted_channels, 2);
+    assert.equal(result.deleted_messages, 2);
+    assert.deepEqual(result.exports.map(file => contents(JSON.parse(fs.readFileSync(file, 'utf8')))), before);
+    assert.ok(caches.every(file => !fs.existsSync(file)));
+    assert.equal(room.getWorkspace('art'), null);
+    assert.equal(room.deleteWorkspace('art', { exportDir }), null);
+  });
+}
+
+test('channel deletion leaves a colliding export file untouched', (t) => {
+  const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-export-conflict-'));
+  const room = new HubDB(':memory:');
+  t.after(() => {
+    room.close();
+    fs.rmSync(exportDir, { recursive: true, force: true });
+  });
+  room.ensureChannel('art');
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, flags, mode) => {
+    const fd = open(file, 'wx', mode);
+    fs.closeSync(fd);
+    return open(file, flags, mode);
+  }, { times: 1 });
+  assert.throws(() => room.deleteChannel('art', { exportDir }), { code: 'EEXIST' });
+  assert.equal(fs.readdirSync(exportDir).length, 1);
+  assert.ok(room.getChannel('art'));
+});
+
+test('workspace deletion exports the exact stored channel and leaves a similarly named workspace intact', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-workspace-names-'));
+  const room = new HubDB(':memory:');
+  t.after(() => {
+    room.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  for (const id of ['a-b', 'a--b']) room.createWorkspace({ id, name: id });
+  room.postMessage({ channel: 'a-b__general', sender: 'artist', body: 'Keep this' });
+  const result = room.deleteWorkspace('a--b', { exportDir: dir });
+  assert.equal(result.deleted_messages, 0);
+  const snapshot = JSON.parse(fs.readFileSync(result.exports[0], 'utf8'));
+  assert.equal(snapshot.channel.name, 'a--b__general');
+  assert.deepEqual(snapshot.messages, []);
+  assert.equal(room.listChannels({ workspace_id: 'a--b', includeArchived: true }).length, 0);
+  assert.ok(room.getChannel('a-b__general'));
+  assert.equal(room.readMessages({ channel: 'a-b__general' })[0].body, 'Keep this');
+});
+
+test('workspace deletion holds the writer lock from channel selection through the last export', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-workspace-export-'));
+  const file = path.join(dir, 'room.sqlite');
+  const room = new HubDB(file);
+  const other = new HubDB(file);
+  t.after(() => {
+    other.close();
+    room.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  room.createWorkspace({ id: 'art', name: 'Art' });
+  room.ensureChannel('draft', '', 'artist', { workspace_id: 'art' });
+  other.db.exec('PRAGMA busy_timeout = 0');
+  const list = room.listChannels.bind(room);
+  room.listChannels = (options) => {
+    const channels = list(options);
+    assert.throws(() => other.ensureChannel('late', '', 'artist', { workspace_id: 'art' }), /locked|busy/i);
+    return channels;
+  };
+  const snapshot = room.exportChannel.bind(room);
+  room.exportChannel = (name) => {
+    const data = snapshot(name);
+    assert.throws(() => other.postMessage({ channel: name, sender: 'artist', body: 'Late sketch' }), /locked|busy/i);
+    assert.ok(other.getChannel('art__general'));
+    return data;
+  };
+  assert.equal(room.deleteWorkspace('art', { exportDir: dir }).exports.length, 2);
+  assert.equal(other.getChannel('art__general'), null);
+});
+
 test('owner memory filters the room and audience before limiting results', () => {
   const db = new HubDB(':memory:');
   try {
