@@ -1935,11 +1935,20 @@ async function applyHubSelfUpdate() {
       }
       return;
     }
-    if (res?.mode === 'installer' && res.updated) {
-      const msg = res.launched
-        ? `Verified SHA-256 and launched Agent Hub v${res.to_version} installer (${res.asset_name}).`
-        : `Verified SHA-256 and saved Agent Hub v${res.to_version} to ${res.installer_path}.`;
+    if (res?.mode === 'installer' && res.ready_to_download && typeof res.download_url === 'string') {
+      const safeDl = /^https:\/\/github\.com\/ichikuruma22-star\/agent-hub\/releases\/download\/v[0-9]+\.[0-9]+\.[0-9]+/i.test(res.download_url)
+        ? res.download_url
+        : 'https://github.com/ichikuruma22-star/agent-hub/releases/latest';
+      const shaPreview = res.expected_sha256 ? ` (SHA-256 ${res.expected_sha256.slice(0, 12)}…)` : '';
+      const msg = `SQLite backup saved. Downloading Agent Hub v${res.to_version} (${res.asset_name || 'installer'})${shaPreview}.`;
       setHubUpdateUi('is-ok', msg, { updating: false });
+      const linkEl = $('aboutUpdateLink');
+      if (linkEl) {
+        linkEl.href = safeDl;
+        linkEl.textContent = `Download ${res.asset_name || `v${res.to_version}`}`;
+        linkEl.classList.remove('hidden');
+      }
+      window.open(safeDl, '_blank', 'noopener,noreferrer');
       showToast(msg, 'success', 5500);
       return;
     }

@@ -9,21 +9,19 @@
  *      - Runs `git fetch origin --tags` + fast-forward check + `git pull --ff-only`.
  *      - Optionally schedules a clean detached restart so the room reloads on the new code.
  *   2. Bundled Desktop / non-git install (`mode: 'installer'`):
- *      - Takes a verified online SQLite backup before downloading.
- *      - Downloads the official GitHub Release installer + `SHA256SUMS.txt`.
- *      - Strictly verifies SHA-256 before launching or exposing the installer.
+ *      - Takes a verified online SQLite backup before updating.
+ *      - Verifies the matching GitHub Release platform asset exists in `SHA256SUMS.txt`
+ *        and returns the pinned release download URL + expected SHA-256 so the browser
+ *        handles the download with OS Mark-of-the-Web / Gatekeeper protection intact.
  */
 import { execFile, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 export const RELEASE_DOWNLOAD_BASE = 'https://github.com/ichikuruma22-star/agent-hub/releases/download';
 const VALID_BRANCH_RE = /^[A-Za-z0-9._][A-Za-z0-9._/-]{0,119}$/;
 const VALID_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SHA256_LINE_RE = /^([0-9a-f]{64})\s+\*?(\S+)$/i;
-const MAX_INSTALLER_BYTES = 200 * 1024 * 1024;
 
 function statusErr(status, message, extra = {}) {
   const err = new Error(message);
@@ -296,21 +294,7 @@ export async function performGitSelfUpdate({
   };
 }
 
-function defaultLaunchInstaller(filePath, { platform = process.platform } = {}) {
-  if (platform === 'win32') {
-    const child = spawn(filePath, [], { detached: true, stdio: 'ignore', windowsHide: false });
-    child.unref();
-    return true;
-  }
-  if (platform === 'darwin') {
-    const child = spawn('open', [filePath], { detached: true, stdio: 'ignore' });
-    child.unref();
-    return true;
-  }
-  return false;
-}
-
-export async function performInstallerSelfUpdate({
+export async function prepareInstallerSelfUpdate({
   version,
   currentVersion = '',
   platform = process.platform,
@@ -318,8 +302,6 @@ export async function performInstallerSelfUpdate({
   fetchImpl = globalThis.fetch,
   downloadBaseUrl = RELEASE_DOWNLOAD_BASE,
   createBackup,
-  launchInstaller = defaultLaunchInstaller,
-  tempRoot = os.tmpdir(),
 } = {}) {
   const cleanVer = String(version || '').trim().replace(/^v/i, '');
   if (!VALID_SEMVER_RE.test(cleanVer)) {
@@ -340,7 +322,7 @@ export async function performInstallerSelfUpdate({
 
   const base = `${String(downloadBaseUrl || RELEASE_DOWNLOAD_BASE).replace(/\/+$/, '')}/v${cleanVer}`;
   const sumsUrl = `${base}/SHA256SUMS.txt`;
-  const assetUrl = `${base}/${assetName}`;
+  const downloadUrl = `${base}/${assetName}`;
 
   const sumsRes = await fetchImpl(sumsUrl, {
     method: 'GET',
@@ -356,43 +338,18 @@ export async function performInstallerSelfUpdate({
     throw statusErr(502, `SHA256SUMS.txt for v${cleanVer} does not list ${assetName}.`);
   }
 
-  const assetRes = await fetchImpl(assetUrl, {
-    method: 'GET',
-    headers: { 'User-Agent': `agent-hub/${currentVersion || '0.0.0'}` },
-    signal: AbortSignal.timeout(60_000),
-  });
-  if (!assetRes.ok) {
-    throw statusErr(502, `Could not download ${assetName} (HTTP ${assetRes.status}).`);
-  }
-  const buf = Buffer.from(await assetRes.arrayBuffer());
-  if (buf.length === 0 || buf.length > MAX_INSTALLER_BYTES) {
-    throw statusErr(502, `Downloaded installer size (${buf.length} bytes) is out of bounds.`);
-  }
-  const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
-  if (actualSha !== expectedSha) {
-    throw statusErr(502, `SHA-256 verification failed for ${assetName}; aborted without running installer.`);
-  }
-
-  const outDir = fs.mkdtempSync(path.join(tempRoot, `agent-hub-v${cleanVer}-`));
-  const outPath = path.join(outDir, assetName);
-  fs.writeFileSync(outPath, buf, { mode: platform === 'linux' ? 0o755 : 0o600 });
-
-  let launched = false;
-  if (typeof launchInstaller === 'function') {
-    launched = Boolean(await launchInstaller(outPath, { platform, arch, version: cleanVer }));
-  }
-
   return {
     ok: true,
     mode: 'installer',
-    updated: true,
+    updated: false,
+    ready_to_download: true,
     already_up_to_date: false,
     from_version: currentVersion,
     to_version: cleanVer,
     asset_name: assetName,
-    installer_path: outPath,
-    sha256: actualSha,
-    launched,
+    download_url: downloadUrl,
+    sums_url: sumsUrl,
+    expected_sha256: expectedSha,
     backup,
   };
 }

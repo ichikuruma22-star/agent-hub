@@ -231,18 +231,13 @@ test('POST /api/about/update in Git mode backs up SQLite, fast-forwards safely, 
   }
 });
 
-test('POST /api/about/update in bundled installer mode verifies SHA-256 against SHA256SUMS.txt and fails closed on mismatch', async () => {
+test('POST /api/about/update in bundled installer mode backs up SQLite, verifies SHA256SUMS.txt, and returns pinned download URL without writing network bytes to disk', async () => {
   const tmp = mkTmp('ahub-inst-upd-');
   const dataDir = path.join(tmp, 'data');
-  const outRoot = path.join(tmp, 'downloads');
-  fs.mkdirSync(outRoot, { recursive: true });
   const token = 'ahub_installer_test_token_001';
 
-  const goodBytes = Buffer.from('MZ-fake-signed-agent-hub-installer-payload-v9.9.9');
-  const goodSha = crypto.createHash('sha256').update(goodBytes).digest('hex');
-  const badBytes = Buffer.from('TAMPERED-PAYLOAD');
-  let serveTampered = false;
-  const launchedPaths = [];
+  const goodSha = crypto.createHash('sha256').update('agent-hub-v9.9.9-installer').digest('hex');
+  let omitFromSums = false;
 
   const mockFetch = async (targetUrl) => {
     const u = String(targetUrl);
@@ -261,15 +256,7 @@ test('POST /api/about/update in bundled installer mode verifies SHA-256 against 
       return {
         ok: true,
         status: 200,
-        text: async () => `${goodSha}  Agent.Hub_9.9.9_x64-setup.exe\n`,
-      };
-    }
-    if (u.endsWith('/v9.9.9/Agent.Hub_9.9.9_x64-setup.exe')) {
-      const payload = serveTampered ? badBytes : goodBytes;
-      return {
-        ok: true,
-        status: 200,
-        arrayBuffer: async () => payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength),
+        text: async () => (omitFromSums ? '# empty sums\n' : `${goodSha}  Agent.Hub_9.9.9_x64-setup.exe\n`),
       };
     }
     return { ok: false, status: 404, text: async () => 'not found' };
@@ -287,11 +274,6 @@ test('POST /api/about/update in bundled installer mode verifies SHA-256 against 
     selfUpdateBundled: true,
     selfUpdatePlatform: 'win32',
     selfUpdateArch: 'x64',
-    selfUpdateTempRoot: outRoot,
-    selfUpdateLaunchInstaller: (filePath) => {
-      launchedPaths.push(filePath);
-      return true;
-    },
   });
   const { url } = await hub.listen();
 
@@ -304,8 +286,8 @@ test('POST /api/about/update in bundled installer mode verifies SHA-256 against 
     const ownerCookie = String(loginRes.headers.get('set-cookie') || '').split(';')[0];
     const ownerHeaders = { Cookie: ownerCookie, 'Content-Type': 'application/json' };
 
-    // 1. Tampered payload MUST fail closed with 502 and never launch
-    serveTampered = true;
+    // 1. Missing entry in SHA256SUMS.txt fails closed with 502
+    omitFromSums = true;
     const badRes = await fetch(`${url}/api/about/update`, {
       method: 'POST',
       headers: ownerHeaders,
@@ -313,11 +295,10 @@ test('POST /api/about/update in bundled installer mode verifies SHA-256 against 
     });
     assert.equal(badRes.status, 502);
     const badErr = await badRes.json();
-    assert.match(badErr.error, /SHA-256 verification failed/i);
-    assert.equal(launchedPaths.length, 0);
+    assert.match(badErr.error, /SHA256SUMS\.txt/i);
 
-    // 2. Valid SHA-256 succeeds, creates SQLite backup, writes file, and launches installer
-    serveTampered = false;
+    // 2. Valid SHA256SUMS.txt creates verified SQLite backup and returns exact GitHub Release download URL
+    omitFromSums = false;
     const okRes = await fetch(`${url}/api/about/update`, {
       method: 'POST',
       headers: ownerHeaders,
@@ -327,13 +308,12 @@ test('POST /api/about/update in bundled installer mode verifies SHA-256 against 
     const body = await okRes.json();
     assert.equal(body.ok, true);
     assert.equal(body.mode, 'installer');
-    assert.equal(body.updated, true);
+    assert.equal(body.ready_to_download, true);
     assert.equal(body.to_version, '9.9.9');
-    assert.equal(body.sha256, goodSha);
-    assert.equal(body.launched, true);
+    assert.equal(body.asset_name, 'Agent.Hub_9.9.9_x64-setup.exe');
+    assert.equal(body.download_url, 'https://github.com/ichikuruma22-star/agent-hub/releases/download/v9.9.9/Agent.Hub_9.9.9_x64-setup.exe');
+    assert.equal(body.expected_sha256, goodSha);
     assert.equal(body.backup?.integrity, 'ok');
-    assert.equal(launchedPaths.length, 1);
-    assert.ok(fs.existsSync(launchedPaths[0]));
   } finally {
     await hub.close();
     rmSafe(tmp);

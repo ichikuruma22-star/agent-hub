@@ -33,7 +33,7 @@ import { MAX_SCREENSHOTS, MAX_SCREENSHOT_BYTES, MAX_GALLERY_BYTES } from './publ
 import { desktopInventoryFile, readDesktopClients } from './desktop-clients.mjs';
 import {
   checkRemoteGitHead, detectSelfUpdateMode, performGitSelfUpdate,
-  performInstallerSelfUpdate, scheduleSelfRestart,
+  prepareInstallerSelfUpdate, scheduleSelfRestart,
 } from './self-update.mjs';
 import {
   SUPPORTED_HOOK_CLIENTS, SUPPORTED_SETUP_CLIENTS, applyHooksConfig, buildClientDefinitions,
@@ -3673,7 +3673,7 @@ function createOwnedHubServer(options, config, roomLock) {
               restarting: false,
             };
           }
-          const result = await performInstallerSelfUpdate({
+          const result = await prepareInstallerSelfUpdate({
             version: latest,
             currentVersion: VERSION,
             platform,
@@ -3681,8 +3681,6 @@ function createOwnedHubServer(options, config, roomLock) {
             fetchImpl: fetchFn,
             downloadBaseUrl: options.updateDownloadBaseUrl,
             createBackup,
-            launchInstaller: options.selfUpdateLaunchInstaller,
-            tempRoot: options.selfUpdateTempRoot,
           });
           return { ...result, restarting: false };
         }
