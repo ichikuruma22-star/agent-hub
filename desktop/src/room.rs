@@ -1586,6 +1586,27 @@ mod tests {
         Arc,
     };
 
+    // Several tests have to drop a listener before Node can bind, or to
+    // exercise a closed port. Windows can hand that same port straight to
+    // another mock server. Give each fixture a distinct port for this run.
+    fn fixture_listener() -> TcpListener {
+        use std::collections::HashSet;
+        static PORTS: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
+        let mut ports = PORTS
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut held = Vec::new();
+        loop {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            if ports.insert(listener.local_addr().unwrap().port()) {
+                return listener;
+            }
+            // Hold duplicates until the OS has picked a different port.
+            held.push(listener);
+        }
+    }
+
     #[test]
     fn sha256_matches_nist_fips_180_4_vectors() {
         assert_eq!(
@@ -1727,7 +1748,7 @@ mod tests {
 
         // Live loopback check against an unused ephemeral port must report NotRunning
         // cleanly within the 750ms probe window (not Retryable(OFFLINE) on Windows!).
-        let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = fixture_listener();
         let port = dead.local_addr().unwrap().port();
         drop(dead);
 
@@ -1889,7 +1910,7 @@ mod tests {
         fs::create_dir_all(room_dir.path().join("data")).unwrap();
         fs::write(room_dir.path().join("data/secret.token"), format!("{token}\n")).unwrap();
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = fixture_listener();
         let port = listener.local_addr().unwrap().port();
         let settings = Settings {
             port,
@@ -1979,7 +2000,7 @@ mod tests {
         fs::create_dir_all(room_dir.path().join("data")).unwrap();
         fs::write(room_dir.path().join("data/secret.token"), "expected_token").unwrap();
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = fixture_listener();
         let port = listener.local_addr().unwrap().port();
         Settings {
             port,
@@ -2024,11 +2045,11 @@ mod tests {
     #[test]
     fn reloads_settings_on_retry_attempts() {
         let config_dir = tempfile::tempdir().unwrap();
-        let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_listener = fixture_listener();
         let dead_port = dead_listener.local_addr().unwrap().port();
         drop(dead_listener);
 
-        let live_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_listener = fixture_listener();
         let live_port = live_listener.local_addr().unwrap().port();
 
         Settings {
@@ -2086,7 +2107,7 @@ mod tests {
     #[test]
     fn auto_starts_bundled_server_verifies_hmac_signs_in_and_stops_cleanly() {
         // Reserve an ephemeral free loopback port, then release it so the auto-started hub can bind it.
-        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let probe = fixture_listener();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
 
@@ -2206,7 +2227,7 @@ mod tests {
 
     #[test]
     fn missing_server_in_configured_directory_returns_use_builtin_action() {
-        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let probe = fixture_listener();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
 
@@ -2236,7 +2257,7 @@ mod tests {
 
     #[test]
     fn restart_and_connect_replaces_verified_local_hub_pid() {
-        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let probe = fixture_listener();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
 
@@ -2329,7 +2350,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn auto_starts_bundled_server_from_windows_verbatim_paths() {
-        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let probe = fixture_listener();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
 
