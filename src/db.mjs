@@ -1346,20 +1346,12 @@ export class HubDB {
   }
 
   deleteWorkspace(id, { exportDir = null } = {}) {
-    const existing = this.getWorkspace(id);
-    if (!existing) return null;
-    if (existing.id === 'default') throw statusError(400, 'Cannot delete the default session');
-    const channels = this.listChannels({ includeArchived: true, workspace_id: existing.id });
-    let totalMessages = 0;
-    const exports = [];
-    for (const ch of channels) {
-      const res = this.deleteChannel(ch.name, { exportDir, allowDefaultGeneral: true });
-      if (res) {
-        totalMessages += res.messages || 0;
-        if (res.exportPath) exports.push(res.exportPath);
-      }
-    }
-    this.#withTx(() => {
+    return this.#withDeletion((files) => {
+      const existing = this.getWorkspace(id);
+      if (!existing) return null;
+      if (existing.id === 'default') throw statusError(400, 'Cannot delete the default session');
+      const channels = this.listChannels({ includeArchived: true, workspace_id: existing.id });
+      const totalMessages = this.#deleteChannelsInTx(channels, exportDir, files);
       for (const t of ['claims', 'findings', 'skills', 'runner_usage']) {
         this._stmt(`DELETE FROM ${t} WHERE workspace_id = ?`).run(existing.id);
       }
@@ -1371,8 +1363,8 @@ export class HubDB {
       }
       if (this.hasTable('memory_profiles')) this._stmt('DELETE FROM memory_profiles WHERE scope = ?').run(`workspace:${existing.id}`);
       this._stmt('DELETE FROM workspaces WHERE id = ?').run(existing.id);
+      return { ok: true, id: existing.id, deleted_channels: channels.length, deleted_messages: totalMessages, exports: files.exports };
     });
-    return { ok: true, id: existing.id, deleted_channels: channels.length, deleted_messages: totalMessages, exports };
   }
 
   // ---------------- Channels ----------------
@@ -1882,9 +1874,13 @@ export class HubDB {
   }
 
   exportChannel(name) {
-    const ch = normalizeChannel(name);
-    const channel = this.getChannel(ch);
+    // Workspace IDs preserve repeated hyphens. Normalizing a stored name can select a sibling.
+    const exact = typeof name === 'string' && name !== normalizeChannel(name)
+      ? this._stmt('SELECT * FROM channels WHERE name = ?').get(name)
+      : null;
+    const channel = exact ? this.#hydrateChannel(exact) : this.getChannel(name);
     if (!channel) return null;
+    const ch = channel.name;
     const seqs = 'SELECT seq FROM messages WHERE channel = ?';
     return {
       exported_at: nowIso(),
@@ -2104,26 +2100,64 @@ export class HubDB {
 
   deleteChannel(name, { exportDir = null, allowDefaultGeneral = false } = {}) {
     const ch = normalizeChannel(name);
-    const cur = this.getChannel(ch);
-    if (!allowDefaultGeneral && (ch === 'general' || this.isDefaultGeneralChannel(cur))) {
-      throw statusError(400, 'Cannot delete the default #general channel');
-    }
-    const seqs = 'SELECT seq FROM messages WHERE channel = ?';
-    let cachePaths = [];
-    const result = this.#withTx((abort) => {
-      if (!this.getChannel(ch)) return abort(null);
-      let exportPath = null;
-      if (exportDir) {
-        const data = this.exportChannel(ch);
-        fs.mkdirSync(exportDir, { recursive: true });
-        exportPath = path.join(exportDir, `channel-${ch}-${nowIso().replace(/[:.]/g, '-')}-${crypto.randomUUID()}.json`);
-        fs.writeFileSync(exportPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    return this.#withDeletion((files) => {
+      const cur = this.getChannel(ch);
+      if (!allowDefaultGeneral && (ch === 'general' || this.isDefaultGeneralChannel(cur))) {
+        throw statusError(400, 'Cannot delete the default #general channel');
       }
+      if (!cur) return null;
+      const messages = this.#deleteChannelsInTx([cur], exportDir, files);
+      return { messages, exportPath: files.exports[0] || null };
+    });
+  }
+
+  #withDeletion(fn) {
+    const files = { exports: [], cachePaths: [] };
+    let result;
+    try {
+      result = this.#withTx(() => fn(files));
+    } catch (err) {
+      for (const file of files.exports) {
+        try { retryFsOp(() => fs.unlinkSync(file)); } catch { /* preserve the deletion error */ }
+      }
+      throw err;
+    }
+    if (result) this.removeScreenshotCache(files.cachePaths, { bestEffort: true });
+    return result;
+  }
+
+  #deleteChannelsInTx(channels, exportDir, files) {
+    // Snapshot every channel under the writer lock before deletion reparents its children.
+    if (exportDir && channels.length) {
+      fs.mkdirSync(exportDir, { recursive: true });
+      for (const { name: ch } of channels) {
+        const data = this.exportChannel(ch);
+        if (data?.channel.name !== ch || !/^[a-z0-9_-]{1,64}$/.test(ch)) throw new Error(`Could not export channel #${ch}`);
+        const exportPath = path.join(exportDir, `channel-${ch}-${nowIso().replace(/[:.]/g, '-')}-${crypto.randomUUID()}.json`);
+        const fd = fs.openSync(exportPath, 'wx', 0o600);
+        try {
+          // Track partial writes too, but never unlink a file that failed exclusive creation.
+          files.exports.push(exportPath);
+          fs.writeFileSync(fd, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+    }
+
+    const seqs = 'SELECT seq FROM messages WHERE channel = ?';
+    let totalMessages = 0;
+    for (const cur of channels) {
+      const ch = cur.name;
       try {
-        cachePaths = this._stmt(
+        const screenshots = this._stmt(
           'SELECT s.seq, s.position, s.mime FROM all_message_screenshots s JOIN messages m ON m.seq = s.seq WHERE m.channel = ?',
-        ).all(ch).map((row) => this.screenshotPath(Number(row.seq), Number(row.position), row.mime)).filter(Boolean);
-      } catch { cachePaths = []; }
+        ).all(ch);
+        for (const row of screenshots) {
+          const file = this.screenshotPath(Number(row.seq), Number(row.position), row.mime);
+          if (file) files.cachePaths.push(file);
+        }
+      } catch { /* cache cleanup is best effort */ }
       for (const t of ['message_reactions', 'message_mentions', 'message_deliveries', 'message_acks']) {
         this._stmt(`DELETE FROM ${t} WHERE seq IN (${seqs})`).run(ch);
       }
@@ -2142,10 +2176,9 @@ export class HubDB {
       this._stmt('DELETE FROM thread_index WHERE channel = ?').run(ch);
       this._stmt('UPDATE channels SET parent_channel = ? WHERE parent_channel = ?').run(cur.parent_channel || '', ch);
       this._stmt('DELETE FROM channels WHERE name = ?').run(ch);
-      return { messages, exportPath };
-    });
-    if (result) this.removeScreenshotCache(cachePaths, { bestEffort: true });
-    return result;
+      totalMessages += messages;
+    }
+    return totalMessages;
   }
 
   listChannels({ includeArchived = false, workspace_id = null } = {}) {
