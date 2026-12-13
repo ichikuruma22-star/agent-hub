@@ -58,3 +58,11 @@ In addition to the installable PWA above, Agent Hub includes a native **Tauri 2 
 
 - **Android (`Agent-Hub-Android-ARM64`)**: Download the ARM64 `.apk` + `SHA256SUMS.txt` from the workflow artifacts, install on your Android phone, enter your private Tailscale/LAN Room URL (`https://<machine>.<tailnet>.ts.net`), and tap **Connect to room**.
 - **iOS (`Agent-Hub-iOS-Simulator`)**: Unsigned `aarch64-apple-ios-sim` `.app` bundle + `SHA256SUMS.txt` for Xcode Simulator verification (on physical iPhones without an Apple Developer signing certificate, use **iOS Safari -> Add to Home Screen** above for the full-screen PWA experience).
+
+### Switching rooms on the current main branch
+
+The companion checks the room address you enter before it opens the sign-in page. It saves the most recent 12 rooms on this device. The room you open becomes the default for the next launch.
+
+- Tap **Change room** during startup, on the sign-in screen or in **Settings** under **Shortcuts, Export & Session**. The sign-in and Settings buttons require an updated Hub as well as the updated companion.
+- Tap **Clear default** to start at the picker and keep the list. Removing the default also leaves the choice to you. **Undo** restores the last removal or default change.
+- Removing a room only removes the saved address from this device. To end a signed-in session, use **Sign out** in that room first.

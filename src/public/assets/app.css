@@ -2008,6 +2008,8 @@ svg.icon {
 .modal-head h2 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
 .modal-desc { margin: 0; font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
 .modal-desc.tight { margin-top: 4px; }
+#authErr:empty { display: none; }
+[data-change-room] { min-height: 44px; }
 .auth-manual summary { color: var(--text-secondary); cursor: pointer; }
 .auth-manual form { display: grid; gap: 8px; margin-top: 10px; }
 

@@ -1,9 +1,19 @@
+mod health;
+
 use std::sync::{Arc, RwLock};
 #[cfg(desktop)]
 use tauri::webview::NewWindowResponse;
-use tauri::{window::Color, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{window::Color, AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 
 const OBSIDIAN_BG: Color = Color(13, 14, 17, 255);
+
+// The room can offer a return to the bundled picker without any native IPC
+// permission. Only the local welcome screen runs the pairing commands.
+#[cfg(any(windows, target_os = "android"))]
+const PICKER: &str = "http://tauri.localhost/index.html?switch=1";
+#[cfg(not(any(windows, target_os = "android")))]
+const PICKER: &str = "tauri://localhost/index.html?switch=1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomOrigin {
@@ -100,115 +110,17 @@ pub fn is_safe_external_url(url: &str) -> bool {
         && parsed.password().is_none()
 }
 
-pub fn open_external_url(url: &str) -> std::io::Result<()> {
-    if !is_safe_external_url(url) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Refused to open non-HTTP or malformed URL",
-        ));
+fn open_external_url(app: &AppHandle, url: &tauri::Url) {
+    if !is_safe_external_url(url.as_str()) {
+        return;
     }
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-
-        #[link(name = "shell32")]
-        extern "system" {
-            fn ShellExecuteW(
-                hwnd: *mut core::ffi::c_void,
-                operation: *const u16,
-                file: *const u16,
-                parameters: *const u16,
-                directory: *const u16,
-                show_cmd: i32,
-            ) -> isize;
+    let app = app.clone();
+    let target = url.as_str().to_owned();
+    std::thread::spawn(move || {
+        if app.opener().open_url(target, None::<&str>).is_err() {
+            eprintln!("Agent Hub Mobile could not open an external link");
         }
-
-        const SW_SHOWNORMAL: i32 = 1;
-        let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
-        let target: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
-        let rc = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if rc <= 32 {
-            return Err(std::io::Error::other(format!(
-                "ShellExecuteW failed with code {rc}"
-            )));
-        }
-        Ok(())
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        use std::process::{Command, Stdio};
-        let status = Command::new("open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(std::io::Error::other("open exited with non-zero status"))
-        }
-    }
-
-    #[cfg(all(
-        unix,
-        not(target_os = "macos"),
-        not(target_os = "android"),
-        not(target_os = "ios")
-    ))]
-    {
-        use std::process::{Command, Stdio};
-        let status = Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(std::io::Error::other(
-                "xdg-open exited with non-zero status",
-            ))
-        }
-    }
-
-    #[cfg(target_os = "android")]
-    {
-        use std::process::{Command, Stdio};
-        let status = Command::new("am")
-            .args(["start", "-a", "android.intent.action.VIEW", "-d", url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(std::io::Error::other("am start exited with non-zero status"))
-        }
-    }
-
-    #[cfg(target_os = "ios")]
-    {
-        let _ = url;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "External browser launch requires platform delegate on iOS",
-        ))
-    }
+    });
 }
 
 #[tauri::command]
@@ -241,7 +153,16 @@ fn get_paired_room(state: State<'_, PairedRoomState>) -> Option<String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![set_paired_room, get_paired_room])
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            set_paired_room,
+            get_paired_room,
+            health::check_room
+        ])
         .setup(|app| {
             let origin = Arc::new(RwLock::new(None));
             app.manage(PairedRoomState {
@@ -249,35 +170,38 @@ pub fn run() {
             });
 
             let nav_origin = origin.clone();
+            let opener = app.handle().clone();
             let builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .background_color(OBSIDIAN_BG)
+                    .initialization_script(format!(
+                        "if (window === window.top) {{
+                            window.__ahubChangeRoom = () => window.location.replace('{PICKER}');
+                            window.dispatchEvent(new Event('ahub-companion-ready'));
+                        }}"
+                    ))
                     .on_navigation(move |url| {
+                        if is_welcome_url(url) {
+                            if let Ok(mut guard) = nav_origin.write() {
+                                *guard = None;
+                            }
+                            return true;
+                        }
                         let pinned = nav_origin.read().ok().and_then(|g| g.clone());
                         if is_allowed_room_url(url, pinned.as_ref()) {
                             return true;
                         }
                         if is_external_http_url(url, pinned.as_ref()) {
-                            let target = url.as_str().to_owned();
-                            std::thread::spawn(move || {
-                                if let Err(err) = open_external_url(&target) {
-                                    eprintln!("Agent Hub Mobile could not open external link: {err}");
-                                }
-                            });
+                            open_external_url(&opener, url);
                         }
                         false
                     });
 
             #[cfg(desktop)]
-            let builder = builder.on_new_window(|url, _| {
-                if is_safe_external_url(url.as_str()) {
-                    let target = url.as_str().to_owned();
-                    std::thread::spawn(move || {
-                        if let Err(err) = open_external_url(&target) {
-                            eprintln!("Agent Hub Mobile could not open external link: {err}");
-                        }
-                    });
-                }
+            let opener = app.handle().clone();
+            #[cfg(desktop)]
+            let builder = builder.on_new_window(move |url, _| {
+                open_external_url(&opener, &url);
                 NewWindowResponse::Deny
             });
 
@@ -309,6 +233,10 @@ mod tests {
 
         // Before pairing, only the welcome shell is allowed.
         assert!(is_allowed_room_url(&welcome_tauri, None));
+        assert!(is_allowed_room_url(
+            &tauri::Url::parse(PICKER).unwrap(),
+            None
+        ));
         assert!(is_allowed_room_url(&welcome_http, None));
         assert!(!is_allowed_room_url(&paired_home, None));
         assert!(!is_allowed_room_url(&other_host, None));

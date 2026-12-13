@@ -634,6 +634,15 @@ function closeMobileOverflowMenu() {
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 
+function syncCompanionActions() {
+  if (typeof window.__ahubChangeRoom !== 'function') return;
+  for (const btn of document.querySelectorAll('[data-change-room]')) {
+    btn.classList.remove('hidden');
+    btn.addEventListener('click', window.__ahubChangeRoom);
+  }
+  $('authOsDesc').textContent = 'Use the sign-in file from the computer running this room.';
+}
+
 function showAuthDialog() {
   state.diffPrDrafts.clear();
   $('compareReviewDialog')?.close();
@@ -653,6 +662,7 @@ function showAuthDialog() {
         ? 'Open <strong>Agent Hub.app</strong> to sign in automatically, or sign in to this browser session using your local token file.'
         : 'Open the <strong>Agent Hub</strong> desktop app or run <code>agent-hub start --open</code> to sign in automatically, or choose your local token file below.';
   }
+  syncCompanionActions();
   if (!dlg.open) {
     dlg.showModal();
     $('authChooseFile').focus();
@@ -12560,6 +12570,9 @@ function bindEvents() {
     updateChatFilters();
     loadMessages();
   });
+
+  window.addEventListener('ahub-companion-ready', syncCompanionActions);
+  syncCompanionActions();
 
   $('logoutBtn').addEventListener('click', async () => {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });

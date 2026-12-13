@@ -42,6 +42,7 @@
     retryBtn.className = needsNode ? 'startup-secondary' : 'startup-retry';
     saveConnectBtn.disabled = saving || Boolean(configRequest);
     cancelSettingsBtn.disabled = saving;
+    cancelSettingsBtn.textContent = isSwitchMode && card.dataset.phase === 'idle' ? 'Back to room' : 'Cancel';
     formBuiltinBtn.disabled = saving;
     retryBtn.disabled = false;
     useBuiltinBtn.disabled = false;
@@ -280,7 +281,6 @@
 
   if (isSwitchMode) {
     applyStatus({ phase: 'idle', message: 'Choose the local room to open', attempt: 1 });
-    cancelSettingsBtn.textContent = 'Back to room';
     setEditor(true);
   }
 })();

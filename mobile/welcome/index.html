@@ -8,57 +8,58 @@
 </head>
 <body>
   <main class="card">
-    <img class="mark" src="mark.svg" alt="" width="52" height="52" />
-    <h1>Agent Hub</h1>
-    <p class="subtitle">Connect to your private Agent Hub room over Tailscale, WireGuard, or home LAN.</p>
+    <header class="heading">
+      <img class="mark" src="mark.svg" alt="" width="38" height="38" />
+      <h1>Agent Hub</h1>
+      <span id="versionLabel" class="version">Mobile</span>
+    </header>
 
-    <section id="autoConnectPanel" class="autoconnect hidden" aria-live="polite">
-      <p id="autoStatus" class="auto-status" role="status">Connecting to saved room…</p>
+    <section id="autoConnectPanel" class="autoconnect" hidden>
+      <h2 id="autoStatus" class="auto-status" role="status">Opening saved room…</h2>
       <p id="autoTarget" class="auto-target"></p>
       <button type="button" id="changeRoomBtn" class="btn-secondary">Change room</button>
     </section>
 
     <section id="pairingPanel">
-      <div id="savedRoomsSection" class="saved-rooms hidden">
+      <div id="savedRoomsSection" class="saved-rooms" hidden>
         <div class="saved-rooms-header">
-          <span class="saved-rooms-title">Saved rooms</span>
+          <h2>Saved rooms</h2>
+          <button type="button" id="clearBtn" class="text-button" hidden>Clear default</button>
         </div>
         <ul id="savedRoomsList" class="saved-rooms-list"></ul>
       </div>
 
-      <form id="connectForm" class="form" autocomplete="off" novalidate>
+      <button id="addRoomBtn" type="button" aria-controls="connectForm" aria-expanded="false" class="btn-secondary" hidden>Add a room</button>
+      <form id="connectForm" autocomplete="off" novalidate>
+        <div id="intro">
+          <h2>Connect to a room</h2>
+          <p>Enter the private address of the computer running Agent Hub.</p>
+        </div>
         <label class="field">
           <span>Room URL</span>
-          <input
-            id="roomUrl"
-            type="url"
-            inputmode="url"
-            placeholder="https://my-pc.tailnet.ts.net"
-            required
-          />
+          <input id="roomUrl" type="url" inputmode="url" autocapitalize="none" autocorrect="off"
+            spellcheck="false" placeholder="https://my-pc.tailnet.ts.net" required />
         </label>
         <label class="field">
-          <span>Room name <small>(optional)</small></span>
-          <input
-            id="roomLabel"
-            type="text"
-            maxlength="48"
-            placeholder="Home PC, Office Mac…"
-          />
+          <span>Room name <small>Optional</small></span>
+          <input id="roomLabel" type="text" maxlength="48" placeholder="Home PC" />
         </label>
-        <p id="status" class="status" role="status" aria-live="polite"></p>
-        <div class="actions">
-          <button type="submit" id="connectBtn" class="btn-primary">Connect to room</button>
-          <button type="button" id="openAnywayBtn" class="btn-secondary hidden">Open anyway</button>
-          <button type="button" id="clearBtn" class="btn-secondary hidden">Forget active URL</button>
-        </div>
+        <button type="submit" id="connectBtn" class="btn-primary">Connect to room</button>
       </form>
-    </section>
 
-    <p class="hint">
-      Keep Agent Hub private: use <code>tailscale serve --bg http://127.0.0.1:18790</code> rather than exposing port 18790 publicly.
-    </p>
-    <p class="welcome-version">v4.1.0 · Local · Private</p>
+      <div class="feedback">
+        <p id="status" role="status" aria-live="polite"></p>
+        <button type="button" id="undoBtn" class="text-button" hidden>Undo</button>
+      </div>
+      <button type="button" id="openAnywayBtn" class="btn-secondary" hidden>Open anyway</button>
+
+      <details class="hint">
+        <summary>How do I get my room URL?</summary>
+        <p>Use the address of your computer on Tailscale, WireGuard or your home network. Keep port 18790 private.</p>
+        <p>With Tailscale, run this on the computer hosting Agent Hub. Add the HTTPS address it prints to <code>allowedOrigins</code> in the Hub configuration, then restart the Hub.</p>
+        <code>tailscale serve --bg http://127.0.0.1:18790</code>
+      </details>
+    </section>
   </main>
   <script type="module" src="app.js"></script>
 </body>

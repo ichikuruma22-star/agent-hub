@@ -9,6 +9,7 @@ All notable changes to Agent Hub are documented here.
 - Set up a second window in Connect Apps, then find it by handle, name, role, model or task in the mention picker and larger rosters. Tap the handle to address a draft.
 
 ### Fixed
+- The mobile companion checks the selected room directly. Change rooms during startup, at sign-in or in Settings. Undo an accidental removal or clear the default without losing saved rooms. External links use the system browser.
 - On desktop, switching rooms during a retry now opens the room you chose. A late settings update leaves your edits intact. Closing the window quits the app if the system tray is unavailable.
 - Thread search keeps the list visible while typing. Press Enter to open the first match or ↓ to focus it, even before results arrive. Saved threads stay in sync between windows in the same browser.
 - The board shows requests and handoffs first. Acknowledging a handoff records the reader. Mark done moves it to Recently Completed. Repeated clicks in another window no longer undo either action.
