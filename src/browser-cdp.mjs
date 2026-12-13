@@ -330,37 +330,51 @@ export function createBrowserCdpManager({
     resolveLoadWaiters(false);
   }
 
-  const eventHandlers = new Map(Object.entries({
-    'Runtime.consoleAPICalled': (p) => pushConsole(normalizeConsoleLevel(p.type), (Array.isArray(p.args) ? p.args : []).map(formatRemoteArg).join(' '), 'console'),
-    'Log.entryAdded': (p) => {
-      const e = p.entry || {};
-      pushConsole(normalizeConsoleLevel(e.level || 'info'), `${e.text || ''}${e.url ? ` (${e.url})` : ''}`, String(e.source || 'log'));
-    },
-    'Runtime.exceptionThrown': (p) => {
-      const det = p.exceptionDetails || {};
-      pushConsole('error', det.exception?.description || det.text || 'Uncaught exception', 'exception');
-    },
-    'Network.requestWillBeSent': (p) => {
-      const reqId = String(p.requestId || '');
-      const reqUrl = String(p.request?.url || '').slice(0, 1000);
-      if (!reqId || !reqUrl) return;
-      requestUrls.set(reqId, reqUrl);
-      if (requestUrls.size > MAX_REQUEST_URLS) {
-        const oldest = requestUrls.keys().next().value;
-        if (oldest !== undefined) requestUrls.delete(oldest);
+  function handleCdpEvent(method, p) {
+    switch (method) {
+      case 'Runtime.consoleAPICalled':
+        pushConsole(normalizeConsoleLevel(p.type), (Array.isArray(p.args) ? p.args : []).map(formatRemoteArg).join(' '), 'console');
+        break;
+      case 'Log.entryAdded': {
+        const e = p.entry || {};
+        pushConsole(normalizeConsoleLevel(e.level || 'info'), `${e.text || ''}${e.url ? ` (${e.url})` : ''}`, String(e.source || 'log'));
+        break;
       }
-    },
-    'Network.loadingFailed': (p) => pushNetError(requestUrls.get(String(p.requestId || '')) || p.url || '', 0, p.errorText || 'Network loading failed'),
-    'Network.responseReceived': (p) => {
-      const resp = p.response || {};
-      const st = Number(resp.status);
-      if (Number.isFinite(st) && st >= 400) pushNetError(resp.url || '', st, resp.statusText || `HTTP ${st}`);
-    },
-    'Page.loadEventFired': () => resolveLoadWaiters(true),
-    'Page.frameNavigated': (p) => {
-      if (!p.frame?.parentId && typeof p.frame?.url === 'string' && p.frame.url) currentUrl = p.frame.url;
-    },
-  }));
+      case 'Runtime.exceptionThrown': {
+        const det = p.exceptionDetails || {};
+        pushConsole('error', det.exception?.description || det.text || 'Uncaught exception', 'exception');
+        break;
+      }
+      case 'Network.requestWillBeSent': {
+        const reqId = String(p.requestId || '');
+        const reqUrl = String(p.request?.url || '').slice(0, 1000);
+        if (!reqId || !reqUrl) break;
+        requestUrls.set(reqId, reqUrl);
+        if (requestUrls.size > MAX_REQUEST_URLS) {
+          const oldest = requestUrls.keys().next().value;
+          if (oldest !== undefined) requestUrls.delete(oldest);
+        }
+        break;
+      }
+      case 'Network.loadingFailed':
+        pushNetError(requestUrls.get(String(p.requestId || '')) || p.url || '', 0, p.errorText || 'Network loading failed');
+        break;
+      case 'Network.responseReceived': {
+        const resp = p.response || {};
+        const st = Number(resp.status);
+        if (Number.isFinite(st) && st >= 400) pushNetError(resp.url || '', st, resp.statusText || `HTTP ${st}`);
+        break;
+      }
+      case 'Page.loadEventFired':
+        resolveLoadWaiters(true);
+        break;
+      case 'Page.frameNavigated':
+        if (!p.frame?.parentId && typeof p.frame?.url === 'string' && p.frame.url) currentUrl = p.frame.url;
+        break;
+      default:
+        break;
+    }
+  }
 
   function sendCdp(method, params = {}) {
     if (!isWsOpen()) return Promise.reject(statusError(503, 'Browser CDP session is not connected'));
@@ -414,7 +428,7 @@ export function createBrowserCdpManager({
           if (msg.error) item.reject(statusError(502, `CDP ${item.method} failed: ${msg.error.message || 'Unknown error'}`));
           else item.resolve(msg.result || {});
         } else if (typeof msg.method === 'string') {
-          eventHandlers.get(msg.method)?.(msg.params || {});
+          handleCdpEvent(msg.method, msg.params || {});
         }
       });
       socket.addEventListener('error', (err) => settleErr(502, `CDP WebSocket error: ${err?.message || 'connection failed'}`));

@@ -483,8 +483,7 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
       const backupsDir = path.join(tmp, 'backups');
       fs.mkdirSync(backupsDir, { recursive: true });
       const secretTokenPath = path.join(tmp, 'secret.token');
-      if (!fs.existsSync(secretTokenPath)) fs.writeFileSync(secretTokenPath, `${token}\n`, 'utf8');
-      assert.ok(fs.existsSync(secretTokenPath), 'expected secret.token in hub dataDir');
+      fs.writeFileSync(secretTokenPath, `${token}\n`, 'utf8');
 
       const linkNames = ['evil.sqlite', 'leak-1.sqlite', 'backup_sym.sqlite'];
       const createdNames = [];

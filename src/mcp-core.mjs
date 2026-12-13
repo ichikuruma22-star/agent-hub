@@ -1345,28 +1345,37 @@ const TEAMMATE_FORBIDDEN_TOOLS = new Set([
   'hub_computer_screenshot', 'hub_computer_windows', 'hub_computer_click', 'hub_computer_type',
 ]);
 
-const CALLER_FROM = (a) => a.from || a.sender;
-const CALLER_OWNER = (a) => a.owner;
-const CALLER_MEMORY = (a) => a.agent || a.from || a.owner;
-const CALLER_EXTRACTORS = new Map(Object.entries({
-  hub_post: CALLER_FROM,
-  hub_propose: CALLER_FROM,
-  hub_handoff: CALLER_FROM,
-  hub_render_visual: CALLER_FROM,
-  hub_browser_screenshot: CALLER_FROM,
-  hub_claim: CALLER_OWNER,
-  hub_finding_log: CALLER_OWNER,
-  hub_register: (a) => a.agent || a.id,
-  hub_memory_save: CALLER_MEMORY,
-  hub_memory_recall: CALLER_MEMORY,
-  hub_skill_save: () => undefined,
-}));
-
 // Keep attribution and tool execution in sync. Scoped connections always report their bound handle.
 export function mcpCaller(toolName, args = {}, fallback = '', aliases, boundAgent = '') {
   if (boundAgent) return normalizeAgent(boundAgent, aliases);
-  const extract = CALLER_EXTRACTORS.get(toolName) || ((a) => a.agent);
-  return normalizeAgent(extract(args) || fallback, aliases);
+  let id;
+  switch (toolName) {
+    case 'hub_post':
+    case 'hub_propose':
+    case 'hub_handoff':
+    case 'hub_render_visual':
+    case 'hub_browser_screenshot':
+      id = args.from || args.sender;
+      break;
+    case 'hub_claim':
+    case 'hub_finding_log':
+      id = args.owner;
+      break;
+    case 'hub_register':
+      id = args.agent || args.id;
+      break;
+    case 'hub_memory_save':
+    case 'hub_memory_recall':
+      id = args.agent || args.from || args.owner;
+      break;
+    case 'hub_skill_save':
+      id = undefined;
+      break;
+    default:
+      id = args.agent;
+      break;
+  }
+  return normalizeAgent(id || fallback, aliases);
 }
 
 function skillStorageFor(runtime, wsId) {

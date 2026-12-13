@@ -797,8 +797,7 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  const msg = String(err?.message || err || 'unknown error').replace(/[\r\n]+/g, ' ');
-  console.error('Benchmark failed:', msg);
+main().catch(() => {
+  process.stderr.write('Benchmark failed.\n');
   process.exit(1);
 });
