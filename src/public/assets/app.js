@@ -735,6 +735,10 @@ function syncActorSession() {
     $('needsYouBtn')?.classList.add('hidden');
     $('agentsBtn')?.classList.add('hidden');
     if ($('onboardingDialog')?.open) $('onboardingDialog').close();
+    $('needsYouDrawer')?.close();
+    $('needsYouBody')?.replaceChildren();
+    renderedInbox = null;
+    state.needsYou = null;
     state.usageWindows = null;
     state.computerStatus = null;
     state.workspaceRepos = [];
@@ -3516,34 +3520,34 @@ function preserveRelayTextareaFocus(container, renderFn) {
   }
 }
 
+let renderedInbox = null;
+
 function renderNeedsYouDrawerUI() {
   const dlg = $('needsYouDrawer');
   const body = $('needsYouBody');
-  if (!dlg?.open || !body) return;
+  if (!dlg?.open || !body || isTeammateSession()) return;
+  const html = renderNeedsYouDrawer(state.needsYou || {}, {
+    drafts: state.relayDrafts,
+    busyIds: state.needsYouBusy,
+    usageWindows: state.usageWindows,
+  });
+  // Refreshes with no visible changes must not move focus or cancel a tap.
+  if (html === renderedInbox) return;
+  const collapsed = new Set([...body.querySelectorAll('details.ny-section:not([open])')].map(el => el.className));
   preserveRelayTextareaFocus(body, () => {
-    body.innerHTML = renderNeedsYouDrawer(state.needsYou || {}, {
-      drafts: state.relayDrafts,
-      busyIds: state.needsYouBusy,
-      usageWindows: isTeammateSession() ? null : state.usageWindows,
-    });
+    body.innerHTML = html;
+    for (const section of body.querySelectorAll('details.ny-section')) {
+      if (collapsed.has(section.className)) section.open = false;
+    }
+    renderedInbox = html;
   });
 }
 
+// Older servers return only alerts in the inbox response.
 async function loadUsageWindows() {
   if (isTeammateSession()) return null;
-  try {
-    const wsId = state.workspaceId || 'default';
-    const data = await getUsageWindows({ workspace_id: wsId });
-    if (wsId !== (state.workspaceId || 'default') || isTeammateSession()) return null;
-    if (data && data.ok !== false) {
-      state.usageWindows = data;
-      renderNeedsYouDrawerUI();
-      return data;
-    }
-  } catch {
-    // Graceful no-op if endpoint unavailable
-  }
-  return null;
+  const data = await getUsageWindows({ workspace_id: state.workspaceId || 'default' }).catch(() => null);
+  return data?.ok === false ? null : data;
 }
 
 async function loadComputerUseStatus() {
@@ -3693,34 +3697,33 @@ function renderInlineRelayBannerUI() {
   });
 }
 
+let inboxRequest = 0;
+
 async function loadNeedsYou() {
   if (isTeammateSession()) return;
   const wsId = state.workspaceId || 'default';
+  const request = ++inboxRequest;
+  const current = () => request === inboxRequest && wsId === (state.workspaceId || 'default') && !isTeammateSession();
+  const showUsage = Boolean($('needsYouDrawer')?.open);
   try {
-    const data = await getNeedsYou({ workspace_id: wsId });
-    if (wsId !== (state.workspaceId || 'default') || isTeammateSession()) return;
-    if (data && typeof data === 'object') {
-      state.needsYou = data;
-      if (Array.isArray(data.pending_relays)) {
-        state.pendingRelays = data.pending_relays;
-      } else {
-        const relRes = await getPendingRelays({ workspace_id: wsId }).catch(() => null);
-        if (state.needsYou !== data) return;
-        if (Array.isArray(relRes?.relays)) state.pendingRelays = relRes.relays;
-      }
-      if (!Array.isArray(data.computer_approvals)) {
-        const compRes = await getComputerApprovals().catch(() => null);
-        if (state.needsYou !== data) return;
-        if (Array.isArray(compRes?.approvals)) {
-          state.needsYou = { ...data, computer_approvals: compRes.approvals };
-        }
-      }
-      renderNeedsYouPill();
-      renderNeedsYouDrawerUI();
-      renderInlineRelayBannerUI();
-    }
+    const data = await getNeedsYou({ workspace_id: wsId, include_usage_windows: showUsage });
+    if (!current() || !data || typeof data !== 'object') return;
+    const [relays, approvals, usage] = await Promise.all([
+      Array.isArray(data.pending_relays) ? null : getPendingRelays({ workspace_id: wsId }).catch(() => null),
+      Array.isArray(data.computer_approvals) ? null : getComputerApprovals().catch(() => null),
+      showUsage ? data.usage_windows || loadUsageWindows() : null,
+    ]);
+    if (!current()) return;
+    if (Array.isArray(relays?.relays)) data.pending_relays = relays.relays;
+    if (Array.isArray(approvals?.approvals)) data.computer_approvals = approvals.approvals;
+    if (Array.isArray(data.pending_relays)) state.pendingRelays = data.pending_relays;
+    if (showUsage) state.usageWindows = usage;
+    state.needsYou = data;
+    renderNeedsYouPill();
+    renderNeedsYouDrawerUI();
+    renderInlineRelayBannerUI();
   } catch {
-    // Graceful no-op if backend endpoint unavailable
+    // Keep the previous snapshot if the server is temporarily unavailable.
   }
 }
 
@@ -3732,7 +3735,6 @@ function openNeedsYouDrawer() {
   renderNeedsYouPill();
   renderNeedsYouDrawerUI();
   loadNeedsYou().catch(() => {});
-  loadUsageWindows().catch(() => {});
 }
 
 async function handleApproveRelay(relayId, cardEl = null) {
@@ -3904,10 +3906,7 @@ function handlePickCompareWinner(winner, rootSeq, thread = state.threadData) {
 function bindNeedsYouAndRelayEvents() {
   $('needsYouBtn')?.addEventListener('click', openNeedsYouDrawer);
   $('closeNeedsYouBtn')?.addEventListener('click', () => $('needsYouDrawer')?.close());
-  $('refreshNeedsYouBtn')?.addEventListener('click', () => {
-    loadNeedsYou();
-    loadUsageWindows();
-  });
+  $('refreshNeedsYouBtn')?.addEventListener('click', () => loadNeedsYou());
   $('needsYouDrawer')?.addEventListener('click', (e) => {
     if (e.target === $('needsYouDrawer')) $('needsYouDrawer').close();
   });
@@ -8794,9 +8793,6 @@ function connectSSE() {
   es.addEventListener('usage_updated', () => {
     loadUsageData().catch(() => {});
     loadNeedsYou().catch(() => {});
-    if ($('needsYouDrawer')?.open && !isTeammateSession()) {
-      loadUsageWindows().catch(() => {});
-    }
   });
 
   es.addEventListener('computer_approval_updated', (ev) => {
@@ -8870,7 +8866,7 @@ function connectSSE() {
       flushSseBurstPaintNow();
       loadUsageData().catch(() => {});
       if ($('needsYouDrawer')?.open && !isTeammateSession()) {
-        loadUsageWindows().catch(() => {});
+        loadNeedsYou().catch(() => {});
       }
     } catch {
       /* ignore */
@@ -13794,9 +13790,12 @@ function bindEvents() {
         // A newer update from the event stream takes priority over this response.
         if (previous && state.boardMessages.find((m) => m.seq === seq) !== previous) return;
         if (result.message?.seq === seq) {
-          for (const messages of [state.boardMessages, state.messages]) {
-            const index = messages.findIndex((m) => m.seq === seq);
-            if (index !== -1) messages[index] = result.message;
+          const boardIndex = state.boardMessages.findIndex((m) => m.seq === seq);
+          if (boardIndex !== -1) state.boardMessages[boardIndex] = result.message;
+          const chatIndex = state.messages.findIndex((m) => m.seq === seq);
+          if (chatIndex !== -1) {
+            state.messages[chatIndex] = result.message;
+            renderMessages({ stickToBottom: false });
           }
           renderBoard();
         } else {

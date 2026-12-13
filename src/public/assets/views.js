@@ -2990,7 +2990,7 @@ function renderAgentLimits(a, { details = false } = {}) {
   const id = a?.agent_id || a?.id || 'agent';
   const limits = [
     ['Daily', a?.daily_budget_usd, a?.budget_today_cost_usd, a?.daily_budget_reached, a?.budget_pct],
-    ['Total', a?.max_budget_usd, a?.total_budget_cost_usd, a?.total_budget_reached || a?.budget_paused],
+    ['Total', a?.max_budget_usd, a?.total_budget_cost_usd, a?.total_budget_reached || a?.budget_paused, a?.total_budget_pct],
   ];
   return limits.map(([label, cap, spent, reached, reportedPct]) => {
     if (!(cap > 0)) return '';
@@ -5229,7 +5229,7 @@ export function renderUsageWindowsSummary(usageWindows = null, { nowMs = Date.no
             const aid = String(a?.id || a?.agent_id || 'agent');
             const limits = renderAgentLimits(a, { details: true });
             const isOver = Boolean(a?.budget_paused || a?.total_budget_reached || a?.daily_budget_reached || a?.budget_pct >= 100);
-            const isWarn = !isOver && a?.budget_pct >= 80;
+            const isWarn = !isOver && (a?.budget_pct >= 80 || a?.total_budget_pct >= 80);
             const chips = [];
             if (a?.budget_paused && !a?.max_budget_usd) chips.push('<span class="tag-pill usage-status-chip is-over">Budget paused</span>');
             if (a?.auth_paused) chips.push('<span class="tag-pill usage-status-chip is-over">Auth paused</span>');

@@ -2998,7 +2998,7 @@ test('v3.4.0 Compare Deck renders telemetry pills (latency, cost, diff stats) & 
 });
 
 test('v3.4.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars & font-sizes (>= 11px)', async () => {
-  // 1. Verify all 11 exported API helpers call exact locked contract endpoints & payloads
+  // Verify URLs and payloads for the default helpers and the expanded inbox.
   const calls = [];
   const origFetch = globalThis.fetch;
   globalThis.fetch = async (url, opts = {}) => {
@@ -3017,6 +3017,7 @@ test('v3.4.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars
     await getPrFeedback(12, { workspace: 'default' });
     await startIssueWorktree(42, { agent: 'claude', blind: false, channel: 'general' });
     await sendPrFeedback(12, { agent: 'codex', channel: 'general' });
+    await getNeedsYou({ workspace_id: 'default', include_usage_windows: true });
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -3036,6 +3037,7 @@ test('v3.4.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars
   assert.equal(calls[8].url, '/api/git/prs/12/feedback?workspace=default');
   assert.equal(calls[9].url, '/api/git/issues/42/worktree');
   assert.equal(calls[10].url, '/api/git/prs/12/send-feedback');
+  assert.equal(calls[11].url, '/api/needs-you?workspace_id=default&include_usage_windows=true');
 
   // 2. Verify index.html v3.4.0 elements & strict CSP
   const fs = await import('node:fs');
@@ -4075,6 +4077,25 @@ test('v3.8.0 renderOnboardingWizard renders detected/connected/unconnected tools
   assert.match(doneHtml, /1 connected · 1 lock guard · 1 \.bak backup/);
   assert.doesNotMatch(doneHtml, /\sstyle=/i);
   assert.doesNotMatch(doneHtml, /\son[a-z]+=/i);
+});
+
+test('Lifetime-only warnings highlight one row and a zero daily limit draws no meter', () => {
+  const html = renderUsageWindowsSummary({
+    agents: [
+      { id: 'atlas', max_budget_usd: 20, total_budget_cost_usd: 16, total_budget_pct: 80 },
+      { id: 'echo', max_budget_usd: null, budget_pct: null, total_budget_pct: null },
+    ],
+  });
+  assert.match(html, /usage-window-agent-row is-warn" data-usage-agent="atlas"/);
+  assert.match(html, /is-warn" value="80" max="100" aria-label="Total budget usage for @atlas/);
+  assert.match(html, /usage-window-agent-row" data-usage-agent="echo"/);
+  assert.equal((html.match(/<progress/g) || []).length, 1);
+  assert.doesNotMatch(html, /cap reached|is-over/);
+  const panel = renderUsagePanel({
+    totals: { spent_usd: 1, runs: 1 },
+    by_agent: [{ agent_id: 'echo', runs: 1, spent_usd: 1, daily_budget_usd: 0 }],
+  });
+  assert.doesNotMatch(panel, /\$0\.00 daily cap|<progress/);
 });
 
 test('Usage separates workspace spend from daily and lifetime limits without inventing global totals', () => {

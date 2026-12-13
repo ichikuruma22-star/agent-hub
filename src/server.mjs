@@ -2233,6 +2233,13 @@ function createOwnedHubServer(options, config, roomLock) {
 
   // Both limits apply to the agent across workspaces. Use the same sources as
   // the runner: daily runs since UTC midnight and lifetime turn costs.
+  // Never display 100% before the runner would enforce the cap.
+  function budgetPercent(spent, cap, reached) {
+    if (spent == null || !(cap > 0)) return null;
+    const pct = Math.floor((spent * 1000) / cap) / 10;
+    return reached ? Math.max(100, pct) : Math.min(99.9, pct);
+  }
+
   function managedBudgets(managed, now) {
     const daily = managed.some((m) => m.config?.dailyBudgetUsd > 0)
       ? new Map(runner.budgetSummary(now).by_agent.map((row) => [row.agent_id, row]))
@@ -2244,18 +2251,18 @@ function createOwnedHubServer(options, config, roomLock) {
       const day = daily.get(cfg.id);
       const spent = dailyCap > 0 ? day?.spent_usd ?? 0 : null;
       const lifetime = totalCap > 0 ? db.getAgentTotalSpend(cfg.id).cost_usd : null;
+      const dailyReached = dailyCap > 0 && Boolean(day?.exceeded);
+      const totalReached = lifetime != null && lifetime >= totalCap;
       limits.set(cfg.id, {
         daily_budget_usd: dailyCap,
         budget_today_cost_usd: spent,
-        daily_budget_reached: Boolean(day?.exceeded),
+        daily_budget_reached: dailyReached,
         daily_remaining_usd: spent == null ? null : Math.max(0, Number((dailyCap - spent).toFixed(6))),
-        // Rounding up here could report the limit reached before enforcement.
-        budget_pct: spent == null ? null
-          : day?.exceeded ? Math.max(100, Math.floor((spent * 1000) / dailyCap) / 10)
-          : Math.min(99.9, Math.floor((spent * 1000) / dailyCap) / 10),
+        budget_pct: budgetPercent(spent, dailyCap, dailyReached),
         max_budget_usd: totalCap,
         total_budget_cost_usd: lifetime,
-        total_budget_reached: lifetime != null && lifetime >= totalCap,
+        total_budget_reached: totalReached,
+        total_budget_pct: budgetPercent(lifetime, totalCap, totalReached),
       });
     }
     return limits;
@@ -2443,6 +2450,7 @@ function createOwnedHubServer(options, config, roomLock) {
         daily_budget_usd: null,
         today_cost_usd: todayCostUsd,
         budget_pct: null,
+        total_budget_pct: null,
         window_5h_tokens: w5 ? w5.tokens_in + w5.tokens_out : 0,
         window_5h_cost_usd: Number((w5?.cost_usd || 0).toFixed(6)),
         window_5h_resets_at: w5ResetsAt,
@@ -2463,19 +2471,33 @@ function createOwnedHubServer(options, config, roomLock) {
           severity: 'critical',
           message: `@${a.id} reached its total spending cap. This limit has no daily reset.`,
           total_budget_cost_usd: a.total_budget_cost_usd,
+          total_budget_pct: a.total_budget_pct,
           max_budget_usd: a.max_budget_usd,
           budget_pct: a.budget_pct,
           today_cost_usd: a.budget_today_cost_usd ?? a.today_cost_usd,
           daily_budget_usd: a.daily_budget_usd,
         });
-      } else if (a.budget_pct !== null && a.budget_pct >= 80) {
+      } else if (a.budget_pct >= 80 || a.total_budget_pct >= 80) {
+        // One budget item per agent, even when both caps need attention.
+        const dailyHigh = a.budget_pct >= 80;
+        const parts = [];
+        if (a.daily_budget_reached) {
+          parts.push('reached its daily spending cap. It resets at 00:00 UTC.');
+        } else if (dailyHigh) {
+          parts.push(`has used ${a.budget_pct}% of its $${a.daily_budget_usd} daily budget.`);
+        }
+        if (a.total_budget_pct >= 80) {
+          const total = `${a.total_budget_pct}% of the $${a.max_budget_usd} total cap`;
+          parts.push(dailyHigh ? `Across all days, it has used ${total}.` : `has used ${total}. This limit has no daily reset.`);
+        }
         alerts.push({
           agent_id: a.id,
-          kind: 'budget_high',
+          kind: dailyHigh ? 'budget_high' : 'total_budget_high',
           severity: a.daily_budget_reached ? 'critical' : 'warning',
-          message: a.daily_budget_reached
-            ? `@${a.id} reached its daily spending cap. It resets at 00:00 UTC.`
-            : `@${a.id} has used ${a.budget_pct}% of its $${a.daily_budget_usd} daily budget`,
+          message: `@${a.id} ${parts.join(' ')}`,
+          total_budget_pct: a.total_budget_pct,
+          total_budget_cost_usd: a.total_budget_cost_usd,
+          max_budget_usd: a.max_budget_usd,
           budget_pct: a.budget_pct,
           today_cost_usd: a.budget_today_cost_usd,
           daily_budget_usd: a.daily_budget_usd,
@@ -6827,7 +6849,8 @@ function createOwnedHubServer(options, config, roomLock) {
         }
 
         const computer_approvals = computerUse ? computerUse.listPendingApprovals() : [];
-        const { alerts: usage_alerts, generated_at: usage_generated_at } = computeUsageWindowsPayload({ workspaceId: wsId });
+        const usage = computeUsageWindowsPayload({ workspaceId: wsId });
+        const { alerts: usage_alerts, generated_at: usage_generated_at } = usage;
         // A paused agent already has a row with recovery actions in this inbox.
         const paused = new Set(paused_agents.map((p) => `${p.agent}:${p.reason}_paused`));
         const extraAlerts = usage_alerts.filter((alert) => !paused.has(`${alert.agent_id}:${alert.kind}`));
@@ -6850,6 +6873,7 @@ function createOwnedHubServer(options, config, roomLock) {
           computer_approvals,
           usage_alerts,
           usage_generated_at,
+          ...(urlObj.searchParams.get('include_usage_windows') === 'true' ? { usage_windows: usage } : {}),
           paused_agents,
           expiring_leases,
           ready_blind_rounds,

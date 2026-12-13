@@ -140,14 +140,15 @@ export function resumeHopCeiling({ channel, seq, agent } = {}) {
 }
 
 /**
- * Fetch unified "Needs You" inbox snapshot across relays, approvals, paused agents, leases, blind rounds & worktrees.
- * @param {{ workspace_id?: string, channel?: string }} [opts]
+ * Fetch the inbox, optionally with the usage snapshot that produced its alerts.
+ * @param {{ workspace_id?: string, channel?: string, include_usage_windows?: boolean }} [opts]
  * @returns {Promise<{ ok: boolean, total_count: number, pending_relays: Array<object>, pending_approvals: Array<object>, paused_agents: Array<object>, expiring_leases: Array<object>, ready_blind_rounds: Array<object>, unmerged_worktrees: Array<object> }>}
  */
 export function getNeedsYou(opts = {}) {
   const qs = toQueryString({
     workspace_id: opts.workspace_id,
     channel: opts.channel,
+    include_usage_windows: opts.include_usage_windows || undefined,
   });
   return api(`/api/needs-you${qs}`);
 }

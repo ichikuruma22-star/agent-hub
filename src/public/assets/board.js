@@ -145,15 +145,15 @@ export function renderUsagePanel(usage, { paused = false } = {}) {
   if (!usage || !usage.totals) return '';
   const t = usage.totals;
   const days = Number(usage.days || 7);
-  const agents = (usage.by_agent || []).filter((a) => a.daily_budget_usd != null || a.spent_usd > 0 || a.runs > 0);
+  const agents = (usage.by_agent || []).filter((a) => a.daily_budget_usd > 0 || a.spent_usd > 0 || a.runs > 0);
   const hasActivity = Number(t.runs || 0) > 0 || Number(t.spent_usd || 0) > 0 || agents.length > 0;
 
   const agentRows = agents.length
     ? agents
         .slice(0, 8)
         .map((a) => {
-          const cap = a.daily_budget_usd != null ? Number(a.daily_budget_usd) : null;
-          const pct = cap != null && cap > 0
+          const cap = a.daily_budget_usd > 0 ? Number(a.daily_budget_usd) : null;
+          const pct = cap !== null
             ? Math.min(100, Math.floor((Number(a.today_usd || 0) * 1000) / cap) / 10)
             : 0;
           const meterCls = a.exceeded ? 'is-exceeded' : cap != null && pct >= 80 ? 'is-warn' : '';

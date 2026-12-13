@@ -599,10 +599,59 @@ test('v3.8.0 Live Usage & Window Reset Tracker: exact 5h/24h/7d sums, resets_at,
 
     const inbox = await getUsage('needs-you');
     assert.equal(inbox.total_count, 4);
+    assert.equal(inbox.usage_windows, undefined, 'the closed inbox only needs the count and alerts');
+    const expanded = await fetch(`${ctx.url}/api/needs-you?workspace_id=default&include_usage_windows=true`, {
+      headers: ctx.ownerHeaders,
+    }).then(r => r.json());
+    assert.equal(expanded.total_count, inbox.total_count);
+    assert.equal(expanded.usage_windows.generated_at, expanded.usage_generated_at);
+    assert.deepEqual(expanded.usage_windows.alerts, expanded.usage_alerts);
+    assert.equal(expanded.usage_windows.agents.find(a => a.id === 'pixel').total_budget_cost_usd, 20.25);
     runner.agents.get('pixel').budgetPaused = true;
     const paused = await getUsage('needs-you');
     assert.equal(paused.paused_agents.length, 1);
     assert.equal(paused.total_count, 4, 'paused row and alert count once per cause');
+
+    const addUsage = (agent_id, cost_usd) =>
+      ctx.hub.db.recordRunnerUsage({ agent_id, workspace_id: 'beta', cost_usd });
+    runner.createAgent({ id: 'atlas', provider: 'codex', maxBudgetUsd: 20, enabled: false });
+    addUsage('atlas', 15.99);
+    const below = await getUsage('usage/windows');
+    assert.equal(below.agents.find(a => a.id === 'atlas').total_budget_pct, 79.9);
+    assert.ok(!below.alerts.some((a) => a.agent_id === 'atlas'));
+    addUsage('atlas', 0.01);
+    const warning = await getUsage('needs-you');
+    assert.equal(warning.total_count, 5);
+    const high = warning.usage_alerts.find((a) => a.agent_id === 'atlas');
+    assert.equal(high.kind, 'total_budget_high');
+    assert.equal(high.severity, 'warning');
+    assert.equal(high.total_budget_pct, 80);
+    assert.equal(high.budget_pct, null);
+    assert.match(high.message, /80% .*total cap/);
+    assert.match(high.message, /no daily reset/);
+    addUsage('atlas', 3.999);
+    const near = await getUsage('usage/windows');
+    const nearLimit = near.agents.find((a) => a.id === 'atlas');
+    assert.equal(nearLimit.total_budget_pct, 99.9);
+    assert.equal(nearLimit.total_budget_reached, false);
+    assert.equal(nearLimit.budget_pct, null);
+    addUsage('atlas', 0.001);
+    const atCap = await getUsage('needs-you');
+    const atCapAlerts = atCap.usage_alerts.filter((a) => a.agent_id === 'atlas');
+    assert.equal(atCapAlerts.length, 1);
+    assert.equal(atCapAlerts[0].severity, 'critical');
+    assert.equal(atCapAlerts[0].total_budget_pct, 100);
+    assert.equal(atCap.total_count, 5);
+
+    // Both a UTC daily cap and a lifetime cap can need attention at once.
+    runner.updateAgent('codex-b', { maxBudgetUsd: 20 });
+    addUsage('codex-b', 16);
+    const combined = await getUsage('needs-you');
+    const both = combined.usage_alerts.filter((a) => a.agent_id === 'codex-b');
+    assert.equal(both.length, 1);
+    assert.equal(both[0].severity, 'critical');
+    assert.match(both[0].message, /00:00 UTC.*80% .*total cap/);
+    assert.equal(combined.total_count, 5);
 
     for (const headers of [ctx.scopedHeaders, ctx.teammateHeaders]) {
       const raw = await fetch(`${ctx.url}/api/usage?workspace_id=default`, { headers });
@@ -610,7 +659,8 @@ test('v3.8.0 Live Usage & Window Reset Tracker: exact 5h/24h/7d sums, resets_at,
       assert.equal(raw.status, 200);
       const scoped = await raw.json();
       assert.ok(!('budget_scope' in scoped));
-      assert.ok(scoped.by_agent.every((a) => !('total_budget_cost_usd' in a) && !('budget_today_cost_usd' in a)));
+      assert.ok(scoped.by_agent.every((a) =>
+        !('total_budget_cost_usd' in a) && !('total_budget_pct' in a) && !('budget_today_cost_usd' in a)));
     }
   } finally {
     await ctx.close();
