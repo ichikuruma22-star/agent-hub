@@ -1561,14 +1561,26 @@ export class RunnerManager {
   }
 
   /** Return structured turn events & timeline for a live or completed run. */
-  getRunEvents(runId) {
+  getRunEvents(runId, { beforeSeq = null } = {}) {
     const liveAgent = [...this.agents.values()].find((st) => st.current?.run_id === runId);
-    if (liveAgent?.current) {
-      const ctx = liveAgent.current;
+    const ctx = liveAgent?.current;
+    const run = ctx ? null : this.store.getRun(runId);
+    if (!ctx && !run) return null;
+
+    // Read older pages from storage even while the run is live. Non-persisted
+    // thinking deltas leave gaps, so look ahead one row instead of counting seqs.
+    const useLive = ctx && beforeSeq == null;
+    const events = useLive
+      ? ctx.events.slice()
+      : this.store.getRunEvents(runId, { limit: MAX_EVENTS + 1, beforeSeq }) || [];
+    const hasMore = useLive ? ctx.eventsTruncated : events.length > MAX_EVENTS;
+    if (events.length > MAX_EVENTS) events.shift();
+    const page = { events, next_before_seq: hasMore ? events[0].seq : null };
+    if (ctx) {
       return {
         run_id: runId,
         live: true,
-        events: ctx.events.slice(),
+        ...page,
         timeline: ctx.timeline.slice(),
         thinking: ctx.thinking ? redactSecrets(ctx.thinking).slice(0, 4000) : '',
         plan: ctx.plan || [],
@@ -1577,15 +1589,11 @@ export class RunnerManager {
         checkpoint_after: ctx.checkpointAfter || null,
       };
     }
-    const run = this.store.getRun(runId);
-    if (!run) return null;
-    const events = this.store.getRunEvents(runId) || [];
-    const timeline = this.store.getRunTimeline(runId) || [];
     return {
       run_id: runId,
       live: false,
-      events,
-      timeline,
+      ...page,
+      timeline: this.store.getRunTimeline(runId) || [],
       checkpoint_before: run.checkpoint_before || null,
       checkpoint_after: run.checkpoint_after || null,
     };
@@ -3203,6 +3211,7 @@ export class RunnerManager {
       activity: [],
       timeline: [],
       events: [],
+      eventsTruncated: false,
       eventSeq: 0,
       plan: [],
       usageLive: null,
@@ -3360,7 +3369,10 @@ export class RunnerManager {
     const at = nowIso();
     const ev = { seq: ctx.eventSeq, type, ...payload, at };
     if (persist) {
-      if (ctx.events.length >= MAX_EVENTS) ctx.events.shift();
+      if (ctx.events.length >= MAX_EVENTS) {
+        ctx.events.shift();
+        ctx.eventsTruncated = true;
+      }
       ctx.events.push(ev);
       this.store.appendRunEvent(ctx.run_id, ev.seq, type, payload);
     }
@@ -4651,7 +4663,12 @@ export class RunnerManager {
       if (hc && m === 'GET') return sendJson(res, 200, this.checkHandle(hc[1].replace(/^@/, ''), urlObj.searchParams.get('base'))), true;
       const eventsRoute = /^\/api\/runner\/runs\/([A-Za-z0-9_-]+)\/events$/.exec(p);
       if (eventsRoute && m === 'GET') {
-        const out = this.getRunEvents(eventsRoute[1]);
+        const rawBefore = urlObj.searchParams.get('before_seq');
+        const beforeSeq = rawBefore == null ? null : Number(rawBefore);
+        if (beforeSeq != null && (!Number.isSafeInteger(beforeSeq) || beforeSeq < 1)) {
+          throw new RunnerHttpError(400, 'before_seq must be a positive integer');
+        }
+        const out = this.getRunEvents(eventsRoute[1], { beforeSeq });
         if (!out) throw new RunnerHttpError(404, `run '${eventsRoute[1]}' not found`);
         return sendJson(res, 200, out), true;
       }
