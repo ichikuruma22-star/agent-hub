@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -7,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { handleA2aRpc } from '../src/a2a.mjs';
 import { parseBusMarkdown } from '../src/bridge.mjs';
 import { VERSION, acquireStartupLock, extractMentions, loadConfig, rotateLogIfLarge } from '../src/config.mjs';
 import { DEFAULT_FILE_LEASE_TTL_MINUTES, HubDB, LEASE_RENEW_FLOOR_MINUTES, buildSafeFtsQuery } from '../src/db.mjs';
@@ -1746,4 +1748,151 @@ test('v3.2.1 Windows verbatim path stripping, isMainModule matching, and verbati
     assert.equal(health.service, 'agent-hub');
     assert.equal(health.version, VERSION);
   }
+});
+
+function cancellationFixture(t) {
+  const db = new HubDB(':memory:');
+  const config = { rootDir: os.tmpdir(), dataDir: os.tmpdir(), defaultHuman: 'human', channels: ['general'] };
+  db.seedWorkspace(config);
+  const runtime = {
+    db, config, broadcastEvent() {}, getActiveWaiters: () => new Set(),
+    postAndBroadcast: (args) => ({ message: db.postMessage(args) }),
+  };
+  const session = Object.assign(new EventEmitter(), {
+    alive: true, interrupts: 0, stops: 0,
+    sendTurn() { this.emit('started'); },
+    interrupt() { this.interrupts++; return true; },
+    stop() { this.stops++; },
+  });
+  const runner = runtime.runner = new RunnerManager(runtime, { keychain: {}, sessionFactory: () => session });
+  t.after(async () => { await runner.close(); db.close(); });
+  for (const id of ['alice', 'bob']) {
+    runner.createAgent({ id, provider: 'openai-compat', baseUrl: 'https://example.invalid', model: 'mock', hubTools: false });
+  }
+  const post = (kind = 'chat') => db.postMessage({ sender: 'human', channel: 'general', body: 'mock task', kind });
+  const queue = (msg, agent = 'alice') => {
+    const result = runner.wakeAgent(agent, msg);
+    assert.equal(result.queued, true, result.reason);
+    return result.run_id;
+  };
+  const call = (method, id, boundAgent) => handleA2aRpc(runtime, { jsonrpc: '2.0', id: 1, method, params: { id } }, 'human', { boundAgent });
+  return { db, runner, session, post, queue, call };
+}
+
+test('A2A cancellation removes only one owned queue item and rejects ambiguous or inactive tasks', async (t) => {
+  const { runner, post, queue, call } = cancellationFixture(t);
+  const msg = post();
+  const first = queue(msg);
+  const sibling = queue(post());
+  const other = queue(msg, 'bob');
+  runner.pause();
+  const fanout = await call('GetTask', msg.seq);
+  assert.equal(fanout.result.status.state, 'TASK_STATE_WORKING');
+  assert.equal(fanout.result.metadata.multiple_active_runs, true);
+  assert.equal(fanout.result.metadata.run_id, undefined);
+  assert.equal((await call('tasks/cancel', msg.seq)).error.code, -32002);
+  assert.equal((await call('CancelTask', other, 'alice')).error.code, -32003);
+  assert.equal((await call('GetTask', other, 'alice')).error.code, -32003);
+  assert.equal((await call('CancelTask', other, 'bob')).result.status.state, 'TASK_STATE_CANCELED');
+  assert.equal((await call('CancelTask', other)).error.code, -32002);
+  const store = runner.store;
+  for (let i = 0; i < 60; i++) {
+    const row = store.createRun({ agent_id: 'bob', channel: 'general' });
+    store.updateRun(row.id, { status: 'done' });
+  }
+  assert.equal((await call('GetTask', msg.seq)).result.metadata.run_id, first);
+  assert.equal((await call('tasks/cancel', msg.seq, 'alice')).result.status.state, 'TASK_STATE_CANCELED');
+  assert.equal(store.getRun(first).status, 'cancelled');
+  assert.deepEqual(runner.listQueue('alice').map((q) => q.run_id), [sibling]);
+  assert.equal((await call('tasks/cancel', post().seq)).error.code, -32002);
+  const orphan = store.createRun({ agent_id: 'alice', channel: 'general', trigger_seq: post().seq });
+  for (const status of ['queued', 'running', 'awaiting_approval', 'done', 'error', 'interrupted']) {
+    store.updateRun(orphan.id, { status });
+    assert.equal((await call('CancelTask', orphan.id)).error.code, -32002);
+    assert.equal(store.getRun(orphan.id).status, status);
+  }
+  assert.equal((await call('GetTask', orphan.id)).result.status.state, 'TASK_STATE_FAILED');
+  assert.equal((await call('GetTask', 'run_missing')).error.code, -32001);
+});
+
+test('A2A reports an accepted interrupt as working until the turn ends and preserves siblings', async (t) => {
+  const { runner, session, post, queue, call } = cancellationFixture(t);
+  const msg = post();
+  const started = once(session, 'started');
+  const run = queue(msg);
+  const sibling = queue(post());
+  await started;
+  session.emit('permission', { requestId: 'approval', toolName: 'Example', input: {}, summary: 'review' });
+  assert.equal((await call('GetTask', run)).result.status.state, 'TASK_STATE_INPUT_REQUIRED');
+  const pending = await call('tasks/cancel', msg.seq);
+  assert.equal(pending.result.status.state, 'TASK_STATE_WORKING');
+  assert.equal(pending.result.metadata.cancelled, false);
+  assert.equal(pending.result.metadata.cancellation_requested, true);
+  assert.equal(runner.pendingApprovals.size, 0);
+  assert.equal((await call('CancelTask', run)).result.status.state, 'TASK_STATE_WORKING');
+  assert.equal(session.interrupts, 1);
+  assert.equal((await call('GetTask', msg.seq)).result.status.state, 'TASK_STATE_WORKING');
+  session.emit('turn_end', { ok: false, error: 'Interrupted by the human.' });
+  assert.equal((await call('tasks/get', run)).result.status.state, 'TASK_STATE_CANCELED');
+  assert.equal((await call('GetTask', msg.seq)).result.status.state, 'TASK_STATE_CANCELED');
+  assert.equal((await call('tasks/cancel', run)).error.code, -32002);
+  assert.deepEqual(runner.listQueue('alice').map((q) => q.run_id), [sibling]);
+});
+
+test('A2A rejects refused interrupts and preserves completion racing cancellation', async (t) => {
+  const { session, post, queue, call } = cancellationFixture(t);
+  const started = once(session, 'started');
+  const run = queue(post());
+  await started;
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  for (const interrupt of [undefined, () => false, async () => false, () => { throw new Error('unavailable'); }]) {
+    session.interrupt = interrupt;
+    assert.ok((await call('tasks/cancel', run)).error);
+    assert.equal((await call('GetTask', run)).result.metadata.cancellation_requested, false);
+  }
+  assert.equal(timers.mock.callCount(), 0, 'refusals must not schedule a forced stop');
+  timers.mock.restore();
+  session.interrupt = () => true;
+  assert.equal((await call('CancelTask', run)).result.status.state, 'TASK_STATE_WORKING');
+  session.emit('turn_end', { ok: true, resultText: 'finished' });
+  assert.equal((await call('GetTask', run)).result.status.state, 'TASK_STATE_COMPLETED');
+  assert.equal((await call('CancelTask', run)).error.code, -32002);
+});
+
+test('A2A recognizes synchronous Claude interruption and preserves unrelated failures', async (t) => {
+  const { session, post, queue, call } = cancellationFixture(t);
+  for (const error of ['Request interrupted by user', 'Connection interrupted by server']) {
+    const started = once(session, 'started');
+    const run = queue(post());
+    await started;
+    session.interrupt = () => {
+      session.emit('turn_end', { ok: false, error });
+      return true;
+    };
+    const result = await call('CancelTask', run);
+    const poll = await call('GetTask', run);
+    if (error === 'Request interrupted by user') {
+      assert.equal(result.result.status.state, 'TASK_STATE_CANCELED');
+      assert.equal(poll.result.status.state, 'TASK_STATE_CANCELED');
+    } else {
+      assert.equal(result.error.code, -32002);
+      assert.equal(poll.result.status.state, 'TASK_STATE_FAILED');
+    }
+  }
+});
+
+test('A2A keeps proposal decisions, channel names and scoped permissions separate from run cancellation', async (t) => {
+  const { db, runner, post, queue, call } = cancellationFixture(t);
+  const proposal = post('proposal');
+  const run = queue(proposal);
+  runner.pause();
+  assert.equal((await call('CancelTask', proposal.seq, 'alice')).error.code, -32003);
+  assert.equal((await call('tasks/cancel', proposal.seq)).result.metadata.proposal_cancelled, true);
+  assert.equal(db.getMessage(proposal.seq).proposal_status, 'rejected');
+  assert.equal((await call('CancelTask', proposal.seq)).error.code, -32002);
+  assert.equal(runner.store.getRun(run).status, 'queued');
+  db.removeAgent('alice', { channel: 'general' });
+  assert.equal((await call('CancelTask', run, 'alice')).error.code, -32003);
+  db.ensureChannel('run_notes');
+  assert.equal((await call('GetTask', 'run_notes')).result.contextId, 'run_notes');
 });

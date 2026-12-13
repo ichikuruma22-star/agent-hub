@@ -610,10 +610,14 @@ export class RunnerManager {
 
   #interruptActiveSession(st, ctx, activeSession) {
     const sent = Boolean(activeSession?.interrupt?.());
+    this.#scheduleInterruptStop(st, ctx, activeSession);
+    return sent;
+  }
+
+  #scheduleInterruptStop(st, ctx, activeSession) {
     setTimeout(() => {
       if (st.current === ctx && activeSession) Promise.resolve(activeSession.stop?.()).catch(() => {});
     }, 6000).unref?.();
-    return sent;
   }
 
   #refreshWorktreeCache(st, { force = false } = {}) {
@@ -929,6 +933,45 @@ export class RunnerManager {
     st.current.interrupted = true;
     const sent = this.#interruptActiveSession(st, st.current, st.current.session || st.session);
     return { ok: true, interrupted: sent, dropped };
+  }
+
+  // Acknowledges a single cancellation request. Only the stored terminal status
+  // confirms that a turn has stopped. Never fall back to the agent's last session.
+  async cancelRun(runId) {
+    const run = this.store.getRun(runId);
+    const st = run && this.agents.get(run.agent_id);
+    if (this.closed || !st || st.deleted || st.config.uid !== run.instance_uid) return false;
+    if (run.status === 'queued') {
+      if (!this.#cancelQueue(st, { filter: (item) => item.run.id === runId })) return false;
+      this.#broadcastAgents();
+      return true;
+    }
+    const ctx = st.current;
+    if (!['running', 'awaiting_approval'].includes(run.status) || ctx?.run_id !== runId) return false;
+    if (ctx.cancelRequested) return true;
+    if (ctx.interrupted || ctx.requestingCancel) return false;
+    if (!ctx.turnSent) {
+      // The pre-dispatch guard in #runNext will skip sendTurn.
+      ctx.interrupted = true;
+    } else {
+      ctx.requestingCancel = true;
+      try {
+        const sent = ctx.session?.interrupt?.();
+        if ((typeof sent?.then === 'function' ? await sent : sent) !== true) return false;
+      } finally {
+        ctx.requestingCancel = false;
+      }
+      // A synchronous adapter may already have finished the turn.
+      if (st.current !== ctx) return ctx.interrupted;
+      this.#scheduleInterruptStop(st, ctx, ctx.session);
+    }
+    ctx.cancelRequested = true;
+    this.#expireRunApprovals(ctx, 'cancellation requested', { active: st });
+    return true;
+  }
+
+  isCancellationRequested(runId) {
+    return Boolean(this.#liveCtxByRunId(runId)?.cancelRequested);
   }
 
   stopChannelRunsForAgent(agentId, channel) {
@@ -2184,6 +2227,7 @@ export class RunnerManager {
         return this.#onTurnEnd(st, { ok: false, resultText: '', costUsd: 0, usage: null, sessionId: null, error: 'Interrupted by the human.', denials: [] });
       }
       const promptText = this.#composeTurn(st, msg, { planMode, textExcerpts });
+      ctx.turnSent = true;
       session.sendTurn(promptText, {
         images,
         overrides: {
@@ -2383,6 +2427,7 @@ export class RunnerManager {
     const c = st.config;
     const targetSession = sessionRef || ctx?.session || st.session;
     if (!ctx) return targetSession?.respondPermission(p.requestId, { behavior: 'deny', message: 'No active run.' });
+    if (ctx.cancelRequested) return targetSession?.respondPermission(p.requestId, { behavior: 'deny', interrupt: true, message: 'Cancellation requested.' });
 
     const replyNow = (behavior, summary, { message, name = p.toolName } = {}) => {
       targetSession?.respondPermission(p.requestId, message ? { behavior, message } : { behavior });
@@ -2471,7 +2516,7 @@ export class RunnerManager {
     return released;
   }
 
-  #expireRunApprovals(ctx, note, { swallow = false } = {}) {
+  #expireRunApprovals(ctx, note, { swallow = false, active = null } = {}) {
     for (const a of ctx.approvals) {
       const pending = this.pendingApprovals.get(a.id);
       if (!pending) continue;
@@ -2479,7 +2524,8 @@ export class RunnerManager {
       this.pendingApprovals.delete(a.id);
       try {
         const resolved = this.store.resolveApproval(a.id, { status: 'expired', decided_by: 'system', note });
-        if (resolved && !this.closed) this.#broadcast('approval_resolved', { approval: resolved });
+        if (active) this.#afterApproval(active, resolved);
+        else if (resolved && !this.closed) this.#broadcast('approval_resolved', { approval: resolved });
       } catch (err) {
         if (!swallow) throw err;
       }
@@ -2562,6 +2608,10 @@ export class RunnerManager {
       }
       this.#expireRunApprovals(ctx, 'run ended');
 
+      // A normal completion can win the race with a run-specific interrupt.
+      const cancelled = (ctx.cancelRequested || ctx.requestingCancel) && !r.ok &&
+        (ctx.interrupted || /^(?:Request )?(?:interrupted|cancell?ed|aborted)(?: by (?:the )?(?:human|user))?\.?$/i.test(r.error));
+      if (cancelled) ctx.interrupted = true;
       const status = ctx.interrupted ? 'interrupted' : r.ok ? 'done' : 'error';
       const rawBody = ctx.text.trim() || (r.resultText || '').trim();
       const errStr = !r.ok ? String(r.error || 'unknown error').trim().slice(0, 800) : '';
@@ -2577,7 +2627,7 @@ export class RunnerManager {
 
       // 1. Auto-fallback across configured fallbackModels before emitting failure
       if (
-        !r.ok && !ctx.interrupted && c.provider !== 'openai-compat' && !ctx.text.trim() &&
+        !r.ok && !ctx.interrupted && !ctx.cancelRequested && c.provider !== 'openai-compat' && !ctx.text.trim() &&
         errInfo && ['quota', 'rate_limit', 'model_unavailable'].includes(errInfo.kind) &&
         Array.isArray(c.fallbackModels) && c.fallbackModels.length
       ) {
@@ -2602,7 +2652,7 @@ export class RunnerManager {
 
       // 2. Auto-failover across fallbackAgents once per turn
       if (
-        !r.ok && !ctx.interrupted && !ctx.text.trim() && errInfo && ['quota', 'rate_limit', 'budget'].includes(errInfo.kind) &&
+        !r.ok && !ctx.interrupted && !ctx.cancelRequested && !ctx.text.trim() && errInfo && ['quota', 'rate_limit', 'budget'].includes(errInfo.kind) &&
         Array.isArray(c.fallbackAgents) && c.fallbackAgents.length && !ctx.agentFailoverUsed
       ) {
         const nextAgent = this.#pickFallbackAgent(st, ctx.channel);
@@ -2756,7 +2806,7 @@ export class RunnerManager {
       const turnWorkspaceId = this.db.getChannel(ctx.msg.channel)?.workspace_id || 'default';
       this.store.updateRun(ctx.run_id, {
         status, reply_seq: replySeq, session_id: r.sessionId || ctx.session_id || '', model: turnModel,
-        error_kind: r.ok ? '' : errInfo?.kind || 'unknown', cost_usd: finalUsageLive.costUsd,
+        error_kind: cancelled ? 'cancelled' : r.ok ? '' : errInfo?.kind || 'unknown', cost_usd: finalUsageLive.costUsd,
         input_tokens: tokens.input_tokens, output_tokens: tokens.output_tokens, cached_tokens: tokens.cached_tokens,
         context_used: finalUsageLive.contextUsed, context_window: finalUsageLive.contextWindow,
         timeline_json: timelineCompact.length ? JSON.stringify(timelineCompact) : '',
