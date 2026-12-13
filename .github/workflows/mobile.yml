@@ -62,6 +62,8 @@ jobs:
       - name: Initialize Tauri Android wrapper
         working-directory: mobile
         run: tauri android init --ci
+      - name: Stage the Android activity with system window insets
+        run: node scripts/prepare-mobile.mjs --android
       - name: Build installable Android ARM64 APK
         working-directory: mobile
         run: tauri android build --ci --apk --target aarch64 --debug

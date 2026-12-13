@@ -1205,7 +1205,7 @@ export function createAutomationEngine({
         if (!matchesWatchGlob(relPosix, auto.watchGlob)) return;
 
         const state = watchers.get(auto.id);
-        if (!state) return;
+        if (state?.watcher !== watcher) return;
         state.pendingFiles.add(relPosix);
 
         if (state.debounceTimer) {
@@ -1225,7 +1225,7 @@ export function createAutomationEngine({
             return;
           }
           lastWatchFiredAt.set(auto.id, nowMs);
-          runGuarded(auto, { trigger: 'file_watch', cwd: watchRoot, files }).catch(() => {});
+          runGuarded(state.automation, { trigger: 'file_watch', cwd: watchRoot, files }).catch(() => {});
         }, auto.debounceMs);
       });
       watcher.on('error', () => {
@@ -1237,6 +1237,7 @@ export function createAutomationEngine({
 
     watchers.set(auto.id, {
       watcher,
+      automation: auto,
       cwd: watchRoot,
       glob: JSON.stringify(auto.watchGlob),
       debounceMs: auto.debounceMs,
@@ -1264,6 +1265,8 @@ export function createAutomationEngine({
         existing.debounceMs === auto.debounceMs &&
         existing.cooldownMs === auto.cooldownMs
       ) {
+        // Keep pending file changes, but dispatch the latest saved action when the timer fires.
+        existing.automation = auto;
         continue;
       }
       if (existing) closeWatcher(auto.id);

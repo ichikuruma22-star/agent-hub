@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
 import { URL, fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { buildAgentCard, buildAgentsDirectory, handleA2aRpc, handleA2aStream } from './a2a.mjs';
@@ -873,6 +874,30 @@ export function createHubServer(options = {}) {
   if (options.rootDir) config.rootDir = path.resolve(options.rootDir);
   if (options.publicDir) config.publicDir = path.resolve(options.publicDir);
   ensureDataDir(config.dataDir);
+  // Runner recovery changes persistent state before listen(). Hold a separate SQLite
+  // writer lock for the server lifetime so normal writes to hub.sqlite stay independent.
+  // The OS releases it on process exit, including crashes. Never unlink the lock file.
+  const roomLock = new DatabaseSync(path.join(config.dataDir, 'hub.owner.sqlite'));
+  try {
+    roomLock.exec('BEGIN IMMEDIATE');
+  } catch (err) {
+    roomLock.close();
+    if (err.errcode === 5) { // SQLITE_BUSY
+      const busy = new Error('Agent Hub room is already in use by another server.', { cause: err });
+      busy.code = 'ROOM_IN_USE';
+      throw busy;
+    }
+    throw err;
+  }
+  try {
+    return createOwnedHubServer(options, config, roomLock);
+  } catch (err) {
+    roomLock.close();
+    throw err;
+  }
+}
+
+function createOwnedHubServer(options, config, roomLock) {
   const isBundledRuntime =
     !options.rootDir &&
     !fs.existsSync(path.join(config.rootDir, '.git')) &&
@@ -5632,7 +5657,7 @@ export function createHubServer(options = {}) {
       if (pathname === '/api/automations' && req.method === 'POST') {
         requireOwner('Creating automations is limited to the owner in the web UI (set AGENT_HUB_API_ADMIN=1 for automation)');
         const body = await readJsonBody(req);
-        const trig = String(body.trigger_type || body.trigger_kind || 'cron').trim().toLowerCase();
+        const trig = String(body.trigger_type || body.trigger_kind || body.type || 'cron').trim().toLowerCase();
         if (trig === 'cron') {
           const check = validateCron(body.cron_expr ?? body.cron ?? body.schedule ?? '');
           if (!check.ok) throw new HttpError(400, check.error);
@@ -5652,7 +5677,8 @@ export function createHubServer(options = {}) {
           const existing = db.getAutomation(autoId);
           if (!existing) throw new HttpError(404, `Automation '${autoId}' not found`);
           const nextTrig = String(body.trigger_type ?? body.trigger_kind ?? existing.trigger_type).trim().toLowerCase();
-          if (nextTrig === 'cron' && (body.cron_expr !== undefined || body.cron !== undefined || body.trigger_type === 'cron')) {
+          if (nextTrig === 'cron' && (body.cron_expr !== undefined || body.cron !== undefined ||
+              existing.trigger_type !== 'cron' || body.enabled === true || body.enabled === 1)) {
             const check = validateCron(body.cron_expr ?? body.cron ?? existing.cron_expr);
             if (!check.ok) throw new HttpError(400, check.error);
           }
@@ -8675,7 +8701,11 @@ export function createHubServer(options = {}) {
         server.closeAllConnections();
       }
       await new Promise((resolve) => server.close(() => resolve()));
-      db.close();
+      try {
+        db.close();
+      } finally {
+        roomLock.close();
+      }
     },
   };
 }
@@ -8766,7 +8796,14 @@ if (isMainModule()) {
 
   const config = loadConfig();
   ensureDataDir(config.dataDir);
-  const hub = createHubServer();
+  let hub;
+  try {
+    hub = createHubServer();
+  } catch (err) {
+    if (err.code !== 'ROOM_IN_USE') throw err;
+    console.error(`[agent-hub] ${err.message} Open the running room or choose a different data directory.`);
+    process.exit(1);
+  }
   hub
     .listen()
     .then(({ url }) => {

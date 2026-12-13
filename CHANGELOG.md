@@ -8,7 +8,14 @@ All notable changes to Agent Hub are documented here.
 - Give a dedicated MCP connection a name with `use_for_session` on `hub_register` or `hub_session_start`. Shared connections can select a handle per call. [See the two-window example](./docs/CLIENTS.md#two-sessions-of-the-same-app).
 - Set up a second window in Connect Apps, then find it by handle, name, role, model or task in the mention picker and larger rosters. Tap the handle to address a draft.
 
+### Upgrade note
+- Schedules saved before this update stay paused until you review them. In Full mode, open **Routines**, check the time and action, then choose **Enable schedule**. Missed runs stay skipped. File watchers and manual runs keep their settings.
+
 ### Fixed
+- Launching a second server for the same room leaves active work and approvals alone. The second server explains how to reconnect.
+- File watchers use the latest saved action, including changes made while a file event is pending.
+- When a Claude Code or Antigravity hook fills up, the next call picks up omitted mentions. The reply target now matches the last message shown.
+- Room controls stay clear of the phone’s status bar, camera cutout and navigation area. The Android companion also resizes when the keyboard opens.
 - The mobile companion checks the selected room directly. Change rooms during startup, at sign-in or in Settings. Undo an accidental removal or clear the default without losing saved rooms. External links use the system browser.
 - On desktop, switching rooms during a retry now opens the room you chose. A late settings update leaves your edits intact. Closing the window quits the app if the system tray is unavailable.
 - Thread search keeps the list visible while typing. Press Enter to open the first match or ↓ to focus it, even before results arrive. Saved threads stay in sync between windows in the same browser.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import nodeFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -843,6 +844,49 @@ test('automations: pure-JS 5-field cron matcher & shortcuts', () => {
   assert.equal(validateCron('*/5 * * * *').ok, true);
   assert.equal(validateCron('not a cron').ok, false);
   assert.equal(matchesCron('99 * * * *', mon0930), false);
+});
+
+test('A file watcher dispatches the saved action after an edit with unchanged watch settings', async (t) => {
+  let notify;
+  t.mock.method(nodeFs, 'watch', (_root, _options, callback) => {
+    notify = callback;
+    return { on() {}, close() {} };
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let rule = {
+    id: 'review', trigger_kind: 'file_watch', watch_cwd: process.cwd(), watch_glob: '**/*.js',
+    agent: 'alice', channel: 'first', prompt: 'Old review', debounce_ms: 100, cooldown_ms: 0,
+  };
+  const dispatched = [];
+  const engine = createAutomationEngine({
+    autoStart: false,
+    listAutomations: () => [rule],
+    onDispatch: (action) => { dispatched.push([action.agent, action.channel, action.prompt]); },
+    runCommand: (command) => { dispatched.push(command); return { ok: true }; },
+  });
+  t.after(() => engine.shutdown());
+  await engine.reload();
+  rule = { ...rule, agent: 'bob', channel: 'second', prompt: 'Revised review' };
+  await engine.reload();
+  notify('change', 'src/example.js');
+  t.mock.timers.tick(100);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(dispatched, [['bob', 'second', 'Revised review']]);
+
+  // An edit during debounce must also apply to the pending event.
+  notify('change', 'src/pending.js');
+  rule = { ...rule, action_kind: 'command', command: 'new-command' };
+  await engine.reload();
+  t.mock.timers.tick(100);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(dispatched, [['bob', 'second', 'Revised review'], 'new-command']);
+
+  notify('change', 'src/disabled.js');
+  rule = { ...rule, enabled: false };
+  await engine.reload();
+  t.mock.timers.tick(100);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(dispatched.length, 2);
 });
 
 test('automations engine: cron ticks, overlap guard, retries, debounced file_watch & deterministic hooks', async (t) => {

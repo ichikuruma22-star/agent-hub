@@ -63,6 +63,10 @@ In addition to the installable PWA above, Agent Hub includes a native **Tauri 2 
 
 The companion checks the room address you enter before it opens the sign-in page. It saves the most recent 12 rooms on this device. The room you open becomes the default for the next launch.
 
+For HTTPS, the native room check uses its bundled root certificates. A private certificate trusted only by your phone’s operating system may work in the browser and still fail in the companion. Use a publicly trusted certificate on your private network or open the room in a browser that trusts your certificate.
+
 - Tap **Change room** during startup, on the sign-in screen or in **Settings** under **Shortcuts, Export & Session**. The sign-in and Settings buttons require an updated Hub as well as the updated companion.
 - Tap **Clear default** to start at the picker and keep the list. Removing the default also leaves the choice to you. **Undo** restores the last removal or default change.
 - Removing a room only removes the saved address from this device. To end a signed-in session, use **Sign out** in that room first.
+
+When building Android locally, run `node scripts/prepare-mobile.mjs --android` from the repository root after `tauri android init` and before `tauri android build`. It stages the artwork and copies the companion activity into the generated Android project so system bars and the keyboard leave the room controls visible.

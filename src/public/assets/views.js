@@ -2508,7 +2508,7 @@ export function renderMissionCard({ runnersEnabled = true, playbooksOpen = false
       <h2 class="mission-title">Welcome to your AI room</h2>
       <p class="mission-sub">${
         isSimple
-          ? 'Choose how to get started. Type @ in a message to ask a specific AI.'
+          ? 'Type @ to ask a specific AI.'
           : 'Mention one AI with @ or ask two to compare their answers.'
       }</p>
     </div>
@@ -2537,7 +2537,7 @@ export function renderMissionCard({ runnersEnabled = true, playbooksOpen = false
         <span class="mission-action-icon">${iconSvg('sparkles')}</span>
         <span class="mission-action-copy">
           <strong>Try a starter prompt</strong>
-          <span>Start with a comparison, a draft or a bug fix.</span>
+          <span>Compare answers or fix a bug.</span>
         </span>
         <span class="mission-action-cue mono-meta">${playbooksOpen ? 'Showing ↓' : 'Prompts →'}</span>
       </button>

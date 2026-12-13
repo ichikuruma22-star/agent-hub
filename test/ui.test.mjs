@@ -724,6 +724,22 @@ test('Agent Kitchen Inspector renders native harness telemetry for managed and e
   assert.match(extHtml, /#99/);
 });
 
+test('Routines mark pre-upgrade schedules as paused and offer an explicit choice', async () => {
+  const { renderAutomationsView } = await import('../src/public/assets/automations-ui.js');
+  const item = {
+    id: 'old', name: 'Weekly', trigger_type: 'cron', cron_expr: '0 9 * * 1', next_run_at: '2026-01-01T00:00:00Z',
+    action_type: 'command', command: 'review <example>', schedule_review_required: true, enabled: false,
+  };
+  const html = renderAutomationsView({ automations: [item] });
+  assert.match(html, /Paused after upgrade/);
+  assert.match(html, /review &lt;example&gt;/);
+  assert.match(html, /data-enabled="0">Enable schedule/);
+  assert.doesNotMatch(html, /next:|>Active</);
+  const active = renderAutomationsView({ automations: [{ ...item, schedule_review_required: false, enabled: true }] });
+  assert.doesNotMatch(active, /Paused after upgrade/);
+  assert.match(active, /data-enabled="1">Pause/);
+});
+
 test('Board uses the current viewer’s receipts, room labels and an explicit completion action', async () => {
   const { renderAutomationsView } = await import('../src/public/assets/automations-ui.js');
   const channel = 'ws_beta__general';

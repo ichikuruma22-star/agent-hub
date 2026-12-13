@@ -19,6 +19,107 @@ import { RunnerStore } from '../src/runners/store.mjs';
 import { planUserMcp, readAgyServerMap, readCodexMcp, readOpenCodeMcp } from '../src/runners/user-mcp.mjs';
 import { createHubServer, isMainModule, stripWindowsVerbatimPrefix } from '../src/server.mjs';
 
+test('Existing schedules wait for owner review while new and explicitly resumed schedules keep working', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-cron-upgrade-'));
+  const file = path.join(dir, 'room.sqlite');
+  let db = new HubDB(file);
+  t.after(() => {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const old = { name: 'Old schedule', trigger_type: 'cron', cron_expr: '* * * * *', prompt: 'Daily note' };
+  db.createAutomation({ ...old, id: 'paused', enabled: false });
+  db.createAutomation({ ...old, id: 'note' });
+  db.createAutomation({ ...old, id: 'script', action_type: 'command', command: 'test-fixture' });
+  db.createAutomation({ ...old, id: 'watch', trigger_type: 'file_watch' });
+  // Recreate the schema used before the server started the scheduler.
+  db.db.exec('ALTER TABLE automations DROP COLUMN schedule_confirmed');
+  db.close();
+  db = new HubDB(file);
+  const enabled = () => db.listAutomations({ enabledOnly: true }).map((r) => r.id).sort();
+  assert.deepEqual(enabled(), ['watch']);
+  assert.equal(db.getAutomation('paused').schedule_review_required, false);
+  assert.equal(db.getAutomation('paused').enabled, false);
+  assert.equal(db.getAutomation('script').command, 'test-fixture');
+  assert.equal(db.getAutomation('script').schedule_review_required, true);
+  assert.equal(db.updateAutomation('note', { name: 'Renamed' }).enabled, false);
+  assert.throws(() => db.updateAutomation('script', { enabled: 'false' }), /enabled must/);
+  assert.throws(() => db.createAutomation({ ...old, enabled: 'false' }), /enabled must/);
+  const { createAutomationEngine } = await import('../src/automations.mjs');
+  const dispatched = [];
+  const engine = createAutomationEngine({
+    autoStart: false,
+    listAutomations: () => db.listAutomations(),
+    onDispatch: (row) => { dispatched.push(row.id); },
+    runCommand: (command) => { dispatched.push(command); return { ok: true }; },
+  });
+  t.after(() => engine.shutdown());
+  const clock = new Date(2026, 0, 1, 12, 0);
+  await engine.tick(clock);
+  assert.deepEqual(dispatched, []);
+  assert.equal(db.updateAutomation('note', { enabled: true }).schedule_review_required, false);
+  db.createAutomation({ ...old, id: 'new' });
+  db.close();
+  db = new HubDB(file);
+  assert.deepEqual(enabled(), ['new', 'note', 'watch']);
+  assert.equal(db.getAutomation('script').enabled, false);
+  await engine.tick(new Date(clock.getTime() + 60_000));
+  assert.deepEqual(dispatched.sort(), ['new', 'note']);
+  assert.equal(db.updateAutomation('script', { enabled: 0 }).schedule_review_required, false);
+  assert.equal(db.getAutomation('script').enabled, false);
+});
+
+test('Room ownership prevents a competing server from recovering active work', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-owner-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const options = {
+    dataDir, rootDir: dataDir, port: 0, host: '127.0.0.1', token: 'test-room-owner',
+    runnersEnabled: true, bridgeEnabled: false, autoWakeEnabled: false, seed: false,
+  };
+  const entry = new URL('../src/server.mjs', import.meta.url).href;
+  const launch = () => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { createHubServer } from ${JSON.stringify(entry)};
+    createHubServer(${JSON.stringify(options)});
+    process.exit(0); // Simulate exit without hub.close().
+  `], { encoding: 'utf8', timeout: 10000 });
+  const previous = launch();
+  assert.equal(previous.status, 0, previous.stderr);
+
+  const hub = createHubServer(options);
+  let runId;
+  try {
+    await hub.listen();
+    const store = hub.runtime.runner.store;
+    const input = { agent_id: 'reviewer', channel: 'general' };
+    runId = store.createRun(input).id;
+    store.updateRun(runId, { status: 'running' });
+    const queued = store.createRun(input);
+    store.createApproval({ ...input, id: 'pending', run_id: runId, tool_name: 'review' });
+
+    // A different process with its own free port still targets the same room.
+    const child = launch();
+    assert.equal(store.getRun(runId).status, 'running');
+    assert.equal(store.getRun(queued.id).status, 'queued');
+    assert.equal(store.getApproval('pending').status, 'pending');
+    assert.match(child.stderr, /room is already in use/i);
+    const cli = spawnSync(process.execPath, ['--no-warnings', fileURLToPath(entry)], {
+      cwd: dataDir, encoding: 'utf8', timeout: 10000, env: { ...process.env, AGENT_HUB_DATA_DIR: dataDir },
+    });
+    assert.equal(cli.status, 1, cli.stderr);
+    assert.match(cli.stderr, /Open the running room/);
+    assert.doesNotMatch(cli.stderr, /SQLITE_BUSY|ERR_SQLITE|at createHubServer/);
+  } finally {
+    await hub.close();
+  }
+
+  const restarted = createHubServer(options);
+  try {
+    assert.equal(restarted.runtime.runner.store.getRun(runId).status, 'interrupted');
+  } finally {
+    await restarted.close();
+  }
+});
+
 test('channel deletion exports the same messages it removes while another writer is active', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-channel-export-'));
   const file = path.join(dir, 'room.sqlite');
