@@ -212,6 +212,123 @@ import {
 } from './ux.js';
 
 const $ = (id) => document.getElementById(id);
+const el = (t) => (typeof t === 'string' ? $(t) : t);
+function mkEl(tag, props = {}) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'role' || k.includes('-')) node.setAttribute(k, v);
+    else node[k] = v;
+  }
+  return node;
+}
+const on = (t, ev, fn, opts) => el(t)?.addEventListener(ev, fn, opts);
+const onClick = (t, fn) => on(t, 'click', fn);
+const setHidden = (t, hide) => el(t)?.classList.toggle('hidden', Boolean(hide));
+const setText = (t, txt) => {
+  const node = el(t);
+  if (node) node.textContent = txt;
+};
+const lastHtmlCache = new WeakMap();
+function patchHtml(t, html) {
+  const node = el(t);
+  if (!node || lastHtmlCache.get(node) === html) return false;
+  lastHtmlCache.set(node, html);
+  node.innerHTML = html;
+  return true;
+}
+const resetHtmlCache = (t) => {
+  const node = el(t);
+  if (node) lastHtmlCache.delete(node);
+};
+function bindDialog(dlgId, ...args) {
+  const dlg = el(dlgId);
+  if (!dlg) return;
+  const opts = args.length && args[args.length - 1] && typeof args[args.length - 1] === 'object' ? args.pop() : null;
+  for (const id of args) if (id) onClick(id, () => dlg.close());
+  dlg.addEventListener('click', (e) => {
+    if (e.target === dlg) dlg.close();
+  });
+  if (opts?.onClose) dlg.addEventListener('close', opts.onClose);
+}
+function delegate(t, evOrRoutes, maybeRoutes) {
+  const ev = typeof evOrRoutes === 'string' ? evOrRoutes : 'click';
+  const routes = Array.isArray(maybeRoutes) ? maybeRoutes : Object.entries(typeof evOrRoutes === 'string' ? maybeRoutes : evOrRoutes);
+  on(t, ev, async (e) => {
+    for (const [sel, fn] of routes) {
+      const m = e.target.closest?.(sel);
+      if (m) {
+        if ((await fn(m, e)) !== false) return;
+      }
+    }
+  });
+}
+const jsonApi = (method, path, body, opts = {}) =>
+  api(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), ...opts });
+const postJson = (path, body, opts) => jsonApi('POST', path, body, opts);
+const patchJson = (path, body, opts) => jsonApi('PATCH', path, body, opts);
+const putJson = (path, body, opts) => jsonApi('PUT', path, body, opts);
+const delJson = (path, body, opts) => jsonApi('DELETE', path, body, opts);
+const safeJson = (ev) => {
+  try {
+    return ev?.data ? JSON.parse(ev.data) : null;
+  } catch {
+    return null;
+  }
+};
+async function withToast(fn, { okMsg, errMsg, variant = 'success', duration } = {}) {
+  try {
+    const res = await fn();
+    if (okMsg) showToast(typeof okMsg === 'function' ? okMsg(res) : okMsg, variant, duration);
+    return { ok: true, data: res };
+  } catch (err) {
+    showToast(err?.message || errMsg || 'Action failed', 'error', duration && duration > 3400 ? duration : undefined);
+    return { ok: false, error: err };
+  }
+}
+async function withBtnBusy(btn, busyTextOrFn, maybeFn) {
+  const busyText = typeof busyTextOrFn === 'function' ? null : busyTextOrFn;
+  const fn = typeof busyTextOrFn === 'function' ? busyTextOrFn : maybeFn;
+  const prevHtml = btn && busyText != null ? btn.innerHTML : null;
+  if (btn) {
+    btn.disabled = true;
+    if (busyText != null) btn.textContent = busyText;
+  }
+  try {
+    return await fn();
+  } catch (err) {
+    showToast(err?.message || 'Action failed', 'error');
+    return undefined;
+  } finally {
+    if (btn?.isConnected) {
+      btn.disabled = false;
+      if (prevHtml != null) btn.innerHTML = prevHtml;
+    }
+  }
+}
+function preserveFocus(container, matchSelector, renderFn) {
+  if (!container) return;
+  const active = document.activeElement;
+  const matched = active && container.contains(active) && active.matches?.(matchSelector);
+  const sel = matched ? (typeof matchSelector === 'string' ? matchSelector : '') : '';
+  const range = matched && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
+  renderFn();
+  if (matched && sel) {
+    const next = container.querySelector(sel);
+    if (next) {
+      next.focus();
+      if (range) try { next.setSelectionRange(...range); } catch { /* ignore */ }
+    }
+  }
+}
+function lsSet(key, val) {
+  try {
+    localStorage.setItem(key, val);
+  } catch {
+    /* ignore */
+  }
+}
+const activeActor = () => state.currentSender || state.publicConfig.defaultHuman || 'human';
+const wsEnc = () => encodeURIComponent(state.workspaceId || 'default');
 
 const state = {
   view: 'chat',
@@ -478,26 +595,17 @@ const recentlyRevealedBlindIds = new Set();
 function applyTheme(theme) {
   const next = theme === 'light' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', next);
-  localStorage.setItem('ahub_theme', next);
-  const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) metaTheme.setAttribute('content', next === 'light' ? '#f5f7fa' : '#0d0e11');
-  const iconWrap = $('themeIcon');
-  if (iconWrap) iconWrap.innerHTML = iconSvg(next === 'dark' ? 'sun' : 'moon');
-  const labelEl = $('themeLabelText');
-  if (labelEl) labelEl.textContent = next === 'dark' ? 'Switch to Light' : 'Switch to Dark';
+  lsSet('ahub_theme', next);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', next === 'light' ? '#f5f7fa' : '#0d0e11');
+  patchHtml('themeIcon', iconSvg(next === 'dark' ? 'sun' : 'moon'));
+  setText('themeLabelText', next === 'dark' ? 'Switch to Light' : 'Switch to Dark');
   if (state.findInThread?.open) applyFindInThreadHighlights({ scroll: false });
   if (state.speakingSeq != null) syncReadAloudUI();
 }
 
 function initTheme() {
   const saved = localStorage.getItem('ahub_theme');
-  if (saved) {
-    applyTheme(saved);
-  } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-    applyTheme('light');
-  } else {
-    applyTheme('dark');
-  }
+  applyTheme(saved || (window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
 }
 
 function setDesktopRosterVisible(visible, { persist = true } = {}) {
@@ -505,38 +613,26 @@ function setDesktopRosterVisible(visible, { persist = true } = {}) {
   $('appShell')?.classList.toggle('roster-collapsed', !show);
   if ($('setShowRoster')) $('setShowRoster').checked = show;
   $('rosterToggleBtn')?.classList.toggle('active-toggle', show && window.innerWidth > 1120);
-  if (!persist) return;
-  try {
-    localStorage.setItem('ahub_roster_collapsed', show ? '0' : '1');
-  } catch {
-    /* ignore */
-  }
+  if (persist) lsSet('ahub_roster_collapsed', show ? '0' : '1');
 }
 
 function initDesktopRosterPref() {
-  try {
-    const saved = localStorage.getItem('ahub_roster_collapsed');
-    setDesktopRosterVisible(saved === null ? state.uiMode === 'full' : saved !== '1', { persist: false });
-  } catch {
-    setDesktopRosterVisible(state.uiMode === 'full', { persist: false });
-  }
+  let saved = null;
+  try { saved = localStorage.getItem('ahub_roster_collapsed'); } catch { /* ignore */ }
+  setDesktopRosterVisible(saved === null ? state.uiMode === 'full' : saved !== '1', { persist: false });
 }
 
 // ---------------- Workspace Mode (Simple vs. Full) ----------------
 
 function syncLatestSeqDisplays() {
-  const badge = $('seqBadge');
-  if (badge) badge.textContent = `seq ${state.latestSeq}`;
-  const inspSeq = $('inspectorSeqMeta');
-  if (inspSeq) inspSeq.textContent = `Latest seq #${state.latestSeq}`;
+  setText('seqBadge', `seq ${state.latestSeq}`);
+  setText('inspectorSeqMeta', `Latest seq #${state.latestSeq}`);
 }
 
 function applyWorkspaceMode(mode, { persist = true, silent = false } = {}) {
   const next = persist
     ? saveWorkspaceMode(window.localStorage, mode)
-    : String(mode || '').trim().toLowerCase() === 'full'
-      ? 'full'
-      : 'simple';
+    : String(mode || '').trim().toLowerCase() === 'full' ? 'full' : 'simple';
   state.uiMode = next;
   const isSimple = next === 'simple';
   document.documentElement.dataset.uiMode = next;
@@ -549,19 +645,20 @@ function applyWorkspaceMode(mode, { persist = true, silent = false } = {}) {
   });
 
   const ledgerLabel = isSimple ? 'Notes' : state.publicConfig.labels?.ledgerTab || 'Ledger';
-  if ($('ledgerTabLabel')) $('ledgerTabLabel').textContent = ledgerLabel;
-  if ($('mobileLedgerTabLabel')) $('mobileLedgerTabLabel').textContent = ledgerLabel;
-  if ($('agentsBtnLabel')) $('agentsBtnLabel').textContent = isSimple ? 'AI Assistants' : 'Agents';
-  if ($('ledgerFindingsTabLabel')) $('ledgerFindingsTabLabel').textContent = isSimple ? 'Saved Notes' : 'Findings';
-  if ($('ledgerMemoryTabLabel')) $('ledgerMemoryTabLabel').textContent = isSimple ? 'AI Memory' : 'Memory';
-  if ($('toggleFindingFormLabel')) $('toggleFindingFormLabel').textContent = isSimple ? 'Add Note' : 'Add Entry';
+  for (const [id, txt] of [
+    ['ledgerTabLabel', ledgerLabel],
+    ['mobileLedgerTabLabel', ledgerLabel],
+    ['agentsBtnLabel', isSimple ? 'AI Assistants' : 'Agents'],
+    ['ledgerFindingsTabLabel', isSimple ? 'Saved Notes' : 'Findings'],
+    ['ledgerMemoryTabLabel', isSimple ? 'AI Memory' : 'Memory'],
+    ['toggleFindingFormLabel', isSimple ? 'Add Note' : 'Add Entry'],
+  ]) setText(id, txt);
 
   for (const selId of ['findingStatusFilter', 'findingStatusInput']) {
     const sel = $(selId);
     if (!sel) continue;
     sel.querySelectorAll('option[data-dev-only="1"]').forEach((opt) => {
-      opt.hidden = isSimple;
-      opt.disabled = isSimple;
+      opt.hidden = opt.disabled = isSimple;
     });
     if (isSimple && ['submitted', 'known_issue', 'duplicate'].includes(sel.value)) {
       sel.value = selId === 'findingStatusFilter' ? 'all' : 'open';
@@ -569,18 +666,15 @@ function applyWorkspaceMode(mode, { persist = true, silent = false } = {}) {
   }
 
   if (isSimple) {
-    if (['board', 'claims', 'radar', 'automations'].includes(state.view)) {
-      switchView('chat');
-    } else if (state.view === 'findings' && ['handoffs', 'secrets'].includes(state.ledgerTab)) {
-      setLedgerTab('findings');
-    }
+    if (['board', 'claims', 'radar', 'automations'].includes(state.view)) switchView('chat');
+    else if (state.view === 'findings' && ['handoffs', 'secrets'].includes(state.ledgerTab)) setLedgerTab('findings');
     if (state.inspectedAgentId) closeKitchenInspector();
     if (state.diffOpen) closeDiffDrawer();
     if (state.terminalOpen) closeTerminalDrawer();
     if (state.browser.open) closeBrowserDrawer();
     if (state.splitMode !== 'off') setSplitMode('off', { persist: false });
-    $('agentForm')?.classList.add('hidden');
-    $('filesRow')?.classList.add('hidden');
+    setHidden('agentForm', true);
+    setHidden('filesRow', true);
   }
 
   renderWorkspaceBar();
@@ -589,50 +683,33 @@ function applyWorkspaceMode(mode, { persist = true, silent = false } = {}) {
   renderPlaybookStrip();
   if (state.agents.length || $('rosterList')?.innerHTML) renderRoster();
   updateNotifyBar();
-  lastKitchenBarHtml = null;
+  resetHtmlCache('kitchenBar');
   renderKitchenBarUI();
   renderPromptQueueUI();
   if (state.view === 'findings') renderFindings();
-  if ($('connectDialog')?.open) {
-    renderConnectBrowser();
-    renderConnectSnippet();
-  }
+  if ($('connectDialog')?.open) { renderConnectBrowser(); renderConnectSnippet(); }
   if ($('playbooksDialog')?.open) openPlaybooksDialog();
-  if (!silent && !isSimple && !isTeammateSession()) {
-    loadWorkspaceRepos().then(() => loadGitStatus()).catch(() => {});
-  }
+  if (!silent && !isSimple && !isTeammateSession()) loadWorkspaceRepos().then(() => loadGitStatus()).catch(() => {});
 }
 
 function initWorkspaceMode() {
-  const initial = loadWorkspaceMode(window.localStorage, { preset: state.publicConfig.preset });
-  applyWorkspaceMode(initial, { persist: false, silent: true });
+  applyWorkspaceMode(loadWorkspaceMode(window.localStorage, { preset: state.publicConfig.preset }), { persist: false, silent: true });
 }
 
 // ---------------- Drawers & Modals ----------------
 
-function closeMobileDrawers() {
-  $('leftSidebar').classList.remove('open');
-  $('rightPanel').classList.remove('open');
-  $('drawerBackdrop').classList.add('hidden');
+function setMobileDrawer(side = null) {
+  $('leftSidebar').classList.toggle('open', side === 'left');
+  $('rightPanel').classList.toggle('open', side === 'right');
+  setHidden('drawerBackdrop', !side);
 }
-
-function openLeftDrawer() {
-  $('rightPanel').classList.remove('open');
-  $('leftSidebar').classList.add('open');
-  $('drawerBackdrop').classList.remove('hidden');
-}
-
-function openRightDrawer() {
-  $('leftSidebar').classList.remove('open');
-  $('rightPanel').classList.add('open');
-  $('drawerBackdrop').classList.remove('hidden');
-}
+const closeMobileDrawers = () => setMobileDrawer(null);
+const openLeftDrawer = () => setMobileDrawer('left');
+const openRightDrawer = () => setMobileDrawer('right');
 
 function closeMobileOverflowMenu() {
-  const menu = $('mobileOverflowMenu');
-  const btn = $('mobileMoreBtn');
-  if (menu) menu.classList.add('hidden');
-  if (btn) btn.setAttribute('aria-expanded', 'false');
+  setHidden('mobileOverflowMenu', true);
+  $('mobileMoreBtn')?.setAttribute('aria-expanded', 'false');
 }
 
 function syncCompanionActions() {
@@ -641,25 +718,19 @@ function syncCompanionActions() {
     btn.classList.remove('hidden');
     btn.addEventListener('click', window.__ahubChangeRoom);
   }
-  $('authOsDesc').textContent = 'Use the sign-in file from the computer running this room.';
+  setText('authOsDesc', 'Use the sign-in file from the computer running this room.');
 }
 
 function showAuthDialog() {
   state.diffPrDrafts.clear();
-  $('compareReviewDialog')?.close();
-  $('threadsDialog')?.close();
-  $('feedbackDialog')?.close();
-  $('changesDialog')?.close();
-  $('turnActionDialog')?.close();
+  for (const id of ['compareReviewDialog', 'threadsDialog', 'feedbackDialog', 'changesDialog', 'turnActionDialog']) $(id)?.close();
   const dlg = $('authDialog');
   const desc = $('authOsDesc');
   if (desc) {
     const ua = String(navigator.userAgent || '').toLowerCase();
-    const isWin = ua.includes('windows');
-    const isMac = ua.includes('mac os') || ua.includes('macintosh');
-    desc.innerHTML = isWin
+    desc.innerHTML = ua.includes('windows')
       ? 'Open the <strong>Agent Hub</strong> desktop app to sign in automatically, or sign in to this browser session using your local token file.'
-      : isMac
+      : ua.includes('mac os') || ua.includes('macintosh')
         ? 'Open <strong>Agent Hub.app</strong> to sign in automatically, or sign in to this browser session using your local token file.'
         : 'Open the <strong>Agent Hub</strong> desktop app or run <code>agent-hub start --open</code> to sign in automatically, or choose your local token file below.';
   }
@@ -678,79 +749,45 @@ function setConnectionState(mode, label) {
     pill.className = `conn-indicator conn-${mode}`;
     pill.title = mode === 'live' ? 'Live SSE stream connected' : label || mode;
   }
-  const statusEl = $('connStatusText');
-  if (statusEl) {
-    statusEl.textContent = mode === 'live' ? '' : mode === 'connecting' ? 'Syncing' : 'Offline';
-  }
+  setText('connStatusText', mode === 'live' ? '' : mode === 'connecting' ? 'Syncing' : 'Offline');
 }
 
 // ---------------- Dynamic Selects & Mention Chips ----------------
 
-let lastAgentOptionsHtml = null;
-let lastMentionChipsHtml = null;
-
-function currentActor() {
-  return state.publicConfig?.currentActor || null;
-}
-
-function isTeammateSession() {
-  return String(currentActor()?.role || '').toLowerCase() === 'teammate';
-}
+const currentActor = () => state.publicConfig?.currentActor || null;
+const isTeammateSession = () => String(currentActor()?.role || '').toLowerCase() === 'teammate';
 
 function syncActorSession() {
   const actor = currentActor();
   const isTeammate = isTeammateSession();
-  $('threadsBtn').classList.toggle('hidden', isTeammate);
-  $('changesBtn').classList.toggle('hidden', isTeammate);
-  if (isTeammate) $('changesDialog').close();
-  if (isTeammate && $('threadsDialog').open) {
-    $('compareReviewDialog').close();
-    $('threadsDialog').close();
+  for (const id of ['threadsBtn', 'changesBtn', 'settingsBtn', 'sidebarSettingsBtn', 'connectAppsBtn', 'inspectorToggleBtn', 'mobileBrowserBtn']) {
+    setHidden(id, isTeammate);
   }
-  const handle = String(actor?.handle || '').trim();
-  const badge = $('teammateBadge');
-  if (badge) {
-    if (isTeammate && handle) {
-      badge.textContent = `@${handle} · Teammate`;
-      badge.title = actor?.displayName
-        ? `${actor.displayName} (@${handle}) · Teammate session`
-        : `@${handle} · Teammate session`;
-      badge.classList.remove('hidden');
-    } else {
-      badge.textContent = '';
-      badge.classList.add('hidden');
-    }
-  }
-  document.documentElement.dataset.actorRole = isTeammate ? 'teammate' : 'owner';
-  if (isTeammate && handle) {
-    state.currentSender = handle;
-  }
-  $('settingsBtn')?.classList.toggle('hidden', isTeammate);
-  $('sidebarSettingsBtn')?.classList.toggle('hidden', isTeammate);
-  $('connectAppsBtn')?.classList.toggle('hidden', isTeammate);
-  $('inspectorToggleBtn')?.classList.toggle('hidden', isTeammate);
   $('browserDrawerBtn')?.classList.toggle('hidden', isTeammate);
-  $('mobileBrowserBtn')?.classList.toggle('hidden', isTeammate);
   document.querySelector('[data-ledger-tab="secrets"]')?.classList.toggle('hidden', isTeammate);
   if (isTeammate) {
-    $('needsYouBtn')?.classList.add('hidden');
-    $('agentsBtn')?.classList.add('hidden');
+    $('changesDialog')?.close();
+    if ($('threadsDialog')?.open) { $('compareReviewDialog')?.close(); $('threadsDialog').close(); }
+    for (const id of ['needsYouBtn', 'agentsBtn']) setHidden(id, true);
     if ($('onboardingDialog')?.open) $('onboardingDialog').close();
     $('needsYouDrawer')?.close();
     $('needsYouBody')?.replaceChildren();
     renderedInbox = null;
-    state.needsYou = null;
-    state.usageWindows = null;
-    state.computerStatus = null;
-    state.workspaceRepos = [];
-    state.diffSelectedRepo = '';
-    state.projectConfig = null;
+    Object.assign(state, { needsYou: null, usageWindows: null, computerStatus: null, workspaceRepos: [], diffSelectedRepo: '', projectConfig: null });
     closeBrowserDrawer();
-    const bDrawer = $('browserDrawer');
-    if (bDrawer) bDrawer.hidden = true;
+    if ($('browserDrawer')) $('browserDrawer').hidden = true;
   }
-  const senderSel = $('senderSelect');
-  if (senderSel) senderSel.disabled = isTeammate;
+  const handle = String(actor?.handle || '').trim();
+  const badge = $('teammateBadge');
+  if (badge) {
+    const show = isTeammate && Boolean(handle);
+    badge.textContent = show ? `@${handle} · Teammate` : '';
+    if (show) badge.title = actor?.displayName ? `${actor.displayName} (@${handle}) · Teammate session` : `@${handle} · Teammate session`;
+    badge.classList.toggle('hidden', !show);
+  }
+  document.documentElement.dataset.actorRole = isTeammate ? 'teammate' : 'owner';
+  if (isTeammate && handle) state.currentSender = handle;
+  if ($('senderSelect')) $('senderSelect').disabled = isTeammate;
   syncRelayModeBtn();
 }
 
@@ -758,102 +795,67 @@ function populateAgentControls() {
   const defaultHuman = state.publicConfig.defaultHuman || 'human';
   const teammateHandle = isTeammateSession() ? String(currentActor()?.handle || '').trim() : '';
   const agentsById = new Map(state.agents.map((a) => [a.id, a]));
-  const activeAgents = state.agents.filter((a) => a.id && a.id !== 'system' && !a.metadata?.removed_at);
-  const ids = [...new Set([teammateHandle, defaultHuman, ...activeAgents.map((a) => a.id)])].filter(
-    (id) => id && id !== 'system',
-  );
-  if (teammateHandle) {
-    state.currentSender = teammateHandle;
-  } else if (!state.currentSender || !ids.includes(state.currentSender)) {
-    state.currentSender = ids[0] || 'human';
-  }
+  const ids = [...new Set([teammateHandle, defaultHuman, ...state.agents.filter((a) => !a.metadata?.removed_at).map((a) => a.id)])]
+    .filter((id) => id && id !== 'system');
+  state.currentSender = teammateHandle || (state.currentSender && ids.includes(state.currentSender) ? state.currentSender : ids[0] || 'human');
 
   const optionsHtml = ids.map((id) => `<option value="${escHtml(id)}">@${escHtml(id)}</option>`).join('');
-  if (optionsHtml !== lastAgentOptionsHtml) {
-    lastAgentOptionsHtml = optionsHtml;
-    $('senderSelect').innerHTML = optionsHtml;
-    const prevClaimOwner = $('claimOwnerSelect').value;
-    $('claimOwnerSelect').innerHTML = optionsHtml;
-    $('claimOwnerSelect').value = ids.includes(prevClaimOwner) ? prevClaimOwner : state.currentSender;
-    const prevFindingOwner = $('findingOwnerSelect').value;
-    $('findingOwnerSelect').innerHTML = optionsHtml;
-    $('findingOwnerSelect').value = ids.includes(prevFindingOwner) ? prevFindingOwner : state.currentSender;
-    if ($('wtAgentList')) {
-      $('wtAgentList').innerHTML = ids.map((id) => `<option value="${escHtml(id)}"></option>`).join('');
+  if (patchHtml('senderSelect', optionsHtml)) {
+    for (const selId of ['claimOwnerSelect', 'findingOwnerSelect']) {
+      const prev = $(selId).value;
+      $(selId).innerHTML = optionsHtml;
+      $(selId).value = ids.includes(prev) ? prev : state.currentSender;
     }
+    patchHtml('wtAgentList', ids.map((id) => `<option value="${escHtml(id)}"></option>`).join(''));
   }
   $('senderSelect').value = state.currentSender;
   $('senderSelect').disabled = Boolean(teammateHandle);
 
   const room = state.channel;
   const activeRoster = room && room !== 'all' ? activeChannelRoster(room) : null;
-  const mentionableIds = ids.filter((id) => {
+  const mentionable = ids.filter((id) => {
     if (id === state.currentSender) return false;
     const a = agentsById.get(id);
     if (a?.metadata?.retired_at || a?.metadata?.removed_at) return false;
-    if (room && room !== 'all' && Array.isArray(a?.metadata?.excluded_channels) && a.metadata.excluded_channels.includes(room)) {
-      return false;
-    }
+    if (room && room !== 'all' && a?.metadata?.excluded_channels?.includes(room)) return false;
     if (activeRoster) {
-      const mem = getAgentChannelMembership(id, {
-        channelRoster: activeRoster,
-        reachability: state.reachability,
-        channel: room,
-        agent: a || null,
-      });
-      if (mem === 'kicked') return false;
-      if (activeRoster.restricted && mem !== 'member') return false;
+      const mem = getAgentChannelMembership(id, { channelRoster: activeRoster, reachability: state.reachability, channel: room, agent: a || null });
+      if (mem === 'kicked' || (activeRoster.restricted && mem !== 'member')) return false;
     }
     return true;
-  });
-  const sortedMentionable = mentionableIds.slice().sort((aId, bId) => {
-    const aObj = agentsById.get(aId);
-    const bObj = agentsById.get(bId);
-    const aOff = String(aObj?.status || '').toLowerCase() === 'offline' ? 1 : 0;
-    const bOff = String(bObj?.status || '').toLowerCase() === 'offline' ? 1 : 0;
-    return aOff - bOff;
-  });
-  const chips = sortedMentionable
-    .slice(0, 6)
-    .map((id) => {
+  }).sort((a, b) => (String(agentsById.get(a)?.status || '').toLowerCase() === 'offline' ? 1 : 0) - (String(agentsById.get(b)?.status || '').toLowerCase() === 'offline' ? 1 : 0));
+
+  const chipsHtml = [
+    ...mentionable.slice(0, 6).map((id) => {
       const a = agentsById.get(id);
       const name = a?.display_name && a.display_name !== id ? a.display_name : '';
       return `<button type="button" class="mention-chip" data-mention="@${escHtml(id)}" title="${escHtml(name ? `${name} · @${id}` : `@${id}`)}">@${escHtml(id)}</button>`;
-    });
-  chips.push(`<button type="button" class="mention-chip" data-mention="@all">@all</button>`);
-  const chipsHtml = chips.join('');
-  if (chipsHtml !== lastMentionChipsHtml) {
-    lastMentionChipsHtml = chipsHtml;
-    $('mentionChipBar').innerHTML = chipsHtml;
-  }
+    }),
+    '<button type="button" class="mention-chip" data-mention="@all">@all</button>',
+  ].join('');
+  patchHtml('mentionChipBar', chipsHtml);
 }
 
 // ---------------- Workspaces / Project Sessions (Phase 8) ----------------
 
-function currentWorkspace() {
-  return (
-    state.workspaces.find((w) => w.id === state.workspaceId) ||
-    state.workspaces[0] || { id: 'default', name: 'Default Workspace', cwd: '', description: '' }
-  );
-}
+const currentWorkspace = () =>
+  state.workspaces.find((w) => w.id === state.workspaceId) ||
+  state.workspaces[0] || { id: 'default', name: 'Default Workspace', cwd: '', description: '' };
 
-function workspaceChannels(wsId = state.workspaceId) {
-  const id = wsId || 'default';
-  return state.channels.filter((c) => (c.workspace_id || 'default') === id);
-}
+const workspaceChannels = (wsId = state.workspaceId) =>
+  state.channels.filter((c) => (c.workspace_id || 'default') === (wsId || 'default'));
 
 function defaultChannelForWorkspace(wsId = state.workspaceId) {
   const id = wsId || 'default';
   const wsChs = workspaceChannels(id).filter((c) => !c.archived);
-  const expectedGeneral = id === 'default' ? 'general' : `${id}__general`;
-  return wsChs.find((c) => c.name === expectedGeneral)?.name || wsChs[0]?.name || expectedGeneral;
+  const expected = id === 'default' ? 'general' : `${id}__general`;
+  return wsChs.find((c) => c.name === expected)?.name || wsChs[0]?.name || expected;
 }
 
 function channelLabel(chOrName) {
   if (!chOrName) return 'general';
   if (typeof chOrName === 'object') return chOrName.display_name || chOrName.name;
-  const found = state.channels.find((c) => c.name === chOrName);
-  return found?.display_name || chOrName;
+  return state.channels.find((c) => c.name === chOrName)?.display_name || chOrName;
 }
 
 function isDefaultGeneral(ch) {
@@ -868,13 +870,8 @@ function renderWorkspaceBar() {
   const list = state.workspaces.filter((w) => !w.archived);
   const items = list.length ? list : [{ id: 'default', name: state.publicConfig.hubName || 'Default Workspace', cwd: '', description: '' }];
   $('workspaceBar')?.classList.toggle('single-workspace', items.length <= 1);
-  if (!items.some((w) => w.id === state.workspaceId)) {
-    state.workspaceId = items[0].id;
-    saveActiveWorkspace(window.localStorage, state.workspaceId);
-  }
-  sel.innerHTML = items
-    .map((w) => `<option value="${escHtml(w.id)}">${escHtml(w.name)}</option>`)
-    .join('');
+  if (!items.some((w) => w.id === state.workspaceId)) state.workspaceId = saveActiveWorkspace(window.localStorage, items[0].id);
+  patchHtml(sel, items.map((w) => `<option value="${escHtml(w.id)}">${escHtml(w.name)}</option>`).join(''));
   sel.value = state.workspaceId;
 
   const ws = currentWorkspace();
@@ -891,8 +888,7 @@ function renderWorkspaceBar() {
     newChBtn.title = label;
     newChBtn.setAttribute('aria-label', label);
   }
-  const newChHeading = $('newChHeading');
-  if (newChHeading) newChHeading.textContent = `New conversation in ${ws.name}`;
+  setText('newChHeading', `New conversation in ${ws.name}`);
 }
 
 async function selectWorkspace(nextWsId, { load = true } = {}) {
@@ -902,59 +898,36 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
 
   const valid = state.workspaces.some((w) => w.id === targetId && !w.archived) ? targetId : 'default';
   if (valid !== state.workspaceId) {
-    state.usageData = null;
-    state.usageWindows = null;
-    state.needsYou = null;
-    state.automations = [];
-    state.automationRuns = [];
-    state.automationStatus = null;
-    state.automationsUnavailable = [];
-    state.automationsLoading = false;
-    state.skills = [];
     routinesRequest++;
     skillsRequest++;
     $('viewAutomations')?.replaceChildren();
-    state.messages = [];
-    state.claims = [];
-    state.findings = [];
-    state.ledgerHandoffs = [];
-    state.boardClaims = [];
-    state.boardMessages = [];
-    state.boardFindings = [];
-    state.boardJobFormOpen = false;
-    state.radarFilterAgent = 'all';
-    state.chatNeedsRefresh = true;
-    state.editingSeq = null;
     $('messageList').replaceChildren();
+    Object.assign(state, {
+      usageData: null, usageWindows: null, needsYou: null, automations: [], automationRuns: [],
+      automationStatus: null, automationsUnavailable: [], automationsLoading: false, skills: [],
+      messages: [], claims: [], findings: [], ledgerHandoffs: [], boardClaims: [], boardMessages: [],
+      boardFindings: [], boardJobFormOpen: false, radarFilterAgent: 'all', chatNeedsRefresh: true, editingSeq: null,
+    });
     if ($('rosterSearch')) $('rosterSearch').value = '';
     renderNeedsYouPill();
     renderNeedsYouDrawerUI();
     renderUsageTelemetry();
-    $('changesDialog').close();
-    $('threadsDialog').close();
-    $('compareReviewDialog').close();
+    for (const id of ['changesDialog', 'threadsDialog', 'compareReviewDialog']) $(id)?.close();
     closeThread();
   }
-  state.workspaceId = saveActiveWorkspace(window.localStorage, valid);
-  state.channel = defaultChannelForWorkspace(state.workspaceId);
-  state.pinnedOnly = false;
-  state.unreadDividerSeq = null;
-  state.replyTo = null;
-  state.selectedWorktreeDiffId = null;
-  state.selectedWorktreeDiff = null;
-  state.worktreeConflict = null;
-  state.githubIssues = null;
-  state.githubPrs = null;
-  state.githubError = '';
-  state.workspaceRepos = [];
-  state.diffSelectedRepo = '';
-  state.projectConfig = null;
+  Object.assign(state, {
+    workspaceId: saveActiveWorkspace(window.localStorage, valid),
+    channel: defaultChannelForWorkspace(valid),
+    pinnedOnly: false, unreadDividerSeq: null, replyTo: null,
+    selectedWorktreeDiffId: null, selectedWorktreeDiff: null, worktreeConflict: null,
+    githubIssues: null, githubPrs: null, githubError: '',
+    workspaceRepos: [], diffSelectedRepo: '', projectConfig: null,
+  });
   clearRevealedSecrets();
   $('pinnedToggleBtn')?.setAttribute('aria-pressed', 'false');
-  $('replyBanner')?.classList.add('hidden');
+  setHidden('replyBanner', true);
   clearScreenshot('room');
-  if ($('claimProjectFilter')) $('claimProjectFilter').value = 'all';
-  if ($('findingProjectFilter')) $('findingProjectFilter').value = 'all';
+  for (const id of ['claimProjectFilter', 'findingProjectFilter']) if ($(id)) $(id).value = 'all';
 
   renderWorkspaceBar();
   populateChannelAndProjectSelects();
@@ -966,21 +939,17 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
 
   if (load) {
     if (state.view !== 'automations') loadWorkspaceSkills().catch(() => {});
-    if (state.view === 'automations') await loadAutomationsData();
-    else if (state.view === 'board') await loadBoardData();
-    else if (state.view === 'radar') await loadRadarData();
-    else if (state.view === 'claims') {
-      if (state.claimsViewMode === 'worktrees') await loadWorktrees();
-      else await loadClaims();
-    } else if (state.view === 'findings') await loadFindings();
-    else await loadMessages();
+    const loaders = {
+      automations: loadAutomationsData,
+      board: loadBoardData,
+      radar: loadRadarData,
+      claims: () => (state.claimsViewMode === 'worktrees' ? loadWorktrees() : loadClaims()),
+      findings: loadFindings,
+    };
+    await (loaders[state.view] || loadMessages)();
     await Promise.all([
-      loadOverview(),
-      loadAttention(),
-      loadNeedsYou().catch(() => {}),
-      loadUsageData(),
-      loadReachability().catch(() => {}),
-      loadChannelMembers().catch(() => {}),
+      loadOverview(), loadAttention(), loadNeedsYou().catch(() => {}),
+      loadUsageData(), loadReachability().catch(() => {}), loadChannelMembers().catch(() => {}),
     ]);
   }
 }
@@ -991,12 +960,12 @@ function openWorkspaceDialog(mode = 'create') {
   wsDlgMode = mode === 'edit' ? 'edit' : 'create';
   const ws = currentWorkspace();
   const isEdit = wsDlgMode === 'edit';
-  $('wsDlgTitle').textContent = isEdit ? `Session settings · ${ws.name}` : 'New Project Session';
-  $('wsSaveBtn').textContent = isEdit ? 'Save Changes' : 'Create Session';
+  setText('wsDlgTitle', isEdit ? `Session settings · ${ws.name}` : 'New Project Session');
+  setText('wsSaveBtn', isEdit ? 'Save Changes' : 'Create Session');
   $('wsNameInput').value = isEdit ? ws.name || '' : '';
   $('wsCwdInput').value = isEdit ? ws.cwd || '' : '';
   $('wsDescInput').value = isEdit ? ws.description || '' : '';
-  $('wsDlgErr').textContent = '';
+  setText('wsDlgErr', '');
 
   const delBtn = $('wsDeleteBtn');
   if (delBtn) {
@@ -1005,48 +974,31 @@ function openWorkspaceDialog(mode = 'create') {
     delBtn.classList.remove('is-armed');
     delBtn.textContent = 'Delete session';
   }
-
-  const starterSec = $('wsStarterSection');
-  const starterList = $('wsStarterProviders');
-  if (starterSec && starterList) {
-    const showStarters = !isEdit && Boolean(state.publicConfig.runnersEnabled);
-    starterSec.classList.toggle('hidden', !showStarters);
-    if (showStarters) {
-      const providers = [
-        { id: 'claude', label: 'Claude Code' },
-        { id: 'codex', label: 'Codex CLI' },
-        { id: 'antigravity', label: 'Antigravity (agy)' },
-      ];
-      starterList.innerHTML = providers
-        .map(
-          (p) => `<label class="ws-starter-chip"><input type="checkbox" value="${escHtml(p.id)}" /><span>${escHtml(p.label)}</span></label>`,
-        )
-        .join('');
-    }
+  const showStarters = !isEdit && Boolean(state.publicConfig.runnersEnabled);
+  setHidden('wsStarterSection', !showStarters);
+  if (showStarters) {
+    patchHtml(
+      'wsStarterProviders',
+      [['claude', 'Claude Code'], ['codex', 'Codex CLI'], ['antigravity', 'Antigravity (agy)']]
+        .map(([id, label]) => `<label class="ws-starter-chip"><input type="checkbox" value="${id}" /><span>${label}</span></label>`)
+        .join(''),
+    );
   }
-
   $('workspaceDialog').showModal();
   $('wsNameInput').focus();
   if (isEdit) $('wsNameInput').select();
 }
 
 function bindWorkspaceDialog() {
-  $('workspaceSelect')?.addEventListener('change', (e) => {
-    selectWorkspace(e.target.value);
-  });
-  $('newWorkspaceBtn')?.addEventListener('click', () => openWorkspaceDialog('create'));
-  $('editWorkspaceBtn')?.addEventListener('click', () => openWorkspaceDialog('edit'));
-  $('closeWorkspaceBtn')?.addEventListener('click', () => $('workspaceDialog').close());
-  $('wsCancelBtn')?.addEventListener('click', () => $('workspaceDialog').close());
-  $('workspaceDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('workspaceDialog')) $('workspaceDialog').close();
-  });
-  $('wsDeleteBtn')?.addEventListener('click', async () => {
+  on('workspaceSelect', 'change', (e) => selectWorkspace(e.target.value));
+  onClick('newWorkspaceBtn', () => openWorkspaceDialog('create'));
+  onClick('editWorkspaceBtn', () => openWorkspaceDialog('edit'));
+  bindDialog('workspaceDialog', 'closeWorkspaceBtn', 'wsCancelBtn');
+  onClick('wsDeleteBtn', async () => {
     const ws = currentWorkspace();
-    if (!ws || ws.id === 'default') return;
-    if (!armDestructiveButton($('wsDeleteBtn'))) return;
+    if (!ws || ws.id === 'default' || !armDestructiveButton($('wsDeleteBtn'))) return;
     try {
-      const res = await api(`/api/workspaces/${encodeURIComponent(ws.id)}`, { method: 'DELETE' });
+      const res = await delJson(`/api/workspaces/${encodeURIComponent(ws.id)}`);
       if (Array.isArray(res.workspaces)) state.workspaces = res.workspaces;
       if (Array.isArray(res.channels)) state.channels = res.channels;
       $('workspaceDialog').close();
@@ -1055,25 +1007,19 @@ function bindWorkspaceDialog() {
       await selectWorkspace('default');
       showToast(`Session "${ws.name}" deleted (exports saved)`, 'info', 3000);
     } catch (err) {
-      $('wsDlgErr').textContent = err.message;
+      setText('wsDlgErr', err.message);
     }
   });
-  $('workspaceForm')?.addEventListener('submit', async (e) => {
+  on('workspaceForm', 'submit', async (e) => {
     e.preventDefault();
-    $('wsDlgErr').textContent = '';
+    setText('wsDlgErr', '');
     const name = $('wsNameInput').value.trim();
     const cwd = $('wsCwdInput').value.trim();
     const description = $('wsDescInput').value.trim();
-    if (!name) {
-      $('wsDlgErr').textContent = 'Session name is required.';
-      return;
-    }
+    if (!name) return setText('wsDlgErr', 'Session name is required.');
     try {
       if (wsDlgMode === 'edit') {
-        const res = await api(`/api/workspaces/${encodeURIComponent(state.workspaceId)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ name, cwd, description }),
-        });
+        const res = await patchJson(`/api/workspaces/${wsEnc()}`, { name, cwd, description });
         if (Array.isArray(res.workspaces)) state.workspaces = res.workspaces;
         $('workspaceDialog').close();
         renderWorkspaceBar();
@@ -1081,10 +1027,7 @@ function bindWorkspaceDialog() {
         showToast(`Session "${res.workspace.name}" updated`, 'success');
       } else {
         const starter_providers = [...document.querySelectorAll('#wsStarterProviders input:checked')].map((i) => i.value);
-        const res = await api('/api/workspaces', {
-          method: 'POST',
-          body: JSON.stringify({ name, cwd, description, starter_providers }),
-        });
+        const res = await postJson('/api/workspaces', { name, cwd, description, starter_providers });
         if (Array.isArray(res.workspaces)) state.workspaces = res.workspaces;
         if (Array.isArray(res.channels)) state.channels = res.channels;
         $('workspaceDialog').close();
@@ -1092,46 +1035,32 @@ function bindWorkspaceDialog() {
         const started = Array.isArray(res.created_agents) ? res.created_agents.length : 0;
         const warnCount = Array.isArray(res.agent_warnings) ? res.agent_warnings.length : 0;
         showToast(
-          started
-            ? `Session "${res.workspace.name}" ready (${started} built-in ${started === 1 ? 'agent' : 'agents'} added)`
-            : warnCount
-              ? `Session "${res.workspace.name}" ready (${warnCount} starter agent warning)`
+          started ? `Session "${res.workspace.name}" ready (${started} built-in ${started === 1 ? 'agent' : 'agents'} added)`
+            : warnCount ? `Session "${res.workspace.name}" ready (${warnCount} starter agent warning)`
               : `Session "${res.workspace.name}" ready`,
-          'success',
-          3200,
+          'success', 3200,
         );
       }
     } catch (err) {
-      $('wsDlgErr').textContent = err.message;
+      setText('wsDlgErr', err.message);
     }
   });
 }
 
-/** Channels you can post to in the active session (archived ones are read-only and listed apart). */
-function activeChannels() {
-  return workspaceChannels().filter((c) => !c.archived);
-}
+const activeChannels = () => workspaceChannels().filter((c) => !c.archived);
 
 function populateChannelAndProjectSelects() {
   const active = activeChannels();
-  const chOpts = active
-    .map((c) => `<option value="${escHtml(c.name)}">#${escHtml(c.display_name || c.name)}</option>`)
-    .join('');
+  const chOpts = active.map((c) => `<option value="${escHtml(c.name)}">#${escHtml(c.display_name || c.name)}</option>`).join('');
   const prevTarget = $('postChannelSelect').value;
-  const fallbackCh = defaultChannelForWorkspace();
-  $('postChannelSelect').innerHTML = chOpts || `<option value="${escHtml(fallbackCh)}">#general</option>`;
-  if (active.some((c) => c.name === prevTarget)) {
-    $('postChannelSelect').value = prevTarget;
-  }
+  patchHtml('postChannelSelect', chOpts || `<option value="${escHtml(defaultChannelForWorkspace())}">#general</option>`);
+  if (active.some((c) => c.name === prevTarget)) $('postChannelSelect').value = prevTarget;
 
   const allProjects = [...new Set([...state.projects, ...workspaceChannels().map((c) => c.display_name || c.name)])].sort();
-  const buildProjOpts = (curVal) =>
-    `<option value="all">All projects</option>${allProjects
-      .map((p) => `<option value="${escHtml(p)}" ${p === curVal ? 'selected' : ''}>${escHtml(p)}</option>`)
-      .join('')}`;
-
-  $('claimProjectFilter').innerHTML = buildProjOpts($('claimProjectFilter').value);
-  $('findingProjectFilter').innerHTML = buildProjOpts($('findingProjectFilter').value);
+  for (const id of ['claimProjectFilter', 'findingProjectFilter']) {
+    const curVal = $(id).value;
+    patchHtml(id, `<option value="all">All projects</option>${allProjects.map((p) => `<option value="${escHtml(p)}" ${p === curVal ? 'selected' : ''}>${escHtml(p)}</option>`).join('')}`);
+  }
 }
 
 // ---------------- Rendering ----------------
@@ -1141,21 +1070,18 @@ function updateChatFilters() {
   const bar = $('chatFilterBar');
   const inChat = state.view === 'chat';
   const labels = [];
-  for (const button of bar.querySelectorAll('[data-kind]')) {
-    const selected = button.dataset.kind === state.kindFilter;
-    button.classList.toggle('active', selected);
-    button.setAttribute('aria-pressed', String(selected));
-    if (selected && button.dataset.kind !== 'all') labels.push(button.textContent);
+  for (const btn of bar.querySelectorAll('[data-kind]')) {
+    const sel = btn.dataset.kind === state.kindFilter;
+    btn.classList.toggle('active', sel);
+    btn.setAttribute('aria-pressed', String(sel));
+    if (sel && btn.dataset.kind !== 'all') labels.push(btn.textContent);
   }
-  const mentions = $('mentionsOnlyBtn');
-  mentions.classList.toggle('active', state.mentionsOnly);
-  mentions.setAttribute('aria-pressed', String(state.mentionsOnly));
-  if (state.mentionsOnly) labels.push(mentions.textContent);
-  const pinnedBtn = $('pinnedToggleBtn');
-  if (pinnedBtn) {
-    pinnedBtn.classList.toggle('active', state.pinnedOnly);
-    pinnedBtn.setAttribute('aria-pressed', String(state.pinnedOnly));
-    if (state.pinnedOnly) labels.push('Pinned');
+  for (const [id, active, lbl] of [['mentionsOnlyBtn', state.mentionsOnly, $('mentionsOnlyBtn').textContent], ['pinnedToggleBtn', state.pinnedOnly, 'Pinned']]) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+    if (active) labels.push(lbl);
   }
   toggle.textContent = ['Filters', ...labels].join(' · ');
   toggle.classList.toggle('active-toggle', labels.length > 0);
@@ -1168,52 +1094,31 @@ function updateHeader() {
   const labels = state.publicConfig.labels || {};
   const isChat = state.view === 'chat';
   updateChatFilters();
-  $('pinnedToggleBtn').classList.toggle('hidden', !isChat);
-  $('popoutChannelBtn')?.classList.toggle('hidden', !isChat);
-  $('mobilePopoutBtn')?.classList.toggle('hidden', !isChat);
-  $('postChannelSelect').classList.toggle('hidden', state.channel !== 'all');
+  for (const id of ['pinnedToggleBtn', 'popoutChannelBtn', 'mobilePopoutBtn']) setHidden(id, !isChat);
+  setHidden('postChannelSelect', state.channel !== 'all');
 
   const ws = currentWorkspace();
+  const wsPre = state.workspaceId !== 'default' ? `${ws.name} · ` : '';
   const isSimple = state.uiMode === 'simple';
-  if (state.view === 'board') {
-    $('topTitle').textContent = 'Command Board';
-    $('topTopic').textContent = state.workspaceId !== 'default'
-      ? `${ws.name} · Keep track of who is working on what`
-      : 'Keep track of who is working on what';
-  } else if (state.view === 'radar') {
-    $('topTitle').textContent = 'Swarm Radar';
-    $('topTopic').textContent = state.workspaceId !== 'default'
-      ? `${ws.name} · Live map of how your AIs work together`
-      : 'Live map of how your AIs work together';
-  } else if (state.view === 'claims') {
-    $('topTitle').textContent = labels.claimsTitle || 'Work Scopes & Claims';
-    $('topTopic').textContent = state.workspaceId !== 'default'
-      ? `${ws.name} · Claim files or tasks so AIs don't overwrite each other`
-      : "Claim files or tasks so AIs don't overwrite each other";
-  } else if (state.view === 'findings') {
-    $('topTitle').textContent = isSimple ? 'Notes' : labels.ledgerTab || 'Ledger';
-    const ledgerSub = isSimple
-      ? 'Saved notes and things for your AIs to remember'
-      : 'Saved notes, decisions, and shared keys';
-    $('topTopic').textContent = state.workspaceId !== 'default'
-      ? `${ws.name} · ${ledgerSub}`
-      : ledgerSub;
-  } else if (state.view === 'automations') {
-    $('topTitle').textContent = 'Routines & Skills';
-    $('topTopic').textContent = state.workspaceId !== 'default'
-      ? `${ws.name} · Scheduled Cron jobs, hooks, Cron Inbox, and reusable /skills`
-      : 'Scheduled Cron jobs, hooks, Cron Inbox, and reusable /skills';
+  const viewHeaders = {
+    board: ['Command Board', `${wsPre}Keep track of who is working on what`],
+    radar: ['Swarm Radar', `${wsPre}Live map of how your AIs work together`],
+    claims: [labels.claimsTitle || 'Work Scopes & Claims', `${wsPre}Claim files or tasks so AIs don't overwrite each other`],
+    findings: [isSimple ? 'Notes' : labels.ledgerTab || 'Ledger', `${wsPre}${isSimple ? 'Saved notes and things for your AIs to remember' : 'Saved notes, decisions, and shared keys'}`],
+    automations: ['Routines & Skills', `${wsPre}Scheduled Cron jobs, hooks, Cron Inbox, and reusable /skills`],
+  };
+  if (viewHeaders[state.view]) {
+    setText('topTitle', viewHeaders[state.view][0]);
+    setText('topTopic', viewHeaders[state.view][1]);
   } else if (state.channel === 'all') {
-    $('topTitle').textContent = '* all channels';
-    $('topTopic').textContent = state.workspaceId !== 'default'
-      ? `Every conversation across ${ws.name}`
-      : 'Every conversation across your workspace';
+    setText('topTitle', '* all channels');
+    setText('topTopic', state.workspaceId !== 'default' ? `Every conversation across ${ws.name}` : 'Every conversation across your workspace');
   } else {
     const ch = state.channels.find((c) => c.name === state.channel);
-    $('topTitle').textContent = `#${channelLabel(ch || state.channel)}${ch?.archived ? ' (archived)' : ''}`;
-    $('topTopic').textContent = ch?.topic || 'Chat with your connected AIs in one place';
+    setText('topTitle', `#${channelLabel(ch || state.channel)}${ch?.archived ? ' (archived)' : ''}`);
+    setText('topTopic', ch?.topic || 'Chat with your connected AIs in one place');
     const pinCount = ch?.pinned_count || 0;
-    $('pinnedBtnLabel').textContent = pinCount > 0 ? `Pinned (${pinCount})` : 'Pinned';
+    setText('pinnedBtnLabel', pinCount > 0 ? `Pinned (${pinCount})` : 'Pinned');
   }
 
   syncLatestSeqDisplays();
@@ -1222,7 +1127,6 @@ function updateHeader() {
   renderInlineRelayBannerUI();
 }
 
-/** In an archived channel the composer is off, with a note saying how to post again. */
 function syncArchivedComposer() {
   const ch = state.view === 'chat' && state.channel !== 'all' ? state.channels.find((c) => c.name === state.channel) : null;
   const archived = Boolean(ch?.archived);
@@ -1230,11 +1134,9 @@ function syncArchivedComposer() {
   $('sendBtn').disabled = archived || sendingMessage || state.blindNeedsAgents;
   if ($('voiceDictateBtn')) $('voiceDictateBtn').disabled = archived;
   if (archived && state.voice.active) stopVoiceDictation();
-  let note = document.getElementById('archivedNote');
+  let note = $('archivedNote');
   if (archived && !note) {
-    note = document.createElement('div');
-    note.id = 'archivedNote';
-    note.className = 'composer-archived-note';
+    note = Object.assign(document.createElement('div'), { id: 'archivedNote', className: 'composer-archived-note' });
     $('composerContext').prepend(note);
   }
   if (note) {
@@ -1249,21 +1151,19 @@ const chDlg = { name: '', label: '', mode: '' };
 function openChannelDialog(name, focusField = null) {
   const ch = state.channels.find((c) => c.name === name);
   if (!ch) return;
-  chDlg.name = ch.name;
-  chDlg.label = channelLabel(ch);
-  chDlg.mode = '';
+  Object.assign(chDlg, { name: ch.name, label: channelLabel(ch), mode: '' });
   const isGeneral = isDefaultGeneral(ch);
-  $('chDlgTitle').textContent = `#${chDlg.label} settings`;
+  setText('chDlgTitle', `#${chDlg.label} settings`);
   $('chDlgName').value = chDlg.label;
   $('chDlgName').disabled = isGeneral;
   $('chDlgTopic').value = ch.topic || '';
-  $('chDlgInfo').textContent = `${ch.message_count || 0} messages${ch.archived ? ' · archived (read-only)' : ''}${isGeneral ? ' · #general cannot be renamed, archived or deleted' : ''}`;
-  $('chDlgArchive').textContent = ch.archived ? 'Unarchive' : 'Archive…';
-  $('chDlgArchive').classList.toggle('hidden', isGeneral);
-  $('chDlgDelete').classList.toggle('hidden', isGeneral);
-  $('chDlgMain').classList.remove('hidden');
-  $('chDlgConfirm').classList.add('hidden');
-  $('chDlgErr').textContent = '';
+  setText('chDlgInfo', `${ch.message_count || 0} messages${ch.archived ? ' · archived (read-only)' : ''}${isGeneral ? ' · #general cannot be renamed, archived or deleted' : ''}`);
+  setText('chDlgArchive', ch.archived ? 'Unarchive' : 'Archive…');
+  setHidden('chDlgArchive', isGeneral);
+  setHidden('chDlgDelete', isGeneral);
+  setHidden('chDlgMain', false);
+  setHidden('chDlgConfirm', true);
+  setText('chDlgErr', '');
   $('channelDialog').showModal();
   const target = focusField === 'topic' || isGeneral ? $('chDlgTopic') : $('chDlgName');
   target.focus();
@@ -1276,47 +1176,42 @@ function showChannelConfirm(mode) {
   chDlg.mode = mode;
   const label = channelLabel(ch);
   const n = ch.message_count || 0;
-  if (mode === 'archive') {
-    $('chDlgConfirmText').textContent = `Archive #${label}? It moves to Archived and becomes read-only: nobody can post there and agents stop answering in it. A reply that is already being written still lands there. Its ${n} messages stay searchable, and Unarchive brings it back.`;
-    $('chDlgConfirmBtn').textContent = 'Archive channel';
-    $('chDlgConfirmBtn').className = 'btn-primary btn-xs';
-    $('chDlgTypeWrap').classList.add('hidden');
-    $('chDlgConfirmBtn').disabled = false;
-  } else {
-    $('chDlgConfirmText').textContent = `Delete #${label} and its ${n} messages from the hub? A JSON export is saved to the hub's data/exports folder first. After that the channel, its messages, reactions and search entries are gone from the hub. Archive instead to keep it searchable.`;
-    $('chDlgConfirmBtn').textContent = 'Delete channel';
-    $('chDlgConfirmBtn').className = 'btn-danger btn-xs';
-    $('chDlgTypeWrap').classList.remove('hidden');
-    $('chDlgTypeLabel').textContent = `Type ${label} to confirm`;
+  const isDel = mode === 'delete';
+  setText('chDlgConfirmText', isDel
+    ? `Delete #${label} and its ${n} messages from the hub? A JSON export is saved to the hub's data/exports folder first. After that the channel, its messages, reactions and search entries are gone from the hub. Archive instead to keep it searchable.`
+    : `Archive #${label}? It moves to Archived and becomes read-only: nobody can post there and agents stop answering in it. A reply that is already being written still lands there. Its ${n} messages stay searchable, and Unarchive brings it back.`);
+  setText('chDlgConfirmBtn', isDel ? 'Delete channel' : 'Archive channel');
+  $('chDlgConfirmBtn').className = `${isDel ? 'btn-danger' : 'btn-primary'} btn-xs`;
+  setHidden('chDlgTypeWrap', !isDel);
+  if (isDel) {
+    setText('chDlgTypeLabel', `Type ${label} to confirm`);
     $('chDlgTypeName').value = '';
-    $('chDlgConfirmBtn').disabled = true;
   }
-  $('chDlgMain').classList.add('hidden');
-  $('chDlgConfirm').classList.remove('hidden');
-  $('chDlgErr').textContent = '';
-  (mode === 'delete' ? $('chDlgTypeName') : $('chDlgConfirmBtn')).focus();
+  $('chDlgConfirmBtn').disabled = isDel;
+  setHidden('chDlgMain', true);
+  setHidden('chDlgConfirm', false);
+  setText('chDlgErr', '');
+  (isDel ? $('chDlgTypeName') : $('chDlgConfirmBtn')).focus();
 }
 
-async function channelRequest(method, body) {
-  return api(`/api/channels/${encodeURIComponent(chDlg.name)}`, { method, body: body ? JSON.stringify(body) : undefined });
-}
+const channelRequest = (method, body) => jsonApi(method, `/api/channels/${encodeURIComponent(chDlg.name)}`, body);
 
 async function refreshChannels() {
   try {
     const data = await api('/api/channels?include_archived=true');
     state.channels = data.channels || state.channels;
-  } catch {
-    /* keep what we have */
-  }
+  } catch { /* keep what we have */ }
 }
 
 function bindChannelDialog() {
-  $('chDlgCancel').addEventListener('click', () => $('channelDialog').close());
-  $('chDlgBack').addEventListener('click', () => {
-    $('chDlgConfirm').classList.add('hidden');
-    $('chDlgMain').classList.remove('hidden');
+  onClick('chDlgCancel', () => $('channelDialog').close());
+  onClick('chDlgBack', () => { setHidden('chDlgConfirm', true); setHidden('chDlgMain', false); });
+  onClick('chDlgDelete', () => showChannelConfirm('delete'));
+  on('chDlgTypeName', 'input', () => {
+    const typed = $('chDlgTypeName').value.trim();
+    $('chDlgConfirmBtn').disabled = typed !== chDlg.label && typed !== chDlg.name;
   });
-  $('chDlgArchive').addEventListener('click', async () => {
+  onClick('chDlgArchive', async () => {
     const ch = state.channels.find((c) => c.name === chDlg.name);
     if (!ch) return;
     if (!ch.archived) return showChannelConfirm('archive');
@@ -1325,15 +1220,10 @@ function bindChannelDialog() {
       $('channelDialog').close();
       showToast(`#${channelLabel(ch)} is active again`, 'success');
     } catch (err) {
-      $('chDlgErr').textContent = err.message;
+      setText('chDlgErr', err.message);
     }
   });
-  $('chDlgDelete').addEventListener('click', () => showChannelConfirm('delete'));
-  $('chDlgTypeName').addEventListener('input', () => {
-    const typed = $('chDlgTypeName').value.trim();
-    $('chDlgConfirmBtn').disabled = typed !== chDlg.label && typed !== chDlg.name;
-  });
-  $('chDlgConfirmBtn').addEventListener('click', async () => {
+  onClick('chDlgConfirmBtn', async () => {
     try {
       if (chDlg.mode === 'archive') {
         await channelRequest('PATCH', { archived: true });
@@ -1353,29 +1243,24 @@ function bindChannelDialog() {
       updateHeader();
       if (chDlg.mode === 'delete') loadMessages();
     } catch (err) {
-      $('chDlgErr').textContent = err.message;
+      setText('chDlgErr', err.message);
     }
   });
-  $('channelDlgForm').addEventListener('submit', async (e) => {
+  on('channelDlgForm', 'submit', async (e) => {
     e.preventDefault();
     const ch = state.channels.find((c) => c.name === chDlg.name);
     if (!ch) return;
     const body = {};
     const newName = $('chDlgName').value.trim().replace(/^#/, '');
     if (!isDefaultGeneral(ch) && newName && newName !== chDlg.label && newName !== ch.name) {
-      if (!/^[a-z0-9_-]{1,64}$/.test(newName)) {
-        $('chDlgErr').textContent = 'Use lowercase letters, digits, - and _ (up to 64).';
-        return;
-      }
+      if (!/^[a-z0-9_-]{1,64}$/.test(newName)) return setText('chDlgErr', 'Use lowercase letters, digits, - and _ (up to 64).');
       body.name = newName;
     }
     if ($('chDlgTopic').value.trim() !== (ch.topic || '')) body.topic = $('chDlgTopic').value.trim();
     if (!Object.keys(body).length) return $('channelDialog').close();
     try {
       const res = await channelRequest('PATCH', body);
-      if (body.name && res?.channel?.name) {
-        syncPinnedChannelRename(ch.name, res.channel.name);
-      }
+      if (body.name && res?.channel?.name) syncPinnedChannelRename(ch.name, res.channel.name);
       if (body.name && state.channel === ch.name) state.channel = res.channel.name;
       $('channelDialog').close();
       await refreshChannels();
@@ -1383,54 +1268,54 @@ function bindChannelDialog() {
       updateHeader();
       showToast(body.name ? `#${chDlg.label} renamed to #${channelLabel(res.channel)}` : 'Topic saved', 'success');
     } catch (err) {
-      $('chDlgErr').textContent = err.message;
+      setText('chDlgErr', err.message);
     }
   });
 }
 
 // ---------- Memory drawer and "Remember" ----------
+let rememberSeq = null;
+let memoryRoom = 'general';
+let memoryListRequest = 0;
+
+function setMemoryRoom(channel) {
+  memoryRoom = channel;
+  $('memScope').options[0].textContent = channel ? `Room #${channel}` : 'Room deleted';
+  setText('memRoomFilterLabel', channel ? `#${channel}` : 'Deleted room');
+}
+
 async function openMemoryDialog(prefill = null, initialTab = 'notes') {
   const agents = [...new Set([...Object.keys(managedAgentStates()), ...state.agents.map((a) => a.id)])]
-    .filter((id) => id && id !== 'system' && id !== state.publicConfig.defaultHuman)
-    .sort();
-  $('memAgent').innerHTML = agents.map((id) => `<option value="${escHtml(id)}">@${escHtml(id)}</option>`).join('');
+    .filter((id) => id && id !== 'system' && id !== state.publicConfig.defaultHuman).sort();
+  patchHtml('memAgent', agents.map((id) => `<option value="${escHtml(id)}">@${escHtml(id)}</option>`).join(''));
   setMemoryRoom(prefill?.channel || (state.channel !== 'all' ? state.channel : 'general'));
   $('memFilters').querySelector(prefill ? '[value="room"]' : '[value="all"]').checked = true;
   $('memScope').value = 'room';
-  $('memAgent').classList.add('hidden');
-  $('memProjectDir').classList.add('hidden');
+  setHidden('memAgent', true);
+  setHidden('memProjectDir', true);
   $('memProjectDir').value = state.publicConfig.rootDir || '';
   $('memShowArchived').checked = false;
   $('memContent').value = prefill?.content || '';
   rememberSeq = prefill?.seq || null;
-  $('memErr').textContent = '';
+  setText('memErr', '');
   $('memSearch').value = '';
   state.memoryTab = initialTab || 'notes';
   syncMemoryDrawerTabs();
   if (!$('memoryDialog').open) $('memoryDialog').showModal();
-  if (state.memoryTab === 'notes') {
-    $('memContent').focus();
-    await loadMemoryList();
-  } else {
-    await loadMemoryProfiles();
-  }
+  if (state.memoryTab === 'notes') { $('memContent').focus(); await loadMemoryList(); }
+  else await loadMemoryProfiles();
 }
 
 function syncMemoryDrawerTabs() {
   const tab = state.memoryTab || 'notes';
-  const tabsEl = $('memoryDrawerTabs');
-  if (tabsEl) {
-    tabsEl.querySelectorAll('[data-mem-tab]').forEach((btn) => {
-      const active = btn.dataset.memTab === tab;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', String(active));
-      if (btn.dataset.memTab === 'workspace') {
-        btn.textContent = state.uiMode === 'simple' ? 'Project Memory' : 'Workspace Memory (MEMORY.md)';
-      }
-    });
-  }
-  $('memoryNotesPane')?.classList.toggle('hidden', tab !== 'notes');
-  $('memoryProfilePane')?.classList.toggle('hidden', tab === 'notes');
+  $('memoryDrawerTabs')?.querySelectorAll('[data-mem-tab]').forEach((btn) => {
+    const active = btn.dataset.memTab === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+    if (btn.dataset.memTab === 'workspace') btn.textContent = state.uiMode === 'simple' ? 'Project Memory' : 'Workspace Memory (MEMORY.md)';
+  });
+  setHidden('memoryNotesPane', tab !== 'notes');
+  setHidden('memoryProfilePane', tab === 'notes');
   if (tab !== 'notes') renderMemoryProfilePane();
 }
 
@@ -1439,72 +1324,37 @@ function renderMemoryProfilePane() {
   if (!pane) return;
   const scope = state.memoryTab === 'workspace' ? 'workspace' : state.memoryTab === 'soul' ? 'soul' : 'user';
   const prof = state.memoryProfiles?.[scope] || { content: '', updatedAt: '', diskPath: '' };
-  if (scope === 'soul') {
-    pane.innerHTML = renderSoulProfileEditor({
-      content: prof.content || '',
-      updatedAt: prof.updatedAt || '',
-      diskPath: prof.diskPath || '',
-      maxChars: prof.maxChars || SOUL_PROFILE_LIMIT,
-      syncDisk: prof.syncDisk !== false,
-      saving: Boolean(state.memoryProfileSaving),
-    });
-    return;
-  }
-  pane.innerHTML = renderMemoryProfileEditor({
-    scope,
-    content: prof.content || '',
-    updatedAt: prof.updatedAt || '',
-    diskPath: prof.diskPath || '',
-    syncDisk: prof.syncDisk !== false,
-    saving: Boolean(state.memoryProfileSaving),
-    uiMode: state.uiMode,
-  });
+  const opts = {
+    content: prof.content || '', updatedAt: prof.updatedAt || '', diskPath: prof.diskPath || '',
+    syncDisk: prof.syncDisk !== false, saving: Boolean(state.memoryProfileSaving),
+  };
+  pane.innerHTML = scope === 'soul'
+    ? renderSoulProfileEditor({ ...opts, maxChars: prof.maxChars || SOUL_PROFILE_LIMIT })
+    : renderMemoryProfileEditor({ ...opts, scope, uiMode: state.uiMode });
 }
 
 async function loadMemoryProfiles() {
   try {
-    const wsQs = encodeURIComponent(state.workspaceId || 'default');
-    const res = await api(`/api/memory/profiles?workspace=${wsQs}`);
+    const res = await api(`/api/memory/profiles?workspace=${wsEnc()}`);
     const profiles = res?.profiles || res || {};
-    const u = profiles.user || res?.user || {};
-    const w = profiles.workspace || profiles.memory || res?.workspace || res?.memory || {};
+    const norm = (p, extra = {}) => ({
+      content: typeof p === 'string' ? p : String(p?.content || ''),
+      updatedAt: p?.updated_at || p?.updatedAt || '',
+      diskPath: p?.disk_path || p?.diskPath || '',
+      ...extra,
+    });
     const s = profiles.soul || res?.soul || {};
     state.memoryProfiles = {
-      user: {
-        content: typeof u === 'string' ? u : String(u.content || ''),
-        updatedAt: u.updated_at || u.updatedAt || '',
-        diskPath: u.disk_path || u.diskPath || '',
-      },
-      workspace: {
-        content: typeof w === 'string' ? w : String(w.content || ''),
-        updatedAt: w.updated_at || w.updatedAt || '',
-        diskPath: w.disk_path || w.diskPath || '',
-      },
-      soul: {
-        content: typeof s === 'string' ? s : String(s.content || ''),
-        updatedAt: s.updated_at || s.updatedAt || '',
-        diskPath: s.disk_path || s.diskPath || '',
-        maxChars: Number(s.maxChars || s.max_chars || SOUL_PROFILE_LIMIT) || SOUL_PROFILE_LIMIT,
-      },
+      user: norm(profiles.user || res?.user),
+      workspace: norm(profiles.workspace || profiles.memory || res?.workspace || res?.memory),
+      soul: norm(s, { maxChars: Number(s.maxChars || s.max_chars || SOUL_PROFILE_LIMIT) || SOUL_PROFILE_LIMIT }),
     };
-  } catch {
-    /* keep cached profiles */
-  }
+  } catch { /* keep cached profiles */ }
   const pane = $('memoryProfilePane');
-  const activeEl = document.activeElement;
-  const userTypingInPane =
-    pane && activeEl && pane.contains(activeEl) && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
-  if (state.memoryTab !== 'notes' && !userTypingInPane) renderMemoryProfilePane();
-}
-
-let rememberSeq = null;
-let memoryRoom = 'general';
-let memoryListRequest = 0;
-
-function setMemoryRoom(channel) {
-  memoryRoom = channel;
-  $('memScope').options[0].textContent = channel ? `Room #${channel}` : 'Room deleted';
-  $('memRoomFilterLabel').textContent = channel ? `#${channel}` : 'Deleted room';
+  const active = document.activeElement;
+  if (state.memoryTab !== 'notes' && !(pane?.contains(active) && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT'))) {
+    renderMemoryProfilePane();
+  }
 }
 
 async function loadMemoryList() {
@@ -1512,68 +1362,47 @@ async function loadMemoryList() {
   try {
     const q = $('memSearch').value.trim();
     const scope = $('memFilters').querySelector('input[name="memFilter"]:checked').value;
-    const showArchived = $('memShowArchived')?.checked === true;
     const qs = new URLSearchParams();
     if (q) qs.set('query', q);
     if (scope !== 'all') qs.set('scope', scope);
     if (scope === 'room' && memoryRoom) qs.set('channel', memoryRoom);
-    if (showArchived) qs.set('include_archived', 'true');
+    if ($('memShowArchived')?.checked) qs.set('include_archived', 'true');
     const { memory } = scope === 'room' && !memoryRoom ? { memory: [] } : await api(`/api/memory?${qs}`);
     if (request !== memoryListRequest) return;
     const groups = new Map();
     for (const n of memory) {
-      const key =
-        n.scope === 'room'
-          ? `Room #${n.channel}`
-          : n.scope === 'project'
-            ? `Project ${n.project_dir || '(folder)'}`
-            : n.scope === 'shared'
-              ? 'Shared with all agents'
-              : `Only @${n.agent_id}`;
+      const key = n.scope === 'room' ? `Room #${n.channel}`
+        : n.scope === 'project' ? `Project ${n.project_dir || '(folder)'}`
+          : n.scope === 'shared' ? 'Shared with all agents' : `Only @${n.agent_id}`;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(n);
     }
     $('memoryList').innerHTML = memory.length
-      ? [...groups.entries()]
-          .map(
-            ([title, notes]) => `<section class="memory-group"><h3>${escHtml(title)}</h3><ul>${notes
-              .map(
-                (n) => `<li class="memory-note${n.archived ? ' is-archived' : ''}">
-                  <span class="memory-text">${n.supersedes_id ? `<span class="tag-pill">supersedes #${Number(n.supersedes_id)}</span> ` : ''}${n.archived ? '<span class="tag-pill">archived</span> ' : ''}${escHtml(n.content)}</span>
-                  <span class="mono-meta">#${Number(n.id)} · ${escHtml(formatRelativeTime(n.created_at))}${n.last_used_at && n.last_used_at !== n.created_at ? ` · used ${escHtml(formatRelativeTime(n.last_used_at))}` : ''}${n.source ? ` · ${escHtml(n.source)}` : ''}</span>
-                  <button type="button" class="btn-secondary btn-xs" data-archive-note="${n.id}" data-archived="${n.archived ? '1' : '0'}">${n.archived ? 'Restore' : 'Archive'}</button>
-                  <button type="button" class="ghost-icon-btn" data-del-note="${n.id}" aria-label="Delete note">${iconSvg('trash')}</button></li>`,
-              )
-              .join('')}</ul></section>`,
-          )
-          .join('')
+      ? [...groups.entries()].map(([title, notes]) => `<section class="memory-group"><h3>${escHtml(title)}</h3><ul>${notes.map((n) => `<li class="memory-note${n.archived ? ' is-archived' : ''}">
+          <span class="memory-text">${n.supersedes_id ? `<span class="tag-pill">supersedes #${Number(n.supersedes_id)}</span> ` : ''}${n.archived ? '<span class="tag-pill">archived</span> ' : ''}${escHtml(n.content)}</span>
+          <span class="mono-meta">#${Number(n.id)} · ${escHtml(formatRelativeTime(n.created_at))}${n.last_used_at && n.last_used_at !== n.created_at ? ` · used ${escHtml(formatRelativeTime(n.last_used_at))}` : ''}${n.source ? ` · ${escHtml(n.source)}` : ''}</span>
+          <button type="button" class="btn-secondary btn-xs" data-archive-note="${n.id}" data-archived="${n.archived ? '1' : '0'}">${n.archived ? 'Restore' : 'Archive'}</button>
+          <button type="button" class="ghost-icon-btn" data-del-note="${n.id}" aria-label="Delete note">${iconSvg('trash')}</button></li>`).join('')}</ul></section>`).join('')
       : `<p class="mono-meta">${q ? 'No matching notes.' : 'No notes for this selection yet.'}</p>`;
   } catch (err) {
-    if (request !== memoryListRequest) return;
-    $('memoryList').innerHTML = `<p class="form-error">${escHtml(err.message)}</p>`;
+    if (request === memoryListRequest) $('memoryList').innerHTML = `<p class="form-error">${escHtml(err.message)}</p>`;
   }
 }
 
 function bindMemoryDialog() {
-  $('memoryDrawerTabs')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-mem-tab]');
-    if (!btn) return;
+  delegate('memoryDrawerTabs', 'click', [['[data-mem-tab]', (btn) => {
     state.memoryTab = btn.dataset.memTab;
     syncMemoryDrawerTabs();
-    if (state.memoryTab === 'notes') loadMemoryList();
-    else loadMemoryProfiles();
-  });
-  $('memoryProfilePane')?.addEventListener('input', (e) => {
+    if (state.memoryTab === 'notes') loadMemoryList(); else loadMemoryProfiles();
+  }]]);
+  on('memoryProfilePane', 'input', (e) => {
     const ta = e.target.closest('textarea[name="content"]');
     if (!ta) return;
     const form = ta.closest('[data-memory-profile-form]');
     const scope = form?.dataset.memoryProfileForm || 'user';
-    const limit =
-      scope === 'soul'
-        ? Number(form?.dataset.profileLimit || state.memoryProfiles?.soul?.maxChars || SOUL_PROFILE_LIMIT) || SOUL_PROFILE_LIMIT
-        : scope === 'user'
-          ? USER_PROFILE_LIMIT
-          : WORKSPACE_MEMORY_LIMIT;
+    const limit = scope === 'soul'
+      ? Number(form?.dataset.profileLimit || state.memoryProfiles?.soul?.maxChars || SOUL_PROFILE_LIMIT) || SOUL_PROFILE_LIMIT
+      : scope === 'user' ? USER_PROFILE_LIMIT : WORKSPACE_MEMORY_LIMIT;
     const len = ta.value.length;
     const pct = Math.min(100, Math.round((len / limit) * 100));
     const countEl = form?.querySelector('[data-profile-count]');
@@ -1589,7 +1418,7 @@ function bindMemoryDialog() {
       meter.classList.toggle('is-warn', len <= limit && pct >= 85);
     }
   });
-  $('memoryProfilePane')?.addEventListener('submit', async (e) => {
+  on('memoryProfilePane', 'submit', async (e) => {
     const form = e.target.closest('[data-memory-profile-form]');
     if (!form) return;
     e.preventDefault();
@@ -1599,35 +1428,17 @@ function bindMemoryDialog() {
     state.memoryProfileSaving = true;
     renderMemoryProfilePane();
     try {
-      const res = await api('/api/memory/profiles', {
-        method: 'PUT',
-        body: JSON.stringify({
-          scope,
-          workspace_id: state.workspaceId || 'default',
-          workspace: state.workspaceId || 'default',
-          content,
-          syncDisk,
-        }),
-      });
+      const ws = state.workspaceId || 'default';
+      const res = await putJson('/api/memory/profiles', { scope, workspace_id: ws, workspace: ws, content, syncDisk });
       const updated = res?.profile || res?.[scope] || res || {};
       state.memoryProfiles[scope] = {
         ...(state.memoryProfiles[scope] || {}),
-        content,
+        content, syncDisk,
         updatedAt: updated.updated_at || new Date().toISOString(),
         diskPath: updated.disk_path || state.memoryProfiles[scope]?.diskPath || '',
-        ...(scope === 'soul'
-          ? { maxChars: Number(updated.maxChars || updated.max_chars || state.memoryProfiles.soul?.maxChars || SOUL_PROFILE_LIMIT) || SOUL_PROFILE_LIMIT }
-          : {}),
-        syncDisk,
+        ...(scope === 'soul' ? { maxChars: Number(updated.maxChars || updated.max_chars || state.memoryProfiles.soul?.maxChars || SOUL_PROFILE_LIMIT) || SOUL_PROFILE_LIMIT } : {}),
       };
-      showToast(
-        scope === 'soul'
-          ? 'Saved Room Persona (SOUL.md)'
-          : scope === 'user'
-            ? 'Saved About Me (USER.md)'
-            : 'Saved Workspace Memory (MEMORY.md)',
-        'success',
-      );
+      showToast(scope === 'soul' ? 'Saved Room Persona (SOUL.md)' : scope === 'user' ? 'Saved About Me (USER.md)' : 'Saved Workspace Memory (MEMORY.md)', 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -1635,85 +1446,58 @@ function bindMemoryDialog() {
       renderMemoryProfilePane();
     }
   });
-  $('memFilters').addEventListener('change', loadMemoryList);
-  $('memoryBtn').addEventListener('click', () => openMemoryDialog());
-  $('closeMemoryBtn').addEventListener('click', () => $('memoryDialog').close());
-  $('memScope').addEventListener('change', () => {
-    $('memAgent').classList.toggle('hidden', $('memScope').value !== 'private');
-    $('memProjectDir').classList.toggle('hidden', $('memScope').value !== 'project');
+  on('memFilters', 'change', loadMemoryList);
+  onClick('memoryBtn', () => openMemoryDialog());
+  onClick('closeMemoryBtn', () => $('memoryDialog').close());
+  on('memScope', 'change', () => {
+    setHidden('memAgent', $('memScope').value !== 'private');
+    setHidden('memProjectDir', $('memScope').value !== 'project');
   });
   let searchTimer = null;
-  $('memSearch').addEventListener('input', () => {
+  on('memSearch', 'input', () => {
     ++memoryListRequest;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(loadMemoryList, 200);
   });
-  $('memoryDialog')?.addEventListener('close', () => {
-    if (state.view === 'findings') loadLedgerMemory();
-  });
-  $('memoryList').addEventListener('click', async (e) => {
-    const arch = e.target.closest('[data-archive-note]');
-    if (arch) {
-      try {
-        const nextArchived = arch.dataset.archived !== '1';
-        await api(`/api/memory/${arch.dataset.archiveNote}/archive`, {
-          method: 'POST',
-          body: JSON.stringify({ archived: nextArchived }),
-        });
-        loadMemoryList();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const del = e.target.closest('[data-del-note]');
-    if (!del) return;
-    try {
-      await api(`/api/memory/${del.dataset.delNote}`, { method: 'DELETE' });
+  on('memoryDialog', 'close', () => { if (state.view === 'findings') loadLedgerMemory(); });
+  delegate('memoryList', 'click', [
+    ['[data-archive-note]', (arch) => withToast(async () => {
+      await postJson(`/api/memory/${arch.dataset.archiveNote}/archive`, { archived: arch.dataset.archived !== '1' });
       loadMemoryList();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
-  $('memoryForm').addEventListener('submit', async (e) => {
+    })],
+    ['[data-del-note]', (del) => withToast(async () => {
+      await delJson(`/api/memory/${del.dataset.delNote}`);
+      loadMemoryList();
+    })],
+  ]);
+  on('memoryForm', 'submit', async (e) => {
     e.preventDefault();
     const scope = $('memScope').value;
-    if (scope === 'room' && !memoryRoom) {
-      $('memErr').textContent = 'This room was deleted. Choose another audience or open Memory in a different room.';
-      return;
-    }
+    if (scope === 'room' && !memoryRoom) return setText('memErr', 'This room was deleted. Choose another audience or open Memory in a different room.');
     try {
-      await api('/api/memory', {
-        method: 'POST',
-        body: JSON.stringify({
-          content: $('memContent').value,
-          scope,
-          channel: memoryRoom || undefined,
-          agent: scope === 'private' ? $('memAgent').value : undefined,
-          project_dir: scope === 'project' ? $('memProjectDir').value.trim() : undefined,
-          from_seq: rememberSeq || undefined,
-        }),
+      await postJson('/api/memory', {
+        content: $('memContent').value, scope,
+        channel: memoryRoom || undefined,
+        agent: scope === 'private' ? $('memAgent').value : undefined,
+        project_dir: scope === 'project' ? $('memProjectDir').value.trim() : undefined,
+        from_seq: rememberSeq || undefined,
       });
       $('memContent').value = '';
       rememberSeq = null;
       showToast('Note saved', 'success');
       loadMemoryList();
     } catch (err) {
-      $('memErr').textContent = err.message;
+      setText('memErr', err.message);
     }
   });
 }
 
-/** New-channel form, with chips for managed agents that only listen in chosen channels. */
 function openNewChannelForm() {
-  const ws = currentWorkspace();
-  if ($('newChHeading')) $('newChHeading').textContent = `New conversation in ${ws.name}`;
-  $('newChannelForm').classList.remove('hidden');
+  setText('newChHeading', `New conversation in ${currentWorkspace().name}`);
+  setHidden('newChannelForm', false);
   const restricted = Object.values(managedAgentStates()).filter((a) => a.config.channels?.length);
   $('newChAgents').innerHTML = restricted.length
-    ? `<span>Also listens here:</span>${restricted
-        .map((a) => `<label><input type="checkbox" value="${escHtml(a.config.id)}" /> @${escHtml(a.config.id)}</label>`)
-        .join('')}`
+    ? `<span>Also listens here:</span>${restricted.map((a) => `<label><input type="checkbox" value="${escHtml(a.config.id)}" /> @${escHtml(a.config.id)}</label>`).join('')}`
     : '';
   $('newChName').focus();
 }
@@ -1721,53 +1505,33 @@ function openNewChannelForm() {
 function updateDocumentTitle() {
   const wsNames = new Set(workspaceChannels().map((c) => c.name));
   const unreadChannels = Object.entries(state.unreadByChannel || {}).reduce(
-    (sum, [ch, n]) => (!wsNames.has(ch) || isChannelMuted(state.mutedChannels, ch, state.workspaceId) ? sum : sum + (Number(n) || 0)),
-    0,
-  );
-  const unread = unreadChannels + (state.unreadBelow || 0);
-  const approvals = runnerSnapshot().approvals.length;
-  const attention = Math.max(0, Number(state.attention?.count || 0));
+    (sum, [ch, n]) => (!wsNames.has(ch) || isChannelMuted(state.mutedChannels, ch, state.workspaceId) ? sum : sum + (Number(n) || 0)), 0);
   const hubBase = state.publicConfig.hubName || 'Agent Hub';
-  const hubName = state.workspaceId !== 'default' ? `${currentWorkspace().name} · ${hubBase}` : hubBase;
   const nextTitle = formatWindowTitle({
-    hubName,
-    approvals,
-    unread,
-    attention,
+    hubName: state.workspaceId !== 'default' ? `${currentWorkspace().name} · ${hubBase}` : hubBase,
+    approvals: runnerSnapshot().approvals.length,
+    unread: unreadChannels + (state.unreadBelow || 0),
+    attention: Math.max(0, Number(state.attention?.count || 0)),
   });
   document.title = nextTitle;
-  try {
-    const tauriWin = window.__TAURI__?.window?.getCurrentWindow?.();
-    if (tauriWin && typeof tauriWin.setTitle === 'function') {
-      tauriWin.setTitle(nextTitle).catch?.(() => {});
-    }
-  } catch {
-    /* browser environment */
-  }
+  try { window.__TAURI__?.window?.getCurrentWindow?.()?.setTitle?.(nextTitle)?.catch?.(() => {}); } catch { /* browser */ }
 }
 
 function syncMarkAllReadBtn() {
-  const btn = $('markAllReadBtn');
-  if (!btn) return;
   const wsNames = new Set(workspaceChannels().map((c) => c.name));
-  const totalUnread = Object.entries(state.unreadByChannel).reduce(
-    (sum, [ch, n]) => (wsNames.has(ch) ? sum + (Number(n) || 0) : sum),
-    0,
-  );
-  btn.classList.toggle('hidden', totalUnread === 0);
+  const totalUnread = Object.entries(state.unreadByChannel).reduce((s, [ch, n]) => (wsNames.has(ch) ? s + (Number(n) || 0) : s), 0);
+  setHidden('markAllReadBtn', totalUnread === 0);
 }
 
-function syncComposerRows(el = $('msgInput'), minRows = 2, maxRows = 8) {
-  if (!el) return;
-  el.rows = computeTextareaRows(el.value, { minRows, maxRows });
+function syncComposerRows(box = $('msgInput'), minRows = 2, maxRows = 8) {
+  if (box) box.rows = computeTextareaRows(box.value, { minRows, maxRows });
 }
 
 function persistCurrentDraft(channel = composerChannel()) {
   if (!channel) return;
-  const hadDraft = Boolean(getChannelDraft(state.drafts, channel, state.workspaceId));
+  const had = Boolean(getChannelDraft(state.drafts, channel, state.workspaceId));
   state.drafts = saveChannelDraft(window.localStorage, channel, $('msgInput').value, state.workspaceId, { blind: state.blindCompose });
-  const hasDraft = Boolean(getChannelDraft(state.drafts, channel, state.workspaceId));
-  if (hadDraft !== hasDraft) renderChannels();
+  if (had !== Boolean(getChannelDraft(state.drafts, channel, state.workspaceId))) renderChannels();
 }
 
 function restoreChannelDraft(channel = composerChannel()) {
@@ -1782,14 +1546,11 @@ function restoreChannelDraft(channel = composerChannel()) {
 
 function selectChannel(nextChannel, { resetPinned = true } = {}) {
   const prevChannel = composerChannel();
-  if (prevChannel && prevChannel !== nextChannel) {
-    persistCurrentDraft(prevChannel);
-  }
+  if (prevChannel && prevChannel !== nextChannel) persistCurrentDraft(prevChannel);
   state.channel = nextChannel;
   state.blindCompose = false;
   if (prevChannel !== nextChannel) $('rosterSearch').value = '';
-  state.rosterAddSectionOpen = false;
-  state.rosterOfflineSectionOpen = false;
+  state.rosterAddSectionOpen = state.rosterOfflineSectionOpen = false;
   if (resetPinned) {
     state.pinnedOnly = false;
     $('pinnedToggleBtn').setAttribute('aria-pressed', 'false');
@@ -1808,18 +1569,14 @@ function selectChannel(nextChannel, { resetPinned = true } = {}) {
 }
 
 function markAllChannelsRead() {
-  const wsChs = workspaceChannels();
-  for (const c of wsChs) {
-    if (c?.name) {
-      delete state.unreadByChannel[c.name];
-      if (state.latestSeq > 0) {
-        state.lastReadByChannel = saveLastRead(window.localStorage, c.name, state.latestSeq, state.workspaceId);
-      }
-    }
+  for (const c of workspaceChannels()) {
+    if (!c?.name) continue;
+    delete state.unreadByChannel[c.name];
+    if (state.latestSeq > 0) state.lastReadByChannel = saveLastRead(window.localStorage, c.name, state.latestSeq, state.workspaceId);
   }
   state.unreadBelow = 0;
   state.unreadDividerSeq = null;
-  $('jumpBottomBtn').classList.add('hidden');
+  setHidden('jumpBottomBtn', true);
   renderChannels();
   if (state.view === 'chat') renderMessages({ stickToBottom: false });
   updateDocumentTitle();
@@ -1827,116 +1584,83 @@ function markAllChannelsRead() {
 }
 
 function resetFeedFilters() {
-  state.kindFilter = 'all';
-  state.pinnedOnly = false;
-  state.mentionsOnly = false;
-  state.search = '';
+  Object.assign(state, { kindFilter: 'all', pinnedOnly: false, mentionsOnly: false, search: '' });
   $('searchBox').value = '';
-  $('clearSearchBtn').classList.add('hidden');
+  setHidden('clearSearchBtn', true);
   $('pinnedToggleBtn').setAttribute('aria-pressed', 'false');
   updateChatFilters();
   loadMessages();
 }
 
 const confirmTimers = new WeakMap();
+function disarmConfirmBtn(btn) {
+  clearTimeout(confirmTimers.get(btn));
+  confirmTimers.delete(btn);
+  btn.dataset.confirmArmed = '';
+  btn.classList.remove('is-armed');
+  if (btn.dataset.confirmOrigHtml !== undefined) {
+    btn.innerHTML = btn.dataset.confirmOrigHtml;
+    delete btn.dataset.confirmOrigHtml;
+  }
+}
 function armDestructiveButton(btn) {
   if (!btn) return false;
-  if (btn.dataset.confirmArmed === '1') {
-    clearTimeout(confirmTimers.get(btn));
-    confirmTimers.delete(btn);
-    btn.dataset.confirmArmed = '';
-    btn.classList.remove('is-armed');
-    if (btn.dataset.confirmOrigHtml !== undefined) {
-      btn.innerHTML = btn.dataset.confirmOrigHtml;
-      delete btn.dataset.confirmOrigHtml;
-    }
-    return true;
-  }
+  if (btn.dataset.confirmArmed === '1') { disarmConfirmBtn(btn); return true; }
   btn.dataset.confirmArmed = '1';
   btn.dataset.confirmOrigHtml = btn.innerHTML;
   btn.textContent = 'Sure?';
   btn.classList.add('is-armed');
-  const timer = setTimeout(() => {
-    if (!btn.isConnected) return;
-    btn.dataset.confirmArmed = '';
-    btn.classList.remove('is-armed');
-    if (btn.dataset.confirmOrigHtml !== undefined) {
-      btn.innerHTML = btn.dataset.confirmOrigHtml;
-      delete btn.dataset.confirmOrigHtml;
-    }
-  }, 3500);
-  confirmTimers.set(btn, timer);
+  confirmTimers.set(btn, setTimeout(() => { if (btn.isConnected) disarmConfirmBtn(btn); }, 3500));
   return false;
 }
 
 function findLoadedMessageBySeq(seq) {
   const num = Number(seq);
-  const fromFeed = state.messages.find((m) => Number(m.seq) === num);
-  const fromThread =
-    Number(state.threadData?.root?.seq) === num
-      ? state.threadData.root
-      : (state.threadData?.replies || []).find((m) => Number(m.seq) === num);
-  const fromBoard = state.boardMessages.find((m) => Number(m.seq) === num);
-  const fromSplit = (state.splitMessages || []).find((m) => Number(m.seq) === num);
-  return fromFeed || fromThread || fromBoard || fromSplit || null;
+  const bySeq = (list) => list?.find((m) => Number(m.seq) === num);
+  return bySeq(state.messages) || (Number(state.threadData?.root?.seq) === num ? state.threadData.root : bySeq(state.threadData?.replies)) || bySeq(state.boardMessages) || bySeq(state.splitMessages) || null;
+}
+
+function resolveUnsealedMessage(seq) {
+  const num = Number(seq);
+  const msg = findLoadedMessageBySeq(num);
+  if (!msg) { showToast(`Message #${num} not loaded`, 'error'); return null; }
+  if (msg.meta?.blind_sealed === true) { showToast('Answer is still sealed — reveal the blind round first', 'info', 2600); return null; }
+  return msg;
 }
 
 function copyMessageBySeq(seq) {
-  const num = Number(seq);
-  const msg = findLoadedMessageBySeq(num);
-  if (!msg) return showToast(`Message #${num} not loaded`, 'error');
-  if (msg.meta?.blind_sealed === true) {
-    return showToast('Answer is still sealed — reveal the blind round first', 'info', 2600);
-  }
-  return copyToClipboard(msg.body || '', `Copied #${num}`);
+  const msg = resolveUnsealedMessage(seq);
+  return msg ? copyToClipboard(msg.body || '', `Copied #${Number(seq)}`) : undefined;
 }
 
 function copyPromptLinkBySeq(seq) {
-  const num = Number(seq);
-  const msg = findLoadedMessageBySeq(num);
-  if (!msg) return showToast(`Message #${num} not loaded`, 'error');
-  if (msg.meta?.blind_sealed === true) {
-    return showToast('Answer is still sealed — reveal the blind round first', 'info', 2600);
-  }
+  const msg = resolveUnsealedMessage(seq);
+  if (!msg) return;
   const url = buildPromptLinkUrl(window.location.origin, {
     prompt: msg.body || '',
     channel: msg.channel || composerChannel(),
     blind: Boolean(msg.meta?.blind_compare || msg.meta?.blind_round),
   });
-  if (!url) return showToast('Message has no prompt text to share', 'info', 2400);
-  return copyToClipboard(url, 'Copied shareable prompt link');
+  return url ? copyToClipboard(url, 'Copied shareable prompt link') : showToast('Message has no prompt text to share', 'info', 2400);
 }
 
 function copyPromptLinkFromDraft() {
   const draft = $('msgInput')?.value || '';
-  if (!draft.trim()) {
-    showToast('Type a prompt draft in the composer first.', 'info', 2600);
-    return false;
-  }
-  const url = buildPromptLinkUrl(window.location.origin, {
-    prompt: draft,
-    channel: composerChannel(),
-    blind: Boolean(state.blindCompose),
-  });
-  if (!url) return false;
-  return copyToClipboard(url, 'Copied shareable prompt link from draft');
+  if (!draft.trim()) { showToast('Type a prompt draft in the composer first.', 'info', 2600); return false; }
+  const url = buildPromptLinkUrl(window.location.origin, { prompt: draft, channel: composerChannel(), blind: Boolean(state.blindCompose) });
+  return url ? copyToClipboard(url, 'Copied shareable prompt link from draft') : false;
 }
 
 function hydratePromptLinkFromUrl() {
   const parsed = parsePromptLinkQuery(window.location.search);
-  if (!parsed || !parsed.prompt) return false;
-
+  if (!parsed?.prompt) return false;
   if (parsed.channel) {
-    const wsChs = workspaceChannels().filter((c) => !c.archived);
-    const matched =
-      wsChs.find((c) => String(c.name || '').toLowerCase() === parsed.channel) ||
+    const wsChs = activeChannels();
+    const matched = wsChs.find((c) => String(c.name || '').toLowerCase() === parsed.channel) ||
       wsChs.find((c) => String(c.display_name || '').toLowerCase() === parsed.channel) ||
       (state.channels || []).find((c) => !c.archived && String(c.name || '').toLowerCase() === parsed.channel);
-    if (matched && matched.name && matched.name !== state.channel) {
-      selectChannel(matched.name);
-    }
+    if (matched?.name && matched.name !== state.channel) selectChannel(matched.name);
   }
-
   state.blindCompose = Boolean(parsed.blind);
   const box = $('msgInput');
   if (box && !box.disabled) {
@@ -1947,47 +1671,35 @@ function hydratePromptLinkFromUrl() {
     renderKitchenBarUI();
     box.focus();
   }
-
   try {
     const url = new URL(window.location.href);
-    url.searchParams.delete('prompt');
-    url.searchParams.delete('channel');
-    url.searchParams.delete('blind');
+    for (const k of ['prompt', 'channel', 'blind']) url.searchParams.delete(k);
     const qs = url.searchParams.toString();
     window.history.replaceState(null, '', `${url.pathname}${qs ? `?${qs}` : ''}${url.hash || ''}`);
-  } catch {
-    /* ignore history errors in sandboxed/non-standard contexts */
-  }
-
+  } catch { /* ignore */ }
   showToast('Loaded shared prompt draft — review and press Send', 'info', 4200);
   return true;
 }
 
 function openVisualReplyModal(seq, fallbackTitle = '', fallbackKind = '') {
   const num = Number(seq);
-  if (!Number.isFinite(num) || num <= 0) return;
-  const msg = findLoadedMessageBySeq(num);
-  const title = String(msg?.meta?.visual_title || fallbackTitle || msg?.subject || `Visual reply #${num}`).trim();
-  const kind = String(fallbackKind || msg?.meta?.visual_kind || 'Visual').trim();
   const dlg = $('visualDialog');
   const body = $('visualDialogBody');
-  if (!dlg || !body) return;
-  if ($('visualDialogTitle')) $('visualDialogTitle').textContent = title;
-  if ($('visualDialogKind')) $('visualDialogKind').textContent = kind;
-  const iframe = document.createElement('iframe');
-  iframe.className = 'visual-modal-frame';
+  if (!Number.isFinite(num) || num <= 0 || !dlg || !body) return;
+  const msg = findLoadedMessageBySeq(num);
+  const title = String(msg?.meta?.visual_title || fallbackTitle || msg?.subject || `Visual reply #${num}`).trim();
+  setText('visualDialogTitle', title);
+  setText('visualDialogKind', String(fallbackKind || msg?.meta?.visual_kind || 'Visual').trim());
+  const iframe = Object.assign(document.createElement('iframe'), { className: 'visual-modal-frame', src: `/api/messages/${num}/visual`, title });
   iframe.setAttribute('sandbox', '');
-  iframe.src = `/api/messages/${num}/visual`;
-  iframe.title = title;
   body.replaceChildren(iframe);
   if (!dlg.open) dlg.showModal();
 }
 
 async function jumpToMessageInChannel(seq, channel = null) {
-  const num = Number(seq);
   if (channel && state.channel !== 'all' && state.channel !== channel) {
-    const prevChannel = composerChannel();
-    if (prevChannel && prevChannel !== channel) persistCurrentDraft(prevChannel);
+    const prev = composerChannel();
+    if (prev && prev !== channel) persistCurrentDraft(prev);
     state.channel = channel;
     switchView('chat');
     restoreChannelDraft(composerChannel());
@@ -1995,26 +1707,19 @@ async function jumpToMessageInChannel(seq, channel = null) {
   } else {
     switchView('chat');
   }
-  jumpToMessage(num);
+  jumpToMessage(Number(seq));
 }
 
-function openShortcutsDialog() {
-  const dlg = $('shortcutsDialog');
-  if (dlg && !dlg.open) dlg.showModal();
-}
+const openShortcutsDialog = () => { if ($('shortcutsDialog') && !$('shortcutsDialog').open) $('shortcutsDialog').showModal(); };
 
 function applyVersionBadge(version) {
   const clean = String(version || '').replace(/^v/i, '').trim();
   if (!clean) return;
   state.serverVersion = clean;
   const label = `v${clean}`;
-  const badge = $('versionBadge');
-  if (badge) {
-    badge.textContent = label;
-    badge.setAttribute('title', `Agent Hub ${label} — About & System Info`);
-  }
-  const settingsVer = $('settingsAboutVersion');
-  if (settingsVer) settingsVer.textContent = label;
+  setText('versionBadge', label);
+  $('versionBadge')?.setAttribute('title', `Agent Hub ${label} — About & System Info`);
+  setText('settingsAboutVersion', label);
 }
 
 function renderAboutDialog(info) {
@@ -2023,46 +1728,30 @@ function renderAboutDialog(info) {
   const proto = info.protocols || {};
   const counts = info.counts || {};
   const links = info.links || {};
-
-  if ($('aboutVersionPill')) $('aboutVersionPill').textContent = ver;
-  if ($('aboutLicenseBadge')) $('aboutLicenseBadge').textContent = info.license || 'MIT';
-  if ($('aboutZeroDepsBadge')) $('aboutZeroDepsBadge').classList.toggle('hidden', info.zero_dependencies === false);
-  if ($('aboutZeroTelemetryBadge')) $('aboutZeroTelemetryBadge').classList.toggle('hidden', info.zero_telemetry === false);
-
-  if ($('aboutValVersion')) $('aboutValVersion').textContent = ver;
-  if ($('aboutValProtocols')) {
-    $('aboutValProtocols').textContent = `MCP ${proto.mcp || '2026-07-28'} · ${proto.mcp_apps || 'SEP-1865'} · A2A v${proto.a2a || '1.0'}`;
-  }
-  if ($('aboutValRuntime')) {
-    const plat = info.platform && info.arch ? `${info.platform}/${info.arch}` : info.platform || '';
-    $('aboutValRuntime').textContent = [info.node ? `Node ${info.node}` : '', plat].filter(Boolean).join(' · ') || '—';
-  }
-  if ($('aboutValUptime')) $('aboutValUptime').textContent = formatUptime(info.uptime_sec);
-  if ($('aboutValUrl')) {
-    $('aboutValUrl').textContent = info.bind && info.port ? `http://${info.bind}:${info.port}` : state.publicConfig.baseUrl || window.location.origin;
-  }
-  if ($('aboutValDataDir')) $('aboutValDataDir').textContent = info.data_dir || '—';
-  if ($('aboutValEcosystem')) {
-    const el = $('aboutValEcosystem');
-    el.textContent = `${Number(counts.setup_clients || 0)} apps · ${Number(counts.model_presets || 0)} model presets · ${Number(counts.mcp_tools || 0)} MCP tools`;
-    el.setAttribute(
-      'title',
-      `${Number(counts.setup_clients || 0)} setup apps, ${Number(counts.model_presets || 0)} model presets, ${Number(counts.acp_presets || 0)} ACP presets, ${Number(counts.cli_presets || 0)} CLI presets, ${Number(counts.mcp_tools || 0)} MCP tools`,
-    );
-  }
-  if ($('aboutValTotals')) {
-    const secretsPart = counts.secrets != null ? ` · ${Number(counts.secrets)} secrets` : '';
-    const seqVal = Number(counts.latest_seq ?? state.latestSeq ?? 0);
-    $('aboutValTotals').textContent = `${Number(counts.channels || 0)} channels · ${Number(counts.messages || 0)} messages · ${Number(counts.agents || 0)} agents · ${Number(counts.claims || 0)} scopes · ${Number(counts.findings || 0)} ledger items${secretsPart} · Latest seq #${seqVal}`;
-  }
-  if ($('aboutValSpend')) {
-    $('aboutValSpend').textContent = formatCompactSpend(state.usageData);
-  }
-
-  const safeHref = (u, fallback) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u : fallback);
-  if ($('aboutLinkRepo')) $('aboutLinkRepo').href = safeHref(links.repo, 'https://github.com/ichikuruma22-star/agent-hub');
-  if ($('aboutLinkReleases')) $('aboutLinkReleases').href = safeHref(links.releases, 'https://github.com/ichikuruma22-star/agent-hub/releases');
-  if ($('aboutLinkDocs')) $('aboutLinkDocs').href = safeHref(links.docs, 'https://ichikuruma22-star.github.io/agent-hub/');
+  const plat = info.platform && info.arch ? `${info.platform}/${info.arch}` : info.platform || '';
+  const secretsPart = counts.secrets != null ? ` · ${Number(counts.secrets)} secrets` : '';
+  for (const [id, val] of [
+    ['aboutVersionPill', ver],
+    ['aboutLicenseBadge', info.license || 'MIT'],
+    ['aboutValVersion', ver],
+    ['aboutValProtocols', `MCP ${proto.mcp || '2026-07-28'} · ${proto.mcp_apps || 'SEP-1865'} · A2A v${proto.a2a || '1.0'}`],
+    ['aboutValRuntime', [info.node ? `Node ${info.node}` : '', plat].filter(Boolean).join(' · ') || '—'],
+    ['aboutValUptime', formatUptime(info.uptime_sec)],
+    ['aboutValUrl', info.bind && info.port ? `http://${info.bind}:${info.port}` : state.publicConfig.baseUrl || window.location.origin],
+    ['aboutValDataDir', info.data_dir || '—'],
+    ['aboutValEcosystem', `${Number(counts.setup_clients || 0)} apps · ${Number(counts.model_presets || 0)} model presets · ${Number(counts.mcp_tools || 0)} MCP tools`],
+    ['aboutValTotals', `${Number(counts.channels || 0)} channels · ${Number(counts.messages || 0)} messages · ${Number(counts.agents || 0)} agents · ${Number(counts.claims || 0)} scopes · ${Number(counts.findings || 0)} ledger items${secretsPart} · Latest seq #${Number(counts.latest_seq ?? state.latestSeq ?? 0)}`],
+    ['aboutValSpend', formatCompactSpend(state.usageData)],
+  ]) setText(id, val);
+  setHidden('aboutZeroDepsBadge', info.zero_dependencies === false);
+  setHidden('aboutZeroTelemetryBadge', info.zero_telemetry === false);
+  $('aboutValEcosystem')?.setAttribute('title', `${Number(counts.setup_clients || 0)} setup apps, ${Number(counts.model_presets || 0)} model presets, ${Number(counts.acp_presets || 0)} ACP presets, ${Number(counts.cli_presets || 0)} CLI presets, ${Number(counts.mcp_tools || 0)} MCP tools`);
+  const safeHref = (u, fb) => (typeof u === 'string' && /^https:\/\//i.test(u) ? u : fb);
+  for (const [id, u, fb] of [
+    ['aboutLinkRepo', links.repo, 'https://github.com/ichikuruma22-star/agent-hub'],
+    ['aboutLinkReleases', links.releases, 'https://github.com/ichikuruma22-star/agent-hub/releases'],
+    ['aboutLinkDocs', links.docs, 'https://ichikuruma22-star.github.io/agent-hub/'],
+  ]) if ($(id)) $(id).href = safeHref(u, fb);
 }
 
 async function loadAboutInfo({ allowHealthFallback = true } = {}) {
@@ -2075,15 +1764,12 @@ async function loadAboutInfo({ allowHealthFallback = true } = {}) {
       return info;
     }
   } catch {
-    if (!allowHealthFallback) return null;
-    try {
-      const res = await fetch('/health', { credentials: 'same-origin' });
-      if (res.ok) {
-        const health = await res.json().catch(() => null);
+    if (allowHealthFallback) {
+      try {
+        const res = await fetch('/health', { credentials: 'same-origin' });
+        const health = res.ok ? await res.json().catch(() => null) : null;
         if (health?.version) applyVersionBadge(health.version);
-      }
-    } catch {
-      /* ignore */
+      } catch { /* ignore */ }
     }
   }
   return null;
@@ -2099,35 +1785,26 @@ function openAboutDialog() {
   const dlg = $('aboutDialog');
   if (!dlg) return;
   closeMobileDrawers();
-  if ($('settingsDialog')?.open) $('settingsDialog').close();
+  $('settingsDialog')?.close();
   if (!state.checkingUpdates) {
     const statusEl = $('aboutUpdateStatus');
-    if (statusEl) {
-      statusEl.className = 'about-update-status';
-      statusEl.textContent = 'Updates are checked only on click — zero background network calls.';
-    }
-    $('aboutUpdateLink')?.classList.add('hidden');
+    if (statusEl) { statusEl.className = 'about-update-status'; statusEl.textContent = 'Updates are checked only on click — zero background network calls.'; }
+    setHidden('aboutUpdateLink', true);
   }
   if (state.aboutInfo) renderAboutDialog(state.aboutInfo);
   if (!dlg.open) dlg.showModal();
   loadUsageData().catch(() => {});
-  loadAboutInfo({ allowHealthFallback: true })
-    .then((fresh) => {
-      if (fresh && dlg.open) renderAboutDialog(fresh);
-    })
-    .catch(() => {});
+  loadAboutInfo({ allowHealthFallback: true }).then((fresh) => { if (fresh && dlg.open) renderAboutDialog(fresh); }).catch(() => {});
 }
 
 function renderUsageTelemetry() {
   const compact = formatCompactSpend(state.usageData);
-  if ($('agentsSpendText')) $('agentsSpendText').textContent = compact;
-  if ($('aboutValSpend')) $('aboutValSpend').textContent = compact;
+  setText('agentsSpendText', compact);
+  setText('aboutValSpend', compact);
   const breakdownHtml = renderSpendBreakdown(state.usageData);
-  if ($('agentsSpendBody')) $('agentsSpendBody').innerHTML = breakdownHtml;
-  if ($('usageDialog')?.open && $('usageDialogBody')) {
-    $('usageDialogBody').innerHTML = breakdownHtml;
-  }
-  lastKitchenBarHtml = null;
+  patchHtml('agentsSpendBody', breakdownHtml);
+  if ($('usageDialog')?.open) patchHtml('usageDialogBody', breakdownHtml);
+  resetHtmlCache('kitchenBar');
   renderKitchenBarUI();
 }
 
@@ -2136,14 +1813,8 @@ async function loadUsageData() {
     const wsId = state.workspaceId || 'default';
     const data = await api(`/api/usage?workspace_id=${encodeURIComponent(wsId)}`);
     if (wsId !== (state.workspaceId || 'default')) return null;
-    if (data && typeof data === 'object') {
-      state.usageData = data;
-      renderUsageTelemetry();
-      return data;
-    }
-  } catch {
-    /* endpoint optional before backend loads */
-  }
+    if (data && typeof data === 'object') { state.usageData = data; renderUsageTelemetry(); return data; }
+  } catch { /* optional */ }
   return null;
 }
 
@@ -2151,62 +1822,41 @@ function openUsageDialog() {
   const dlg = $('usageDialog');
   if (!dlg) return;
   closeMobileDrawers();
-  if ($('aboutDialog')?.open) $('aboutDialog').close();
-  if ($('usageDialogBody')) {
-    $('usageDialogBody').innerHTML = renderSpendBreakdown(state.usageData);
-  }
+  $('aboutDialog')?.close();
+  patchHtml('usageDialogBody', renderSpendBreakdown(state.usageData));
   if (!dlg.open) dlg.showModal();
   loadUsageData().catch(() => {});
 }
 
 async function checkForAboutUpdates() {
   if (state.checkingUpdates) return;
-  const btn = $('checkUpdatesBtn');
   const statusEl = $('aboutUpdateStatus');
   const linkEl = $('aboutUpdateLink');
+  const setStatus = (cls, text) => { if (statusEl) { statusEl.className = `about-update-status${cls ? ` ${cls}` : ''}`; statusEl.textContent = text; } };
   state.checkingUpdates = true;
-  if (btn) btn.disabled = true;
-  if (statusEl) {
-    statusEl.className = 'about-update-status';
-    statusEl.textContent = 'Checking GitHub Releases…';
-  }
-  linkEl?.classList.add('hidden');
+  if ($('checkUpdatesBtn')) $('checkUpdatesBtn').disabled = true;
+  setStatus('', 'Checking GitHub Releases…');
+  setHidden(linkEl, true);
   try {
     const res = await api('/api/about/check-update');
-    if (res?.ok) {
-      if (res.update_available && res.latest) {
-        if (statusEl) {
-          statusEl.className = 'about-update-status is-update';
-          statusEl.textContent = `Update available: v${res.latest}`;
-        }
-        if (linkEl) {
-          const href =
-            typeof res.release_url === 'string' && /^https:\/\/github\.com\//i.test(res.release_url)
-              ? res.release_url
-              : 'https://github.com/ichikuruma22-star/agent-hub/releases';
-          linkEl.href = href;
-          linkEl.textContent = `View v${res.latest} release`;
-          linkEl.classList.remove('hidden');
-        }
-      } else {
-        const cur = res.current || state.serverVersion || '';
-        if (statusEl) {
-          statusEl.className = 'about-update-status is-ok';
-          statusEl.textContent = cur ? `You're up to date (v${cur})` : "You're up to date";
-        }
+    if (res?.ok && res.update_available && res.latest) {
+      setStatus('is-update', `Update available: v${res.latest}`);
+      if (linkEl) {
+        linkEl.href = typeof res.release_url === 'string' && /^https:\/\/github\.com\//i.test(res.release_url) ? res.release_url : 'https://github.com/ichikuruma22-star/agent-hub/releases';
+        linkEl.textContent = `View v${res.latest} release`;
+        linkEl.classList.remove('hidden');
       }
-    } else if (statusEl) {
-      statusEl.className = 'about-update-status is-warn';
-      statusEl.textContent = res?.error || 'Could not reach GitHub Releases (offline).';
+    } else if (res?.ok) {
+      const cur = res.current || state.serverVersion || '';
+      setStatus('is-ok', cur ? `You're up to date (v${cur})` : "You're up to date");
+    } else {
+      setStatus('is-warn', res?.error || 'Could not reach GitHub Releases (offline).');
     }
   } catch (err) {
-    if (statusEl) {
-      statusEl.className = 'about-update-status is-warn';
-      statusEl.textContent = err?.message || 'Could not reach GitHub Releases (offline).';
-    }
+    setStatus('is-warn', err?.message || 'Could not reach GitHub Releases (offline).');
   } finally {
     state.checkingUpdates = false;
-    if (btn) btn.disabled = false;
+    if ($('checkUpdatesBtn')) $('checkUpdatesBtn').disabled = false;
   }
 }
 
@@ -2214,39 +1864,31 @@ function resetFindingForm() {
   $('newFindingForm').reset();
   if ($('findingEditIdInput')) $('findingEditIdInput').value = '';
   $('findingProjectInput').value = 'general';
-  if ($('findingSubmitBtn')) $('findingSubmitBtn').textContent = 'Save Entry';
+  setText('findingSubmitBtn', 'Save Entry');
 }
 
 function openEditFindingForm(findingId) {
   const f = state.findings.find((item) => Number(item.id) === Number(findingId));
   if (!f) return;
-  if ($('findingEditIdInput')) $('findingEditIdInput').value = String(f.id);
-  $('findingTitleInput').value = f.title || '';
-  $('findingProjectInput').value = f.project || f.contest || 'general';
-  $('findingExtIdInput').value = f.ext_id || '';
-  $('findingKindInput').value = f.kind || 'note';
-  $('findingSeverityInput').value = f.severity || 'info';
-  $('findingStatusInput').value = f.status || 'open';
+  const vals = [
+    ['findingEditIdInput', String(f.id)], ['findingTitleInput', f.title || ''],
+    ['findingProjectInput', f.project || f.contest || 'general'], ['findingExtIdInput', f.ext_id || ''],
+    ['findingKindInput', f.kind || 'note'], ['findingSeverityInput', f.severity || 'info'],
+    ['findingStatusInput', f.status || 'open'], ['findingSummaryInput', f.root_cause || ''],
+    ['findingRefsInput', f.prior_art_checked || ''], ['findingTagsInput', Array.isArray(f.tags) ? f.tags.join(', ') : ''],
+    ['findingNotesInput', f.notes || ''],
+  ];
+  for (const [id, v] of vals) if ($(id)) $(id).value = v;
   if (f.owner) $('findingOwnerSelect').value = f.owner;
-  $('findingSummaryInput').value = f.root_cause || '';
-  $('findingRefsInput').value = f.prior_art_checked || '';
-  $('findingTagsInput').value = Array.isArray(f.tags) ? f.tags.join(', ') : '';
-  $('findingNotesInput').value = f.notes || '';
-  if ($('findingSubmitBtn')) $('findingSubmitBtn').textContent = 'Update Entry';
-  $('newFindingForm').classList.remove('hidden');
+  setText('findingSubmitBtn', 'Update Entry');
+  setHidden('newFindingForm', false);
   $('newFindingForm').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   $('findingTitleInput').focus();
 }
 
-let lastChannelListHtml = null;
-
 function renderChannels() {
   recomputeChannelAttention();
-  const html = renderChannelList(state);
-  if (html !== lastChannelListHtml) {
-    lastChannelListHtml = html;
-    $('channelList').innerHTML = html;
-  }
+  patchHtml('channelList', renderChannelList(state));
   syncMarkAllReadBtn();
   updateDocumentTitle();
 }
@@ -2262,59 +1904,63 @@ function messageRenderState() {
 
 function activeChannelRoster(channel = composerChannel()) {
   const ch = String(channel || '').trim();
-  if (state.channelRoster && (!ch || !state.channelRoster.channel || state.channelRoster.channel === ch)) {
-    return state.channelRoster;
-  }
+  if (state.channelRoster && (!ch || !state.channelRoster.channel || state.channelRoster.channel === ch)) return state.channelRoster;
   if (state.reachability?.channel_roster && (!ch || !state.reachability.channel_roster.channel || state.reachability.channel_roster.channel === ch)) {
     return normalizeChannelRoster(state.reachability.channel_roster, ch);
   }
   return normalizeChannelRoster(null, ch);
 }
 
+function mergeRosterPayload(raw, ch, prev = null) {
+  const src = raw?.roster && typeof raw.roster === 'object' ? { ...raw, ...raw.roster } : raw;
+  if (!src || typeof src !== 'object') return null;
+  if (!Array.isArray(src.members) && !Array.isArray(src.kicked) && typeof src.restricted !== 'boolean' && !prev) return null;
+  return normalizeChannelRoster({
+    ...(prev || {}),
+    ...src,
+    effective_all: Array.isArray(raw?.effective_all) ? raw.effective_all : Array.isArray(src.effective_all) ? src.effective_all : prev?.effective_all || null,
+    available: Array.isArray(raw?.available) ? raw.available : Array.isArray(src.available) ? src.available : prev?.available || null,
+    offline_count: typeof raw?.offline_count === 'number' ? raw.offline_count : typeof src.offline_count === 'number' ? src.offline_count : prev?.offline_count ?? null,
+  }, ch);
+}
+
+function refreshRosterUi({ wakeBars = true } = {}) {
+  syncRoomRosterControls();
+  renderRoster();
+  populateAgentControls();
+  updateNotifyBar();
+  if (wakeBars) syncVisibleMessageWakeBars();
+}
+
 function syncRoomRosterControls() {
-  const bar = $('roomRosterBar');
-  const toggle = $('roomRestrictedToggle');
-  const hint = $('roomPolicyHint');
-  const addBtn = $('roomAddAiBtn');
-  const onlyOnlineBtn = $('rosterOnlyOnlineBtn');
-  const kickOfflineBtn = $('rosterKickOfflineBtn');
-  if (bar) bar.classList.toggle('hidden', Boolean(state.channelRosterUnavailable));
+  setHidden('roomRosterBar', state.channelRosterUnavailable);
   const ch = composerChannel();
   const chDisplay = channelLabel(ch);
   const roster = activeChannelRoster(ch);
   const buckets = computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
-    reachability: state.reachability,
-    channel: ch,
-    channelRoster: roster,
+    reachability: state.reachability, channel: ch, channelRoster: roster,
   });
   const offlineCount = buckets.offlineCount;
-  if (toggle) {
-    toggle.checked = Boolean(roster.restricted);
-    toggle.disabled = Boolean(state.channelRosterBusy);
+  if ($('roomRestrictedToggle')) {
+    $('roomRestrictedToggle').checked = Boolean(roster.restricted);
+    $('roomRestrictedToggle').disabled = Boolean(state.channelRosterBusy);
   }
-  if (hint) {
-    if (roster.restricted) {
-      hint.textContent = `In #${chDisplay} · only invited AIs`;
-    } else if (offlineCount > 0) {
-      hint.textContent = `In #${chDisplay} · ${buckets.activeInRoomCount} active, ${offlineCount} offline`;
-    } else {
-      hint.textContent = state.uiMode === 'simple'
-        ? `In #${chDisplay} · open to connected AIs`
-        : `In #${chDisplay} · connected AIs + invited`;
-    }
+  setText('roomPolicyHint', roster.restricted
+    ? `In #${chDisplay} · only invited AIs`
+    : offlineCount > 0
+      ? `In #${chDisplay} · ${buckets.activeInRoomCount} active, ${offlineCount} offline`
+      : state.uiMode === 'simple' ? `In #${chDisplay} · open to connected AIs` : `In #${chDisplay} · connected AIs + invited`);
+  if ($('roomAddAiBtn')) $('roomAddAiBtn').title = `Choose AIs to add to #${chDisplay}`;
+  if ($('rosterOnlyOnlineBtn')) {
+    $('rosterOnlyOnlineBtn').disabled = Boolean(state.channelRosterBusy || !ch || ch === 'all');
+    $('rosterOnlyOnlineBtn').title = `Invite currently online AIs in #${chDisplay} and switch to Only invited AIs`;
   }
-  if (addBtn) {
-    addBtn.title = `Choose AIs to add to #${chDisplay}`;
-  }
-  if (onlyOnlineBtn) {
-    onlyOnlineBtn.disabled = Boolean(state.channelRosterBusy || !ch || ch === 'all');
-    onlyOnlineBtn.title = `Invite currently online AIs in #${chDisplay} and switch to Only invited AIs`;
-  }
-  if (kickOfflineBtn) {
-    kickOfflineBtn.classList.toggle('hidden', offlineCount <= 0);
-    kickOfflineBtn.textContent = `Kick all offline (${offlineCount})`;
-    kickOfflineBtn.disabled = Boolean(state.channelRosterBusy);
-    kickOfflineBtn.title = `Kick all ${offlineCount} offline non-invited agents from #${chDisplay}`;
+  const kickBtn = $('rosterKickOfflineBtn');
+  if (kickBtn) {
+    kickBtn.classList.toggle('hidden', offlineCount <= 0);
+    kickBtn.textContent = `Kick all offline (${offlineCount})`;
+    kickBtn.disabled = Boolean(state.channelRosterBusy);
+    kickBtn.title = `Kick all ${offlineCount} offline non-invited agents from #${chDisplay}`;
   }
 }
 
@@ -2324,268 +1970,141 @@ async function loadChannelMembers(channel = composerChannel()) {
   if (!ch || ch === 'all') return null;
   const reqId = ++channelMembersReqId;
   try {
-    const ws = encodeURIComponent(state.workspaceId || 'default');
-    const data = await api(`/api/channels/${encodeURIComponent(ch)}/members?workspace_id=${ws}`);
-    if (reqId !== channelMembersReqId) return null;
-    if (data && data.ok !== false) {
-      state.channelRoster = normalizeChannelRoster(data, ch);
-      state.channelRosterUnavailable = false;
-      syncRoomRosterControls();
-      renderRoster();
-      populateAgentControls();
-      updateNotifyBar();
-      syncVisibleMessageWakeBars();
-      return state.channelRoster;
-    }
+    const data = await api(`/api/channels/${encodeURIComponent(ch)}/members?workspace_id=${wsEnc()}`);
+    if (reqId !== channelMembersReqId || data?.ok === false) return null;
+    state.channelRoster = normalizeChannelRoster(data, ch);
+    state.channelRosterUnavailable = false;
+    refreshRosterUi();
+    return state.channelRoster;
   } catch (err) {
-    if (reqId !== channelMembersReqId) return null;
-    if (err?.status === 404) {
+    if (reqId === channelMembersReqId && err?.status === 404) {
       state.channelRosterUnavailable = true;
       syncRoomRosterControls();
     }
+    return null;
   }
-  return null;
 }
 
 async function setChannelMember(agentId, action, channel = composerChannel(), { triggerBtn = null } = {}) {
   const cleanId = String(agentId || '').trim().replace(/^@/, '').toLowerCase();
   const ch = String(channel || composerChannel() || 'general').trim();
   if (!cleanId || !ch || ch === 'all') return false;
-  if (triggerBtn) triggerBtn.disabled = true;
-  try {
-    const res = await api(`/api/channels/${encodeURIComponent(ch)}/members`, {
-      method: 'POST',
-      body: JSON.stringify({
-        agent_id: cleanId,
-        action,
-        stop_active_run: true,
-        workspace_id: state.workspaceId || 'default',
-      }),
-    });
-    const payload = res?.roster && typeof res.roster === 'object' ? { ...res.roster, ...res } : res;
-    if (payload && (Array.isArray(payload.members) || Array.isArray(payload.kicked) || typeof payload.restricted === 'boolean')) {
-      state.channelRoster = normalizeChannelRoster(payload, ch);
-      state.channelRosterUnavailable = false;
+  return withBtnBusy(triggerBtn, null, async () => {
+    try {
+      const res = await postJson(`/api/channels/${encodeURIComponent(ch)}/members`, {
+        agent_id: cleanId, action, stop_active_run: true, workspace_id: state.workspaceId || 'default',
+      });
+      const merged = mergeRosterPayload(res, ch);
+      if (merged) { state.channelRoster = merged; state.channelRosterUnavailable = false; }
+      refreshRosterUi();
+      Promise.all([loadChannelMembers(ch), loadReachability()]).catch(() => {});
+      const chDisplay = channelLabel(ch);
+      showToast(
+        action === 'add' ? `Added @${cleanId} to #${chDisplay}`
+          : action === 'kick' ? `${state.uiMode === 'simple' ? 'Removed' : 'Kicked'} @${cleanId} from #${chDisplay}`
+            : `Reset @${cleanId} in #${chDisplay}`,
+        action === 'add' ? 'success' : 'info', action === 'kick' ? 2600 : 2400,
+      );
+      return true;
+    } catch (err) {
+      showToast(err?.message || `Could not update @${cleanId} in #${channelLabel(ch)}`, 'error', 3600);
+      return false;
     }
-    syncRoomRosterControls();
-    renderRoster();
-    populateAgentControls();
-    updateNotifyBar();
-    syncVisibleMessageWakeBars();
-    Promise.all([loadChannelMembers(ch), loadReachability()]).catch(() => {});
-    const chDisplay = channelLabel(ch);
-    if (action === 'add') {
-      showToast(`Added @${cleanId} to #${chDisplay}`, 'success', 2400);
-    } else if (action === 'kick') {
-      const verb = state.uiMode === 'simple' ? 'Removed' : 'Kicked';
-      showToast(`${verb} @${cleanId} from #${chDisplay}`, 'info', 2600);
-    } else {
-      showToast(`Reset @${cleanId} in #${chDisplay}`, 'info', 2200);
-    }
-    return true;
-  } catch (err) {
-    showToast(err?.message || `Could not update @${cleanId} in #${channelLabel(ch)}`, 'error', 3600);
-    return false;
-  } finally {
-    if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
+  });
+}
+
+async function runRosterBatchAction(ch, { triggerBtn = null, optimisticRestricted = null, request, onSuccess, errMsg }) {
+  if (!ch || ch === 'all' || state.channelRosterBusy) return false;
+  const prevRoster = state.channelRoster;
+  state.channelRosterBusy = true;
+  if (optimisticRestricted !== null) {
+    state.channelRoster = normalizeChannelRoster({ ...(activeChannelRoster(ch) || {}), restricted: optimisticRestricted }, ch);
   }
+  syncRoomRosterControls();
+  return withBtnBusy(triggerBtn, null, async () => {
+    try {
+      const res = await request();
+      const merged = mergeRosterPayload(res, ch);
+      if (merged) { state.channelRoster = merged; state.channelRosterUnavailable = false; }
+      if (Array.isArray(res?.reachability?.agents)) state.reachability = res.reachability;
+      onSuccess(res);
+      await Promise.all([loadChannelMembers(ch), loadReachability()]).catch(() => {});
+      return true;
+    } catch (err) {
+      if (optimisticRestricted !== null) state.channelRoster = prevRoster;
+      showToast(err?.message || errMsg, 'error', 3600);
+      return false;
+    } finally {
+      state.channelRosterBusy = false;
+      refreshRosterUi({ wakeBars: optimisticRestricted === null });
+    }
+  });
 }
 
 async function setChannelRestrictedPolicy(restricted, channel = composerChannel()) {
   const ch = String(channel || composerChannel() || 'general').trim();
-  if (!ch || ch === 'all' || state.channelRosterBusy) return false;
-  const prevRoster = state.channelRoster;
   const nextRestricted = Boolean(restricted);
-  state.channelRosterBusy = true;
-  state.channelRoster = normalizeChannelRoster({ ...(activeChannelRoster(ch) || {}), restricted: nextRestricted }, ch);
-  syncRoomRosterControls();
-  try {
-    const res = await api(`/api/channels/${encodeURIComponent(ch)}/members/policy`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        restricted: nextRestricted,
-        workspace_id: state.workspaceId || 'default',
-      }),
-    });
-    const payload = res?.roster && typeof res.roster === 'object'
-      ? {
-          ...res,
-          ...res.roster,
-          effective_all: Array.isArray(res.effective_all) ? res.effective_all : undefined,
-          available: Array.isArray(res.available) ? res.available : undefined,
-          offline_count: typeof res.offline_count === 'number' ? res.offline_count : undefined,
-        }
-      : res;
-    if (payload && (typeof payload.restricted === 'boolean' || Array.isArray(payload.members))) {
-      state.channelRoster = normalizeChannelRoster(payload, ch);
-    }
-    const chDisplay = channelLabel(ch);
-    showToast(
-      nextRestricted
-        ? `#${chDisplay} now only reaches invited AIs`
-        : `#${chDisplay} is open to connected AIs`,
-      'info',
-      2600,
-    );
-    await Promise.all([loadChannelMembers(ch), loadReachability()]).catch(() => {});
-    return true;
-  } catch (err) {
-    state.channelRoster = prevRoster;
-    showToast(err?.message || 'Could not update room policy', 'error', 3500);
-    return false;
-  } finally {
-    state.channelRosterBusy = false;
-    syncRoomRosterControls();
-    renderRoster();
-    populateAgentControls();
-    updateNotifyBar();
-  }
+  return runRosterBatchAction(ch, {
+    optimisticRestricted: nextRestricted,
+    request: () => putJson(`/api/channels/${encodeURIComponent(ch)}/members/policy`, { restricted: nextRestricted, workspace_id: state.workspaceId || 'default' }),
+    onSuccess: () => showToast(nextRestricted ? `#${channelLabel(ch)} now only reaches invited AIs` : `#${channelLabel(ch)} is open to connected AIs`, 'info', 2600),
+    errMsg: 'Could not update room policy',
+  });
 }
 
 async function kickOfflineChannelMembers(channel = composerChannel(), { triggerBtn = null } = {}) {
   const ch = String(channel || composerChannel() || 'general').trim();
-  if (!ch || ch === 'all' || state.channelRosterBusy) return false;
-  const beforeBuckets = computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
-    reachability: state.reachability,
-    channel: ch,
-    channelRoster: activeChannelRoster(ch),
+  const beforeOffline = computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
+    reachability: state.reachability, channel: ch, channelRoster: activeChannelRoster(ch),
+  }).offlineCount;
+  return runRosterBatchAction(ch, {
+    triggerBtn,
+    request: () => postJson(`/api/channels/${encodeURIComponent(ch)}/members/kick-offline`, {}),
+    onSuccess: (res) => {
+      const afterOffline = computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
+        reachability: state.reachability, channel: ch, channelRoster: activeChannelRoster(ch),
+      }).offlineCount;
+      if (afterOffline === 0) state.rosterOfflineSectionOpen = false;
+      const newlyKicked = Array.isArray(res?.kicked_offline) ? res.kicked_offline.length
+        : Array.isArray(res?.newly_kicked) ? res.newly_kicked.length
+          : beforeOffline > 0 ? Math.max(0, beforeOffline - afterOffline)
+            : Array.isArray(res?.kicked) ? res.kicked.length : 0;
+      showToast(
+        newlyKicked > 0 ? `Kicked ${newlyKicked} offline ${newlyKicked === 1 ? 'agent' : 'agents'} from #${channelLabel(ch)}` : `No offline agents to kick in #${channelLabel(ch)}`,
+        'info', 2800,
+      );
+    },
+    errMsg: `Could not kick offline agents in #${channelLabel(ch)}`,
   });
-  const beforeOffline = beforeBuckets.offlineCount;
-  state.channelRosterBusy = true;
-  if (triggerBtn) triggerBtn.disabled = true;
-  syncRoomRosterControls();
-  try {
-    const res = await api(`/api/channels/${encodeURIComponent(ch)}/members/kick-offline`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    const payload = res?.roster && typeof res.roster === 'object'
-      ? {
-          ...res,
-          ...res.roster,
-          effective_all: Array.isArray(res.effective_all) ? res.effective_all : undefined,
-          available: Array.isArray(res.available) ? res.available : undefined,
-          offline_count: typeof res.offline_count === 'number' ? res.offline_count : undefined,
-        }
-      : res;
-    if (payload && (Array.isArray(payload.members) || Array.isArray(payload.kicked) || typeof payload.restricted === 'boolean')) {
-      state.channelRoster = normalizeChannelRoster(payload, ch);
-      state.channelRosterUnavailable = false;
-    }
-    if (res?.reachability && Array.isArray(res.reachability.agents)) {
-      state.reachability = res.reachability;
-    }
-    const afterBuckets = computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
-      reachability: state.reachability,
-      channel: ch,
-      channelRoster: activeChannelRoster(ch),
-    });
-    if (afterBuckets.offlineCount === 0) state.rosterOfflineSectionOpen = false;
-    const chDisplay = channelLabel(ch);
-    const newlyKicked = Array.isArray(res?.kicked_offline)
-      ? res.kicked_offline.length
-      : Array.isArray(res?.newly_kicked)
-        ? res.newly_kicked.length
-        : beforeOffline > 0
-          ? Math.max(0, beforeOffline - afterBuckets.offlineCount)
-          : Array.isArray(res?.kicked)
-            ? res.kicked.length
-            : 0;
-    showToast(
-      newlyKicked > 0
-        ? `Kicked ${newlyKicked} offline ${newlyKicked === 1 ? 'agent' : 'agents'} from #${chDisplay}`
-        : `No offline agents to kick in #${chDisplay}`,
-      'info',
-      2800,
-    );
-    await Promise.all([loadChannelMembers(ch), loadReachability()]).catch(() => {});
-    return true;
-  } catch (err) {
-    showToast(err?.message || `Could not kick offline agents in #${channelLabel(ch)}`, 'error', 3600);
-    return false;
-  } finally {
-    state.channelRosterBusy = false;
-    if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-    syncRoomRosterControls();
-    renderRoster();
-    populateAgentControls();
-    updateNotifyBar();
-    syncVisibleMessageWakeBars();
-  }
 }
 
 async function setChannelOnlyOnline(channel = composerChannel(), { triggerBtn = null } = {}) {
   const ch = String(channel || composerChannel() || 'general').trim();
-  if (!ch || ch === 'all' || state.channelRosterBusy) return false;
-  state.channelRosterBusy = true;
-  if (triggerBtn) triggerBtn.disabled = true;
-  syncRoomRosterControls();
-  try {
-    const res = await api(`/api/channels/${encodeURIComponent(ch)}/members/only-online`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    const payload = res?.roster && typeof res.roster === 'object'
-      ? {
-          ...res,
-          ...res.roster,
-          effective_all: Array.isArray(res.effective_all) ? res.effective_all : undefined,
-          available: Array.isArray(res.available) ? res.available : undefined,
-          offline_count: typeof res.offline_count === 'number' ? res.offline_count : undefined,
-        }
-      : res;
-    if (payload && (typeof payload.restricted === 'boolean' || Array.isArray(payload.members))) {
-      state.channelRoster = normalizeChannelRoster(payload, ch);
-      state.channelRosterUnavailable = false;
-    }
-    if (res?.reachability && Array.isArray(res.reachability.agents)) {
-      state.reachability = res.reachability;
-    }
-    state.rosterOfflineSectionOpen = false;
-    const invited = Array.isArray(res?.invited) ? res.invited : (state.channelRoster?.members || []);
-    const chDisplay = channelLabel(ch);
-    showToast(
-      invited.length > 0
-        ? `#${chDisplay} locked to ${invited.length} online ${invited.length === 1 ? 'AI' : 'AIs'}`
-        : `#${chDisplay} set to Only invited AIs`,
-      'success',
-      2800,
-    );
-    await Promise.all([loadChannelMembers(ch), loadReachability()]).catch(() => {});
-    return true;
-  } catch (err) {
-    showToast(err?.message || `Could not lock #${channelLabel(ch)} to online AIs`, 'error', 3600);
-    return false;
-  } finally {
-    state.channelRosterBusy = false;
-    if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-    syncRoomRosterControls();
-    renderRoster();
-    populateAgentControls();
-    updateNotifyBar();
-    syncVisibleMessageWakeBars();
-  }
+  return runRosterBatchAction(ch, {
+    triggerBtn,
+    request: () => postJson(`/api/channels/${encodeURIComponent(ch)}/members/only-online`, {}),
+    onSuccess: (res) => {
+      state.rosterOfflineSectionOpen = false;
+      const invited = Array.isArray(res?.invited) ? res.invited : (state.channelRoster?.members || []);
+      showToast(
+        invited.length > 0 ? `#${channelLabel(ch)} locked to ${invited.length} online ${invited.length === 1 ? 'AI' : 'AIs'}` : `#${channelLabel(ch)} set to Only invited AIs`,
+        'success', 2800,
+      );
+    },
+    errMsg: `Could not lock #${channelLabel(ch)} to online AIs`,
+  });
 }
 
 async function deleteManagedRunner(agentId, { triggerBtn = null } = {}) {
   const cleanId = String(agentId || '').trim();
   if (!cleanId) return false;
-  if (triggerBtn) triggerBtn.disabled = true;
-  try {
-    await api(`/api/runner/agents/${encodeURIComponent(cleanId)}`, { method: 'DELETE' });
-    showToast(`Deleted built-in runner @${cleanId}`, 'info', 2600);
-    await Promise.all([
-      loadOverview().catch(() => {}),
-      loadChannelMembers().catch(() => {}),
-      loadReachability().catch(() => {}),
-    ]);
-    return true;
-  } catch (err) {
-    showToast(err?.message || `Could not delete @${cleanId}`, 'error', 3600);
-    return false;
-  } finally {
-    if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-  }
+  return withBtnBusy(triggerBtn, null, async () => {
+    const { ok } = await withToast(async () => {
+      await delJson(`/api/runner/agents/${encodeURIComponent(cleanId)}`);
+      await Promise.all([loadOverview().catch(() => {}), loadChannelMembers().catch(() => {}), loadReachability().catch(() => {})]);
+    }, { okMsg: `Deleted built-in runner @${cleanId}`, errMsg: `Could not delete @${cleanId}`, variant: 'info', duration: 2600 });
+    return ok;
+  });
 }
 
 function openRoomRoster({ expandAdd = false, expandOffline = false } = {}) {
@@ -2594,60 +2113,36 @@ function openRoomRoster({ expandAdd = false, expandOffline = false } = {}) {
   if (state.threadData) closeThread();
   if (state.inspectedAgentId) closeKitchenInspector();
   if (state.diffOpen) closeDiffDrawer();
-  $('rosterMode')?.classList.remove('hidden');
-  if (window.innerWidth <= 1120) {
-    openRightDrawer();
-  } else {
-    setDesktopRosterVisible(true);
-  }
-  if (expandOffline) {
-    state.rosterOfflineSectionOpen = true;
+  setHidden('rosterMode', false);
+  if (window.innerWidth <= 1120) openRightDrawer();
+  else setDesktopRosterVisible(true);
+  const expandSection = (flagKey, sectionId, focusSel) => {
+    state[flagKey] = true;
     renderRoster();
-    const details = $('rosterOfflineSection');
+    const details = $(sectionId);
     if (details) {
       details.open = true;
       details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      details.querySelector('summary')?.focus({ preventScroll: true });
+      details.querySelector(focusSel)?.focus({ preventScroll: true });
+    } else if (flagKey === 'rosterAddSectionOpen') {
+      $('rosterList')?.querySelector('[data-roster-action]')?.focus({ preventScroll: true });
     }
-    return;
-  }
-  if (expandAdd) {
-    state.rosterAddSectionOpen = true;
-    renderRoster();
-    const details = $('rosterAddSection');
-    if (details) {
-      details.open = true;
-      details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      const firstAdd = details.querySelector('[data-add-agent]');
-      if (firstAdd) firstAdd.focus({ preventScroll: true });
-    } else {
-      const connectCta = $('rosterList')?.querySelector('[data-roster-action]');
-      if (connectCta) connectCta.focus({ preventScroll: true });
-    }
-  }
+  };
+  if (expandOffline) expandSection('rosterOfflineSectionOpen', 'rosterOfflineSection', 'summary');
+  else if (expandAdd) expandSection('rosterAddSectionOpen', 'rosterAddSection', '[data-add-agent]');
 }
 
 function syncAutoWakeRailControls() {
-  const bar = $('autoWakeRailBar');
-  const toggle = $('autoWakeMasterToggle');
-  const hint = $('autoWakeRailHint');
-  if (bar) bar.classList.toggle('hidden', Boolean(state.reachabilityUnavailable));
+  setHidden('autoWakeRailBar', state.reachabilityUnavailable);
   const enabled = state.reachability?.auto_wake_enabled !== false;
-  if (toggle) {
-    toggle.checked = enabled;
-    toggle.disabled = Boolean(state.autoWakeBusy);
+  if ($('autoWakeMasterToggle')) {
+    $('autoWakeMasterToggle').checked = enabled;
+    $('autoWakeMasterToggle').disabled = Boolean(state.autoWakeBusy);
   }
-  if (hint) {
-    const reachAgents = Array.isArray(state.reachability?.agents) ? state.reachability.agents : [];
-    const autoCount = reachAgents.filter((a) => a && a.state === 'auto_wake').length;
-    if (!enabled) {
-      hint.textContent = 'Off · wake manually on messages';
-    } else if (autoCount > 0) {
-      hint.textContent = `${autoCount} local ${autoCount === 1 ? 'AI' : 'AIs'} ready on @mention`;
-    } else {
-      hint.textContent = 'Wakes installed AIs on @mention';
-    }
-  }
+  const autoCount = (state.reachability?.agents || []).filter((a) => a?.state === 'auto_wake').length;
+  setText('autoWakeRailHint', !enabled ? 'Off · wake manually on messages'
+    : autoCount > 0 ? `${autoCount} local ${autoCount === 1 ? 'AI' : 'AIs'} ready on @mention`
+      : 'Wakes installed AIs on @mention');
 }
 
 let reachabilityReqId = 0;
@@ -2655,65 +2150,38 @@ async function loadReachability({ refreshConfig = false } = {}) {
   const reqId = ++reachabilityReqId;
   const ch = composerChannel();
   try {
-    const qs = ch && ch !== 'all' ? `?channel=${encodeURIComponent(ch)}` : '';
-    const data = await api(`/api/agents/reachability${qs}`);
-    if (reqId !== reachabilityReqId) return null;
-    if (data && data.ok !== false && Array.isArray(data.agents)) {
-      state.reachability = data;
-      state.reachabilityUnavailable = false;
-      if (data.channel_roster && (!ch || !data.channel_roster.channel || data.channel_roster.channel === ch)) {
-        const prev = state.channelRoster && state.channelRoster.channel === ch ? state.channelRoster : null;
-        state.channelRoster = normalizeChannelRoster(
-          {
-            ...(prev || {}),
-            ...data.channel_roster,
-            effective_all: Array.isArray(data.channel_roster.effective_all)
-              ? data.channel_roster.effective_all
-              : prev?.effective_all || null,
-            available: Array.isArray(data.channel_roster.available)
-              ? data.channel_roster.available
-              : prev?.available || null,
-            offline_count: typeof data.channel_roster.offline_count === 'number'
-              ? data.channel_roster.offline_count
-              : prev?.offline_count ?? null,
-          },
-          ch,
-        );
-        state.channelRosterUnavailable = false;
-      }
-      const nextPer = { ...(state.autoWakePerAgent || {}) };
-      for (const a of data.agents) {
-        if (a?.id && typeof a.auto_wake === 'boolean') {
-          nextPer[a.id] = a.auto_wake;
-        }
-      }
-      state.autoWakePerAgent = nextPer;
-      if (!state.autoWakeConfigLoaded || refreshConfig) {
-        api('/api/auto-wake')
-          .then((cfg) => {
-            state.autoWakeConfigLoaded = true;
-            if (cfg && typeof cfg.per_agent === 'object' && cfg.per_agent) {
-              state.autoWakePerAgent = { ...state.autoWakePerAgent, ...cfg.per_agent };
-            }
-          })
-          .catch(() => {});
-      }
-      syncAutoWakeRailControls();
-      renderRoster();
-      if (state.view === 'board') renderBoard();
-      updateNotifyBar();
-      syncVisibleMessageWakeBars();
-      scheduleWakeNudges();
-      return data;
+    const data = await api(`/api/agents/reachability${ch && ch !== 'all' ? `?channel=${encodeURIComponent(ch)}` : ''}`);
+    if (reqId !== reachabilityReqId || data?.ok === false || !Array.isArray(data?.agents)) return null;
+    state.reachability = data;
+    state.reachabilityUnavailable = false;
+    if (data.channel_roster && (!ch || !data.channel_roster.channel || data.channel_roster.channel === ch)) {
+      const prev = state.channelRoster?.channel === ch ? state.channelRoster : null;
+      state.channelRoster = mergeRosterPayload(data.channel_roster, ch, prev);
+      state.channelRosterUnavailable = false;
     }
+    const nextPer = { ...(state.autoWakePerAgent || {}) };
+    for (const a of data.agents) if (a?.id && typeof a.auto_wake === 'boolean') nextPer[a.id] = a.auto_wake;
+    state.autoWakePerAgent = nextPer;
+    if (!state.autoWakeConfigLoaded || refreshConfig) {
+      api('/api/auto-wake').then((cfg) => {
+        state.autoWakeConfigLoaded = true;
+        if (cfg?.per_agent && typeof cfg.per_agent === 'object') state.autoWakePerAgent = { ...state.autoWakePerAgent, ...cfg.per_agent };
+      }).catch(() => {});
+    }
+    syncAutoWakeRailControls();
+    renderRoster();
+    if (state.view === 'board') renderBoard();
+    updateNotifyBar();
+    syncVisibleMessageWakeBars();
+    scheduleWakeNudges();
+    return data;
   } catch (err) {
-    if (reqId !== reachabilityReqId) return null;
-    if (err?.status === 404) {
+    if (reqId === reachabilityReqId && err?.status === 404) {
       state.reachabilityUnavailable = true;
       syncAutoWakeRailControls();
     }
+    return null;
   }
-  return null;
 }
 
 async function updateAutoWakeConfig(patch, { silentToast = false } = {}) {
@@ -2721,26 +2189,15 @@ async function updateAutoWakeConfig(patch, { silentToast = false } = {}) {
   const prevReach = state.reachability;
   const prevPer = { ...(state.autoWakePerAgent || {}) };
   state.autoWakeBusy = true;
-  if (state.reachability && typeof patch.enabled === 'boolean') {
-    state.reachability = { ...state.reachability, auto_wake_enabled: patch.enabled };
-  }
-  if (patch.per_agent && typeof patch.per_agent === 'object') {
-    state.autoWakePerAgent = { ...prevPer, ...patch.per_agent };
-  }
+  if (state.reachability && typeof patch.enabled === 'boolean') state.reachability = { ...state.reachability, auto_wake_enabled: patch.enabled };
+  if (patch.per_agent && typeof patch.per_agent === 'object') state.autoWakePerAgent = { ...prevPer, ...patch.per_agent };
   syncAutoWakeRailControls();
   let ok = false;
   try {
-    const res = await api('/api/auto-wake', {
-      method: 'PUT',
-      body: JSON.stringify(patch),
-    });
+    const res = await putJson('/api/auto-wake', patch);
     state.autoWakeConfigLoaded = true;
-    if (res && typeof res.per_agent === 'object' && res.per_agent) {
-      state.autoWakePerAgent = { ...res.per_agent };
-    }
-    if (!silentToast && typeof patch.enabled === 'boolean') {
-      showToast(patch.enabled ? 'Auto-Wake enabled for idle AIs' : 'Auto-Wake paused', 'info', 2200);
-    }
+    if (res?.per_agent && typeof res.per_agent === 'object') state.autoWakePerAgent = { ...res.per_agent };
+    if (!silentToast && typeof patch.enabled === 'boolean') showToast(patch.enabled ? 'Auto-Wake enabled for idle AIs' : 'Auto-Wake paused', 'info', 2200);
     ok = true;
     await loadReachability({ refreshConfig: true });
   } catch (err) {
@@ -2749,7 +2206,7 @@ async function updateAutoWakeConfig(patch, { silentToast = false } = {}) {
     showToast(err?.message || 'Could not update Auto-Wake settings', 'error', 3500);
   } finally {
     state.autoWakeBusy = false;
-    lastRosterHtml = null;
+    resetHtmlCache('rosterList');
     syncAutoWakeRailControls();
     renderRoster();
     updateNotifyBar();
@@ -2759,12 +2216,8 @@ async function updateAutoWakeConfig(patch, { silentToast = false } = {}) {
 
 function syncMessageWakeBar(seq) {
   const seqNum = Number(seq);
-  if (!seqNum) return;
-  const listEl = $('messageList');
-  if (!listEl) return;
-  const row = listEl.querySelector(`.msg-row[data-seq="${seqNum}"]`);
-  if (!row) return;
-  const msg = state.messages.find((m) => Number(m.seq) === seqNum);
+  const row = seqNum ? $('messageList')?.querySelector(`.msg-row[data-seq="${seqNum}"]`) : null;
+  const msg = row ? state.messages.find((m) => Number(m.seq) === seqNum) : null;
   if (!msg || msg.deleted_at) return;
 
   const rs = messageRenderState();
@@ -2775,40 +2228,27 @@ function syncMessageWakeBar(seq) {
   if (content) {
     const existing = content.querySelector('.msg-wake-strip');
     if (stripHtml) {
-      if (existing) {
-        existing.outerHTML = stripHtml;
-      } else {
-        const footer = content.querySelector('.msg-footer');
-        if (footer) footer.insertAdjacentHTML('beforebegin', stripHtml);
-        else content.insertAdjacentHTML('beforeend', stripHtml);
-      }
-    } else if (existing) {
-      existing.remove();
-    }
+      if (existing) existing.outerHTML = stripHtml;
+      else if (content.querySelector('.msg-footer')) content.querySelector('.msg-footer').insertAdjacentHTML('beforebegin', stripHtml);
+      else content.insertAdjacentHTML('beforeend', stripHtml);
+    } else if (existing) existing.remove();
   }
 
   const actions = row.querySelector('.msg-actions');
   if (actions) {
-    actions.querySelectorAll('.msg-act-wake').forEach((el) => el.remove());
+    actions.querySelectorAll('.msg-act-wake').forEach((node) => node.remove());
     if (nudgeTargets.length) {
       const ch = msg.channel || '';
-      const btns = nudgeTargets
-        .map(
-          (aid) =>
-            `<button type="button" class="msg-act-btn msg-act-wake" data-wake-agent="${escHtml(aid)}" data-wake-seq="${seqNum}" data-wake-channel="${escHtml(ch)}" title="Wake @${escHtml(aid)} now">${iconSvg('zap')}<span>Wake @${escHtml(aid)} now</span></button>`,
-        )
-        .join('');
-      actions.insertAdjacentHTML('afterbegin', btns);
+      actions.insertAdjacentHTML('afterbegin', nudgeTargets.map(
+        (aid) => `<button type="button" class="msg-act-btn msg-act-wake" data-wake-agent="${escHtml(aid)}" data-wake-seq="${seqNum}" data-wake-channel="${escHtml(ch)}" title="Wake @${escHtml(aid)} now">${iconSvg('zap')}<span>Wake @${escHtml(aid)} now</span></button>`,
+      ).join(''));
     }
   }
 }
 
 function syncVisibleMessageWakeBars() {
   if (state.view !== 'chat') return;
-  const recent = (state.messages || []).slice(-25);
-  for (const m of recent) {
-    if (m && m.seq && !m.deleted_at) syncMessageWakeBar(m.seq);
-  }
+  for (const m of (state.messages || []).slice(-25)) if (m?.seq && !m.deleted_at) syncMessageWakeBar(m.seq);
 }
 
 let wakeNudgeTimer = null;
@@ -2822,27 +2262,16 @@ function scheduleWakeNudges() {
   const managed = managedAgentStates();
   let minWait = Infinity;
   for (const m of state.messages.slice(-20)) {
-    if (!m || m.deleted_at || !m.seq) continue;
+    if (!m?.seq || m.deleted_at) continue;
     const senderLower = String(m.sender || '').toLowerCase();
     if (senderLower !== humanLower && (!actorLower || senderLower !== actorLower)) continue;
-    const createdMs = Date.parse(m.created_at || '');
-    if (Number.isNaN(createdMs)) continue;
-    const age = now - createdMs;
-    if (age >= 6100) continue;
-    const targets = extractWakeableMentions(m, {
-      reachability: state.reachability,
-      managed,
-      defaultHuman: state.publicConfig.defaultHuman || 'human',
-    });
-    if (!targets.length) continue;
-    const wait = Math.max(150, 6150 - age);
-    if (wait < minWait) minWait = wait;
+    const age = now - Date.parse(m.created_at || '');
+    if (Number.isNaN(age) || age >= 6100) continue;
+    if (!extractWakeableMentions(m, { reachability: state.reachability, managed, defaultHuman: state.publicConfig.defaultHuman || 'human' }).length) continue;
+    minWait = Math.min(minWait, Math.max(150, 6150 - age));
   }
   if (Number.isFinite(minWait)) {
-    wakeNudgeTimer = setTimeout(() => {
-      syncVisibleMessageWakeBars();
-      scheduleWakeNudges();
-    }, minWait);
+    wakeNudgeTimer = setTimeout(() => { syncVisibleMessageWakeBars(); scheduleWakeNudges(); }, minWait);
   }
 }
 
@@ -2853,8 +2282,7 @@ function clearWakeStatusForAgent(agentId, channel = '', upToSeq = Infinity, { de
   for (const [seq, byAgent] of state.wakeStatusBySeq.entries()) {
     if (seq >= upToSeq) continue;
     const entry = byAgent.get(target);
-    if (!entry) continue;
-    if (channel && entry.channel && entry.channel !== channel) continue;
+    if (!entry || (channel && entry.channel && entry.channel !== channel)) continue;
     byAgent.delete(target);
     touchedSeqs.push(seq);
     if (byAgent.size === 0) state.wakeStatusBySeq.delete(seq);
@@ -2864,11 +2292,8 @@ function clearWakeStatusForAgent(agentId, channel = '', upToSeq = Infinity, { de
     return;
   }
   for (const seq of touchedSeqs) syncMessageWakeBar(seq);
-  // Also refresh recent human messages in that channel so any 6s nudge button clears immediately.
   for (const m of state.messages.slice(-20)) {
-    if (!m || !m.seq || m.deleted_at) continue;
-    if (channel && m.channel && m.channel !== channel) continue;
-    if (Number(m.seq) < upToSeq) syncMessageWakeBar(m.seq);
+    if (m?.seq && !m.deleted_at && (!channel || !m.channel || m.channel === channel) && Number(m.seq) < upToSeq) syncMessageWakeBar(m.seq);
   }
 }
 
@@ -2889,21 +2314,14 @@ function handleAutoWakeStatus(payload, { deferPaint = false } = {}) {
     if (byAgent.size === 0) state.wakeStatusBySeq.delete(seq);
   } else if (['grace', 'waking', 'failed', 'blocked'].includes(phase)) {
     byAgent.set(agentLow, {
-      agent,
-      channel: String(payload.channel || state.channel || ''),
-      seq,
-      phase,
-      grace_ms: Number(payload.grace_ms || 0),
-      reason: String(payload.reason || ''),
-      updatedAt: Date.now(),
+      agent, channel: String(payload.channel || state.channel || ''), seq, phase,
+      grace_ms: Number(payload.grace_ms || 0), reason: String(payload.reason || ''), updatedAt: Date.now(),
     });
     state.wakeStatusBySeq.set(seq, byAgent);
   }
   if (deferPaint) scheduleSseBurstPaint({ wakeBarSeq: seq });
   else syncMessageWakeBar(seq);
-  if (phase === 'done' || phase === 'failed') {
-    loadReachability().catch(() => {});
-  }
+  if (phase === 'done' || phase === 'failed') loadReachability().catch(() => {});
 }
 
 async function wakeAgentNow(agentId, { channel = '', seq = 0, text = '', triggerBtn = null, silentToast = false } = {}) {
@@ -2914,91 +2332,45 @@ async function wakeAgentNow(agentId, { channel = '', seq = 0, text = '', trigger
   let targetText = String(text || '').trim();
   if (!targetSeq && !targetText) {
     const low = cleanId.toLowerCase();
-    const recentMention = [...(state.messages || [])]
-      .reverse()
-      .find((m) => {
-        if (!m || m.deleted_at) return false;
-        if (targetChannel && targetChannel !== 'all' && m.channel !== targetChannel) return false;
-        return extractWakeableMentions(m, {
-          reachability: state.reachability,
-          managed: managedAgentStates(),
-          defaultHuman: state.publicConfig.defaultHuman || 'human',
-        }).some((id) => id.toLowerCase() === low);
-      });
-    if (recentMention) {
-      targetSeq = Number(recentMention.seq);
-      targetText = String(recentMention.body || '');
-    }
+    const recentMention = [...(state.messages || [])].reverse().find((m) =>
+      m && !m.deleted_at && (!targetChannel || targetChannel === 'all' || m.channel === targetChannel) &&
+      extractWakeableMentions(m, { reachability: state.reachability, managed: managedAgentStates(), defaultHuman: state.publicConfig.defaultHuman || 'human' })
+        .some((id) => id.toLowerCase() === low));
+    if (recentMention) { targetSeq = Number(recentMention.seq); targetText = String(recentMention.body || ''); }
   } else if (targetSeq && !targetText) {
-    const msgObj = (state.messages || []).find((m) => Number(m.seq) === targetSeq);
-    if (msgObj?.body) targetText = String(msgObj.body);
+    targetText = String((state.messages || []).find((m) => Number(m.seq) === targetSeq)?.body || '');
   }
-
-  const prevLabel = triggerBtn ? triggerBtn.innerHTML : null;
-  if (triggerBtn) {
-    triggerBtn.disabled = true;
-    triggerBtn.textContent = 'Waking…';
-  }
-  if (targetSeq) {
-    handleAutoWakeStatus({ agent: cleanId, channel: targetChannel, seq: targetSeq, phase: 'waking' });
-  }
-  try {
-    await api(`/api/agents/${encodeURIComponent(cleanId)}/wake`, {
-      method: 'POST',
-      body: JSON.stringify({
-        channel: targetChannel,
-        ...(targetSeq ? { seq: targetSeq } : {}),
-        ...(targetText ? { text: targetText } : {}),
-      }),
-    });
-    if (!silentToast) showToast(`Waking @${cleanId}…`, 'info', 2200);
-    loadReachability().catch(() => {});
-  } catch (err) {
-    const reason = err?.message || 'Wake request failed';
-    if (targetSeq) {
-      handleAutoWakeStatus({ agent: cleanId, channel: targetChannel, seq: targetSeq, phase: 'failed', reason });
+  await withBtnBusy(triggerBtn, 'Waking…', async () => {
+    if (targetSeq) handleAutoWakeStatus({ agent: cleanId, channel: targetChannel, seq: targetSeq, phase: 'waking' });
+    try {
+      await postJson(`/api/agents/${encodeURIComponent(cleanId)}/wake`, {
+        channel: targetChannel, ...(targetSeq ? { seq: targetSeq } : {}), ...(targetText ? { text: targetText } : {}),
+      });
+      if (!silentToast) showToast(`Waking @${cleanId}…`, 'info', 2200);
+      loadReachability().catch(() => {});
+    } catch (err) {
+      const reason = err?.message || 'Wake request failed';
+      if (targetSeq) handleAutoWakeStatus({ agent: cleanId, channel: targetChannel, seq: targetSeq, phase: 'failed', reason });
+      showToast(reason, 'error', 4000);
     }
-    showToast(reason, 'error', 4000);
-  } finally {
-    if (triggerBtn && triggerBtn.isConnected) {
-      triggerBtn.disabled = false;
-      if (prevLabel != null) triggerBtn.innerHTML = prevLabel;
-    }
-  }
+  });
 }
 
 async function enableAutoWakeForAgent(agentId, { channel = '', seq = 0, triggerBtn = null } = {}) {
   const cleanId = String(agentId || '').trim().replace(/^@/, '');
   if (!cleanId) return;
-  const targetChannel = channel || composerChannel();
-  const targetSeq = Number(seq) || 0;
-  const prevLabel = triggerBtn ? triggerBtn.innerHTML : null;
-  if (triggerBtn) {
-    triggerBtn.disabled = true;
-    triggerBtn.textContent = 'Enabling…';
-  }
-  try {
+  await withBtnBusy(triggerBtn, 'Enabling…', async () => {
     let basePerAgent = { ...(state.autoWakePerAgent || {}) };
     if (!state.autoWakeConfigLoaded) {
       const cfg = await api('/api/auto-wake').catch(() => null);
-      if (cfg && typeof cfg.per_agent === 'object' && cfg.per_agent) {
-        basePerAgent = { ...basePerAgent, ...cfg.per_agent };
-      }
+      if (cfg?.per_agent && typeof cfg.per_agent === 'object') basePerAgent = { ...basePerAgent, ...cfg.per_agent };
     }
-    const nextPerAgent = { ...basePerAgent, [cleanId]: true };
-    const updated = await updateAutoWakeConfig({ enabled: true, per_agent: nextPerAgent }, { silentToast: true });
+    const updated = await updateAutoWakeConfig({ enabled: true, per_agent: { ...basePerAgent, [cleanId]: true } }, { silentToast: true });
     if (!updated) return;
     showToast(`Auto-Wake enabled for @${cleanId}`, 'success', 2800);
-    await wakeAgentNow(cleanId, { channel: targetChannel, seq: targetSeq, silentToast: true });
-  } finally {
-    if (triggerBtn && triggerBtn.isConnected) {
-      triggerBtn.disabled = false;
-      if (prevLabel != null) triggerBtn.innerHTML = prevLabel;
-    }
-  }
+    await wakeAgentNow(cleanId, { channel: channel || composerChannel(), seq: Number(seq) || 0, silentToast: true });
+  });
 }
-
-let lastRosterHtml = null;
 
 function renderRoster() {
   const ch = composerChannel();
@@ -3006,30 +2378,16 @@ function renderRoster() {
   const managed = managedAgentStates();
   const roster = activeChannelRoster(ch);
   const buckets = computeRoomRosterBuckets(state.agents, managed, state.publicConfig.defaultHuman, {
-    reachability: state.reachability,
-    channel: ch,
-    channelRoster: roster,
+    reachability: state.reachability, channel: ch, channelRoster: roster,
   });
   const query = $('rosterSearch').value.trim();
   const size = buckets.activeInRoomCount + buckets.offlineInRoomAgents.length + buckets.notInRoomCount;
-  $('rosterSearchWrap').classList.toggle('hidden', !query && size <= 5);
+  setHidden('rosterSearchWrap', !query && size <= 5);
   $('rosterMode').classList.toggle('is-filtered', Boolean(query));
-  const html = renderRosterList(state.agents, managed, state.publicConfig.defaultHuman, {
-    query,
-    uiMode: state.uiMode,
-    reachability: state.reachability,
-    channel: ch,
-    channelLabel: chDisplay,
-    channelRoster: roster,
-    addSectionOpen: state.rosterAddSectionOpen,
-    offlineSectionOpen: state.rosterOfflineSectionOpen,
-    buckets,
-  });
-  const rosterEl = $('rosterList');
-  if (rosterEl && html !== lastRosterHtml) {
-    lastRosterHtml = html;
-    rosterEl.innerHTML = html;
-  }
+  patchHtml('rosterList', renderRosterList(state.agents, managed, state.publicConfig.defaultHuman, {
+    query, uiMode: state.uiMode, reachability: state.reachability, channel: ch, channelLabel: chDisplay,
+    channelRoster: roster, addSectionOpen: state.rosterAddSectionOpen, offlineSectionOpen: state.rosterOfflineSectionOpen, buckets,
+  }));
   syncAutoWakeRailControls();
   syncRoomRosterControls();
   if ($('onboardingDialog')?.open) syncStarterParticipants(buckets);
@@ -3037,68 +2395,135 @@ function renderRoster() {
   updateNotifyBar();
   const activeCount = buckets.activeInRoomCount;
   const offlineCount = buckets.offlineCount;
-  $('onlineCountPill').textContent = String(activeCount);
-  const rosterToggleBtn = $('rosterToggleBtn');
-  if (rosterToggleBtn) {
-    rosterToggleBtn.title = `${activeCount} active ${activeCount === 1 ? 'AI' : 'AIs'} in #${chDisplay}${offlineCount > 0 ? ` · ${offlineCount} offline` : ''} — show or hide room roster`;
+  setText('onlineCountPill', String(activeCount));
+  if ($('rosterToggleBtn')) {
+    $('rosterToggleBtn').title = `${activeCount} active ${activeCount === 1 ? 'AI' : 'AIs'} in #${chDisplay}${offlineCount > 0 ? ` · ${offlineCount} offline` : ''} — show or hide room roster`;
   }
-  const titleEl = $('rosterPanelTitle');
-  if (titleEl) {
-    titleEl.textContent = `In #${chDisplay}`;
-  }
-  if (activeCount === 0 && offlineCount === 0) {
-    $('rosterSummary').textContent = buckets.notInRoomCount > 0
-      ? `No AIs in #${chDisplay} · ${buckets.notInRoomCount} ready to add`
-      : 'No AIs connected yet';
-  } else if (buckets.restricted) {
-    $('rosterSummary').textContent = `${activeCount} invited in #${chDisplay}`;
-  } else if (offlineCount > 0) {
-    $('rosterSummary').textContent = `${activeCount} active · ${offlineCount} offline`;
-  } else if (buckets.notInRoomCount > 0) {
-    $('rosterSummary').textContent = `${activeCount} active · ${buckets.notInRoomCount} ready to add`;
-  } else {
-    $('rosterSummary').textContent = `${activeCount} ${activeCount === 1 ? 'AI' : 'AIs'} active in #${chDisplay}`;
+  setText('rosterPanelTitle', `In #${chDisplay}`);
+  setText('rosterSummary', activeCount === 0 && offlineCount === 0
+    ? (buckets.notInRoomCount > 0 ? `No AIs in #${chDisplay} · ${buckets.notInRoomCount} ready to add` : 'No AIs connected yet')
+    : buckets.restricted ? `${activeCount} invited in #${chDisplay}`
+      : offlineCount > 0 ? `${activeCount} active · ${offlineCount} offline`
+        : buckets.notInRoomCount > 0 ? `${activeCount} active · ${buckets.notInRoomCount} ready to add`
+          : `${activeCount} ${activeCount === 1 ? 'AI' : 'AIs'} active in #${chDisplay}`);
+}
+
+function visibleFeedMessages() {
+  const noFilters = !state.search.trim() && !state.pinnedOnly && !state.mentionsOnly && (!state.kindFilter || state.kindFilter === 'all');
+  return state.messages.filter((m) => !(
+    noFilters && m.seq === 1 && m.sender === 'system' && m.subject === 'Welcome to Agent Hub' &&
+    m.body?.startsWith('Your private room for chatting with your AI tools is ready.') &&
+    !m.pinned && !m.edited_at && !m.reply_count
+  ));
+}
+
+function sameLocalDay(aIso, bIso) {
+  const a = new Date(aIso);
+  const b = new Date(bIso);
+  return !Number.isNaN(a.getTime()) && !Number.isNaN(b.getTime()) &&
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function isGroupedMsg(prev, m) {
+  if (!prev || prev.sender !== m.sender || prev.channel !== m.channel || m.reply_to || m.subject || m.kind !== 'chat') return false;
+  if (m.meta?.blind_round || m.meta?.blind_sealed || m.meta?.blind_round_id) return false;
+  const prevMs = Date.parse(prev.created_at);
+  const curMs = Date.parse(m.created_at);
+  return !Number.isNaN(prevMs) && !Number.isNaN(curMs) && curMs - prevMs < 3 * 60 * 1000 && sameLocalDay(prev.created_at, m.created_at);
+}
+
+function finishFeedPaint(feedLen, { nearBottom = false, stickToBottom = false, welcomeOnly = false } = {}) {
+  setHidden('loadOlderWrap', !state.hasMoreMessages || state.messages.length === 0);
+  setText('feedStats', `${feedLen} shown`);
+  renderLiveRuns();
+  scheduleWakeNudges();
+  if (state.speakingSeq != null) syncReadAloudUI();
+  if (state.findInThread?.open) applyFindInThreadHighlights({ scroll: false });
+  if (nearBottom) {
+    const pane = $('viewChat');
+    if (!welcomeOnly) pane.scrollTop = pane.scrollHeight;
+    else if (stickToBottom) pane.scrollTop = 0;
+    state.unreadBelow = 0;
+    setHidden('jumpBottomBtn', true);
   }
 }
 
 function renderMessages({ stickToBottom = false } = {}) {
   const pane = $('viewChat');
   const nearBottom = stickToBottom || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
-
-  // The quick start replaces only the stock first-run greeting. Preserve custom
-  // welcome messages, search results, pinned instructions and active threads.
-  const feed = state.messages.filter((m) => !(
-    m.seq === 1 && m.sender === 'system' && m.subject === 'Welcome to Agent Hub' &&
-    m.body?.startsWith('Your private room for chatting with your AI tools is ready.') &&
-    !m.pinned && !m.edited_at && !m.reply_count && !state.search.trim() &&
-    !state.pinnedOnly && !state.mentionsOnly && (!state.kindFilter || state.kindFilter === 'all')
-  ));
+  const feed = visibleFeedMessages();
   const welcomeOnly = !feed.length && isFirstRunRoom();
   $('messageList').innerHTML = welcomeOnly ? '' : renderMessageFeed(feed, messageRenderState());
   renderPlaybookStrip();
-  $('loadOlderWrap').classList.toggle('hidden', !state.hasMoreMessages || state.messages.length === 0);
-  $('feedStats').textContent = `${feed.length} shown`;
-  renderLiveRuns();
-  scheduleWakeNudges();
+  finishFeedPaint(feed.length, { nearBottom, stickToBottom, welcomeOnly });
+}
+
+function appendMessageToFeed(msg, { stickToBottom = false } = {}) {
+  const listEl = $('messageList');
+  const feed = visibleFeedMessages();
+  const isBlind = Boolean(msg.meta?.blind_round || msg.meta?.blind_sealed || msg.meta?.blind_round_id);
+  const prev = feed.length >= 2 ? feed[feed.length - 2] : null;
+  if (
+    state.view !== 'chat' || isBlind || !listEl?.childElementCount || listEl.querySelector('.empty-state') ||
+    !prev || feed[feed.length - 1]?.seq !== msg.seq || !sameLocalDay(prev.created_at, msg.created_at) ||
+    (state.unreadDividerSeq != null && Number(msg.seq) === Number(state.unreadDividerSeq))
+  ) {
+    return renderMessages({ stickToBottom });
+  }
+  const pane = $('viewChat');
+  const nearBottom = stickToBottom || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+  listEl.insertAdjacentHTML('beforeend', renderMessageHtml(msg, messageRenderState(), { grouped: isGroupedMsg(prev, msg) }));
+  if (msg.reply_to) {
+    const parent = state.messages.find((m) => m.seq === msg.reply_to);
+    if (parent) patchMessageInFeed(parent);
+  }
+  renderPlaybookStrip();
+  finishFeedPaint(feed.length, { nearBottom, stickToBottom, welcomeOnly: false });
+}
+
+function patchMessageInFeed(updated) {
+  if (state.view !== 'chat' || updated?.meta?.blind_round || updated?.meta?.blind_sealed || updated?.meta?.blind_round_id) {
+    return renderMessages({ stickToBottom: false });
+  }
+  const row = $('messageList')?.querySelector(`.msg-row[data-seq="${Number(updated.seq)}"]`);
+  if (!row) return renderMessages({ stickToBottom: false });
+  const feed = visibleFeedMessages();
+  const idx = feed.findIndex((m) => m.seq === updated.seq);
+  if (idx === -1) return renderMessages({ stickToBottom: false });
+  const prevNode = row.previousElementSibling;
+  const blockedGrouping = prevNode?.classList.contains('date-divider') || prevNode?.classList.contains('unread-divider');
+  const grouped = !blockedGrouping && isGroupedMsg(idx > 0 ? feed[idx - 1] : null, updated);
+  row.outerHTML = renderMessageHtml(updated, messageRenderState(), { grouped });
   if (state.speakingSeq != null) syncReadAloudUI();
   if (state.findInThread?.open) applyFindInThreadHighlights({ scroll: false });
+}
 
-  if (nearBottom) {
-    // Reading an empty room starts at the heading, even on a short phone.
-    if (!welcomeOnly) pane.scrollTop = pane.scrollHeight;
-    else if (stickToBottom) pane.scrollTop = 0;
-    state.unreadBelow = 0;
-    $('jumpBottomBtn').classList.add('hidden');
+function removeMessageFromFeed(seq, { replyTo = null } = {}) {
+  const listEl = $('messageList');
+  const row = listEl?.querySelector(`.msg-row[data-seq="${Number(seq)}"]`);
+  const feed = visibleFeedMessages();
+  if (state.view !== 'chat' || !row || !feed.length || row.querySelector('.blind-round-bar')) {
+    return renderMessages({ stickToBottom: false });
   }
+  const prevEl = row.previousElementSibling;
+  const nextEl = row.nextElementSibling;
+  row.remove();
+  if (prevEl?.classList.contains('date-divider') && (!nextEl || nextEl.classList.contains('date-divider'))) prevEl.remove();
+  if (nextEl?.classList.contains('msg-row')) {
+    const nextMsg = feed.find((m) => Number(m.seq) === Number(nextEl.dataset.seq));
+    if (nextMsg) patchMessageInFeed(nextMsg);
+  }
+  if (replyTo) {
+    const parent = state.messages.find((m) => m.seq === replyTo);
+    if (parent) patchMessageInFeed(parent);
+  }
+  renderPlaybookStrip();
+  finishFeedPaint(feed.length, { nearBottom: false });
 }
 
 function isFirstRunRoom() {
-  const hasFilters = Boolean(
-    state.search.trim() || state.pinnedOnly || state.mentionsOnly || (state.kindFilter && state.kindFilter !== 'all'),
-  );
-  if (state.view !== 'chat' || hasFilters) return false;
-  const nonSystemCount = (state.messages || []).filter((m) => m && m.sender !== 'system' && !m.deleted_at).length;
-  return nonSystemCount === 0;
+  if (state.view !== 'chat' || state.search.trim() || state.pinnedOnly || state.mentionsOnly || (state.kindFilter && state.kindFilter !== 'all')) return false;
+  return !(state.messages || []).some((m) => m && m.sender !== 'system' && !m.deleted_at);
 }
 
 function renderPlaybookStrip() {
@@ -3106,68 +2531,40 @@ function renderPlaybookStrip() {
   if (!strip) return;
   const show = isFirstRunRoom();
   strip.classList.toggle('hidden', !show);
-  if (show) {
-    const isSimple = state.uiMode === 'simple';
-    const missionHtml = renderMissionCard({
-      runnersEnabled: Boolean(state.publicConfig.runnersEnabled),
-      playbooksOpen: state.missionPlaybooksOpen,
-      uiMode: state.uiMode,
-    });
-    const playbooksHtml = state.missionPlaybooksOpen
-      ? `<div id="missionPlaybooksWrap" class="mission-playbooks-wrap">
-          <div class="playbook-strip-head">
-            <h3>${iconSvg('sparkles')}<span>${isSimple ? 'Starter Prompts' : 'Starter Prompts & Coding Playbooks'}</span></h3>
-            <span class="mono-meta">${isSimple ? '1-click prompts' : '1-click templates'}</span>
-          </div>
-          ${renderPlaybookCards({ mode: state.uiMode })}
-        </div>`
-      : '';
-    strip.innerHTML = missionHtml + playbooksHtml;
-  } else if (strip.innerHTML) {
-    strip.innerHTML = '';
-  }
+  if (!show) return patchHtml(strip, '');
+  const isSimple = state.uiMode === 'simple';
+  const missionHtml = renderMissionCard({ runnersEnabled: Boolean(state.publicConfig.runnersEnabled), playbooksOpen: state.missionPlaybooksOpen, uiMode: state.uiMode });
+  const playbooksHtml = state.missionPlaybooksOpen
+    ? `<div id="missionPlaybooksWrap" class="mission-playbooks-wrap"><div class="playbook-strip-head"><h3>${iconSvg('sparkles')}<span>${isSimple ? 'Starter Prompts' : 'Starter Prompts & Coding Playbooks'}</span></h3><span class="mono-meta">${isSimple ? '1-click prompts' : '1-click templates'}</span></div>${renderPlaybookCards({ mode: state.uiMode })}</div>`
+    : '';
+  patchHtml(strip, missionHtml + playbooksHtml);
 }
 
 function syncClaimsViewToggle() {
   const mode = state.claimsViewMode || 'list';
-  const isList = mode === 'list';
-  const isKanban = mode === 'kanban';
   const isWorktrees = mode === 'worktrees';
-  $('claimViewListBtn')?.classList.toggle('active', isList);
-  $('claimViewListBtn')?.setAttribute('aria-pressed', String(isList));
-  $('claimViewKanbanBtn')?.classList.toggle('active', isKanban);
-  $('claimViewKanbanBtn')?.setAttribute('aria-pressed', String(isKanban));
-  $('claimViewWorktreesBtn')?.classList.toggle('active', isWorktrees);
-  $('claimViewWorktreesBtn')?.setAttribute('aria-pressed', String(isWorktrees));
-
-  $('claimsFilterControls')?.classList.toggle('hidden', isWorktrees);
-  $('toggleClaimFormBtn')?.classList.toggle('hidden', isWorktrees);
-  $('refreshWorktreesBtn')?.classList.toggle('hidden', !isWorktrees);
-  $('toggleWorktreeFormBtn')?.classList.toggle('hidden', !isWorktrees);
-  if (isWorktrees) {
-    $('newClaimForm')?.classList.add('hidden');
-  } else {
-    $('newWorktreeForm')?.classList.add('hidden');
+  for (const [id, m] of [['claimViewListBtn', 'list'], ['claimViewKanbanBtn', 'kanban'], ['claimViewWorktreesBtn', 'worktrees']]) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.classList.toggle('active', mode === m);
+    btn.setAttribute('aria-pressed', String(mode === m));
   }
+  setHidden('claimsFilterControls', isWorktrees);
+  setHidden('toggleClaimFormBtn', isWorktrees);
+  setHidden('refreshWorktreesBtn', !isWorktrees);
+  setHidden('toggleWorktreeFormBtn', !isWorktrees);
+  setHidden(isWorktrees ? 'newClaimForm' : 'newWorktreeForm', true);
 }
 
 function setClaimsViewMode(mode) {
   const next = ['list', 'kanban', 'worktrees'].includes(mode) ? mode : 'list';
   state.claimsViewMode = next;
-  try {
-    localStorage.setItem('ahub_claims_view', next);
-  } catch {
-    /* ignore */
-  }
+  lsSet('ahub_claims_view', next);
   syncClaimsViewToggle();
-  if (next === 'worktrees') {
-    loadWorktrees();
-    return;
-  }
+  if (next === 'worktrees') return loadWorktrees();
   if (next === 'kanban' && $('claimStatusFilter')?.value === 'active') {
     $('claimStatusFilter').value = 'all';
-    loadClaims();
-    return;
+    return loadClaims();
   }
   renderClaims();
 }
@@ -3176,17 +2573,12 @@ async function loadWorktrees() {
   state.worktreesLoading = true;
   if (state.view === 'claims' && state.claimsViewMode === 'worktrees') renderClaims();
   try {
-    const wsQs = encodeURIComponent(state.workspaceId || 'default');
-    const data = await api(`/api/worktrees?workspace_id=${wsQs}`);
+    const data = await api(`/api/worktrees?workspace_id=${wsEnc()}`);
     state.worktreesIsGit = data?.is_git !== false;
     state.worktreesRepoRoot = String(data?.repo_root || '');
     state.worktrees = Array.isArray(data?.worktrees) ? data.worktrees : [];
-    if (
-      state.selectedWorktreeDiffId &&
-      !state.worktrees.some((w) => String(w.id || w.slug || w.name || w.branch || w.path || '') === state.selectedWorktreeDiffId)
-    ) {
-      state.selectedWorktreeDiffId = null;
-      state.selectedWorktreeDiff = null;
+    if (state.selectedWorktreeDiffId && !state.worktrees.some((w) => String(w.id || w.slug || w.name || w.branch || w.path || '') === state.selectedWorktreeDiffId)) {
+      state.selectedWorktreeDiffId = state.selectedWorktreeDiff = null;
     }
   } catch (err) {
     state.worktrees = [];
@@ -3202,113 +2594,60 @@ function renderClaims() {
   syncClaimsViewToggle();
   if (state.claimsViewMode === 'worktrees') {
     const q = state.search.trim().toLowerCase();
-    const visibleWorktrees = q
-      ? state.worktrees.filter((w) =>
-          `${w.id || ''} ${w.branch || ''} ${w.agent || ''} ${w.path || ''} ${w.head || ''}`.toLowerCase().includes(q),
-        )
-      : state.worktrees;
-    if (!state.worktreesIsGit) {
-      $('claimsCount').textContent = 'Not a git repo';
-    } else {
-      const managedCount = visibleWorktrees.filter((w) => w && !w.is_main).length;
-      $('claimsCount').textContent = `${managedCount} ${managedCount === 1 ? 'worktree' : 'worktrees'}`;
-    }
-    $('claimsList').innerHTML = renderWorktreesList({
-      isGit: state.worktreesIsGit,
-      repoRoot: state.worktreesRepoRoot,
-      worktrees: visibleWorktrees,
-      selectedDiffId: state.selectedWorktreeDiffId,
-      selectedDiff: state.selectedWorktreeDiff,
-      conflictError: state.worktreeConflict,
-      loading: state.worktreesLoading,
-    });
+    const visible = q ? state.worktrees.filter((w) => `${w.id || ''} ${w.branch || ''} ${w.agent || ''} ${w.path || ''} ${w.head || ''}`.toLowerCase().includes(q)) : state.worktrees;
+    const n = visible.filter((w) => w && !w.is_main).length;
+    setText('claimsCount', state.worktreesIsGit ? `${n} ${n === 1 ? 'worktree' : 'worktrees'}` : 'Not a git repo');
+    patchHtml('claimsList', renderWorktreesList({
+      isGit: state.worktreesIsGit, repoRoot: state.worktreesRepoRoot, worktrees: visible,
+      selectedDiffId: state.selectedWorktreeDiffId, selectedDiff: state.selectedWorktreeDiff,
+      conflictError: state.worktreeConflict, loading: state.worktreesLoading,
+    }));
     return;
   }
   const readyCount = state.claims.filter((c) => state.readyClaimKeys.has(c.scope_key) || c.is_ready === true).length;
-  const baseCount = `${state.claims.length} ${state.claims.length === 1 ? 'scope' : 'scopes'}`;
-  $('claimsCount').textContent = readyCount > 0 ? `${baseCount} · ${readyCount} ready` : baseCount;
-  if (state.claimsViewMode === 'kanban') {
-    $('claimsList').innerHTML = renderScopesKanban(state.claims, state.readyClaimKeys, {
-      releasedExpanded: state.kanbanReleasedExpanded,
-    });
-  } else {
-    $('claimsList').innerHTML = renderClaimsList(state.claims, state.readyClaimKeys);
-  }
+  const base = `${state.claims.length} ${state.claims.length === 1 ? 'scope' : 'scopes'}`;
+  setText('claimsCount', readyCount > 0 ? `${base} · ${readyCount} ready` : base);
+  patchHtml('claimsList', state.claimsViewMode === 'kanban'
+    ? renderScopesKanban(state.claims, state.readyClaimKeys, { releasedExpanded: state.kanbanReleasedExpanded })
+    : renderClaimsList(state.claims, state.readyClaimKeys));
+}
+
+function patchClaimInState(updated) {
+  if (!updated) return;
+  const idx = state.claims.findIndex((c) => String(c.id) === String(updated.id) || (updated.scope_key && c.scope_key === updated.scope_key));
+  if (idx >= 0) { state.claims[idx] = { ...state.claims[idx], ...updated }; renderClaims(); }
 }
 
 async function renewClaimLease(claimId, btn = null) {
   const id = String(claimId || '').trim();
   if (!id) return;
-  if (btn) btn.disabled = true;
-  try {
-    const res = await api(`/api/claims/${encodeURIComponent(id)}/renew`, {
-      method: 'POST',
-      body: JSON.stringify({ ttl_minutes: 60 }),
-    });
-    const updated = res?.claim || null;
-    if (updated) {
-      const idx = state.claims.findIndex(
-        (c) => String(c.id) === String(updated.id) || (updated.scope_key && c.scope_key === updated.scope_key),
-      );
-      if (idx >= 0) {
-        state.claims[idx] = { ...state.claims[idx], ...updated };
-        renderClaims();
-      }
-    }
-    const label = updated?.target || updated?.scope_key || `scope #${id}`;
-    showToast(`Lease renewed +60m for ${label}`, 'success', 2600);
+  await withBtnBusy(btn, null, () => withToast(async () => {
+    const res = await postJson(`/api/claims/${encodeURIComponent(id)}/renew`, { ttl_minutes: 60 });
+    patchClaimInState(res?.claim);
     await Promise.all([loadClaims(), loadOverview(), loadAttention()]);
-  } catch (err) {
-    showToast(err?.message || 'Could not renew lease', 'error');
-  } finally {
-    if (btn && btn.isConnected) btn.disabled = false;
-  }
+    return res?.claim;
+  }, { okMsg: (u) => `Lease renewed +60m for ${u?.target || u?.scope_key || `scope #${id}`}`, errMsg: 'Could not renew lease', duration: 2600 }));
 }
 
 async function handleRunClaimWorktree(claimId, btn = null) {
   const id = String(claimId || '').trim();
   if (!id) return;
-  const prevHtml = btn ? btn.innerHTML : '';
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = 'Starting…';
-  }
-  try {
+  await withBtnBusy(btn, 'Starting…', () => withToast(async () => {
     const channel = state.channel && state.channel !== 'all' ? state.channel : defaultChannelForWorkspace();
     const res = await runClaimInWorktree(id, { channel, workspace_id: state.workspaceId || 'default' });
-    const updated = res?.claim || null;
-    if (updated) {
-      const idx = state.claims.findIndex(
-        (c) => String(c.id) === String(updated.id) || (updated.scope_key && c.scope_key === updated.scope_key),
-      );
-      if (idx >= 0) {
-        state.claims[idx] = { ...state.claims[idx], ...updated };
-        renderClaims();
-      }
-    }
-    const agentHandle = String(updated?.owner || res?.worktree?.agent || '').trim();
-    const toastMsg = res?.bootstrapped
-      ? agentHandle
-        ? `Worktree created & @${agentHandle} started`
-        : 'Worktree created & agent started'
-      : agentHandle
-        ? `Worktree ready for @${agentHandle}`
-        : 'Worktree created for scope';
-    showToast(toastMsg, 'success', 3400);
-    await Promise.all([
-      loadClaims(),
-      loadWorktrees().catch(() => {}),
-      loadOverview().catch(() => {}),
-      loadNeedsYou().catch(() => {}),
-    ]);
-  } catch (err) {
-    showToast(err?.message || 'Could not start worktree for scope', 'error', 4500);
-  } finally {
-    if (btn && btn.isConnected) {
-      btn.disabled = false;
-      if (prevHtml) btn.innerHTML = prevHtml;
-    }
-  }
+    patchClaimInState(res?.claim);
+    await Promise.all([loadClaims(), loadWorktrees().catch(() => {}), loadOverview().catch(() => {}), loadNeedsYou().catch(() => {})]);
+    return res;
+  }, {
+    okMsg: (res) => {
+      const who = String(res?.claim?.owner || res?.worktree?.agent || '').trim();
+      return res?.bootstrapped
+        ? (who ? `Worktree created & @${who} started` : 'Worktree created & agent started')
+        : (who ? `Worktree ready for @${who}` : 'Worktree created for scope');
+    },
+    errMsg: 'Could not start worktree for scope',
+    duration: 3400,
+  }));
 }
 
 async function moveClaimStatus(scopeKey, nextStatus) {
@@ -3316,27 +2655,19 @@ async function moveClaimStatus(scopeKey, nextStatus) {
   const targetStatus = String(nextStatus || '').trim().toLowerCase();
   if (!key || !['active', 'blocked', 'done', 'released'].includes(targetStatus)) return;
   const existing = state.claims.find((c) => c.scope_key === key);
-  const prevStatus = existing ? existing.status : null;
+  const prevStatus = existing?.status || null;
   if (prevStatus === targetStatus) return;
-
-  // Optimistic update for responsive Kanban DnD & keyboard transitions
   if (existing) {
     existing.status = targetStatus;
     if (targetStatus === 'released') state.kanbanReleasedExpanded = true;
     renderClaims();
   }
   try {
-    await api('/api/claims/release', {
-      method: 'POST',
-      body: JSON.stringify({ scope_key: key, status: targetStatus }),
-    });
+    await postJson('/api/claims/release', { scope_key: key, status: targetStatus });
     showToast(`Scope marked ${targetStatus}`, 'success', 2000);
     await Promise.all([loadClaims(), loadOverview(), loadAttention()]);
   } catch (err) {
-    if (existing && prevStatus) {
-      existing.status = prevStatus;
-      renderClaims();
-    }
+    if (existing && prevStatus) { existing.status = prevStatus; renderClaims(); }
     showToast(err.message, 'error');
   }
 }
@@ -3344,18 +2675,14 @@ async function moveClaimStatus(scopeKey, nextStatus) {
 // ---------- v2.0 Swarm Radar, Attention Inbox, MCP Inspector, Sound, Diff Chips & Playbooks ----------
 
 function syncSoundToggleBtn() {
-  const on = isSoundEnabled();
+  const onSound = isSoundEnabled();
   const btn = $('soundToggleBtn');
   if (!btn) return;
-  btn.setAttribute('aria-pressed', String(on));
-  btn.classList.toggle('active-toggle', on);
-  btn.title = on
-    ? 'Audio cues ON (Ctrl+Shift+M) — click to mute'
-    : 'Audio cues OFF (Ctrl+Shift+M) — click to enable micro-chimes';
-  const icon = $('soundToggleIcon');
-  if (icon) icon.innerHTML = iconSvg(on ? 'volume' : 'volumeOff');
-  const mobLabel = $('mobileSoundLabel');
-  if (mobLabel) mobLabel.textContent = on ? 'Audio cues: ON' : 'Audio cues: OFF';
+  btn.setAttribute('aria-pressed', String(onSound));
+  btn.classList.toggle('active-toggle', onSound);
+  btn.title = onSound ? 'Audio cues ON (Ctrl+Shift+M) — click to mute' : 'Audio cues OFF (Ctrl+Shift+M) — click to enable micro-chimes';
+  patchHtml('soundToggleIcon', iconSvg(onSound ? 'volume' : 'volumeOff'));
+  setText('mobileSoundLabel', onSound ? 'Audio cues: ON' : 'Audio cues: OFF');
 }
 
 function toggleSoundCues() {
@@ -3369,75 +2696,40 @@ function renderAttention() {
   updateDocumentTitle();
   const slot = $('attentionStrip');
   if (!slot) return;
-  // Hide Attention strip on Command Board where Needs You owns attention
-  if (state.view === 'board') {
-    slot.innerHTML = '';
-    slot.classList.add('hidden');
-    return;
-  }
-  const html = renderAttentionStrip(state.attention, { expanded: state.attentionExpanded });
-  slot.innerHTML = html;
+  const html = state.view === 'board' ? '' : renderAttentionStrip(state.attention, { expanded: state.attentionExpanded });
+  patchHtml(slot, html);
   slot.classList.toggle('hidden', !html);
 }
 
 async function markAttentionRead() {
-  const actor = state.currentSender || state.publicConfig.defaultHuman || 'human';
-  const payload = {
-    agent: actor,
-    workspace_id: state.workspaceId || 'default',
-  };
-  try {
-    const res = await api('/api/attention/read', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+  await withToast(async () => {
+    const res = await postJson('/api/attention/read', { agent: activeActor(), workspace_id: state.workspaceId || 'default' });
     state.attentionExpanded = false;
-    if (res && typeof res.count === 'number') {
-      state.attention = res;
-      renderAttention();
-    } else if (res?.attention && typeof res.attention.count === 'number') {
-      state.attention = res.attention;
-      renderAttention();
-    } else {
-      await loadAttention();
-    }
-    showToast('Attention items marked read', 'success', 2000);
-  } catch (err) {
-    showToast(err.message || 'Could not clear attention items', 'error');
-  }
+    const next = typeof res?.count === 'number' ? res : typeof res?.attention?.count === 'number' ? res.attention : null;
+    if (next) { state.attention = next; renderAttention(); }
+    else await loadAttention();
+  }, { okMsg: 'Attention items marked read', errMsg: 'Could not clear attention items', duration: 2000 });
 }
 
 async function loadAttention() {
-  const actor = state.currentSender || state.publicConfig.defaultHuman || 'human';
-  const qs = new URLSearchParams({ agent: actor, workspace_id: state.workspaceId || 'default' });
   try {
-    const data = await api(`/api/attention?${qs.toString()}`);
-    if (data && typeof data === 'object') {
-      state.attention = data;
-      renderAttention();
-    }
-  } catch {
-    // Graceful no-op if backend endpoint unavailable
-  }
+    const qs = new URLSearchParams({ agent: activeActor(), workspace_id: state.workspaceId || 'default' });
+    const data = await api(`/api/attention?${qs}`);
+    if (data && typeof data === 'object') { state.attention = data; renderAttention(); }
+  } catch { /* optional */ }
 }
 
 // ---------- v3.4.0 Unified "Needs You" Inbox, Controlled Relay Gate & Compare Winner ----------
 
-function activeChannelObject() {
-  if (state.view !== 'chat' || !state.channel || state.channel === 'all') return null;
-  return state.channels.find((c) => c.name === state.channel) || null;
-}
+const activeChannelObject = () => (state.view === 'chat' && state.channel && state.channel !== 'all' ? state.channels.find((c) => c.name === state.channel) || null : null);
+const channelRelayMode = (ch) => (String(ch?.relay_mode || ch?.meta?.relay_mode || 'auto').toLowerCase() === 'review' ? 'review' : 'auto');
 
 function syncRelayModeBtn() {
-  const btn = $('relayModeBtn');
-  const label = $('relayModeLabel');
-  const mobBtn = $('mobileRelayModeBtn');
-  const mobLabel = $('mobileRelayModeLabel');
   const ch = activeChannelObject();
   const visible = !isTeammateSession() && Boolean(ch);
-  const mode = String(ch?.relay_mode || ch?.meta?.relay_mode || 'auto').toLowerCase() === 'review' ? 'review' : 'auto';
-  const isReview = mode === 'review';
+  const isReview = channelRelayMode(ch) === 'review';
   const text = isReview ? 'Relay: Review' : 'Relay: Auto';
+  const btn = $('relayModeBtn');
   if (btn) {
     btn.classList.toggle('hidden', !visible);
     btn.classList.toggle('is-review', isReview);
@@ -3446,92 +2738,50 @@ function syncRelayModeBtn() {
       ? `Relay gate ON for #${channelLabel(ch)} — agent-to-agent relays wait for your approval`
       : `Relay gate AUTO for #${channelLabel(ch)} — click to require review before forwarding`;
   }
-  if (label) label.textContent = text;
-  if (mobBtn) mobBtn.classList.toggle('hidden', !visible);
-  if (mobLabel) mobLabel.textContent = text;
+  setText('relayModeLabel', text);
+  setHidden('mobileRelayModeBtn', !visible);
+  setText('mobileRelayModeLabel', text);
 }
 
 async function toggleActiveChannelRelayMode() {
   const ch = activeChannelObject();
   if (!ch) return;
-  const cur = String(ch.relay_mode || ch.meta?.relay_mode || 'auto').toLowerCase() === 'review' ? 'review' : 'auto';
-  const next = cur === 'review' ? 'auto' : 'review';
-  const btn = $('relayModeBtn');
-  if (btn) btn.disabled = true;
-  try {
+  const next = channelRelayMode(ch) === 'review' ? 'auto' : 'review';
+  await withBtnBusy($('relayModeBtn'), null, () => withToast(async () => {
     const res = await setChannelRelayMode(ch.name, next);
     const applied = String(res?.relay_mode || next).toLowerCase() === 'review' ? 'review' : 'auto';
     ch.relay_mode = applied;
     syncRelayModeBtn();
-    showToast(
-      applied === 'review'
-        ? `#${channelLabel(ch)} relay mode: Review before forwarding`
-        : `#${channelLabel(ch)} relay mode: Auto`,
-      'success',
-      2400,
-    );
     loadNeedsYou().catch(() => {});
-  } catch (err) {
-    showToast(err?.message || 'Could not update relay mode', 'error');
-  } finally {
-    if (btn) btn.disabled = false;
-  }
+    return applied;
+  }, {
+    okMsg: (applied) => `#${channelLabel(ch)} relay mode: ${applied === 'review' ? 'Review before forwarding' : 'Auto'}`,
+    errMsg: 'Could not update relay mode',
+    duration: 2400,
+  }));
 }
 
 function computeNeedsYouCount(data) {
   if (!data || typeof data !== 'object') return 0;
-  if (typeof data.total_count === 'number' && Number.isFinite(data.total_count)) {
-    return Math.max(0, data.total_count);
-  }
-  return (
-    (Array.isArray(data.computer_approvals) ? data.computer_approvals.length : 0) +
-    (Array.isArray(data.pending_relays) ? data.pending_relays.length : 0) +
-    (Array.isArray(data.pending_approvals) ? data.pending_approvals.length : 0) +
-    (Array.isArray(data.paused_agents) ? data.paused_agents.length : 0) +
-    (Array.isArray(data.expiring_leases) ? data.expiring_leases.length : 0) +
-    (Array.isArray(data.ready_blind_rounds) ? data.ready_blind_rounds.length : 0) +
-    (Array.isArray(data.unmerged_worktrees) ? data.unmerged_worktrees.length : 0) +
-    (Array.isArray(data.usage_alerts) ? data.usage_alerts.length : 0)
-  );
+  if (typeof data.total_count === 'number' && Number.isFinite(data.total_count)) return Math.max(0, data.total_count);
+  return ['computer_approvals', 'pending_relays', 'pending_approvals', 'paused_agents', 'expiring_leases', 'ready_blind_rounds', 'unmerged_worktrees', 'usage_alerts']
+    .reduce((n, k) => n + (Array.isArray(data[k]) ? data[k].length : 0), 0);
 }
 
 function renderNeedsYouPill() {
   const total = computeNeedsYouCount(state.needsYou);
-  const btn = $('needsYouBtn');
-  const txt = $('needsYouText');
-  const badge = $('needsYouCountBadge');
   const show = !isTeammateSession() && total > 0;
-  if (btn) {
-    btn.classList.toggle('hidden', !show);
-    btn.classList.toggle('has-items', show);
-  }
-  if (txt) txt.textContent = `Needs you · ${total}`;
-  if (badge) badge.textContent = String(total);
+  const btn = $('needsYouBtn');
+  if (btn) { btn.classList.toggle('hidden', !show); btn.classList.toggle('has-items', show); }
+  setText('needsYouText', `Needs you · ${total}`);
+  setText('needsYouCountBadge', String(total));
 }
 
 function preserveRelayTextareaFocus(container, renderFn) {
   if (!container) return;
   const active = document.activeElement;
-  const focusedRelayId =
-    active && container.contains(active) && active.matches?.('[data-relay-edit-input]')
-      ? active.dataset.relayEditInput
-      : null;
-  const selStart = focusedRelayId != null ? active.selectionStart : null;
-  const selEnd = focusedRelayId != null ? active.selectionEnd : null;
-  renderFn();
-  if (focusedRelayId != null) {
-    const nextTa = container.querySelector(`[data-relay-edit-input="${CSS.escape(focusedRelayId)}"]`);
-    if (nextTa) {
-      nextTa.focus();
-      if (selStart != null && selEnd != null) {
-        try {
-          nextTa.setSelectionRange(selStart, selEnd);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
+  const relayId = active && container.contains(active) && active.matches?.('[data-relay-edit-input]') ? active.dataset.relayEditInput : null;
+  preserveFocus(container, relayId != null ? `[data-relay-edit-input="${CSS.escape(relayId)}"]` : '', renderFn);
 }
 
 let renderedInbox = null;
@@ -3540,24 +2790,32 @@ function renderNeedsYouDrawerUI() {
   const dlg = $('needsYouDrawer');
   const body = $('needsYouBody');
   if (!dlg?.open || !body || isTeammateSession()) return;
-  const html = renderNeedsYouDrawer(state.needsYou || {}, {
-    drafts: state.relayDrafts,
-    busyIds: state.needsYouBusy,
-    usageWindows: state.usageWindows,
-  });
-  // Refreshes with no visible changes must not move focus or cancel a tap.
+  const html = renderNeedsYouDrawer(state.needsYou || {}, { drafts: state.relayDrafts, busyIds: state.needsYouBusy, usageWindows: state.usageWindows });
   if (html === renderedInbox) return;
-  const collapsed = new Set([...body.querySelectorAll('details.ny-section:not([open])')].map(el => el.className));
+  const collapsed = new Set([...body.querySelectorAll('details.ny-section:not([open])')].map((n) => n.className));
   preserveRelayTextareaFocus(body, () => {
     body.innerHTML = html;
-    for (const section of body.querySelectorAll('details.ny-section')) {
-      if (collapsed.has(section.className)) section.open = false;
-    }
+    for (const sec of body.querySelectorAll('details.ny-section')) if (collapsed.has(sec.className)) sec.open = false;
     renderedInbox = html;
   });
 }
 
-// Older servers return only alerts in the inbox response.
+async function withNeedsYouBusy(busyKey, fn, { banner = false, settings = false } = {}) {
+  const repaint = () => {
+    if (banner) renderInlineRelayBannerUI();
+    renderNeedsYouDrawerUI();
+    if (settings && $('settingsDialog')?.open) renderSettingsModal();
+  };
+  if (busyKey) state.needsYouBusy.add(busyKey);
+  repaint();
+  try {
+    return await fn();
+  } finally {
+    if (busyKey) state.needsYouBusy.delete(busyKey);
+    repaint();
+  }
+}
+
 async function loadUsageWindows() {
   if (isTeammateSession()) return null;
   const data = await getUsageWindows({ workspace_id: state.workspaceId || 'default' }).catch(() => null);
@@ -3570,72 +2828,49 @@ async function loadComputerUseStatus() {
     const data = await getComputerUseStatus();
     if (data && data.ok !== false) {
       state.computerStatus = data;
-      if ($('settingsDialog')?.open && state.settingsTab === 'safety') {
-        renderSettingsModal();
-      }
+      if ($('settingsDialog')?.open && state.settingsTab === 'safety') renderSettingsModal();
       return data;
     }
-  } catch {
-    // Graceful no-op if endpoint unavailable
-  }
+  } catch { /* optional */ }
   return null;
 }
 
 async function handleToggleComputerUse(nextEnabled, { requireApprovalForRead } = {}) {
   if (isTeammateSession() || state.computerBusy) return;
   const enabled = Boolean(nextEnabled);
-  const reqRead =
-    typeof requireApprovalForRead === 'boolean'
-      ? requireApprovalForRead
-      : state.computerStatus?.requireApprovalForRead !== false;
+  const reqRead = typeof requireApprovalForRead === 'boolean' ? requireApprovalForRead : state.computerStatus?.requireApprovalForRead !== false;
   state.computerBusy = true;
-  if (!enabled) state.needsYouBusy.add('computer:killswitch');
-  renderNeedsYouDrawerUI();
-  if ($('settingsDialog')?.open) renderSettingsModal();
   try {
-    const res = await toggleComputerUse({ enabled, requireApprovalForRead: reqRead });
-    if (res && res.ok !== false) {
-      state.computerStatus = res;
-    } else {
-      state.computerStatus = { ...(state.computerStatus || {}), enabled, requireApprovalForRead: reqRead };
-    }
-    showToast(
-      enabled ? 'Computer Use enabled (approval-gated)' : 'Computer Use disabled (Kill-Switch active)',
-      enabled ? 'success' : 'info',
-      3000,
-    );
-    await loadNeedsYou();
-  } catch (err) {
-    showToast(err?.message || 'Could not update Computer Use setting', 'error');
+    await withNeedsYouBusy(!enabled ? 'computer:killswitch' : '', () => withToast(async () => {
+      const res = await toggleComputerUse({ enabled, requireApprovalForRead: reqRead });
+      state.computerStatus = res && res.ok !== false ? res : { ...(state.computerStatus || {}), enabled, requireApprovalForRead: reqRead };
+      await loadNeedsYou();
+    }, {
+      okMsg: enabled ? 'Computer Use enabled (approval-gated)' : 'Computer Use disabled (Kill-Switch active)',
+      errMsg: 'Could not update Computer Use setting',
+      variant: enabled ? 'success' : 'info',
+      duration: 3000,
+    }), { settings: true });
   } finally {
     state.computerBusy = false;
-    state.needsYouBusy.delete('computer:killswitch');
     renderNeedsYouDrawerUI();
     if ($('settingsDialog')?.open) renderSettingsModal();
   }
 }
 
 async function handleDecideComputerApproval(id, decision) {
-  if (isTeammateSession()) return;
   const apId = String(id || '').trim();
-  if (!apId) return;
+  if (isTeammateSession() || !apId) return;
   const verb = String(decision || '').toLowerCase() === 'approve' ? 'approve' : 'deny';
-  state.needsYouBusy.add(`computer:${apId}`);
-  renderNeedsYouDrawerUI();
-  try {
+  await withNeedsYouBusy(`computer:${apId}`, () => withToast(async () => {
     await decideComputerApproval(apId, { decision: verb });
-    showToast(
-      verb === 'approve' ? 'Computer action approved' : 'Computer action denied',
-      verb === 'approve' ? 'success' : 'info',
-      2400,
-    );
     await Promise.all([loadNeedsYou(), loadComputerUseStatus()]);
-  } catch (err) {
-    showToast(err?.message || 'Could not resolve computer approval', 'error');
-  } finally {
-    state.needsYouBusy.delete(`computer:${apId}`);
-    renderNeedsYouDrawerUI();
-  }
+  }, {
+    okMsg: verb === 'approve' ? 'Computer action approved' : 'Computer action denied',
+    errMsg: 'Could not resolve computer approval',
+    variant: verb === 'approve' ? 'success' : 'info',
+    duration: 2400,
+  }));
 }
 
 async function handleExportComputerAudit() {
@@ -3643,44 +2878,27 @@ async function handleExportComputerAudit() {
   state.computerExporting = true;
   if ($('settingsDialog')?.open) renderSettingsModal();
   try {
-    const res = await getComputerAudit();
-    const entries = Array.isArray(res?.entries) ? res.entries : [];
-    const verified = res?.verified !== false;
-    state.computerAuditVerified = verified;
-    if (state.computerStatus) {
-      state.computerStatus = {
-        ...state.computerStatus,
-        auditCount: Number(res?.count ?? entries.length),
-        auditRootHash: res?.root_hash ?? state.computerStatus.auditRootHash ?? '',
-      };
-    }
-    const payload = JSON.stringify(
-      {
-        exported_at: new Date().toISOString(),
-        verified,
-        count: Number(res?.count ?? entries.length),
-        root_hash: res?.root_hash || '',
-        entries,
-      },
-      null,
-      2,
-    );
-    const blob = new Blob([payload], { type: 'application/json' });
-    const objUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objUrl;
-    a.download = 'agent-hub-computer-audit.json';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-    showToast(
-      `Exported ${entries.length} computer audit ${entries.length === 1 ? 'entry' : 'entries'}${verified ? ' (SHA-256 verified)' : ''}`,
-      'success',
-      3000,
-    );
-  } catch (err) {
-    showToast(err?.message || 'Could not export Computer Use audit log', 'error');
+    await withToast(async () => {
+      const res = await getComputerAudit();
+      const entries = Array.isArray(res?.entries) ? res.entries : [];
+      const verified = res?.verified !== false;
+      state.computerAuditVerified = verified;
+      if (state.computerStatus) {
+        state.computerStatus = { ...state.computerStatus, auditCount: Number(res?.count ?? entries.length), auditRootHash: res?.root_hash ?? state.computerStatus.auditRootHash ?? '' };
+      }
+      const payload = JSON.stringify({ exported_at: new Date().toISOString(), verified, count: Number(res?.count ?? entries.length), root_hash: res?.root_hash || '', entries }, null, 2);
+      const objUrl = URL.createObjectURL(new Blob([payload], { type: 'application/json' }));
+      const a = Object.assign(document.createElement('a'), { href: objUrl, download: 'agent-hub-computer-audit.json' });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+      return { count: entries.length, verified };
+    }, {
+      okMsg: ({ count, verified }) => `Exported ${count} computer audit ${count === 1 ? 'entry' : 'entries'}${verified ? ' (SHA-256 verified)' : ''}`,
+      errMsg: 'Could not export Computer Use audit log',
+      duration: 3000,
+    });
   } finally {
     state.computerExporting = false;
     if ($('settingsDialog')?.open) renderSettingsModal();
@@ -3690,23 +2908,12 @@ async function handleExportComputerAudit() {
 function renderInlineRelayBannerUI() {
   const slot = $('relayGateBanner');
   if (!slot) return;
-  if (state.view !== 'chat') {
-    slot.innerHTML = '';
-    slot.classList.add('hidden');
-    return;
-  }
-  const html = renderInlineRelayCards(state.pendingRelays, {
-    channel: state.channel,
-    drafts: state.relayDrafts,
-    busyIds: state.needsYouBusy,
-  });
-  if (!html) {
-    slot.innerHTML = '';
-    slot.classList.add('hidden');
-    return;
-  }
-  slot.classList.remove('hidden');
+  const html = state.view === 'chat' ? renderInlineRelayCards(state.pendingRelays, { channel: state.channel, drafts: state.relayDrafts, busyIds: state.needsYouBusy }) : '';
+  slot.classList.toggle('hidden', !html);
+  if (!html) return patchHtml(slot, '');
+  if (lastHtmlCache.get(slot) === html) return;
   preserveRelayTextareaFocus(slot, () => {
+    lastHtmlCache.set(slot, html);
     slot.innerHTML = html;
   });
 }
@@ -3736,15 +2943,12 @@ async function loadNeedsYou() {
     renderNeedsYouPill();
     renderNeedsYouDrawerUI();
     renderInlineRelayBannerUI();
-  } catch {
-    // Keep the previous snapshot if the server is temporarily unavailable.
-  }
+  } catch { /* keep previous snapshot */ }
 }
 
 function openNeedsYouDrawer() {
-  if (isTeammateSession()) return;
   const dlg = $('needsYouDrawer');
-  if (!dlg) return;
+  if (isTeammateSession() || !dlg) return;
   if (!dlg.open) dlg.showModal();
   renderNeedsYouPill();
   renderNeedsYouDrawerUI();
@@ -3756,62 +2960,31 @@ async function handleApproveRelay(relayId, cardEl = null) {
   if (!id) return;
   const ta = cardEl?.querySelector?.('[data-relay-edit-input]') || null;
   const editedBody = ta ? ta.value : state.relayDrafts.has(id) ? state.relayDrafts.get(id) : undefined;
-  state.needsYouBusy.add(`relay:${id}`);
-  renderInlineRelayBannerUI();
-  renderNeedsYouDrawerUI();
-  try {
+  await withNeedsYouBusy(`relay:${id}`, () => withToast(async () => {
     await approveRelay(id, editedBody);
     state.relayDrafts.delete(id);
-    showToast('Relay approved and forwarded', 'success', 2400);
     await loadNeedsYou();
-  } catch (err) {
-    showToast(err?.message || 'Could not approve relay', 'error');
-  } finally {
-    state.needsYouBusy.delete(`relay:${id}`);
-    renderInlineRelayBannerUI();
-    renderNeedsYouDrawerUI();
-  }
+  }, { okMsg: 'Relay approved and forwarded', errMsg: 'Could not approve relay', duration: 2400 }), { banner: true });
 }
 
 async function handleDropRelay(relayId) {
   const id = String(relayId || '').trim();
   if (!id) return;
-  state.needsYouBusy.add(`relay:${id}`);
-  renderInlineRelayBannerUI();
-  renderNeedsYouDrawerUI();
-  try {
+  await withNeedsYouBusy(`relay:${id}`, () => withToast(async () => {
     await dropRelay(id);
     state.relayDrafts.delete(id);
-    showToast('Pending relay dropped', 'info', 2200);
     await loadNeedsYou();
-  } catch (err) {
-    showToast(err?.message || 'Could not drop relay', 'error');
-  } finally {
-    state.needsYouBusy.delete(`relay:${id}`);
-    renderInlineRelayBannerUI();
-    renderNeedsYouDrawerUI();
-  }
+  }, { okMsg: 'Pending relay dropped', errMsg: 'Could not drop relay', variant: 'info', duration: 2200 }), { banner: true });
 }
 
 async function handleNeedsYouToolApproval(id, decision) {
   const apId = String(id || '').trim();
   if (!apId) return;
-  const actor = state.currentSender || state.publicConfig.defaultHuman || 'human';
-  state.needsYouBusy.add(`approval:${apId}`);
-  renderNeedsYouDrawerUI();
-  try {
-    await api(`/api/runner/approvals/${encodeURIComponent(apId)}`, {
-      method: 'POST',
-      body: JSON.stringify({ decision: decision === 'deny' ? 'deny' : 'allow', message: '', by: actor }),
-    });
-    showToast(decision === 'deny' ? 'Tool approval denied' : 'Tool approved', decision === 'deny' ? 'info' : 'success', 2200);
+  const isDeny = decision === 'deny';
+  await withNeedsYouBusy(`approval:${apId}`, () => withToast(async () => {
+    await postJson(`/api/runner/approvals/${encodeURIComponent(apId)}`, { decision: isDeny ? 'deny' : 'allow', message: '', by: activeActor() });
     await Promise.all([loadNeedsYou(), loadAttention()]);
-  } catch (err) {
-    showToast(err?.message || 'Could not resolve tool approval', 'error');
-  } finally {
-    state.needsYouBusy.delete(`approval:${apId}`);
-    renderNeedsYouDrawerUI();
-  }
+  }, { okMsg: isDeny ? 'Tool approval denied' : 'Tool approved', errMsg: 'Could not resolve tool approval', variant: isDeny ? 'info' : 'success', duration: 2200 }));
 }
 
 async function handleResumePausedAgent({ agent, channel = '', seq = '', reason = '' }) {
@@ -3819,65 +2992,28 @@ async function handleResumePausedAgent({ agent, channel = '', seq = '', reason =
   if (!agentId) return;
   const targetChannel = String(channel || composerChannel() || 'general').trim();
   const seqNum = Number(seq || 0);
-  state.needsYouBusy.add(`resume:${agentId}`);
-  renderNeedsYouDrawerUI();
-  try {
-    if (reason === 'hop_ceiling' || seqNum > 0) {
-      await resumeHopCeiling({ channel: targetChannel, seq: seqNum, agent: agentId });
-      showToast(`Resumed @${agentId} in #${channelLabel(targetChannel)}`, 'success', 2400);
-    } else {
-      await api(`/api/agents/${encodeURIComponent(agentId)}/wake`, {
-        method: 'POST',
-        body: JSON.stringify({ channel: targetChannel }),
-      });
-      showToast(`Woke @${agentId} in #${channelLabel(targetChannel)}`, 'success', 2400);
-    }
+  const isHop = reason === 'hop_ceiling' || seqNum > 0;
+  await withNeedsYouBusy(`resume:${agentId}`, () => withToast(async () => {
+    if (isHop) await resumeHopCeiling({ channel: targetChannel, seq: seqNum, agent: agentId });
+    else await postJson(`/api/agents/${encodeURIComponent(agentId)}/wake`, { channel: targetChannel });
     await loadNeedsYou();
-  } catch (err) {
-    showToast(err?.message || `Could not resume @${agentId}`, 'error');
-  } finally {
-    state.needsYouBusy.delete(`resume:${agentId}`);
-    renderNeedsYouDrawerUI();
-  }
+  }, { okMsg: `${isHop ? 'Resumed' : 'Woke'} @${agentId} in #${channelLabel(targetChannel)}`, errMsg: `Could not resume @${agentId}`, duration: 2400 }));
 }
 
 async function handleReleaseAgentLeases(agentId, leaseKeysCsv = '') {
   const owner = String(agentId || '').trim();
   if (!owner) return;
-  state.needsYouBusy.add(`release-leases:${owner}`);
-  renderNeedsYouDrawerUI();
-  try {
-    let keys = String(leaseKeysCsv || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+  await withNeedsYouBusy(`release-leases:${owner}`, () => withToast(async () => {
+    let keys = String(leaseKeysCsv || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (!keys.length) {
-      const wsId = state.workspaceId || 'default';
-      const res = await api(`/api/claims?status=active&workspace_id=${encodeURIComponent(wsId)}`).catch(() => null);
-      keys = (res?.claims || [])
-        .filter((c) => String(c.owner || '').toLowerCase() === owner.toLowerCase() && c.scope_key)
-        .map((c) => c.scope_key);
+      const res = await api(`/api/claims?status=active&workspace_id=${wsEnc()}`).catch(() => null);
+      keys = (res?.claims || []).filter((c) => String(c.owner || '').toLowerCase() === owner.toLowerCase() && c.scope_key).map((c) => c.scope_key);
     }
-    if (!keys.length) {
-      showToast(`No active leases found for @${owner}`, 'info', 2200);
-      return;
-    }
-    await Promise.all(
-      keys.map((scope_key) =>
-        api('/api/claims/release', {
-          method: 'POST',
-          body: JSON.stringify({ scope_key, status: 'released' }),
-        }),
-      ),
-    );
-    showToast(`Released ${keys.length} ${keys.length === 1 ? 'lease' : 'leases'} held by @${owner}`, 'success', 2600);
+    if (!keys.length) { showToast(`No active leases found for @${owner}`, 'info', 2200); return 0; }
+    await Promise.all(keys.map((scope_key) => postJson('/api/claims/release', { scope_key, status: 'released' })));
     await Promise.all([loadNeedsYou(), loadClaims(), loadOverview(), loadAttention()]);
-  } catch (err) {
-    showToast(err?.message || 'Could not release agent leases', 'error');
-  } finally {
-    state.needsYouBusy.delete(`release-leases:${owner}`);
-    renderNeedsYouDrawerUI();
-  }
+    return keys.length;
+  }, { okMsg: (n) => (n ? `Released ${n} ${n === 1 ? 'lease' : 'leases'} held by @${owner}` : ''), errMsg: 'Could not release agent leases', duration: 2600 }));
 }
 
 async function handleOpenWorktreeDiffFromNeedsYou(wtId) {
@@ -3889,173 +3025,71 @@ async function handleOpenWorktreeDiffFromNeedsYou(wtId) {
   switchView('claims');
   syncClaimsViewToggle();
   await loadWorktrees();
-  try {
-    const wsQs = encodeURIComponent(state.workspaceId || 'default');
-    const res = await api(`/api/worktrees/${encodeURIComponent(id)}/diff?workspace_id=${wsQs}`);
+  await withToast(async () => {
     state.selectedWorktreeDiffId = id;
-    state.selectedWorktreeDiff = res;
+    state.selectedWorktreeDiff = await api(`/api/worktrees/${encodeURIComponent(id)}/diff?workspace_id=${wsEnc()}`);
     renderClaims();
-  } catch (err) {
-    showToast(err?.message || 'Could not load worktree diff', 'error');
-  }
+  }, { errMsg: 'Could not load worktree diff' });
 }
 
 function handlePickCompareWinner(winner, rootSeq, thread = state.threadData) {
   if (!thread || thread.root.seq !== rootSeq) return;
-  if (!winner && reviewAnswers(thread).length < 2) {
-    showToast('Refresh to check for available answers.', 'info');
-    return;
-  }
+  if (!winner && reviewAnswers(thread).length < 2) return showToast('Refresh to check for available answers.', 'info');
   const fromLibrary = $('threadsDialog').open;
-  const sender = state.currentSender || state.publicConfig.defaultHuman || 'human';
+  const sender = activeActor();
   const workspace = state.workspaceId;
   openAnswerReview({
     thread: structuredClone(thread), winner, sender, agents: state.agents, notify: showToast, room: channelLabel(thread.root.channel),
     current: () => workspace === state.workspaceId &&
       (fromLibrary ? $('threadsDialog').open && !isTeammateSession() : state.threadData?.root?.seq === rootSeq) &&
-      sender === (state.currentSender || state.publicConfig.defaultHuman || 'human'),
+      sender === activeActor(),
   });
 }
 
 function bindNeedsYouAndRelayEvents() {
-  $('needsYouBtn')?.addEventListener('click', openNeedsYouDrawer);
-  $('closeNeedsYouBtn')?.addEventListener('click', () => $('needsYouDrawer')?.close());
-  $('refreshNeedsYouBtn')?.addEventListener('click', () => loadNeedsYou());
-  $('needsYouDrawer')?.addEventListener('click', (e) => {
-    if (e.target === $('needsYouDrawer')) $('needsYouDrawer').close();
-  });
-  $('relayModeBtn')?.addEventListener('click', toggleActiveChannelRelayMode);
-
+  onClick('needsYouBtn', openNeedsYouDrawer);
+  bindDialog('needsYouDrawer', 'closeNeedsYouBtn');
+  onClick('refreshNeedsYouBtn', () => loadNeedsYou());
+  onClick('relayModeBtn', toggleActiveChannelRelayMode);
   const handleRelayInput = (e) => {
     const ta = e.target.closest?.('[data-relay-edit-input]');
-    if (!ta) return;
-    state.relayDrafts.set(String(ta.dataset.relayEditInput), ta.value);
+    if (ta) state.relayDrafts.set(String(ta.dataset.relayEditInput), ta.value);
   };
-  $('relayGateBanner')?.addEventListener('input', handleRelayInput);
-  $('needsYouBody')?.addEventListener('input', handleRelayInput);
+  on('relayGateBanner', 'input', handleRelayInput);
+  on('needsYouBody', 'input', handleRelayInput);
 
-  const handleRelayClick = async (e) => {
-    const approveBtn = e.target.closest('[data-approve-relay]');
-    if (approveBtn) {
-      await handleApproveRelay(approveBtn.dataset.approveRelay, approveBtn.closest('.relay-gate-card'));
-      return true;
-    }
-    const dropBtn = e.target.closest('[data-drop-relay]');
-    if (dropBtn) {
-      await handleDropRelay(dropBtn.dataset.dropRelay);
-      return true;
-    }
-    return false;
-  };
-
-  $('relayGateBanner')?.addEventListener('click', async (e) => {
-    await handleRelayClick(e);
-  });
-
-  $('needsYouBody')?.addEventListener('click', async (e) => {
-    if (await handleRelayClick(e)) return;
-
-    const compApproveBtn = e.target.closest('[data-computer-approve]');
-    if (compApproveBtn) {
-      await handleDecideComputerApproval(compApproveBtn.dataset.computerApprove, 'approve');
-      return;
-    }
-
-    const compDenyBtn = e.target.closest('[data-computer-deny]');
-    if (compDenyBtn) {
-      await handleDecideComputerApproval(compDenyBtn.dataset.computerDeny, 'deny');
-      return;
-    }
-
-    if (e.target.closest('[data-computer-killswitch]')) {
-      await handleToggleComputerUse(false);
-      return;
-    }
-
-    const apToolBtn = e.target.closest('[data-ny-approve-tool], [data-ny-deny-tool]');
-    if (apToolBtn) {
-      const id = apToolBtn.dataset.nyApproveTool || apToolBtn.dataset.nyDenyTool;
-      const decision = apToolBtn.dataset.decision || (apToolBtn.dataset.nyDenyTool ? 'deny' : 'allow');
-      await handleNeedsYouToolApproval(id, decision);
-      return;
-    }
-
-    const resumeBtn = e.target.closest('[data-resume-hop]');
-    if (resumeBtn) {
-      await handleResumePausedAgent({
-        agent: resumeBtn.dataset.resumeHop,
-        channel: resumeBtn.dataset.resumeChannel || '',
-        seq: resumeBtn.dataset.resumeSeq || '',
-        reason: resumeBtn.dataset.resumeReason || '',
-      });
-      return;
-    }
-
-    const relLeasesBtn = e.target.closest('[data-release-agent-leases]');
-    if (relLeasesBtn) {
-      await handleReleaseAgentLeases(relLeasesBtn.dataset.releaseAgentLeases, relLeasesBtn.dataset.leaseKeys || '');
-      return;
-    }
-
-    const revealBtn = e.target.closest('[data-reveal-blind]');
-    if (revealBtn) {
-      await revealBlindRound(revealBtn.dataset.revealBlind, revealBtn);
-      await loadNeedsYou();
-      return;
-    }
-
-    const renewBtn = e.target.closest('[data-renew-claim]');
-    if (renewBtn) {
-      await renewClaimLease(renewBtn.dataset.renewClaim, renewBtn);
-      await loadNeedsYou();
-      return;
-    }
-
-    const releaseClaimBtn = e.target.closest('[data-ny-release-claim]');
-    if (releaseClaimBtn) {
-      await moveClaimStatus(releaseClaimBtn.dataset.nyReleaseClaim, 'released');
-      await loadNeedsYou();
-      return;
-    }
-
-    const wtDiffBtn = e.target.closest('[data-open-wt-diff]');
-    if (wtDiffBtn) {
-      await handleOpenWorktreeDiffFromNeedsYou(wtDiffBtn.dataset.openWtDiff);
-    }
-  });
+  const relayRoutes = [
+    ['[data-approve-relay]', (b) => handleApproveRelay(b.dataset.approveRelay, b.closest('.relay-gate-card'))],
+    ['[data-drop-relay]', (b) => handleDropRelay(b.dataset.dropRelay)],
+  ];
+  delegate('relayGateBanner', 'click', relayRoutes);
+  delegate('needsYouBody', 'click', [
+    ...relayRoutes,
+    ['[data-computer-approve]', (b) => handleDecideComputerApproval(b.dataset.computerApprove, 'approve')],
+    ['[data-computer-deny]', (b) => handleDecideComputerApproval(b.dataset.computerDeny, 'deny')],
+    ['[data-computer-killswitch]', () => handleToggleComputerUse(false)],
+    ['[data-ny-approve-tool], [data-ny-deny-tool]', (b) => handleNeedsYouToolApproval(b.dataset.nyApproveTool || b.dataset.nyDenyTool, b.dataset.decision || (b.dataset.nyDenyTool ? 'deny' : 'allow'))],
+    ['[data-resume-hop]', (b) => handleResumePausedAgent({ agent: b.dataset.resumeHop, channel: b.dataset.resumeChannel || '', seq: b.dataset.resumeSeq || '', reason: b.dataset.resumeReason || '' })],
+    ['[data-release-agent-leases]', (b) => handleReleaseAgentLeases(b.dataset.releaseAgentLeases, b.dataset.leaseKeys || '')],
+    ['[data-reveal-blind]', async (b) => { await revealBlindRound(b.dataset.revealBlind, b); await loadNeedsYou(); }],
+    ['[data-renew-claim]', async (b) => { await renewClaimLease(b.dataset.renewClaim, b); await loadNeedsYou(); }],
+    ['[data-ny-release-claim]', async (b) => { await moveClaimStatus(b.dataset.nyReleaseClaim, 'released'); await loadNeedsYou(); }],
+    ['[data-open-wt-diff]', (b) => handleOpenWorktreeDiffFromNeedsYou(b.dataset.openWtDiff)],
+  ]);
 }
 
 function syncInspectorPill() {
-  const pill = $('inspectorCountPill');
-  if (!pill) return;
   const count = state.mcpTraces.length;
-  pill.textContent = String(count);
-  pill.classList.toggle('hidden', count === 0);
+  setText('inspectorCountPill', String(count));
+  setHidden('inspectorCountPill', count === 0);
 }
 
 function renderInspector() {
   const body = $('inspectorBody');
   if (!body) return;
-  const activeEl = document.activeElement;
-  const restoreQueryFocus = Boolean(activeEl && body.contains(activeEl) && activeEl.matches?.('[data-trace-query]'));
-  const selStart = restoreQueryFocus ? activeEl.selectionStart : null;
-  const selEnd = restoreQueryFocus ? activeEl.selectionEnd : null;
-
-  body.innerHTML = renderMcpInspector(state.mcpTraces, state.mcpTraceFilter);
-
-  if (restoreQueryFocus) {
-    const nextInput = body.querySelector('[data-trace-query]');
-    if (nextInput) {
-      nextInput.focus();
-      if (selStart != null && selEnd != null) {
-        try {
-          nextInput.setSelectionRange(selStart, selEnd);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
+  preserveFocus(body, '[data-trace-query]', () => {
+    body.innerHTML = renderMcpInspector(state.mcpTraces, state.mcpTraceFilter);
+  });
 }
 
 async function loadMcpTraces() {
@@ -4067,15 +3101,12 @@ async function loadMcpTraces() {
       syncInspectorPill();
       if ($('inspectorDialog')?.open) renderInspector();
     }
-  } catch {
-    // Graceful no-op if backend endpoint unavailable
-  }
+  } catch { /* optional */ }
 }
 
 function openInspectorDialog() {
-  if (isTeammateSession()) return;
   const dlg = $('inspectorDialog');
-  if (!dlg) return;
+  if (isTeammateSession() || !dlg) return;
   syncLatestSeqDisplays();
   renderInspector();
   if (!dlg.open) dlg.showModal();
@@ -4083,37 +3114,23 @@ function openInspectorDialog() {
 }
 
 function toggleInspectorDialog() {
-  if (state.uiMode === 'simple') return;
   const dlg = $('inspectorDialog');
-  if (!dlg) return;
-  if (dlg.open) dlg.close();
-  else openInspectorDialog();
+  if (state.uiMode === 'simple' || !dlg) return;
+  if (dlg.open) dlg.close(); else openInspectorDialog();
 }
 
 function renderRadar() {
-  if (state.view !== 'radar') return;
   const container = $('viewRadar');
-  if (!container) return;
-  const radarState = {
-    ...state,
-    managed: managedAgentStates(),
-    claims: state.boardClaims.length ? state.boardClaims : state.claims,
-  };
-  container.innerHTML = renderSwarmGraph(radarState);
+  if (state.view !== 'radar' || !container) return;
+  container.innerHTML = renderSwarmGraph({ ...state, managed: managedAgentStates(), claims: state.boardClaims.length ? state.boardClaims : state.claims });
   bindSwarmGraphEvents(container, {
-    onSelectAgent(agentId) {
-      state.radarFilterAgent = agentId || 'all';
-    },
-    onInspectAgent(agentId) {
-      if (agentId && state.agents.some((a) => a.id === agentId)) {
-        openKitchenInspector(agentId);
-      }
-    },
-    onMentionAgent(agentId) {
-      if (!agentId) return;
+    onSelectAgent: (id) => { state.radarFilterAgent = id || 'all'; },
+    onInspectAgent: (id) => { if (id && state.agents.some((a) => a.id === id)) openKitchenInspector(id); },
+    onMentionAgent: (id) => {
+      if (!id) return;
       switchView('chat');
       const box = $('msgInput');
-      box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${agentId} `;
+      box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${id} `;
       syncComposerRows(box, 2, 8);
       persistCurrentDraft();
       updateNotifyBar();
@@ -4121,12 +3138,8 @@ function renderRadar() {
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
     },
-    onConnect() {
-      openConnectDialog();
-    },
-    onJumpSeq(seq, ch) {
-      jumpToMessageInChannel(seq, ch || null);
-    },
+    onConnect: openConnectDialog,
+    onJumpSeq: (seq, ch) => jumpToMessageInChannel(seq, ch || null),
   });
 }
 
@@ -4134,16 +3147,11 @@ async function loadRadarData() {
   try {
     const workspace = state.workspaceId;
     const wsQs = encodeURIComponent(workspace || 'default');
-    const [claimsRes, msgsRes] = await Promise.all([
-      api(`/api/claims?status=all&workspace_id=${wsQs}`),
-      api(`/api/messages?limit=60&mark_read=false&workspace_id=${wsQs}`),
-    ]);
+    const [claimsRes, msgsRes] = await Promise.all([api(`/api/claims?status=all&workspace_id=${wsQs}`), api(`/api/messages?limit=60&mark_read=false&workspace_id=${wsQs}`)]);
     if (workspace !== state.workspaceId) return;
     state.boardClaims = claimsRes.claims || [];
     state.boardMessages = msgsRes.messages || [];
-  } catch {
-    /* keep existing snapshot */
-  }
+  } catch { /* keep snapshot */ }
   renderRadar();
 }
 
@@ -4151,26 +3159,21 @@ function openPlaybooksDialog() {
   const dlg = $('playbooksDialog');
   const body = $('playbooksModalBody');
   if (!dlg || !body) return;
-  if ($('playbooksTitle')) {
-    $('playbooksTitle').textContent = state.uiMode === 'simple' ? 'Starter Prompts' : 'Starter Prompts & Playbooks';
-  }
-  body.innerHTML = renderPlaybookCards({ mode: state.uiMode });
+  setText('playbooksTitle', state.uiMode === 'simple' ? 'Starter Prompts' : 'Starter Prompts & Playbooks');
+  patchHtml(body, renderPlaybookCards({ mode: state.uiMode }));
   if (!dlg.open) dlg.showModal();
 }
 
 function launchPlaybook(playbookId) {
-  const allTemplates = [...EVERYDAY_STARTERS, ...PLAYBOOK_TEMPLATES];
-  const pb = allTemplates.find((p) => p.id === playbookId);
+  const pb = [...EVERYDAY_STARTERS, ...PLAYBOOK_TEMPLATES].find((p) => p.id === playbookId);
   if (!pb) return;
-  if ($('playbooksDialog')?.open) $('playbooksDialog').close();
+  $('playbooksDialog')?.close();
   switchView('chat');
   const box = $('msgInput');
   box.value = pb.prompt;
   if ($('kindSelect') && pb.kind) $('kindSelect').value = pb.kind;
   if ($('subjectInput')) $('subjectInput').value = pb.subject || '';
-  if (state.uiMode === 'full' && (pb.subject || (pb.kind && pb.kind !== 'chat'))) {
-    setComposerOptionsOpen(true);
-  }
+  if (state.uiMode === 'full' && (pb.subject || (pb.kind && pb.kind !== 'chat'))) setComposerOptionsOpen(true);
   syncComposerRows(box, 2, 8);
   persistCurrentDraft();
   updateNotifyBar();
@@ -4183,38 +3186,19 @@ function launchPlaybook(playbookId) {
 function renderDiffChipsBar() {
   const bar = $('diffChipsBar');
   if (!bar) return;
-  if (!state.diffChips.length) {
-    bar.innerHTML = '';
-    bar.classList.add('hidden');
-    return;
-  }
-  const chipsHtml = state.diffChips
-    .map((chip) => {
-      const ref = `${chip.file}:L${chip.line}`;
-      const note = chip.comment ? `<span class="diff-chip-comment" title="${escHtml(chip.comment)}">${escHtml(chip.comment)}</span>` : '';
-      return `<span class="diff-chip">
-        <button type="button" class="diff-chip-ref" data-open-file="${escHtml(ref)}" title="Open ${escHtml(ref)} in editor">${escHtml(ref)}</button>
-        ${note}
-        <button type="button" class="diff-chip-remove" data-remove-diff-chip="${escHtml(chip.id)}" aria-label="Remove ${escHtml(ref)} review chip">&times;</button>
-      </span>`;
-    })
-    .join('');
-  const clearBtn = state.diffChips.length > 1
-    ? `<button type="button" class="btn-secondary btn-xs" data-clear-diff-chips="1">Clear</button>`
-    : '';
-  bar.innerHTML = `<span class="diff-chips-head">Review chips</span><div class="diff-chips-list">${chipsHtml}</div>${clearBtn}`;
+  if (!state.diffChips.length) { patchHtml(bar, ''); return bar.classList.add('hidden'); }
+  const chipsHtml = state.diffChips.map((chip) => {
+    const ref = `${chip.file}:L${chip.line}`;
+    const note = chip.comment ? `<span class="diff-chip-comment" title="${escHtml(chip.comment)}">${escHtml(chip.comment)}</span>` : '';
+    return `<span class="diff-chip"><button type="button" class="diff-chip-ref" data-open-file="${escHtml(ref)}" title="Open ${escHtml(ref)} in editor">${escHtml(ref)}</button>${note}<button type="button" class="diff-chip-remove" data-remove-diff-chip="${escHtml(chip.id)}" aria-label="Remove ${escHtml(ref)} review chip">&times;</button></span>`;
+  }).join('');
+  patchHtml(bar, `<span class="diff-chips-head">Review chips</span><div class="diff-chips-list">${chipsHtml}</div>${state.diffChips.length > 1 ? '<button type="button" class="btn-secondary btn-xs" data-clear-diff-chips="1">Clear</button>' : ''}`);
   bar.classList.remove('hidden');
 }
 
 function attachDiffChip({ file, line, lineText = '', comment = '' } = {}) {
   if (!file || !(Number(line) > 0)) return;
-  const chip = {
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    file: String(file),
-    line: Number(line),
-    lineText: String(lineText || '').trim(),
-    comment: String(comment || '').trim(),
-  };
+  const chip = { id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, file: String(file), line: Number(line), lineText: String(lineText || '').trim(), comment: String(comment || '').trim() };
   state.diffChips.push(chip);
   renderDiffChipsBar();
   showToast(`Attached ${chip.file}:L${chip.line} (${state.diffChips.length} in composer)`, 'success', 2400);
@@ -4223,19 +3207,11 @@ function attachDiffChip({ file, line, lineText = '', comment = '' } = {}) {
 async function openFileInEditor(fileSpec) {
   const raw = String(fileSpec || '').trim();
   if (!raw) return;
-  const lineMatch = /^(.*?):(?:L)?(\d+)(?::\d+)?$/i.exec(raw);
-  const file = lineMatch && lineMatch[1] ? lineMatch[1] : raw;
-  const line = lineMatch ? Number(lineMatch[2]) : null;
+  const m = /^(.*?):(?:L)?(\d+)(?::\d+)?$/i.exec(raw);
+  const file = m?.[1] || raw;
+  const line = m ? Number(m[2]) : null;
   try {
-    const res = await api('/api/open-file', {
-      method: 'POST',
-      body: JSON.stringify({
-        file,
-        path: file,
-        ...(line ? { line } : {}),
-        workspace_id: state.workspaceId || 'default',
-      }),
-    });
+    const res = await postJson('/api/open-file', { file, path: file, ...(line ? { line } : {}), workspace_id: state.workspaceId || 'default' });
     showToast(`Opened ${file}${line ? `:${line}` : ''}${res?.editor ? ` in ${res.editor}` : ''}`, 'success', 2200);
   } catch {
     await copyToClipboard(raw, `Copied ${raw}`);
@@ -4248,25 +3224,16 @@ async function decideProposal(seq, decision, note = '', cardEl = null) {
   const buttons = cardEl ? [...cardEl.querySelectorAll('[data-decide-seq]')] : [];
   buttons.forEach((b) => { b.disabled = true; });
   try {
-    const res = await api(`/api/messages/${numSeq}/decide`, {
-      method: 'POST',
-      body: JSON.stringify({
-        decision,
-        note: String(note || '').trim(),
-        agent: state.currentSender || state.publicConfig.defaultHuman || 'human',
-      }),
-    });
+    const res = await postJson(`/api/messages/${numSeq}/decide`, { decision, note: String(note || '').trim(), agent: activeActor() });
     if (res?.message) {
       const idx = state.messages.findIndex((m) => m.seq === numSeq);
       if (idx !== -1) state.messages[idx] = res.message;
       const bIdx = state.boardMessages.findIndex((m) => m.seq === numSeq);
       if (bIdx !== -1) state.boardMessages[bIdx] = res.message;
-      renderMessages({ stickToBottom: false });
+      patchMessageInFeed(res.message);
       if (state.view === 'radar') renderRadar();
       if (state.view === 'board') renderBoard();
-      if (state.threadSeq && (state.threadSeq === numSeq || state.threadData?.replies?.some((r) => r.seq === numSeq))) {
-        openThread(state.threadSeq, { refresh: true });
-      }
+      if (state.threadSeq && (state.threadSeq === numSeq || state.threadData?.replies?.some((r) => r.seq === numSeq))) openThread(state.threadSeq, { refresh: true });
     }
     playCue('done');
     showToast(`Proposal #${numSeq} ${String(decision).replace(/_/g, ' ')}`, 'success', 2600);
@@ -4279,14 +3246,11 @@ async function decideProposal(seq, decision, note = '', cardEl = null) {
 
 function clearRevealedSecrets(secretName = null) {
   if (secretName != null) {
-    const cur = state.revealedSecrets.get(secretName);
-    if (cur?.timerId) clearTimeout(cur.timerId);
+    clearTimeout(state.revealedSecrets.get(secretName)?.timerId);
     state.revealedSecrets.delete(secretName);
     return;
   }
-  for (const entry of state.revealedSecrets.values()) {
-    if (entry?.timerId) clearTimeout(entry.timerId);
-  }
+  for (const entry of state.revealedSecrets.values()) clearTimeout(entry?.timerId);
   state.revealedSecrets.clear();
 }
 
@@ -4297,100 +3261,69 @@ function syncLedgerTabUi() {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
   });
-  $('ledgerFindingsFilters')?.classList.toggle('hidden', tab !== 'findings');
-  $('toggleFindingFormBtn')?.classList.toggle('hidden', tab !== 'findings');
-  $('ledgerAddMemoryBtn')?.classList.toggle('hidden', tab !== 'memory');
-  $('ledgerAddSecretBtn')?.classList.toggle('hidden', tab !== 'secrets');
-  if (tab !== 'findings') $('newFindingForm')?.classList.add('hidden');
-  if (tab !== 'secrets') {
-    $('newSecretForm')?.classList.add('hidden');
-    clearRevealedSecrets();
-  }
-  if ($('ledgerFindingsBadge')) $('ledgerFindingsBadge').textContent = String(state.findings.length);
-  if ($('ledgerMemoryBadge')) $('ledgerMemoryBadge').textContent = String(state.ledgerMemory.length);
-  if ($('ledgerHandoffsBadge')) $('ledgerHandoffsBadge').textContent = String(state.ledgerHandoffs.length);
-  if ($('ledgerSecretsBadge')) $('ledgerSecretsBadge').textContent = String(state.ledgerSecrets.length);
+  setHidden('ledgerFindingsFilters', tab !== 'findings');
+  setHidden('toggleFindingFormBtn', tab !== 'findings');
+  setHidden('ledgerAddMemoryBtn', tab !== 'memory');
+  setHidden('ledgerAddSecretBtn', tab !== 'secrets');
+  if (tab !== 'findings') setHidden('newFindingForm', true);
+  if (tab !== 'secrets') { setHidden('newSecretForm', true); clearRevealedSecrets(); }
+  setText('ledgerFindingsBadge', String(state.findings.length));
+  setText('ledgerMemoryBadge', String(state.ledgerMemory.length));
+  setText('ledgerHandoffsBadge', String(state.ledgerHandoffs.length));
+  setText('ledgerSecretsBadge', String(state.ledgerSecrets.length));
 }
 
 function setLedgerTab(tab) {
-  const next = ['findings', 'memory', 'handoffs', 'secrets'].includes(tab) ? tab : 'findings';
-  state.ledgerTab = next;
+  state.ledgerTab = ['findings', 'memory', 'handoffs', 'secrets'].includes(tab) ? tab : 'findings';
   syncLedgerTabUi();
-  if (next === 'findings') renderFindings();
-  else if (next === 'memory') loadLedgerMemory();
-  else if (next === 'secrets') loadLedgerSecrets();
-  else loadLedgerHandoffs();
+  ({ findings: renderFindings, memory: loadLedgerMemory, secrets: loadLedgerSecrets, handoffs: loadLedgerHandoffs })[state.ledgerTab]();
 }
 
 function renderFindings() {
   syncLedgerTabUi();
   const tab = state.ledgerTab || 'findings';
   if (tab === 'memory') {
-    $('findingCount').textContent = `${state.ledgerMemory.length} ${state.ledgerMemory.length === 1 ? 'note' : 'notes'}`;
-    $('findingsList').innerHTML = renderLedgerMemoryList(state.ledgerMemory);
-    return;
+    setText('findingCount', `${state.ledgerMemory.length} ${state.ledgerMemory.length === 1 ? 'note' : 'notes'}`);
+    return patchHtml('findingsList', renderLedgerMemoryList(state.ledgerMemory));
   }
   if (tab === 'handoffs') {
-    $('findingCount').textContent = `${state.ledgerHandoffs.length} ${state.ledgerHandoffs.length === 1 ? 'handoff' : 'handoffs'}`;
-    $('findingsList').innerHTML = renderLedgerHandoffsList(state.ledgerHandoffs, state);
-    return;
+    setText('findingCount', `${state.ledgerHandoffs.length} ${state.ledgerHandoffs.length === 1 ? 'handoff' : 'handoffs'}`);
+    return patchHtml('findingsList', renderLedgerHandoffsList(state.ledgerHandoffs, state));
   }
   if (tab === 'secrets') {
     const q = state.search.trim().toLowerCase();
-    const visible = q
-      ? state.ledgerSecrets.filter((s) =>
-          `${s.name || ''} ${s.description || ''} ${(s.allowed_agents || []).join(' ')}`.toLowerCase().includes(q),
-        )
-      : state.ledgerSecrets;
-    $('findingCount').textContent = `${visible.length} ${visible.length === 1 ? 'secret' : 'secrets'}`;
-    $('findingsList').innerHTML = renderLedgerSecretsList(visible, { revealed: state.revealedSecrets });
-    return;
+    const visible = q ? state.ledgerSecrets.filter((s) => `${s.name || ''} ${s.description || ''} ${(s.allowed_agents || []).join(' ')}`.toLowerCase().includes(q)) : state.ledgerSecrets;
+    setText('findingCount', `${visible.length} ${visible.length === 1 ? 'secret' : 'secrets'}`);
+    return patchHtml('findingsList', renderLedgerSecretsList(visible, { revealed: state.revealedSecrets }));
   }
   const isSimple = state.uiMode === 'simple';
-  $('findingCount').textContent = `${state.findings.length} ${state.findings.length === 1 ? (isSimple ? 'note' : 'entry') : isSimple ? 'notes' : 'entries'}`;
-  $('findingsList').innerHTML = renderFindingsList(state.findings, state.publicConfig.labels, { uiMode: state.uiMode });
+  setText('findingCount', `${state.findings.length} ${state.findings.length === 1 ? (isSimple ? 'note' : 'entry') : isSimple ? 'notes' : 'entries'}`);
+  patchHtml('findingsList', renderFindingsList(state.findings, state.publicConfig.labels, { uiMode: state.uiMode }));
 }
 
 // ---------- v3.0 Resizable Panel, Split View, Git Diff, Terminal, Prompt Queue, Automations & Turn Actions ----------
 
-function isCompareThreadWide() {
-  if (!state.threadData) return false;
-  const agents = getCompareTargets(state.threadData.root);
-  return agents.length >= 2 && state.threadCompareMode !== 'linear';
-}
+const isCompareThreadWide = () => Boolean(state.threadData && getCompareTargets(state.threadData.root).length >= 2 && state.threadCompareMode !== 'linear');
 
 function applyRightPanelWidth({ expand = false, customWidth = null } = {}) {
   const shell = $('appShell');
   if (!shell) return;
   const isWide = Boolean(expand || state.diffOpen || isCompareThreadWide());
   shell.classList.toggle('right-is-wide', isWide);
-  if (window.innerWidth <= 1120) {
-    document.documentElement.style.removeProperty('--right-w');
-    return;
-  }
+  if (window.innerWidth <= 1120) return document.documentElement.style.removeProperty('--right-w');
   const maxAllowed = Math.max(360, Math.min(820, window.innerWidth - 480));
-  if (customWidth != null) {
-    const px = Math.max(260, Math.min(maxAllowed, Math.round(customWidth)));
-    document.documentElement.style.setProperty('--right-w', `${px}px`);
-    return;
-  }
-  if (isWide) {
-    const target = Math.max(state.rightPanelWidth, Math.min(680, maxAllowed));
-    document.documentElement.style.setProperty('--right-w', `${target}px`);
-  } else {
-    document.documentElement.style.setProperty('--right-w', `${Math.max(260, Math.min(maxAllowed, state.rightPanelWidth))}px`);
-  }
+  const px = customWidth != null
+    ? Math.max(260, Math.min(maxAllowed, Math.round(customWidth)))
+    : isWide ? Math.max(state.rightPanelWidth, Math.min(680, maxAllowed)) : Math.max(260, Math.min(maxAllowed, state.rightPanelWidth));
+  document.documentElement.style.setProperty('--right-w', `${px}px`);
 }
 
 function initRightPanelSplitter() {
   const handle = $('rightSplitter');
   if (!handle) return;
   applyRightPanelWidth();
-  let dragging = false;
-  let startX = 0;
-  let startW = 296;
-
-  handle.addEventListener('pointerdown', (e) => {
+  let dragging = false, startX = 0, startW = 296;
+  on(handle, 'pointerdown', (e) => {
     if (window.innerWidth <= 1120) return;
     dragging = true;
     startX = e.clientX;
@@ -4400,71 +3333,37 @@ function initRightPanelSplitter() {
     document.body.classList.add('is-resizing-panel');
     e.preventDefault();
   });
-
-  handle.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    const dx = startX - e.clientX;
-    applyRightPanelWidth({ customWidth: startW + dx });
-  });
-
+  on(handle, 'pointermove', (e) => { if (dragging) applyRightPanelWidth({ customWidth: startW + (startX - e.clientX) }); });
   const endDrag = (e) => {
     if (!dragging) return;
     dragging = false;
     handle.classList.remove('is-dragging');
     document.body.classList.remove('is-resizing-panel');
-    try {
-      handle.releasePointerCapture?.(e.pointerId);
-    } catch {
-      /* ignore */
-    }
+    try { handle.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
     const w = $('rightPanel')?.getBoundingClientRect().width;
-    if (w && !state.diffOpen && !isCompareThreadWide()) {
-      state.rightPanelWidth = saveRightPanelWidth(window.localStorage, w);
-    }
+    if (w && !state.diffOpen && !isCompareThreadWide()) state.rightPanelWidth = saveRightPanelWidth(window.localStorage, w);
   };
-  handle.addEventListener('pointerup', endDrag);
-  handle.addEventListener('pointercancel', endDrag);
-  handle.addEventListener('dblclick', () => {
-    state.rightPanelWidth = saveRightPanelWidth(window.localStorage, 296);
-    applyRightPanelWidth();
-  });
-  handle.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      e.preventDefault();
-      const delta = e.key === 'ArrowLeft' ? 24 : -24;
-      state.rightPanelWidth = saveRightPanelWidth(window.localStorage, state.rightPanelWidth + delta);
-      applyRightPanelWidth({ customWidth: state.rightPanelWidth });
-    }
+  on(handle, 'pointerup', endDrag);
+  on(handle, 'pointercancel', endDrag);
+  on(handle, 'dblclick', () => { state.rightPanelWidth = saveRightPanelWidth(window.localStorage, 296); applyRightPanelWidth(); });
+  on(handle, 'keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    state.rightPanelWidth = saveRightPanelWidth(window.localStorage, state.rightPanelWidth + (e.key === 'ArrowLeft' ? 24 : -24));
+    applyRightPanelWidth({ customWidth: state.rightPanelWidth });
   });
 }
 
 function recomputeChannelAttention() {
   const next = Object.create(null);
   const rank = { approval: 4, error: 3, running: 2, done: 1 };
-  const setStatus = (ch, st) => {
-    if (!ch || ch === 'all') return;
-    if (!next[ch] || rank[st] > rank[next[ch]]) next[ch] = st;
-  };
+  const setStatus = (ch, st) => { if (ch && ch !== 'all' && (!next[ch] || rank[st] > rank[next[ch]])) next[ch] = st; };
   const snap = runnerSnapshot();
-  for (const ap of snap.approvals || []) {
-    const run = (snap.live || []).find((r) => r.run_id === ap.run_id);
-    setStatus(run?.channel || ap.channel, 'approval');
-  }
-  for (const r of snap.live || []) {
-    setStatus(r.channel, r.status === 'awaiting_approval' ? 'approval' : 'running');
-  }
-  for (const prop of state.attention?.proposals || []) {
-    setStatus(prop.channel, 'approval');
-  }
-  for (const a of snap.agents || []) {
-    if (a.state?.budget_paused || a.state?.status === 'budget_paused' || a.state?.status === 'error') {
-      const ch = composerChannel();
-      if (ch) setStatus(ch, 'error');
-    }
-  }
-  for (const [ch, count] of Object.entries(state.unreadByChannel || {})) {
-    if (Number(count) > 0 && ch !== state.channel) setStatus(ch, 'done');
-  }
+  for (const ap of snap.approvals || []) setStatus((snap.live || []).find((r) => r.run_id === ap.run_id)?.channel || ap.channel, 'approval');
+  for (const r of snap.live || []) setStatus(r.channel, r.status === 'awaiting_approval' ? 'approval' : 'running');
+  for (const prop of state.attention?.proposals || []) setStatus(prop.channel, 'approval');
+  for (const a of snap.agents || []) if (a.state?.budget_paused || a.state?.status === 'budget_paused' || a.state?.status === 'error') setStatus(composerChannel(), 'error');
+  for (const [ch, count] of Object.entries(state.unreadByChannel || {})) if (Number(count) > 0 && ch !== state.channel) setStatus(ch, 'done');
   state.channelAttention = next;
 }
 
@@ -4472,30 +3371,17 @@ function jumpToNextBlocked() {
   const target = getNextBlockedTarget(state.lastBlockedId);
   if (target) {
     state.lastBlockedId = target.id;
-    if (target.kind === 'approval') {
-      jumpToApprovalById(target.id);
-      return true;
-    }
-    if (target.channel) {
-      selectChannel(target.channel);
-      switchView('chat');
-      return true;
-    }
+    if (target.kind === 'approval') { jumpToApprovalById(target.id); return true; }
+    if (target.channel) { selectChannel(target.channel); switchView('chat'); return true; }
   }
-  const props = Array.isArray(state.attention?.proposals) ? state.attention.proposals : [];
-  if (props.length) {
-    const p = props[0];
-    state.lastBlockedId = `prop:${p.seq}`;
-    jumpToMessageInChannel(Number(p.seq), p.channel || null);
-    return true;
-  }
+  const p = state.attention?.proposals?.[0];
+  if (p) { state.lastBlockedId = `prop:${p.seq}`; jumpToMessageInChannel(Number(p.seq), p.channel || null); return true; }
   showToast('No waiting approvals or blocked agents right now.', 'info', 2200);
   return false;
 }
 
-function activeGitRepo() {
-  return typeof state.diffSelectedRepo === 'string' ? state.diffSelectedRepo.trim() : '';
-}
+const activeGitRepo = () => (typeof state.diffSelectedRepo === 'string' ? state.diffSelectedRepo.trim() : '');
+const gitScopeBody = (extra = {}) => ({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, ...extra });
 
 function activeGitQueryParams(extra = {}) {
   const qs = new URLSearchParams();
@@ -4504,19 +3390,12 @@ function activeGitQueryParams(extra = {}) {
   if (state.workspaceId) qs.set('workspace', state.workspaceId);
   const repo = extra.repo !== undefined ? extra.repo : activeGitRepo();
   if (repo != null && String(repo).trim() !== '') qs.set('repo', String(repo).trim());
-  for (const [k, v] of Object.entries(extra)) {
-    if (k === 'repo') continue;
-    if (v != null && v !== '') qs.set(k, String(v));
-  }
+  for (const [k, v] of Object.entries(extra)) if (k !== 'repo' && v != null && v !== '') qs.set(k, String(v));
   return qs;
 }
 
 async function loadWorkspaceRepos() {
-  if (state.uiMode === 'simple' || isTeammateSession()) {
-    state.workspaceRepos = [];
-    state.diffSelectedRepo = '';
-    return [];
-  }
+  if (state.uiMode === 'simple' || isTeammateSession()) { state.workspaceRepos = []; state.diffSelectedRepo = ''; return []; }
   const workspace = state.workspaceId;
   const current = () => workspace === state.workspaceId && state.uiMode !== 'simple' && !isTeammateSession();
   try {
@@ -4526,14 +3405,8 @@ async function loadWorkspaceRepos() {
     state.workspaceRepos = repos;
     if (repos.length > 1) {
       const repoVal = (r) => String(r?.relPath ?? r?.id ?? r?.name ?? '').trim();
-      const valid = repos.some((r) => repoVal(r) === state.diffSelectedRepo);
-      if (!valid) {
-        const rootRepo = repos.find((r) => r?.isRoot) || repos[0];
-        state.diffSelectedRepo = repoVal(rootRepo);
-      }
-    } else {
-      state.diffSelectedRepo = '';
-    }
+      if (!repos.some((r) => repoVal(r) === state.diffSelectedRepo)) state.diffSelectedRepo = repoVal(repos.find((r) => r?.isRoot) || repos[0]);
+    } else state.diffSelectedRepo = '';
   } catch {
     if (!current()) return [];
     state.workspaceRepos = [];
@@ -4543,10 +3416,7 @@ async function loadWorkspaceRepos() {
 }
 
 async function loadProjectConfig() {
-  if (state.uiMode === 'simple' || isTeammateSession()) {
-    state.projectConfig = null;
-    return null;
-  }
+  if (state.uiMode === 'simple' || isTeammateSession()) { state.projectConfig = null; return null; }
   try {
     const res = await getProjectConfig({ workspace: state.workspaceId });
     state.projectConfig = res && typeof res === 'object' ? res : { ok: false, found: false, scripts: [] };
@@ -4561,54 +3431,32 @@ async function loadProjectConfig() {
 async function handleProjectScriptClick(e) {
   const previewBtn = e.target.closest('[data-open-preview-url]');
   if (previewBtn) {
-    if (isTeammateSession()) return true;
-    const url = String(previewBtn.dataset.openPreviewUrl || '').trim();
-    if (!url) return true;
-    await openBrowserDrawer();
-    await openBrowserUrl(url);
+    const url = !isTeammateSession() ? String(previewBtn.dataset.openPreviewUrl || '').trim() : '';
+    if (url) { await openBrowserDrawer(); await openBrowserUrl(url); }
     return true;
   }
   const scriptBtn = e.target.closest('[data-run-project-script]');
   if (scriptBtn) {
-    if (isTeammateSession()) return true;
-    const cmd = String(scriptBtn.dataset.runProjectScript || '').trim();
-    const name = String(scriptBtn.dataset.projectScriptName || '').trim();
-    const previewUrl = String(scriptBtn.dataset.projectScriptPreview || '').trim();
-    const autoOpen = scriptBtn.dataset.projectScriptAutoPreview === '1';
-    if (!cmd) return true;
-    if (!state.terminalOpen && state.splitMode !== 'terminal') {
-      await openTerminalDrawer();
-    }
-    await runTerminalCommand(cmd, name || cmd.slice(0, 40));
-    if (autoOpen && previewUrl) {
-      await openBrowserDrawer();
-      await openBrowserUrl(previewUrl);
+    const cmd = !isTeammateSession() ? String(scriptBtn.dataset.runProjectScript || '').trim() : '';
+    if (cmd) {
+      if (!state.terminalOpen && state.splitMode !== 'terminal') await openTerminalDrawer();
+      await runTerminalCommand(cmd, String(scriptBtn.dataset.projectScriptName || '').trim() || cmd.slice(0, 40));
+      const previewUrl = String(scriptBtn.dataset.projectScriptPreview || '').trim();
+      if (scriptBtn.dataset.projectScriptAutoPreview === '1' && previewUrl) { await openBrowserDrawer(); await openBrowserUrl(previewUrl); }
     }
     return true;
   }
   const initBtn = e.target.closest('[data-init-project-config]');
   if (initBtn) {
-    if (isTeammateSession()) return true;
-    initBtn.disabled = true;
-    try {
-      const res = await initProjectConfig({ workspace: state.workspaceId });
-      if (res?.config && typeof res.config === 'object') {
-        state.projectConfig = {
-          ...res.config,
-          ok: true,
-          found: true,
-          source: res.path || 'agent-hub.json',
-        };
-      } else {
-        await loadProjectConfig();
-      }
-      showToast(res?.created === false ? 'agent-hub.json already exists' : 'Created agent-hub.json', 'success', 2800);
-      if (state.diffOpen || state.splitMode === 'diff') renderDiffDrawerUI();
-      if (state.terminalOpen || state.splitMode === 'terminal') renderTerminalDrawerUI();
-    } catch (err) {
-      showToast(err?.message || 'Could not create agent-hub.json', 'error');
-    } finally {
-      if (initBtn.isConnected) initBtn.disabled = false;
+    if (!isTeammateSession()) {
+      await withBtnBusy(initBtn, null, () => withToast(async () => {
+        const res = await initProjectConfig({ workspace: state.workspaceId });
+        if (res?.config && typeof res.config === 'object') state.projectConfig = { ...res.config, ok: true, found: true, source: res.path || 'agent-hub.json' };
+        else await loadProjectConfig();
+        if (state.diffOpen || state.splitMode === 'diff') renderDiffDrawerUI();
+        if (state.terminalOpen || state.splitMode === 'terminal') renderTerminalDrawerUI();
+        return res;
+      }, { okMsg: (r) => (r?.created === false ? 'agent-hub.json already exists' : 'Created agent-hub.json'), errMsg: 'Could not create agent-hub.json', duration: 2800 }));
     }
     return true;
   }
@@ -4616,70 +3464,46 @@ async function handleProjectScriptClick(e) {
 }
 
 function renderWorkspaceGitBar() {
-  const bar = $('workspaceGitBar');
-  const diffBtn = $('diffToggleBtn');
-  const diffPill = $('diffCountPill');
   const st = state.gitStatus;
   const isGit = Boolean(st?.isGit) || state.workspaceRepos.length > 1;
   const isSimple = state.uiMode === 'simple';
-
+  const dirty = Number(st?.totals?.files ?? (st?.files || []).length ?? 0);
+  const bar = $('workspaceGitBar');
   if (bar) {
-    if (!isGit || isSimple) {
-      bar.classList.add('hidden');
-      bar.innerHTML = '';
-    } else {
-      const dirty = Number(st?.totals?.files ?? (st?.files || []).length ?? 0);
+    if (!isGit || isSimple) { bar.classList.add('hidden'); patchHtml(bar, ''); }
+    else {
       const branch = st?.branch || (state.workspaceRepos.length > 1 ? `${state.workspaceRepos.length} repos` : 'HEAD');
       const dirtyHtml = dirty > 0
         ? `<span class="ws-git-dirty" title="${dirty} changed ${dirty === 1 ? 'file' : 'files'}"><span class="ws-git-dot" aria-hidden="true"></span>${dirty}</span>`
         : '<span class="ws-git-clean mono-meta">clean</span>';
-      bar.innerHTML = `<button type="button" class="ws-git-pill" data-open-diff-drawer="1" title="Open Git Diff &amp; PR drawer (Ctrl+Shift+D)">
-        ${iconSvg('gitBranch')}
-        <span class="ws-git-branch">${escHtml(branch)}</span>
-        ${dirtyHtml}
-      </button>`;
+      patchHtml(bar, `<button type="button" class="ws-git-pill" data-open-diff-drawer="1" title="Open Git Diff &amp; PR drawer (Ctrl+Shift+D)">${iconSvg('gitBranch')}<span class="ws-git-branch">${escHtml(branch)}</span>${dirtyHtml}</button>`);
       bar.classList.remove('hidden');
     }
   }
-
-  if (diffBtn) {
-    diffBtn.classList.toggle('hidden', !isGit || isSimple);
-    diffBtn.classList.toggle('active-toggle', state.diffOpen || state.splitMode === 'diff');
+  if ($('diffToggleBtn')) {
+    $('diffToggleBtn').classList.toggle('hidden', !isGit || isSimple);
+    $('diffToggleBtn').classList.toggle('active-toggle', state.diffOpen || state.splitMode === 'diff');
   }
-  if (diffPill) {
-    const dirty = Number(st?.totals?.files ?? (st?.files || []).length ?? 0);
-    diffPill.textContent = dirty > 0 ? String(dirty) : '';
-    diffPill.classList.toggle('hidden', !isGit || dirty === 0);
-  }
+  setText('diffCountPill', dirty > 0 ? String(dirty) : '');
+  setHidden('diffCountPill', !isGit || dirty === 0);
 }
 
 async function loadGitStatus() {
-  if (state.uiMode === 'simple' || isTeammateSession()) {
-    state.gitStatus = null;
-    renderWorkspaceGitBar();
-    return null;
-  }
+  if (state.uiMode === 'simple' || isTeammateSession()) { state.gitStatus = null; renderWorkspaceGitBar(); return null; }
   const scope = activeGitQueryParams().toString();
   try {
     const ch = composerChannel();
-    const res = await getGitStatus({
-      channel: ch && ch !== 'all' ? ch : undefined,
-      workspace: state.workspaceId || undefined,
-      repo: activeGitRepo() || undefined,
-    });
+    const res = await getGitStatus({ channel: ch && ch !== 'all' ? ch : undefined, workspace: state.workspaceId || undefined, repo: activeGitRepo() || undefined });
     if (scope !== activeGitQueryParams().toString()) return null;
     state.gitStatus = res;
     const wt = res?.channel_worktree || res?.worktree || null;
-    if (composerChannel()) {
-      if (wt) state.channelWorktrees[composerChannel()] = wt;
-      else delete state.channelWorktrees[composerChannel()];
-    }
+    if (ch) { if (wt) state.channelWorktrees[ch] = wt; else delete state.channelWorktrees[ch]; }
   } catch {
     if (scope !== activeGitQueryParams().toString()) return null;
     state.gitStatus = { isGit: false };
   }
   renderWorkspaceGitBar();
-  lastKitchenBarHtml = null;
+  resetHtmlCache('kitchenBar');
   renderKitchenBarUI();
   return state.gitStatus;
 }
@@ -4689,8 +3513,7 @@ function eligibleManagedAgents(channel) {
   return Object.values(managedAgentStates()).filter(({ config: c, state: s }) =>
     c.enabled && !c.noChannels && (!c.channels?.length || c.channels.includes(channel)) &&
     !s?.auth_paused && !s?.budget_paused &&
-    isAgentInChannelRoom(c.id, { channelRoster, channel, role: c.role, reachability: state.reachability }),
-  );
+    isAgentInChannelRoom(c.id, { channelRoster, channel, role: c.role, reachability: state.reachability }));
 }
 
 function availableGitHubAgents() {
@@ -4698,17 +3521,14 @@ function availableGitHubAgents() {
   const channel = composerChannel();
   const channelRoster = activeChannelRoster(channel);
   const managed = managedAgentStates();
-  const managedIds = eligibleManagedAgents(channel).map(({ config }) => config.id);
   const regIds = (state.agents || [])
-    .filter((a) => a?.id && !managed[a.id] && isAgentInChannelRoom(a.id, { channelRoster, channel, agent: a, reachability: state.reachability }))
-    .filter((a) => a?.id && a.id !== 'system' && String(a.id).toLowerCase() !== defaultHuman && !a.metadata?.removed_at && !a.metadata?.retired_at)
+    .filter((a) => a?.id && !managed[a.id] && a.id !== 'system' && String(a.id).toLowerCase() !== defaultHuman && !a.metadata?.removed_at && !a.metadata?.retired_at &&
+      isAgentInChannelRoom(a.id, { channelRoster, channel, agent: a, reachability: state.reachability }))
     .map((a) => a.id);
-  return [...new Set([...managedIds, ...regIds])];
+  return [...new Set([...eligibleManagedAgents(channel).map(({ config }) => config.id), ...regIds])];
 }
 
-function prDraftKey() {
-  return JSON.stringify([state.workspaceId, composerChannel(), activeGitRepo(), state.gitStatus?.branch]);
-}
+const prDraftKey = () => JSON.stringify([state.workspaceId, composerChannel(), activeGitRepo(), state.gitStatus?.branch]);
 
 async function loadGitHubDrawerData(opts) {
   const unavailable = (err) => ({ ok: false, available: false, error: err?.message });
@@ -4717,81 +3537,43 @@ async function loadGitHubDrawerData(opts) {
 
 function renderDiffDrawerUI() {
   const ghAgents = availableGitHubAgents();
-  if (!state.githubSelectedAgent || !ghAgents.includes(state.githubSelectedAgent)) {
-    state.githubSelectedAgent = ghAgents[0] || '';
-  }
+  if (!state.githubSelectedAgent || !ghAgents.includes(state.githubSelectedAgent)) state.githubSelectedAgent = ghAgents[0] || '';
   if (!ghAgents.includes(state.githubCompareAgent) || state.githubCompareAgent === state.githubSelectedAgent) {
     state.githubCompareAgent = ghAgents.find((a) => a !== state.githubSelectedAgent) || '';
   }
   const html = renderDiffDrawer({
-    status: state.gitStatus,
-    diffData: state.gitDiff,
-    branches: state.gitBranches,
-    checkpoints: state.gitCheckpoints,
-    prStatus: state.gitPr,
-    repos: isTeammateSession() ? [] : state.workspaceRepos,
-    selectedRepo: state.diffSelectedRepo,
-    projectConfig: isTeammateSession() ? null : state.projectConfig,
-    scope: state.diffScope,
-    viewMode: state.diffViewMode,
-    selectedFile: state.diffSelectedFile,
-    fileFilter: state.diffFileFilter,
-    selectedCheckpoint: state.diffSelectedCheckpoint,
-    commitMessage: state.diffCommitMsg,
-    prFormOpen: state.diffPrDrafts.has(prDraftKey()),
-    prDraft: state.diffPrDrafts.get(prDraftKey()),
-    loading: state.diffLoading,
-    busyAction: state.diffBusy,
-    error: state.diffError,
-    diffChips: state.diffChips,
-    githubIssues: state.githubIssues,
-    githubPrs: state.githubPrs,
-    githubLoading: state.githubLoading,
-    githubError: state.githubError,
-    githubAgents: ghAgents,
-    githubSelectedAgent: state.githubSelectedAgent,
-    githubCompareAgent: state.githubCompareAgent,
+    status: state.gitStatus, diffData: state.gitDiff, branches: state.gitBranches, checkpoints: state.gitCheckpoints,
+    prStatus: state.gitPr, repos: isTeammateSession() ? [] : state.workspaceRepos, selectedRepo: state.diffSelectedRepo,
+    projectConfig: isTeammateSession() ? null : state.projectConfig, scope: state.diffScope, viewMode: state.diffViewMode,
+    selectedFile: state.diffSelectedFile, fileFilter: state.diffFileFilter, selectedCheckpoint: state.diffSelectedCheckpoint,
+    commitMessage: state.diffCommitMsg, prFormOpen: state.diffPrDrafts.has(prDraftKey()), prDraft: state.diffPrDrafts.get(prDraftKey()),
+    loading: state.diffLoading, busyAction: state.diffBusy, error: state.diffError, diffChips: state.diffChips,
+    githubIssues: state.githubIssues, githubPrs: state.githubPrs, githubLoading: state.githubLoading, githubError: state.githubError,
+    githubAgents: ghAgents, githubSelectedAgent: state.githubSelectedAgent, githubCompareAgent: state.githubCompareAgent,
   });
-  const targets = [];
-  if (state.diffOpen && $('diffBody')) targets.push($('diffBody'));
-  if (state.splitMode === 'diff' && $('splitPaneBody')) targets.push($('splitPaneBody'));
-  for (const el of targets) {
-    const focused = el.contains(document.activeElement) ? document.activeElement : null;
+  for (const container of [state.diffOpen ? $('diffBody') : null, state.splitMode === 'diff' ? $('splitPaneBody') : null].filter(Boolean)) {
+    const focused = container.contains(document.activeElement) ? document.activeElement : null;
     const selector = focused?.matches('[data-diff-filter]') ? '[data-diff-filter]'
       : focused?.closest('[data-diff-pr-form]') && focused.name ? `[data-diff-pr-form] [name="${focused.name}"]` : '';
-    const selection = selector && focused.selectionStart != null ? [focused.selectionStart, focused.selectionEnd] : null;
-    el.innerHTML = html;
-    if (selector) {
-      const inp = el.querySelector(selector);
-      if (inp) {
-        inp.focus();
-        if (selection) inp.setSelectionRange(...selection);
-      }
-    }
+    preserveFocus(container, selector, () => { container.innerHTML = html; });
   }
   if ($('diffSub') && state.gitStatus?.isGit) {
     if (state.diffScope === 'github') {
       const iCount = Array.isArray(state.githubIssues?.issues) ? state.githubIssues.issues.length : 0;
       const pCount = Array.isArray(state.githubPrs?.prs) ? state.githubPrs.prs.length : 0;
-      $('diffSub').textContent = `${state.gitStatus.branch || 'HEAD'} · ${iCount} ${iCount === 1 ? 'issue' : 'issues'} · ${pCount} ${pCount === 1 ? 'PR' : 'PRs'}`;
+      setText('diffSub', `${state.gitStatus.branch || 'HEAD'} · ${iCount} ${iCount === 1 ? 'issue' : 'issues'} · ${pCount} ${pCount === 1 ? 'PR' : 'PRs'}`);
     } else {
       const total = Number(state.gitStatus.totals?.files ?? (state.gitStatus.files || []).length ?? 0);
-      $('diffSub').textContent = `${state.gitStatus.branch || 'HEAD'} · ${total} changed ${total === 1 ? 'file' : 'files'}`;
+      setText('diffSub', `${state.gitStatus.branch || 'HEAD'} · ${total} changed ${total === 1 ? 'file' : 'files'}`);
     }
   }
 }
 
-// Switching from a diff to Issues & PRs while discovery is pending must not
-// send "github" as a git diff scope or let the older response repaint the drawer.
 let diffRevision = 0;
 async function refreshDiffDrawer({ loadAux = false } = {}) {
   const revision = ++diffRevision;
-  const scope = state.diffScope;
-  const github = scope === 'github';
-  const workspace = state.workspaceId;
-  const channel = composerChannel();
-  const current = () => revision === diffRevision && scope === state.diffScope &&
-    workspace === state.workspaceId && channel === composerChannel();
+  const scope = state.diffScope, github = scope === 'github', workspace = state.workspaceId, channel = composerChannel();
+  const current = () => revision === diffRevision && scope === state.diffScope && workspace === state.workspaceId && channel === composerChannel();
   state.diffLoading = true;
   state.githubLoading = github;
   state.diffError = state.githubError = '';
@@ -4799,64 +3581,39 @@ async function refreshDiffDrawer({ loadAux = false } = {}) {
   try {
     if (!isTeammateSession() && (loadAux || !state.workspaceRepos.length)) await loadWorkspaceRepos();
     if (!current()) return;
-    const repo = activeGitRepo();
-    const opts = {
-      channel: channel && channel !== 'all' ? channel : undefined,
-      workspace: workspace || undefined,
-      repo: repo || undefined,
-    };
+    const opts = { channel: channel && channel !== 'all' ? channel : undefined, workspace: workspace || undefined, repo: activeGitRepo() || undefined };
     const query = activeGitQueryParams().toString();
     const jobs = [loadGitStatus()];
-    if (!isTeammateSession() && (loadAux || state.projectConfig === null)) {
-      jobs.push(loadProjectConfig().catch(() => {}));
-    }
+    if (!isTeammateSession() && (loadAux || state.projectConfig === null)) jobs.push(loadProjectConfig().catch(() => {}));
     if (loadAux || !state.gitBranches || github) {
-      jobs.push(api(`/api/git/branches?${query}`).then((r) => {
-        if (current()) state.gitBranches = r;
-      }).catch(() => {}));
-      jobs.push(api(`/api/git/pr?${query}`).then((r) => {
-        if (current()) state.gitPr = r;
-      }).catch(() => { if (current()) state.gitPr = null; }));
+      jobs.push(api(`/api/git/branches?${query}`).then((r) => { if (current()) state.gitBranches = r; }).catch(() => {}));
+      jobs.push(api(`/api/git/pr?${query}`).then((r) => { if (current()) state.gitPr = r; }).catch(() => { if (current()) state.gitPr = null; }));
     }
     if (github) {
       jobs.push(loadGitHubDrawerData(opts).then(([issues, prs]) => {
         if (!current()) return;
         state.githubIssues = issues;
         state.githubPrs = prs;
-        if (issues.error && prs.error && issues.available !== false && prs.available !== false) {
-          state.githubError = issues.error;
-        }
+        if (issues.error && prs.error && issues.available !== false && prs.available !== false) state.githubError = issues.error;
       }));
     } else {
       if (loadAux || scope === 'checkpoint') {
-        const checkpoints = api(`/api/git/checkpoints?${query}`).then((r) => {
+        const cpJob = api(`/api/git/checkpoints?${query}`).then((r) => {
           if (!current()) return;
           state.gitCheckpoints = Array.isArray(r?.checkpoints) ? r.checkpoints : [];
-          if (!state.gitCheckpoints.some((c) => c.ref === state.diffSelectedCheckpoint)) {
-            state.diffSelectedCheckpoint = state.gitCheckpoints[0]?.ref || '';
-          }
+          if (!state.gitCheckpoints.some((c) => c.ref === state.diffSelectedCheckpoint)) state.diffSelectedCheckpoint = state.gitCheckpoints[0]?.ref || '';
         }).catch(() => {});
-        if (scope === 'checkpoint') await checkpoints;
-        else jobs.push(checkpoints);
+        if (scope === 'checkpoint') await cpJob; else jobs.push(cpJob);
       }
       if (!current()) return;
-      if (scope === 'checkpoint' && !state.diffSelectedCheckpoint) {
-        state.gitDiff = { ok: true, scope, files: [], diff: '' };
-      } else {
-        jobs.push(getGitDiff({
-          ...opts, scope, file: state.diffSelectedFile || undefined,
-          from: scope === 'checkpoint' ? state.diffSelectedCheckpoint : undefined,
-        }).then((r) => { if (current()) state.gitDiff = r; }));
-      }
+      if (scope === 'checkpoint' && !state.diffSelectedCheckpoint) state.gitDiff = { ok: true, scope, files: [], diff: '' };
+      else jobs.push(getGitDiff({ ...opts, scope, file: state.diffSelectedFile || undefined, from: scope === 'checkpoint' ? state.diffSelectedCheckpoint : undefined }).then((r) => { if (current()) state.gitDiff = r; }));
     }
     await Promise.all(jobs);
   } catch (err) {
     if (current()) state.diffError = err.message || 'Could not load git diff';
   } finally {
-    if (revision === diffRevision) {
-      state.diffLoading = state.githubLoading = false;
-      renderDiffDrawerUI();
-    }
+    if (revision === diffRevision) { state.diffLoading = state.githubLoading = false; renderDiffDrawerUI(); }
   }
 }
 
@@ -4864,21 +3621,13 @@ async function openDiffDrawer({ scope = null, file = '', fromRef = '' } = {}) {
   if (state.uiMode === 'simple') return;
   if (scope) state.diffScope = scope;
   if (file) state.diffSelectedFile = file;
-  if (fromRef) {
-    state.diffScope = 'checkpoint';
-    state.diffSelectedCheckpoint = fromRef;
-  }
-  if (state.splitMode === 'diff') {
-    await refreshDiffDrawer({ loadAux: true });
-    return;
-  }
+  if (fromRef) { state.diffScope = 'checkpoint'; state.diffSelectedCheckpoint = fromRef; }
+  if (state.splitMode === 'diff') return refreshDiffDrawer({ loadAux: true });
   state.diffOpen = true;
   state.inspectedAgentId = null;
   if (state.threadData) closeThread();
-  $('rosterMode')?.classList.add('hidden');
-  $('threadMode')?.classList.add('hidden');
-  $('kitchenMode')?.classList.add('hidden');
-  $('diffMode')?.classList.remove('hidden');
+  for (const id of ['rosterMode', 'threadMode', 'kitchenMode']) setHidden(id, true);
+  setHidden('diffMode', false);
   applyRightPanelWidth({ expand: true });
   renderWorkspaceGitBar();
   if (window.innerWidth <= 1120) openRightDrawer();
@@ -4887,476 +3636,228 @@ async function openDiffDrawer({ scope = null, file = '', fromRef = '' } = {}) {
 
 function closeDiffDrawer() {
   state.diffOpen = false;
-  $('diffMode')?.classList.add('hidden');
-  if (!state.threadData && !state.inspectedAgentId) $('rosterMode')?.classList.remove('hidden');
+  setHidden('diffMode', true);
+  if (!state.threadData && !state.inspectedAgentId) setHidden('rosterMode', false);
   applyRightPanelWidth();
   renderWorkspaceGitBar();
 }
 
+async function withDiffBusy(tag, fn) {
+  state.diffBusy = tag;
+  renderDiffDrawerUI();
+  try {
+    return await fn();
+  } finally {
+    state.diffBusy = '';
+    renderDiffDrawerUI();
+  }
+}
+
 function bindDiffContainerEvents(container) {
   if (!container) return;
-  container.addEventListener('input', (e) => {
+  const gitAction = (endpoint, extra, { busy = '', okMsg = '', aux = false } = {}) => {
+    const run = () => withToast(async () => {
+      await postJson(`/api/git/${endpoint}`, gitScopeBody(extra));
+      await refreshDiffDrawer(aux ? { loadAux: true } : undefined);
+    }, { okMsg });
+    return busy ? withDiffBusy(busy, run) : run();
+  };
+  on(container, 'input', (e) => {
     const prForm = e.target.closest('[data-diff-pr-form]');
     if (prForm) {
       const draft = state.diffPrDrafts.get(prDraftKey());
       if (draft) {
-        const fields = prForm.elements;
-        Object.assign(draft, { title: fields.title.value, body: fields.body.value, base: fields.base.value, draft: fields.draft.checked });
+        const f = prForm.elements;
+        Object.assign(draft, { title: f.title.value, body: f.body.value, base: f.base.value, draft: f.draft.checked });
       }
       return;
     }
     const filter = e.target.closest('[data-diff-filter]');
-    if (filter) {
-      state.diffFileFilter = filter.value;
-      renderDiffDrawerUI();
-      return;
-    }
+    if (filter) { state.diffFileFilter = filter.value; return renderDiffDrawerUI(); }
     const msgInp = e.target.closest('[data-diff-commit-form] input[name="message"]');
     if (msgInp) state.diffCommitMsg = msgInp.value;
   });
-  container.addEventListener('change', async (e) => {
-    const repoSel = e.target.closest('#diffRepoSelect, [data-diff-repo-select]');
-    if (repoSel) {
-      state.diffSelectedRepo = repoSel.value;
-      state.diffSelectedFile = '';
-      state.gitStatus = state.gitDiff = state.githubIssues = state.githubPrs = null;
-      state.gitBranches = null;
-      state.gitPr = null;
+  delegate(container, 'change', [
+    ['#diffRepoSelect, [data-diff-repo-select]', async (sel) => {
+      Object.assign(state, { diffSelectedRepo: sel.value, diffSelectedFile: '', gitStatus: null, gitDiff: null, githubIssues: null, githubPrs: null, gitBranches: null, gitPr: null });
       await refreshDiffDrawer({ loadAux: true });
-      return;
-    }
-    const brSel = e.target.closest('[data-diff-branch-select]');
-    if (brSel) {
-      try {
-        await api('/api/git/checkout', {
-          method: 'POST',
-          body: JSON.stringify({
-            channel: composerChannel(),
-            workspace: state.workspaceId,
-            repo: activeGitRepo() || undefined,
-            branch: brSel.value,
-          }),
-        });
-        showToast(`Switched branch to ${brSel.value}`, 'success');
-        await refreshDiffDrawer({ loadAux: true });
-      } catch (err) {
-        showToast(err.message, 'error');
-        await refreshDiffDrawer({ loadAux: true });
-      }
-      return;
-    }
-    const cpSel = e.target.closest('[data-diff-checkpoint-select]');
-    if (cpSel) {
-      state.diffSelectedCheckpoint = cpSel.value;
-      await refreshDiffDrawer();
-      return;
-    }
-    const ghAgentSel = e.target.closest('[data-gh-agent-select]');
-    if (ghAgentSel) {
-      state.githubSelectedAgent = ghAgentSel.value;
-      renderDiffDrawerUI();
-      return;
-    }
-    const ghCmpSel = e.target.closest('[data-gh-compare-agent-select]');
-    if (ghCmpSel) {
-      state.githubCompareAgent = ghCmpSel.value;
-      renderDiffDrawerUI();
-    }
-  });
-  container.addEventListener('submit', async (e) => {
-    const commitForm = e.target.closest('[data-diff-commit-form]');
-    if (commitForm) {
+    }],
+    ['[data-diff-branch-select]', async (sel) => {
+      await withToast(() => postJson('/api/git/checkout', gitScopeBody({ branch: sel.value })), { okMsg: `Switched branch to ${sel.value}` });
+      await refreshDiffDrawer({ loadAux: true });
+    }],
+    ['[data-diff-checkpoint-select]', (sel) => { state.diffSelectedCheckpoint = sel.value; return refreshDiffDrawer(); }],
+    ['[data-gh-agent-select]', (sel) => { state.githubSelectedAgent = sel.value; renderDiffDrawerUI(); }],
+    ['[data-gh-compare-agent-select]', (sel) => { state.githubCompareAgent = sel.value; renderDiffDrawerUI(); }],
+  ]);
+  delegate(container, 'submit', [
+    ['[data-diff-commit-form]', async (form, e) => {
       e.preventDefault();
-      const message = commitForm.querySelector('input[name="message"]')?.value?.trim() || '';
+      const message = form.querySelector('input[name="message"]')?.value?.trim() || '';
       if (!message) return showToast('Enter a commit message first.', 'info');
       const hasStaged = (state.gitStatus?.files || []).some((f) => f.staged);
-      state.diffBusy = 'commit';
-      renderDiffDrawerUI();
-      try {
-        await api('/api/git/commit', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, message, stageAll: !hasStaged }),
-        });
+      await withDiffBusy('commit', () => withToast(async () => {
+        await postJson('/api/git/commit', gitScopeBody({ message, stageAll: !hasStaged }));
         state.diffCommitMsg = '';
-        showToast('Committed changes', 'success');
         await refreshDiffDrawer({ loadAux: true });
-      } catch (err) {
-        showToast(err.message, 'error');
-      } finally {
-        state.diffBusy = '';
-        renderDiffDrawerUI();
-      }
-      return;
-    }
-    const prForm = e.target.closest('[data-diff-pr-form]');
-    if (prForm) {
+      }, { okMsg: 'Committed changes' }));
+    }],
+    ['[data-diff-pr-form]', async (form, e) => {
       e.preventDefault();
-      const key = prDraftKey();
-      const saved = state.diffPrDrafts.get(key);
+      const key = prDraftKey(), saved = state.diffPrDrafts.get(key);
       if (state.diffBusy || state.diffLoading || !saved) return;
-      const title = prForm.querySelector('input[name="title"]')?.value?.trim() || '';
-      const body = prForm.querySelector('textarea[name="body"]')?.value?.trim() || '';
-      const base = prForm.elements.base.value.trim();
-      const draft = prForm.querySelector('input[name="draft"]')?.checked === true;
+      const title = form.querySelector('input[name="title"]')?.value?.trim() || '';
+      const body = form.querySelector('textarea[name="body"]')?.value?.trim() || '';
+      const base = form.elements.base.value.trim();
+      const draft = form.querySelector('input[name="draft"]')?.checked === true;
       if (!title) return showToast('Enter a PR title.', 'info');
       Object.assign(saved, { title, body, base, draft, error: '' });
-      state.diffBusy = 'pr';
-      renderDiffDrawerUI();
-      try {
-        const res = await api('/api/git/pr', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined,
-            expected_branch: state.gitStatus.branch, expected_head: saved.generated?.head, title, body, base, draft }),
-        });
-        if (!res?.ok) throw new Error(res?.error || 'GitHub did not confirm this pull request.');
-        state.diffPrDrafts.delete(key);
-        const number = res.url?.match(/\/pull\/(\d+)/)?.[1];
-        showToast(number ? `Opened PR #${number}` : 'Pull request created', 'success');
-        await refreshDiffDrawer({ loadAux: true });
-      } catch (err) {
-        saved.error = err.message;
-        showToast(err.message, 'error');
-      } finally {
-        state.diffBusy = '';
-        renderDiffDrawerUI();
-      }
-    }
-  });
-  container.addEventListener('click', async (e) => {
+      await withDiffBusy('pr', async () => {
+        try {
+          const res = await postJson('/api/git/pr', gitScopeBody({ expected_branch: state.gitStatus.branch, expected_head: saved.generated?.head, title, body, base, draft }));
+          if (!res?.ok) throw new Error(res?.error || 'GitHub did not confirm this pull request.');
+          state.diffPrDrafts.delete(key);
+          const number = res.url?.match(/\/pull\/(\d+)/)?.[1];
+          showToast(number ? `Opened PR #${number}` : 'Pull request created', 'success');
+          await refreshDiffDrawer({ loadAux: true });
+        } catch (err) { saved.error = err.message; showToast(err.message, 'error'); }
+      });
+    }],
+  ]);
+  on(container, 'click', async (e) => {
     if ((container !== $('splitPaneBody') || state.splitMode === 'diff') && (await handleProjectScriptClick(e))) return;
-    const scopeBtn = e.target.closest('[data-diff-scope]');
-    if (scopeBtn) {
-      state.diffScope = scopeBtn.dataset.diffScope;
-      state.diffSelectedFile = '';
-      await refreshDiffDrawer({ loadAux: state.diffScope === 'checkpoint' });
-      return;
-    }
-    const viewBtn = e.target.closest('[data-diff-view]');
-    if (viewBtn) {
-      state.diffViewMode = viewBtn.dataset.diffView;
-      renderDiffDrawerUI();
-      return;
-    }
-    const selFile = e.target.closest('[data-diff-select-file]');
-    if (selFile) {
-      state.diffSelectedFile = selFile.dataset.diffSelectFile;
-      await refreshDiffDrawer();
-      return;
-    }
-    if (e.target.closest('[data-diff-refresh]')) {
-      await refreshDiffDrawer({ loadAux: true });
-      return;
-    }
-    const openFile = e.target.closest('[data-open-file]');
-    if (openFile) {
-      await openFileInEditor(openFile.dataset.openFile);
-      return;
-    }
-    const stageBtn = e.target.closest('[data-diff-stage]');
-    if (stageBtn) {
-      try {
-        await api('/api/git/stage', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, files: [stageBtn.dataset.diffStage] }),
+    const routes = [
+      ['[data-diff-scope]', (b) => { state.diffScope = b.dataset.diffScope; state.diffSelectedFile = ''; return refreshDiffDrawer({ loadAux: state.diffScope === 'checkpoint' }); }],
+      ['[data-diff-view]', (b) => { state.diffViewMode = b.dataset.diffView; renderDiffDrawerUI(); }],
+      ['[data-diff-select-file]', (b) => { state.diffSelectedFile = b.dataset.diffSelectFile; return refreshDiffDrawer(); }],
+      ['[data-diff-refresh]', () => refreshDiffDrawer({ loadAux: true })],
+      ['[data-open-file]', (b) => openFileInEditor(b.dataset.openFile)],
+      ['[data-diff-stage]', (b) => gitAction('stage', { files: [b.dataset.diffStage] })],
+      ['[data-diff-stage-all]', () => gitAction('stage', { files: [] })],
+      ['[data-diff-unstage]', (b) => gitAction('unstage', { files: [b.dataset.diffUnstage] })],
+      ['[data-diff-unstage-all]', () => gitAction('unstage', { files: [] })],
+      ['[data-diff-discard]', (b) => {
+        const fp = b.dataset.diffDiscard;
+        if (!window.confirm(`Discard local changes to ${fp}? This cannot be undone.`)) return;
+        return gitAction('discard', { files: [fp], includeUntracked: b.dataset.untracked === '1' }, { okMsg: `Discarded ${fp}` });
+      }],
+      ['[data-diff-push]', () => gitAction('push', { setUpstream: true }, { busy: 'push', okMsg: 'Pushed branch to remote', aux: true })],
+      ['[data-diff-pull]', () => gitAction('pull', {}, { busy: 'pull', okMsg: 'Pulled latest changes', aux: true })],
+      ['[data-pr-commits]', async () => {
+        const key = prDraftKey(), draft = state.diffPrDrafts.get(key);
+        if (!draft || state.diffBusy || state.diffLoading) return;
+        const base = draft.base.trim();
+        draft.error = '';
+        await withDiffBusy('pr-draft', async () => {
+          try {
+            const data = await api(`/api/git/pr/draft?${activeGitQueryParams({ base })}`);
+            if (key !== prDraftKey() || data.branch !== state.gitStatus?.branch || draft.base.trim() !== base) throw new Error('The branch or base changed while reading commits. Try again.');
+            for (const f of ['title', 'body']) if (!draft[f].trim() || draft[f] === draft.generated?.[f]) draft[f] = data[f];
+            draft.base = data.base;
+            draft.generated = data;
+          } catch (err) { draft.error = err.message; }
         });
-        await refreshDiffDrawer();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    if (e.target.closest('[data-diff-stage-all]')) {
-      try {
-        await api('/api/git/stage', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, files: [] }),
-        });
-        await refreshDiffDrawer();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const unstageBtn = e.target.closest('[data-diff-unstage]');
-    if (unstageBtn) {
-      try {
-        await api('/api/git/unstage', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, files: [unstageBtn.dataset.diffUnstage] }),
-        });
-        await refreshDiffDrawer();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    if (e.target.closest('[data-diff-unstage-all]')) {
-      try {
-        await api('/api/git/unstage', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, files: [] }),
-        });
-        await refreshDiffDrawer();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const discardBtn = e.target.closest('[data-diff-discard]');
-    if (discardBtn) {
-      const fp = discardBtn.dataset.diffDiscard;
-      const includeUntracked = discardBtn.dataset.untracked === '1';
-      if (!window.confirm(`Discard local changes to ${fp}? This cannot be undone.`)) return;
-      try {
-        await api('/api/git/discard', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, files: [fp], includeUntracked }),
-        });
-        showToast(`Discarded ${fp}`, 'info');
-        await refreshDiffDrawer();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    if (e.target.closest('[data-diff-push]')) {
-      state.diffBusy = 'push';
-      renderDiffDrawerUI();
-      try {
-        await api('/api/git/push', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined, setUpstream: true }),
-        });
-        showToast('Pushed branch to remote', 'success');
-        await refreshDiffDrawer({ loadAux: true });
-      } catch (err) {
-        showToast(err.message, 'error');
-      } finally {
-        state.diffBusy = '';
+      }],
+      ['[data-diff-toggle-pr]', (b) => {
+        const key = prDraftKey();
+        if (b.dataset.diffTogglePr === '1') state.diffPrDrafts.set(key, { title: '', body: '', base: '', draft: false });
+        else state.diffPrDrafts.delete(key);
         renderDiffDrawerUI();
-      }
-      return;
-    }
-    if (e.target.closest('[data-diff-pull]')) {
-      state.diffBusy = 'pull';
-      renderDiffDrawerUI();
-      try {
-        await api('/api/git/pull', {
-          method: 'POST',
-          body: JSON.stringify({ channel: composerChannel(), workspace: state.workspaceId, repo: activeGitRepo() || undefined }),
-        });
-        showToast('Pulled latest changes', 'success');
-        await refreshDiffDrawer({ loadAux: true });
-      } catch (err) {
-        showToast(err.message, 'error');
-      } finally {
-        state.diffBusy = '';
-        renderDiffDrawerUI();
-      }
-      return;
-    }
-    if (e.target.closest('[data-pr-commits]')) {
-      const key = prDraftKey();
-      const draft = state.diffPrDrafts.get(key);
-      if (!draft || state.diffBusy || state.diffLoading) return;
-      const base = draft.base.trim();
-      state.diffBusy = 'pr-draft';
-      draft.error = '';
-      renderDiffDrawerUI();
-      try {
-        const data = await api(`/api/git/pr/draft?${activeGitQueryParams({ base })}`);
-        if (key !== prDraftKey() || data.branch !== state.gitStatus?.branch || draft.base.trim() !== base) {
-          throw new Error('The branch or base changed while reading commits. Try again.');
-        }
-        // Rebuild only untouched fields, including when a refresh follows a new commit.
-        for (const field of ['title', 'body']) {
-          if (!draft[field].trim() || draft[field] === draft.generated?.[field]) draft[field] = data[field];
-        }
-        draft.base = data.base;
-        draft.generated = data;
-      } catch (err) {
-        draft.error = err.message;
-      } finally {
-        state.diffBusy = '';
-        renderDiffDrawerUI();
-      }
-      return;
-    }
-    const togglePr = e.target.closest('[data-diff-toggle-pr]');
-    if (togglePr) {
-      const key = prDraftKey();
-      if (togglePr.dataset.diffTogglePr === '1') state.diffPrDrafts.set(key, { title: '', body: '', base: '', draft: false });
-      else state.diffPrDrafts.delete(key);
-      renderDiffDrawerUI();
-      container.querySelector('[data-diff-pr-form] [name="title"]')?.focus();
-      return;
-    }
-    const fixIssueBtn = e.target.closest('[data-gh-fix-issue]');
-    if (fixIssueBtn) {
-      const num = Number(fixIssueBtn.dataset.ghFixIssue || 0);
-      if (!num) return;
-      const agent = state.githubSelectedAgent;
-      if (!availableGitHubAgents().includes(agent)) return showToast('Choose an AI in this room.', 'info');
-      state.diffBusy = `issue-${num}`;
-      renderDiffDrawerUI();
-      try {
-        const res = await startIssueWorktree(num, {
-          agent,
-          repo: activeGitRepo() || undefined,
-          blind: false,
-          base_branch: state.gitStatus?.branch || undefined,
-          channel: composerChannel(),
-          workspace: state.workspaceId || 'default',
-        });
-        const br = res?.worktree?.branch || `issue-${num}`;
-        showToast(`Started worktree ${br} for #${num} with @${agent}`, 'success', 3200);
-        loadNeedsYou().catch(() => {});
-        if (state.view === 'claims' && state.claimsViewMode === 'worktrees') loadWorktrees().catch(() => {});
-      } catch (err) {
-        showToast(err?.message || `Could not start worktree for issue #${num}`, 'error');
-      } finally {
-        state.diffBusy = '';
-        renderDiffDrawerUI();
-      }
-      return;
-    }
-    const blindIssueBtn = e.target.closest('[data-gh-blind-issue]');
-    if (blindIssueBtn) {
-      const num = Number(blindIssueBtn.dataset.ghBlindIssue || 0);
-      if (!num) return;
-      const agentsPool = availableGitHubAgents();
-      const first = state.githubSelectedAgent;
-      const second = state.githubCompareAgent;
-      if (!agentsPool.includes(first) || !agentsPool.includes(second) || first === second) return showToast('Choose two AIs in this room.', 'info');
-      state.diffBusy = `issue-blind-${num}`;
-      renderDiffDrawerUI();
-      try {
-        await startIssueWorktree(num, {
-          agents: [first, second],
-          repo: activeGitRepo() || undefined,
-          blind: true,
-          base_branch: state.gitStatus?.branch || undefined,
-          channel: composerChannel(),
-          workspace: state.workspaceId || 'default',
-        });
-        showToast(`Launched Blind Compare on issue #${num} (@${first} vs @${second})`, 'success', 3400);
-        loadNeedsYou().catch(() => {});
-      } catch (err) {
-        showToast(err?.message || `Could not start blind compare for issue #${num}`, 'error');
-      } finally {
-        state.diffBusy = '';
-        renderDiffDrawerUI();
-      }
-      return;
-    }
-    const prFeedbackBtn = e.target.closest('[data-gh-send-pr-feedback]');
-    if (prFeedbackBtn) {
-      const num = Number(prFeedbackBtn.dataset.ghSendPrFeedback || 0);
-      if (!num) return;
-      const agent = state.githubSelectedAgent;
-      const scope = { repo: activeGitRepo() || undefined, channel: composerChannel(), workspace: state.workspaceId || 'default' };
-      const key = prDraftKey();
-      state.diffBusy = `pr-feedback-${num}`;
-      renderDiffDrawerUI();
-      try {
-        const data = await getPrFeedback(num, { ...scope, review: true });
-        if (key !== prDraftKey() || state.diffScope !== 'github' || (!state.diffOpen && state.splitMode !== 'diff')) return;
-        if (!data?.review) throw new Error(data?.reason || 'Could not load GitHub feedback.');
-        openPrReview(num, agent, scope, data);
-      } catch (err) {
-        showToast(err?.message || `Could not load PR #${num} feedback`, 'error');
-      } finally {
-        state.diffBusy = '';
-        renderDiffDrawerUI();
-      }
+        container.querySelector('[data-diff-pr-form] [name="title"]')?.focus();
+      }],
+      ['[data-gh-fix-issue]', async (b) => {
+        const num = Number(b.dataset.ghFixIssue || 0), agent = state.githubSelectedAgent;
+        if (!num) return;
+        if (!availableGitHubAgents().includes(agent)) return showToast('Choose an AI in this room.', 'info');
+        await withDiffBusy(`issue-${num}`, () => withToast(async () => {
+          const res = await startIssueWorktree(num, { agent, repo: activeGitRepo() || undefined, blind: false, base_branch: state.gitStatus?.branch || undefined, channel: composerChannel(), workspace: state.workspaceId || 'default' });
+          loadNeedsYou().catch(() => {});
+          if (state.view === 'claims' && state.claimsViewMode === 'worktrees') loadWorktrees().catch(() => {});
+          return res?.worktree?.branch || `issue-${num}`;
+        }, { okMsg: (br) => `Started worktree ${br} for #${num} with @${agent}`, errMsg: `Could not start worktree for issue #${num}`, duration: 3200 }));
+      }],
+      ['[data-gh-blind-issue]', async (b) => {
+        const num = Number(b.dataset.ghBlindIssue || 0), pool = availableGitHubAgents();
+        const first = state.githubSelectedAgent, second = state.githubCompareAgent;
+        if (!num) return;
+        if (!pool.includes(first) || !pool.includes(second) || first === second) return showToast('Choose two AIs in this room.', 'info');
+        await withDiffBusy(`issue-blind-${num}`, () => withToast(async () => {
+          await startIssueWorktree(num, { agents: [first, second], repo: activeGitRepo() || undefined, blind: true, base_branch: state.gitStatus?.branch || undefined, channel: composerChannel(), workspace: state.workspaceId || 'default' });
+          loadNeedsYou().catch(() => {});
+        }, { okMsg: `Launched Blind Compare on issue #${num} (@${first} vs @${second})`, errMsg: `Could not start blind compare for issue #${num}`, duration: 3400 }));
+      }],
+      ['[data-gh-send-pr-feedback]', async (b) => {
+        const num = Number(b.dataset.ghSendPrFeedback || 0);
+        if (!num) return;
+        const scope = { repo: activeGitRepo() || undefined, channel: composerChannel(), workspace: state.workspaceId || 'default' };
+        const key = prDraftKey();
+        await withDiffBusy(`pr-feedback-${num}`, () => withToast(async () => {
+          const data = await getPrFeedback(num, { ...scope, review: true });
+          if (key !== prDraftKey() || state.diffScope !== 'github' || (!state.diffOpen && state.splitMode !== 'diff')) return;
+          if (!data?.review) throw new Error(data?.reason || 'Could not load GitHub feedback.');
+          openPrReview(num, state.githubSelectedAgent, scope, data);
+        }, { errMsg: `Could not load PR #${num} feedback` }));
+      }],
+    ];
+    for (const [sel, fn] of routes) {
+      const m = e.target.closest(sel);
+      if (m) return fn(m);
     }
   });
 }
 
 // ---------- Worktree Terminal Drawer ----------
 
-function activeTerminalAgent() {
-  const snap = runnerSnapshot();
-  const chef = resolveActiveChef($('msgInput')?.value || '', {
-    selectedChefId: state.selectedChefId,
-    managedAgents: snap.agents,
-  });
-  return chef?.config?.id || '';
-}
+const activeTerminalAgent = () => resolveActiveChef($('msgInput')?.value || '', { selectedChefId: state.selectedChefId, managedAgents: runnerSnapshot().agents })?.config?.id || '';
 
 function renderTerminalDrawerUI() {
-  const activeWs = currentWorkspace();
   const chWt = state.channelWorktrees[composerChannel()];
   const html = renderTerminalDrawer({
-    cwd: chWt?.worktree_path || activeWs?.cwd || state.publicConfig.rootDir || '',
+    cwd: chWt?.worktree_path || currentWorkspace()?.cwd || state.publicConfig.rootDir || '',
     branch: chWt?.branch || state.gitStatus?.branch || '',
-    presets: state.terminalPresets,
-    runs: state.terminalRuns,
-    activeRunId: state.terminalActiveRunId,
-    activeAgent: activeTerminalAgent(),
+    presets: state.terminalPresets, runs: state.terminalRuns,
+    activeRunId: state.terminalActiveRunId, activeAgent: activeTerminalAgent(),
   });
-  const scriptsSlotHtml = !isTeammateSession() && state.projectConfig !== null
-    ? `<div class="term-project-scripts-slot">${renderProjectScriptsBar(state.projectConfig)}</div>`
-    : '';
-  const injectScriptsSlot = (container) => {
-    if (!scriptsSlotHtml || !container) return;
-    const head = container.querySelector('.term-drawer-head');
-    if (head) head.insertAdjacentHTML('afterend', scriptsSlotHtml);
+  const scriptsSlotHtml = !isTeammateSession() && state.projectConfig !== null ? `<div class="term-project-scripts-slot">${renderProjectScriptsBar(state.projectConfig)}</div>` : '';
+  const paintTerminalInto = (container) => {
+    const prevCmd = container.querySelector('#termCmdInput')?.value || '';
+    const hadFocus = document.activeElement?.id === 'termCmdInput';
+    container.innerHTML = html;
+    if (scriptsSlotHtml) container.querySelector('.term-drawer-head')?.insertAdjacentHTML('afterend', scriptsSlotHtml);
+    const inp = container.querySelector('#termCmdInput');
+    if (inp && prevCmd) inp.value = prevCmd;
+    if (inp && hadFocus) inp.focus();
+    const out = container.querySelector('[data-term-output]');
+    if (out) out.scrollTop = out.scrollHeight;
   };
   const drawer = $('terminalDrawer');
   if (drawer) {
     const showBottom = state.terminalOpen && state.uiMode !== 'simple' && state.view === 'chat' && state.splitMode !== 'terminal';
     drawer.classList.toggle('hidden', !showBottom);
-    if (showBottom) {
-      const prevCmd = drawer.querySelector('#termCmdInput')?.value || '';
-      const hadFocus = document.activeElement?.id === 'termCmdInput';
-      drawer.innerHTML = html;
-      injectScriptsSlot(drawer);
-      const inp = drawer.querySelector('#termCmdInput');
-      if (inp && prevCmd) inp.value = prevCmd;
-      if (inp && hadFocus) inp.focus();
-      const out = drawer.querySelector('[data-term-output]');
-      if (out) out.scrollTop = out.scrollHeight;
-    } else if (drawer.innerHTML) {
-      drawer.innerHTML = '';
-    }
+    if (showBottom) paintTerminalInto(drawer);
+    else if (drawer.innerHTML) drawer.innerHTML = '';
   }
-  if (state.splitMode === 'terminal' && $('splitPaneBody')) {
-    const prevCmd = $('splitPaneBody').querySelector('#termCmdInput')?.value || '';
-    const hadFocus = document.activeElement?.id === 'termCmdInput';
-    $('splitPaneBody').innerHTML = html;
-    injectScriptsSlot($('splitPaneBody'));
-    const inp = $('splitPaneBody').querySelector('#termCmdInput');
-    if (inp && prevCmd) inp.value = prevCmd;
-    if (inp && hadFocus) inp.focus();
-    const out = $('splitPaneBody').querySelector('[data-term-output]');
-    if (out) out.scrollTop = out.scrollHeight;
-  }
-  $('terminalToggleBtn')?.classList.toggle('active-toggle', state.terminalOpen || state.splitMode === 'terminal');
-  $('terminalToggleBtn')?.setAttribute('aria-pressed', String(state.terminalOpen || state.splitMode === 'terminal'));
+  if (state.splitMode === 'terminal' && $('splitPaneBody')) paintTerminalInto($('splitPaneBody'));
+  const active = state.terminalOpen || state.splitMode === 'terminal';
+  $('terminalToggleBtn')?.classList.toggle('active-toggle', active);
+  $('terminalToggleBtn')?.setAttribute('aria-pressed', String(active));
 }
 
 async function loadTerminalData() {
   if (state.uiMode === 'simple') return;
-  const qs = activeGitQueryParams();
   const [presetsRes, runsRes] = await Promise.all([
-    api(`/api/terminal/presets?${qs.toString()}`).catch(() => null),
-    api(`/api/terminal/runs?workspace=${encodeURIComponent(state.workspaceId || 'default')}`).catch(() => null),
+    api(`/api/terminal/presets?${activeGitQueryParams()}`).catch(() => null),
+    api(`/api/terminal/runs?workspace=${wsEnc()}`).catch(() => null),
     !isTeammateSession() ? loadProjectConfig().catch(() => null) : Promise.resolve(null),
   ]);
   if (Array.isArray(presetsRes?.presets)) state.terminalPresets = presetsRes.presets;
   if (Array.isArray(runsRes?.runs)) {
-    // Preserve live streamed chunks if already cached
     const byId = new Map(state.terminalRuns.map((r) => [r.id, r]));
     state.terminalRuns = runsRes.runs.map((r) => {
-      const existing = byId.get(r.id);
-      return existing && (existing.chunks?.length || 0) > (r.chunks?.length || 0)
-        ? { ...r, chunks: existing.chunks }
-        : r;
+      const ex = byId.get(r.id);
+      return ex && (ex.chunks?.length || 0) > (r.chunks?.length || 0) ? { ...r, chunks: ex.chunks } : r;
     });
-    if (!state.terminalActiveRunId && state.terminalRuns.length) {
-      state.terminalActiveRunId = state.terminalRuns[0].id;
-    }
+    if (!state.terminalActiveRunId && state.terminalRuns.length) state.terminalActiveRunId = state.terminalRuns[0].id;
   }
   renderTerminalDrawerUI();
 }
@@ -5370,68 +3871,41 @@ async function openTerminalDrawer() {
   $('terminalDrawer')?.querySelector('#termCmdInput')?.focus();
 }
 
-function closeTerminalDrawer() {
-  state.terminalOpen = false;
-  renderTerminalDrawerUI();
-}
-
-function toggleTerminalDrawer() {
+const closeTerminalDrawer = () => { state.terminalOpen = false; renderTerminalDrawerUI(); };
+const toggleTerminalDrawer = () => {
   if (state.uiMode === 'simple') return;
   if (state.terminalOpen) closeTerminalDrawer();
   else openTerminalDrawer();
-}
+};
 
 async function runTerminalCommand(command, label = '') {
   const cmd = String(command || '').trim();
   if (!cmd) return;
   state.terminalHistory = pushTerminalHistory(window.localStorage, cmd);
   state.terminalHistIdx = -1;
-  try {
-    const res = await api('/api/terminal/run', {
-      method: 'POST',
-      body: JSON.stringify({
-        channel: composerChannel(),
-        workspace: state.workspaceId,
-        command: cmd,
-        label: label || cmd.slice(0, 40),
-      }),
-    });
+  await withToast(async () => {
+    const res = await postJson('/api/terminal/run', { channel: composerChannel(), workspace: state.workspaceId, command: cmd, label: label || cmd.slice(0, 40) });
     const run = res?.run || res;
     if (run?.id) {
-      const normalized = { ...run, chunks: Array.isArray(run.chunks) ? run.chunks : [] };
-      state.terminalRuns = [normalized, ...state.terminalRuns.filter((r) => r.id !== run.id)].slice(0, 30);
+      state.terminalRuns = [{ ...run, chunks: Array.isArray(run.chunks) ? run.chunks : [] }, ...state.terminalRuns.filter((r) => r.id !== run.id)].slice(0, 30);
       state.terminalActiveRunId = run.id;
     }
     renderTerminalDrawerUI();
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
+  });
 }
 
 function bindTerminalContainerEvents(container) {
   if (!container) return;
-  container.addEventListener('click', async (e) => {
+  on(container, 'click', async (e) => {
     if ((container !== $('splitPaneBody') || state.splitMode === 'terminal') && (await handleProjectScriptClick(e))) return;
     const preset = e.target.closest('[data-term-preset]');
-    if (preset) {
-      await runTerminalCommand(preset.dataset.termPreset, preset.dataset.termLabel || '');
-      return;
-    }
+    if (preset) return runTerminalCommand(preset.dataset.termPreset, preset.dataset.termLabel || '');
     const stopBtn = e.target.closest('[data-term-stop]');
-    if (stopBtn) {
-      try {
-        await api(`/api/terminal/runs/${encodeURIComponent(stopBtn.dataset.termStop)}/stop`, { method: 'POST', body: '{}' });
-        showToast('Stopping terminal command…', 'info', 1800);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
+    if (stopBtn) return withToast(() => postJson(`/api/terminal/runs/${encodeURIComponent(stopBtn.dataset.termStop)}/stop`, {}), { okMsg: 'Stopping terminal command…', variant: 'info', duration: 1800 });
     if (e.target.closest('[data-term-clear]')) {
       const run = state.terminalRuns.find((r) => r.id === state.terminalActiveRunId);
       if (run) run.chunks = [];
-      renderTerminalDrawerUI();
-      return;
+      return renderTerminalDrawerUI();
     }
     if (e.target.closest('[data-term-send-agent]')) {
       const run = state.terminalRuns.find((r) => r.id === state.terminalActiveRunId) || state.terminalRuns[0];
@@ -5443,51 +3917,33 @@ function bindTerminalContainerEvents(container) {
       persistCurrentDraft();
       updateNotifyBar();
       box.focus();
-      showToast('Inserted terminal output into composer', 'success', 2200);
-      return;
+      return showToast('Inserted terminal output into composer', 'success', 2200);
     }
     if (e.target.closest('[data-term-close]')) {
       if (state.splitMode === 'terminal') setSplitMode('off');
       else closeTerminalDrawer();
     }
   });
-  container.addEventListener('change', (e) => {
-    const sel = e.target.closest('[data-term-select-run]');
-    if (sel) {
-      state.terminalActiveRunId = sel.value;
-      renderTerminalDrawerUI();
-    }
-  });
-  container.addEventListener('submit', async (e) => {
-    const form = e.target.closest('[data-term-form]');
-    if (!form) return;
+  delegate(container, 'change', [['[data-term-select-run]', (sel) => { state.terminalActiveRunId = sel.value; renderTerminalDrawerUI(); }]]);
+  delegate(container, 'submit', [['[data-term-form]', async (form, e) => {
     e.preventDefault();
     const inp = form.querySelector('input[name="command"]');
     const cmd = inp?.value?.trim() || '';
     if (!cmd) return;
     inp.value = '';
     await runTerminalCommand(cmd);
-  });
-  container.addEventListener('keydown', (e) => {
+  }]]);
+  on(container, 'keydown', (e) => {
     const inp = e.target.closest('#termCmdInput');
-    if (!inp) return;
-    if (e.key === 'ArrowUp' && state.terminalHistory.length) {
-      e.preventDefault();
-      state.terminalHistIdx = state.terminalHistIdx < 0
-        ? state.terminalHistory.length - 1
-        : Math.max(0, state.terminalHistIdx - 1);
+    if (!inp || !state.terminalHistory.length || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    if (e.key === 'ArrowUp') {
+      state.terminalHistIdx = state.terminalHistIdx < 0 ? state.terminalHistory.length - 1 : Math.max(0, state.terminalHistIdx - 1);
       inp.value = state.terminalHistory[state.terminalHistIdx] || '';
       inp.setSelectionRange(inp.value.length, inp.value.length);
-    } else if (e.key === 'ArrowDown' && state.terminalHistory.length) {
-      e.preventDefault();
-      if (state.terminalHistIdx < 0) return;
+    } else if (state.terminalHistIdx >= 0) {
       state.terminalHistIdx += 1;
-      if (state.terminalHistIdx >= state.terminalHistory.length) {
-        state.terminalHistIdx = -1;
-        inp.value = '';
-      } else {
-        inp.value = state.terminalHistory[state.terminalHistIdx] || '';
-      }
+      inp.value = state.terminalHistIdx >= state.terminalHistory.length ? (state.terminalHistIdx = -1, '') : state.terminalHistory[state.terminalHistIdx] || '';
     }
   });
 }
@@ -5500,28 +3956,19 @@ let browserDragBox = null;
 
 function parseBrowserViewportPreset(presetValue) {
   const m = /^(\d{3,4})x(\d{3,4})$/i.exec(String(presetValue || '').trim());
-  if (!m) return { width: 1280, height: 800 };
-  return { width: Number(m[1]), height: Number(m[2]) };
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1280, height: 800 };
 }
 
 function normalizeBrowserUrl(raw) {
   const trimmed = String(raw || '').trim();
-  if (!trimmed) return 'http://localhost:3000';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `http://${trimmed}`;
+  return !trimmed ? 'http://localhost:3000' : /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
 }
 
+const isErrLevel = (e) => ['error', 'exception', 'pageerror', 'uncaught', 'assert'].includes(String(e?.level || e?.type || '').trim().toLowerCase());
+
 function countBrowserConsoleErrors() {
-  const jsErrors = (state.browser.consoleEntries || []).filter((entry) => {
-    const lvl = String(entry?.level || entry?.type || '').trim().toLowerCase();
-    return lvl === 'error' || lvl === 'exception' || lvl === 'pageerror' || lvl === 'uncaught' || lvl === 'assert';
-  }).length;
-  const netErrors = (state.browser.networkErrors || []).length;
-  if (jsErrors > 0 || netErrors > 0) return jsErrors + netErrors;
-  return (
-    Number(state.browser.status?.consoleErrorCount || 0) +
-    Number(state.browser.status?.networkErrorCount || 0)
-  );
+  const n = (state.browser.consoleEntries || []).filter(isErrLevel).length + (state.browser.networkErrors || []).length;
+  return n > 0 ? n : Number(state.browser.status?.consoleErrorCount || 0) + Number(state.browser.status?.networkErrorCount || 0);
 }
 
 function mapBrowserCanvasCoords(canvas, clientX, clientY, viewport = state.browser.viewport) {
@@ -5530,11 +3977,9 @@ function mapBrowserCanvasCoords(canvas, clientX, clientY, viewport = state.brows
   if (!rect.width || !rect.height) return { x: 0, y: 0 };
   const vw = Math.max(1, Number(viewport?.width || canvas.width || 1280));
   const vh = Math.max(1, Number(viewport?.height || canvas.height || 800));
-  const scaleX = vw / rect.width;
-  const scaleY = vh / rect.height;
   return {
-    x: Math.max(0, Math.min(vw, Math.round((clientX - rect.left) * scaleX))),
-    y: Math.max(0, Math.min(vh, Math.round((clientY - rect.top) * scaleY))),
+    x: Math.max(0, Math.min(vw, Math.round((clientX - rect.left) * (vw / rect.width)))),
+    y: Math.max(0, Math.min(vh, Math.round((clientY - rect.top) * (vh / rect.height)))),
   };
 }
 
@@ -5543,68 +3988,53 @@ function drawBrowserPinBadge(ctx, cx, cy, num, scale = 1) {
   const x = Math.max(r + 2, Math.min(ctx.canvas.width - r - 2, cx));
   const y = Math.max(r + 2, Math.min(ctx.canvas.height - r - 2, cy));
   ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  ctx.shadowBlur = 4 * scale;
-  ctx.shadowOffsetY = 1.5 * scale;
+  Object.assign(ctx, { shadowColor: 'rgba(0, 0, 0, 0.45)', shadowBlur: 4 * scale, shadowOffsetY: 1.5 * scale, fillStyle: '#d9532f' });
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.fillStyle = '#d9532f';
   ctx.fill();
-  ctx.shadowColor = 'transparent';
-  ctx.lineWidth = 2.25 * scale;
-  ctx.strokeStyle = '#ffffff';
+  Object.assign(ctx, { shadowColor: 'transparent', lineWidth: 2.25 * scale, strokeStyle: '#ffffff' });
   ctx.stroke();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 ${Math.round(12 * scale)}px system-ui, -apple-system, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+  Object.assign(ctx, { fillStyle: '#ffffff', font: `700 ${Math.round(12 * scale)}px system-ui, -apple-system, sans-serif`, textAlign: 'center', textBaseline: 'middle' });
   ctx.fillText(String(num), x, y + 0.5 * scale);
+  ctx.restore();
+}
+
+function drawHighlightedBox(ctx, x, y, w, h, s, alpha = 0.14) {
+  ctx.save();
+  ctx.fillStyle = `rgba(217, 83, 47, ${alpha})`;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 4 * s;
+  ctx.strokeRect(x, y, w, h);
+  ctx.strokeStyle = '#d9532f';
+  ctx.lineWidth = 2.25 * s;
+  ctx.strokeRect(x, y, w, h);
   ctx.restore();
 }
 
 function drawBrowserCanvas() {
   const canvas = $('browserCanvas');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas?.getContext('2d');
   if (!ctx) return;
-
   const vw = Math.max(1, Number(state.browser.viewport?.width || 1280));
   const vh = Math.max(1, Number(state.browser.viewport?.height || 800));
   if (canvas.width !== vw) canvas.width = vw;
   if (canvas.height !== vh) canvas.height = vh;
-
   ctx.clearRect(0, 0, vw, vh);
-  if (browserCanvasImage && browserCanvasImage.complete && browserCanvasImage.naturalWidth > 0) {
-    ctx.drawImage(browserCanvasImage, 0, 0, vw, vh);
-  } else {
-    ctx.fillStyle = '#14161b';
-    ctx.fillRect(0, 0, vw, vh);
-  }
+  if (browserCanvasImage?.complete && browserCanvasImage.naturalWidth > 0) ctx.drawImage(browserCanvasImage, 0, 0, vw, vh);
+  else { ctx.fillStyle = '#14161b'; ctx.fillRect(0, 0, vw, vh); }
 
   const s = Math.max(1, vw / 640);
-
-  // Inspect mode: highlight inspected element bounding box in vermilion #d9532f
-  const el = state.browser.inspectedElement;
-  if (state.browser.mode === 'inspect' && el && el.found !== false && el.rect) {
-    const rx = Number(el.rect.x || 0);
-    const ry = Number(el.rect.y || 0);
-    const rw = Math.max(2, Number(el.rect.width || 0));
-    const rh = Math.max(2, Number(el.rect.height || 0));
+  const inspected = state.browser.inspectedElement;
+  if (state.browser.mode === 'inspect' && inspected && inspected.found !== false && inspected.rect) {
+    const rx = Number(inspected.rect.x || 0), ry = Number(inspected.rect.y || 0);
+    const rw = Math.max(2, Number(inspected.rect.width || 0)), rh = Math.max(2, Number(inspected.rect.height || 0));
+    drawHighlightedBox(ctx, rx, ry, rw, rh, s, 0.14);
     ctx.save();
-    ctx.fillStyle = 'rgba(217, 83, 47, 0.14)';
-    ctx.fillRect(rx, ry, rw, rh);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 4 * s;
-    ctx.strokeRect(rx, ry, rw, rh);
-    ctx.strokeStyle = '#d9532f';
-    ctx.lineWidth = 2.25 * s;
-    ctx.strokeRect(rx, ry, rw, rh);
-
-    const tagText = `${el.selector || el.tag || 'element'} (${Math.round(rw)}×${Math.round(rh)})`;
+    const tagText = `${inspected.selector || inspected.tag || 'element'} (${Math.round(rw)}×${Math.round(rh)})`;
     const clipped = tagText.length > 48 ? `${tagText.slice(0, 47)}…` : tagText;
     ctx.font = `600 ${Math.round(11 * s)}px ui-monospace, Menlo, Consolas, monospace`;
-    const padX = Math.round(6 * s);
-    const boxH = Math.round(20 * s);
+    const padX = Math.round(6 * s), boxH = Math.round(20 * s);
     const boxW = Math.min(vw - 8, Math.ceil(ctx.measureText(clipped).width + padX * 2));
     const lx = Math.max(4, Math.min(vw - boxW - 4, rx));
     const ly = ry >= boxH + 6 ? ry - boxH - 4 : Math.min(vh - boxH - 4, ry + 4);
@@ -5613,44 +4043,20 @@ function drawBrowserCanvas() {
     ctx.strokeStyle = '#d9532f';
     ctx.lineWidth = 1.25 * s;
     ctx.strokeRect(lx, ly, boxW, boxH);
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
+    Object.assign(ctx, { fillStyle: '#ffffff', textAlign: 'left', textBaseline: 'middle' });
     ctx.fillText(clipped, lx + padX, ly + boxH / 2);
     ctx.restore();
   }
 
-  // Annotate mode: draw numbered pins (#1, #2) and dragged callout boxes
   if (state.browser.mode === 'annotate') {
-    const anns = Array.isArray(state.browser.annotations) ? state.browser.annotations : [];
-    anns.forEach((ann, idx) => {
-      const num = Number(ann?.num || idx + 1);
-      const ax = Number(ann?.x || 0);
-      const ay = Number(ann?.y || 0);
-      if (ann?.kind === 'box') {
-        const aw = Math.max(4, Number(ann?.w || 0));
-        const ah = Math.max(4, Number(ann?.h || 0));
-        ctx.save();
-        ctx.fillStyle = 'rgba(217, 83, 47, 0.12)';
-        ctx.fillRect(ax, ay, aw, ah);
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 4 * s;
-        ctx.strokeRect(ax, ay, aw, ah);
-        ctx.strokeStyle = '#d9532f';
-        ctx.lineWidth = 2.25 * s;
-        ctx.strokeRect(ax, ay, aw, ah);
-        ctx.restore();
-        drawBrowserPinBadge(ctx, ax, ay, num, s);
-      } else {
-        drawBrowserPinBadge(ctx, ax, ay, num, s);
-      }
+    (state.browser.annotations || []).forEach((ann, idx) => {
+      const num = Number(ann?.num || idx + 1), ax = Number(ann?.x || 0), ay = Number(ann?.y || 0);
+      if (ann?.kind === 'box') drawHighlightedBox(ctx, ax, ay, Math.max(4, Number(ann?.w || 0)), Math.max(4, Number(ann?.h || 0)), s, 0.12);
+      drawBrowserPinBadge(ctx, ax, ay, num, s);
     });
-
     if (browserDragBox) {
-      const bx = Math.min(browserDragBox.startX, browserDragBox.curX);
-      const by = Math.min(browserDragBox.startY, browserDragBox.curY);
-      const bw = Math.abs(browserDragBox.curX - browserDragBox.startX);
-      const bh = Math.abs(browserDragBox.curY - browserDragBox.startY);
+      const bx = Math.min(browserDragBox.startX, browserDragBox.curX), by = Math.min(browserDragBox.startY, browserDragBox.curY);
+      const bw = Math.abs(browserDragBox.curX - browserDragBox.startX), bh = Math.abs(browserDragBox.curY - browserDragBox.startY);
       ctx.save();
       ctx.fillStyle = 'rgba(217, 83, 47, 0.14)';
       ctx.fillRect(bx, by, bw, bh);
@@ -5665,28 +4071,12 @@ function drawBrowserCanvas() {
 
 function syncBrowserCanvasImage(dataUrl) {
   const src = typeof dataUrl === 'string' ? dataUrl.trim() : '';
-  if (!src) {
-    browserCanvasImage = null;
-    browserCanvasImageSrc = '';
-    drawBrowserCanvas();
-    return;
-  }
-  if (src === browserCanvasImageSrc && browserCanvasImage) {
-    drawBrowserCanvas();
-    return;
-  }
+  if (!src) { browserCanvasImage = null; browserCanvasImageSrc = ''; return drawBrowserCanvas(); }
+  if (src === browserCanvasImageSrc && browserCanvasImage) return drawBrowserCanvas();
   browserCanvasImageSrc = src;
   const img = new Image();
-  img.onload = () => {
-    if (browserCanvasImageSrc !== src) return;
-    browserCanvasImage = img;
-    drawBrowserCanvas();
-  };
-  img.onerror = () => {
-    if (browserCanvasImageSrc !== src) return;
-    browserCanvasImage = null;
-    drawBrowserCanvas();
-  };
+  img.onload = () => { if (browserCanvasImageSrc === src) { browserCanvasImage = img; drawBrowserCanvas(); } };
+  img.onerror = () => { if (browserCanvasImageSrc === src) { browserCanvasImage = null; drawBrowserCanvas(); } };
   img.src = src;
 }
 
@@ -5694,22 +4084,11 @@ function syncBrowserHeaderAndStage() {
   const b = state.browser;
   const badge = $('browserPageBadge');
   if (badge) {
-    if (b.status?.available === false) {
-      badge.textContent = 'Unavailable';
-      badge.title = 'No local Chromium browser detected';
-    } else if (b.loading) {
-      badge.textContent = 'Loading…';
-      badge.title = b.url || 'Loading page';
-    } else if (b.status?.running || b.screenshotDataUrl) {
+    if (b.status?.available === false) { badge.textContent = 'Unavailable'; badge.title = 'No local Chromium browser detected'; }
+    else if (b.loading) { badge.textContent = 'Loading…'; badge.title = b.url || 'Loading page'; }
+    else if (b.status?.running || b.screenshotDataUrl) {
       let hostLabel = b.title || b.url || 'Connected';
-      if (!b.title && b.url) {
-        try {
-          const parsed = new URL(b.url);
-          hostLabel = `${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`;
-        } catch {
-          hostLabel = b.url;
-        }
-      }
+      if (!b.title && b.url) try { const p = new URL(b.url); hostLabel = `${p.host}${p.pathname === '/' ? '' : p.pathname}`; } catch { hostLabel = b.url; }
       badge.textContent = hostLabel.length > 34 ? `${hostLabel.slice(0, 33)}…` : hostLabel;
       badge.title = b.title && b.url ? `${b.title} — ${b.url}` : b.url || b.title || 'Live preview';
     } else {
@@ -5717,59 +4096,34 @@ function syncBrowserHeaderAndStage() {
       badge.title = b.status?.binaryName ? `Detected ${b.status.binaryName}` : 'No page open';
     }
   }
-
   $('browserModeTabs')?.querySelectorAll('[data-browser-mode]').forEach((btn) => {
     const active = btn.dataset.browserMode === b.mode;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
   });
-
-  const stage = $('browserStage');
-  if (stage) stage.dataset.mode = b.mode || 'inspect';
-
+  if ($('browserStage')) $('browserStage').dataset.mode = b.mode || 'inspect';
   const annCount = Array.isArray(b.annotations) ? b.annotations.length : 0;
-  const annBadge = $('browserAnnotateBadge');
-  if (annBadge) {
-    annBadge.textContent = String(annCount);
-    annBadge.classList.toggle('hidden', annCount === 0);
-  }
-
+  setText('browserAnnotateBadge', String(annCount));
+  setHidden('browserAnnotateBadge', annCount === 0);
   const errCount = countBrowserConsoleErrors();
-  for (const el of [$('browserConsoleBadge'), $('browserErrorBadge')]) {
-    if (!el) continue;
-    el.textContent = String(errCount);
-    el.classList.toggle('hidden', errCount === 0);
-  }
+  for (const id of ['browserConsoleBadge', 'browserErrorBadge']) { setText(id, String(errCount)); setHidden(id, errCount === 0); }
 
   const hasShot = Boolean(b.screenshotDataUrl);
-  $('browserCanvas')?.classList.toggle('hidden', !hasShot);
-  $('browserStagePlaceholder')?.classList.toggle('hidden', hasShot);
-  $('browserLoadingBar')?.classList.toggle('hidden', !b.loading);
-
+  setHidden('browserCanvas', !hasShot);
+  setHidden('browserStagePlaceholder', hasShot);
+  setHidden('browserLoadingBar', !b.loading);
   if (!hasShot) {
-    const titleEl = $('browserStageTitle');
-    const descEl = $('browserStageDesc');
     if (b.status?.available === false) {
-      if (titleEl) titleEl.textContent = 'Local Chromium browser not found';
-      if (descEl) {
-        descEl.textContent =
-          'No local Chrome/Edge/Chromium detected — install Chrome or Edge or set AGENT_HUB_BROWSER_PATH';
-      }
+      setText('browserStageTitle', 'Local Chromium browser not found');
+      setText('browserStageDesc', 'No local Chrome/Edge/Chromium detected — install Chrome or Edge or set AGENT_HUB_BROWSER_PATH');
     } else {
-      if (titleEl) titleEl.textContent = b.loading ? 'Launching headless browser…' : 'No page open yet';
-      if (descEl) {
-        descEl.innerHTML =
-          'Enter a local URL (e.g. <code>http://localhost:3000</code>) and click <strong>Open</strong> to inspect DOM styles or drop numbered screenshot pins.';
-      }
+      setText('browserStageTitle', b.loading ? 'Launching headless browser…' : 'No page open yet');
+      if ($('browserStageDesc')) $('browserStageDesc').innerHTML = 'Enter a local URL (e.g. <code>http://localhost:3000</code>) and click <strong>Open</strong> to inspect DOM styles or drop numbered screenshot pins.';
     }
   }
-
   const vpKey = `${b.viewport?.width || 1280}x${b.viewport?.height || 800}`;
   const vpSel = $('browserViewportSelect');
-  if (vpSel && [...vpSel.options].some((o) => o.value === vpKey)) {
-    vpSel.value = vpKey;
-  }
-
+  if (vpSel && [...vpSel.options].some((o) => o.value === vpKey)) vpSel.value = vpKey;
   const unavailable = b.status?.available === false;
   if ($('browserOpenBtn')) $('browserOpenBtn').disabled = b.loading || unavailable;
   if ($('browserRefreshBtn')) $('browserRefreshBtn').disabled = b.loading || unavailable;
@@ -5777,12 +4131,13 @@ function syncBrowserHeaderAndStage() {
 }
 
 function renderBrowserInspectorUI() {
-  const pane = $('browserInspectorPane');
-  if (!pane) return;
-  pane.innerHTML = renderBrowserInspectorPane(state.browser, {
-    agents: availableGitHubAgents(),
-    defaultHuman: state.publicConfig.defaultHuman || 'human',
-  });
+  patchHtml('browserInspectorPane', renderBrowserInspectorPane(state.browser, { agents: availableGitHubAgents(), defaultHuman: state.publicConfig.defaultHuman || 'human' }));
+}
+
+function syncBrowserUi({ redraw = false } = {}) {
+  syncBrowserHeaderAndStage();
+  renderBrowserInspectorUI();
+  if (redraw) drawBrowserCanvas();
 }
 
 function applyBrowserSnapshot(res, { clearAnnotations = false } = {}) {
@@ -5790,38 +4145,32 @@ function applyBrowserSnapshot(res, { clearAnnotations = false } = {}) {
   const b = state.browser;
   if (res.url) b.url = String(res.url);
   if (res.title !== undefined) b.title = String(res.title || '');
-  if (res.viewport && Number(res.viewport.width) > 0 && Number(res.viewport.height) > 0) {
-    b.viewport = { width: Math.round(Number(res.viewport.width)), height: Math.round(Number(res.viewport.height)) };
-  }
-  if (typeof res.screenshotDataUrl === 'string') {
-    b.screenshotDataUrl = res.screenshotDataUrl;
-  }
-  if (res.console && typeof res.console === 'object') {
-    if (Array.isArray(res.console.entries)) b.consoleEntries = res.console.entries;
-    if (Array.isArray(res.console.network_errors)) b.networkErrors = res.console.network_errors;
-  }
-  b.status = {
-    ...(b.status || {}),
-    available: true,
-    running: true,
-    url: b.url,
-    title: b.title,
-    viewport: b.viewport,
-    consoleErrorCount: res.console_error_count ?? b.status?.consoleErrorCount ?? 0,
-    networkErrorCount: res.network_error_count ?? b.status?.networkErrorCount ?? 0,
-  };
-  if (clearAnnotations) {
-    b.annotations = [];
-    b.inspectedElement = null;
-    b.cropDataUrl = '';
-  }
+  if (Number(res.viewport?.width) > 0 && Number(res.viewport?.height) > 0) b.viewport = { width: Math.round(Number(res.viewport.width)), height: Math.round(Number(res.viewport.height)) };
+  if (typeof res.screenshotDataUrl === 'string') b.screenshotDataUrl = res.screenshotDataUrl;
+  if (Array.isArray(res.console?.entries)) b.consoleEntries = res.console.entries;
+  if (Array.isArray(res.console?.network_errors)) b.networkErrors = res.console.network_errors;
+  b.status = { ...(b.status || {}), available: true, running: true, url: b.url, title: b.title, viewport: b.viewport, consoleErrorCount: res.console_error_count ?? b.status?.consoleErrorCount ?? 0, networkErrorCount: res.network_error_count ?? b.status?.networkErrorCount ?? 0 };
+  if (clearAnnotations) Object.assign(b, { annotations: [], inspectedElement: null, cropDataUrl: '' });
   const urlInp = $('browserUrlInput');
-  if (urlInp && document.activeElement !== urlInp && b.url) {
-    urlInp.value = b.url;
-  }
+  if (urlInp && document.activeElement !== urlInp && b.url) urlInp.value = b.url;
   syncBrowserCanvasImage(b.screenshotDataUrl);
+  syncBrowserUi();
+}
+
+async function withBrowserBusy(fn, errMsg, { renderBefore = false } = {}) {
+  state.browser.loading = true;
+  state.browser.error = '';
   syncBrowserHeaderAndStage();
-  renderBrowserInspectorUI();
+  if (renderBefore) renderBrowserInspectorUI();
+  try {
+    await fn();
+  } catch (err) {
+    state.browser.error = err?.message || errMsg;
+    showToast(state.browser.error, 'error', 3600);
+  } finally {
+    state.browser.loading = false;
+    syncBrowserUi();
+  }
 }
 
 async function loadBrowserStatus() {
@@ -5832,36 +4181,20 @@ async function loadBrowserStatus() {
       state.browser.status = st;
       if (st.url) state.browser.url = String(st.url);
       if (st.title !== undefined) state.browser.title = String(st.title || '');
-      if (st.viewport && Number(st.viewport.width) > 0 && Number(st.viewport.height) > 0) {
-        state.browser.viewport = {
-          width: Math.round(Number(st.viewport.width)),
-          height: Math.round(Number(st.viewport.height)),
-        };
+      if (Number(st.viewport?.width) > 0 && Number(st.viewport?.height) > 0) {
+        state.browser.viewport = { width: Math.round(Number(st.viewport.width)), height: Math.round(Number(st.viewport.height)) };
       }
       const urlInp = $('browserUrlInput');
-      if (urlInp && document.activeElement !== urlInp && st.url) {
-        urlInp.value = st.url;
-      }
+      if (urlInp && document.activeElement !== urlInp && st.url) urlInp.value = st.url;
       if (st.running && st.available !== false) {
-        const [shotRes, conRes] = await Promise.all([
-          getBrowserScreenshot().catch(() => null),
-          getBrowserConsole().catch(() => null),
-        ]);
-        if (conRes && typeof conRes === 'object') {
-          if (Array.isArray(conRes.entries)) state.browser.consoleEntries = conRes.entries;
-          if (Array.isArray(conRes.network_errors)) state.browser.networkErrors = conRes.network_errors;
-        }
-        if (shotRes && shotRes.ok !== false) {
-          applyBrowserSnapshot(shotRes);
-          return st;
-        }
+        const [shotRes, conRes] = await Promise.all([getBrowserScreenshot().catch(() => null), getBrowserConsole().catch(() => null)]);
+        if (Array.isArray(conRes?.entries)) state.browser.consoleEntries = conRes.entries;
+        if (Array.isArray(conRes?.network_errors)) state.browser.networkErrors = conRes.network_errors;
+        if (shotRes && shotRes.ok !== false) { applyBrowserSnapshot(shotRes); return st; }
       }
     }
-  } catch (err) {
-    state.browser.error = err?.message || 'Could not check browser preview status';
-  }
-  syncBrowserHeaderAndStage();
-  renderBrowserInspectorUI();
+  } catch (err) { state.browser.error = err?.message || 'Could not check browser preview status'; }
+  syncBrowserUi();
   return state.browser.status;
 }
 
@@ -5871,154 +4204,75 @@ async function openBrowserDrawer() {
   if (window.innerWidth <= 1120) closeMobileDrawers();
   state.browser.open = true;
   state.browser.error = '';
-  const drawer = $('browserDrawer');
-  if (drawer) drawer.hidden = false;
+  if ($('browserDrawer')) $('browserDrawer').hidden = false;
   $('browserDrawerBtn')?.setAttribute('aria-pressed', 'true');
   $('browserDrawerBtn')?.classList.add('active-toggle');
-  syncBrowserHeaderAndStage();
-  renderBrowserInspectorUI();
-  drawBrowserCanvas();
+  syncBrowserUi({ redraw: true });
   await loadBrowserStatus();
 }
 
 function closeBrowserDrawer() {
   state.browser.open = false;
   browserDragBox = null;
-  const drawer = $('browserDrawer');
-  if (drawer) drawer.hidden = true;
+  if ($('browserDrawer')) $('browserDrawer').hidden = true;
   $('browserDrawerBtn')?.setAttribute('aria-pressed', 'false');
   $('browserDrawerBtn')?.classList.remove('active-toggle');
 }
 
 function toggleBrowserDrawer() {
   if (isTeammateSession() || state.uiMode === 'simple') return;
-  if (state.browser.open) closeBrowserDrawer();
-  else openBrowserDrawer();
+  if (state.browser.open) closeBrowserDrawer(); else openBrowserDrawer();
 }
 
 async function openBrowserUrl(rawUrl, viewportOverride = null) {
   if (isTeammateSession() || state.browser.loading) return;
   const url = normalizeBrowserUrl(rawUrl ?? $('browserUrlInput')?.value ?? state.browser.url);
   const viewport = viewportOverride || state.browser.viewport || { width: 1280, height: 800 };
-  state.browser.url = url;
-  state.browser.viewport = viewport;
-  state.browser.loading = true;
-  state.browser.error = '';
-  syncBrowserHeaderAndStage();
-  renderBrowserInspectorUI();
-  try {
+  Object.assign(state.browser, { url, viewport });
+  await withBrowserBusy(async () => {
     const res = await openBrowserPreview({ url, viewport });
     applyBrowserSnapshot(res, { clearAnnotations: true });
     showToast(`Loaded ${res?.title || url}`, 'success', 2200);
-  } catch (err) {
-    state.browser.error = err?.message || 'Could not open preview URL';
-    showToast(state.browser.error, 'error', 4000);
-  } finally {
-    state.browser.loading = false;
-    syncBrowserHeaderAndStage();
-    renderBrowserInspectorUI();
-  }
+  }, 'Could not open preview URL', { renderBefore: true });
 }
 
 async function refreshBrowserPreview() {
   if (isTeammateSession() || state.browser.loading) return;
-  if (!state.browser.status?.running && !state.browser.screenshotDataUrl) {
-    return openBrowserUrl($('browserUrlInput')?.value || state.browser.url);
-  }
-  state.browser.loading = true;
-  state.browser.error = '';
-  syncBrowserHeaderAndStage();
-  try {
-    const [shotRes, conRes] = await Promise.all([
-      getBrowserScreenshot(),
-      getBrowserConsole().catch(() => null),
-    ]);
-    if (conRes && typeof conRes === 'object') {
-      if (Array.isArray(conRes.entries)) state.browser.consoleEntries = conRes.entries;
-      if (Array.isArray(conRes.network_errors)) state.browser.networkErrors = conRes.network_errors;
-    }
+  if (!state.browser.status?.running && !state.browser.screenshotDataUrl) return openBrowserUrl($('browserUrlInput')?.value || state.browser.url);
+  await withBrowserBusy(async () => {
+    const [shotRes, conRes] = await Promise.all([getBrowserScreenshot(), getBrowserConsole().catch(() => null)]);
+    if (Array.isArray(conRes?.entries)) state.browser.consoleEntries = conRes.entries;
+    if (Array.isArray(conRes?.network_errors)) state.browser.networkErrors = conRes.network_errors;
     applyBrowserSnapshot(shotRes);
-  } catch (err) {
-    state.browser.error = err?.message || 'Could not refresh preview';
-    showToast(state.browser.error, 'error', 3600);
-  } finally {
-    state.browser.loading = false;
-    syncBrowserHeaderAndStage();
-    renderBrowserInspectorUI();
-  }
+  }, 'Could not refresh preview');
 }
 
 async function stopBrowserSession() {
   if (isTeammateSession()) return;
-  state.browser.loading = true;
-  state.browser.error = '';
-  syncBrowserHeaderAndStage();
-  try {
+  await withBrowserBusy(async () => {
     await closeBrowserPreview();
-    state.browser.screenshotDataUrl = '';
-    state.browser.inspectedElement = null;
-    state.browser.cropDataUrl = '';
-    state.browser.annotations = [];
-    state.browser.consoleEntries = [];
-    state.browser.networkErrors = [];
-    state.browser.title = '';
-    if (state.browser.status) {
-      state.browser.status = { ...state.browser.status, running: false, consoleErrorCount: 0, networkErrorCount: 0 };
-    }
+    Object.assign(state.browser, { screenshotDataUrl: '', inspectedElement: null, cropDataUrl: '', annotations: [], consoleEntries: [], networkErrors: [], title: '' });
+    if (state.browser.status) state.browser.status = { ...state.browser.status, running: false, consoleErrorCount: 0, networkErrorCount: 0 };
     syncBrowserCanvasImage('');
     showToast('Headless browser session stopped', 'info', 2200);
-  } catch (err) {
-    state.browser.error = err?.message || 'Could not stop browser session';
-    showToast(state.browser.error, 'error', 3600);
-  } finally {
-    state.browser.loading = false;
-    syncBrowserHeaderAndStage();
-    renderBrowserInspectorUI();
-  }
+  }, 'Could not stop browser session');
 }
 
 async function handleBrowserInspectAt(x, y) {
   if (state.browser.loading || !state.browser.screenshotDataUrl) return;
-  state.browser.loading = true;
-  state.browser.error = '';
-  syncBrowserHeaderAndStage();
-  try {
+  await withBrowserBusy(async () => {
     const res = await inspectBrowserAt({ x, y });
     state.browser.inspectedElement = res?.element || { found: false };
     state.browser.cropDataUrl = typeof res?.cropDataUrl === 'string' ? res.cropDataUrl : '';
-    if (res?.element?.selector) {
-      state.browser.typeSelector = String(res.element.selector);
-    }
-    if (Array.isArray(res?.consoleErrors) && res.consoleErrors.length) {
-      state.browser.consoleEntries = res.consoleErrors;
-    }
+    if (res?.element?.selector) state.browser.typeSelector = String(res.element.selector);
+    if (Array.isArray(res?.consoleErrors) && res.consoleErrors.length) state.browser.consoleEntries = res.consoleErrors;
     drawBrowserCanvas();
-  } catch (err) {
-    state.browser.error = err?.message || 'Could not inspect element at coordinate';
-    showToast(state.browser.error, 'error', 3500);
-  } finally {
-    state.browser.loading = false;
-    syncBrowserHeaderAndStage();
-    renderBrowserInspectorUI();
-  }
+  }, 'Could not inspect element at coordinate');
 }
 
 async function handleBrowserInteractClick(x, y) {
   if (state.browser.loading || !state.browser.screenshotDataUrl) return;
-  state.browser.loading = true;
-  state.browser.error = '';
-  syncBrowserHeaderAndStage();
-  try {
-    const res = await clickBrowserPreview({ x, y });
-    applyBrowserSnapshot(res);
-  } catch (err) {
-    state.browser.error = err?.message || 'Could not click preview coordinate';
-    showToast(state.browser.error, 'error', 3500);
-  } finally {
-    state.browser.loading = false;
-    syncBrowserHeaderAndStage();
-    renderBrowserInspectorUI();
-  }
+  await withBrowserBusy(async () => { applyBrowserSnapshot(await clickBrowserPreview({ x, y })); }, 'Could not click preview coordinate');
 }
 
 async function handleBrowserTypeFormSubmit(form) {
@@ -6027,123 +4281,56 @@ async function handleBrowserTypeFormSubmit(form) {
   const text = form.querySelector('input[name="text"]')?.value ?? '';
   const clear = form.querySelector('input[name="clear"]')?.checked === true;
   const submit = form.querySelector('input[name="submit"]')?.checked === true;
-  if (!selector) {
-    showToast('Enter a CSS selector first.', 'info', 2400);
-    return;
-  }
-  state.browser.typeSelector = selector;
-  state.browser.typeText = text;
-  state.browser.typeClear = clear;
-  state.browser.typeSubmit = submit;
-  state.browser.loading = true;
-  state.browser.error = '';
-  syncBrowserHeaderAndStage();
-  renderBrowserInspectorUI();
-  try {
-    const res = await typeBrowserPreview({ selector, text, clear, submit });
-    applyBrowserSnapshot(res);
+  if (!selector) return showToast('Enter a CSS selector first.', 'info', 2400);
+  Object.assign(state.browser, { typeSelector: selector, typeText: text, typeClear: clear, typeSubmit: submit });
+  await withBrowserBusy(async () => {
+    applyBrowserSnapshot(await typeBrowserPreview({ selector, text, clear, submit }));
     showToast(`Typed into ${selector}`, 'success', 2000);
-  } catch (err) {
-    state.browser.error = err?.message || 'Could not type into selector';
-    showToast(state.browser.error, 'error', 3600);
-  } finally {
-    state.browser.loading = false;
-    syncBrowserHeaderAndStage();
-    renderBrowserInspectorUI();
-  }
+  }, 'Could not type into selector', { renderBefore: true });
 }
 
 function renumberBrowserAnnotations() {
-  state.browser.annotations = (state.browser.annotations || []).map((a, idx) => ({
-    ...a,
-    num: idx + 1,
-  }));
+  state.browser.annotations = (state.browser.annotations || []).map((a, idx) => ({ ...a, num: idx + 1 }));
 }
 
 function formatBrowserConsoleErrorsNote() {
   const b = state.browser;
-  const lines = [];
-  if (b.url) lines.push(`Browser errors captured on ${b.url}:`);
-  const netErrors = Array.isArray(b.networkErrors) ? b.networkErrors : [];
-  if (netErrors.length) {
-    lines.push('', `**Network Errors (${netErrors.length}):**`);
-    for (const ne of netErrors.slice(-15)) {
-      const status = ne?.status != null ? String(ne.status) : 'ERR';
-      const method = String(ne?.method || 'GET').toUpperCase();
-      lines.push(`- \`${status} ${method}\` ${ne?.url || '(unknown)'}${ne?.error ? ` — ${ne.error}` : ''}`);
-    }
+  const lines = b.url ? [`Browser errors captured on ${b.url}:`] : [];
+  if (b.networkErrors?.length) {
+    lines.push('', `**Network Errors (${b.networkErrors.length}):**`, ...b.networkErrors.slice(-15).map((ne) => `- \`${ne?.status ?? 'ERR'} ${String(ne?.method || 'GET').toUpperCase()}\` ${ne?.url || '(unknown)'}${ne?.error ? ` — ${ne.error}` : ''}`));
   }
-  const entries = Array.isArray(b.consoleEntries) ? b.consoleEntries : [];
-  const errs = entries.filter((e) => {
-    const lvl = String(e?.level || e?.type || '').toLowerCase();
-    return lvl === 'error' || lvl === 'exception' || lvl === 'pageerror' || lvl === 'uncaught' || lvl === 'assert';
-  });
-  const list = errs.length ? errs : entries;
-  if (list.length) {
-    lines.push('', `**Console (${list.length}):**`);
-    for (const entry of list.slice(-20)) {
-      const lvl = String(entry?.level || entry?.type || 'log').toUpperCase();
-      const txt = String(entry?.text ?? entry?.message ?? '').trim();
-      lines.push(`- \`[${lvl}]\` ${txt}`);
-    }
+  const entries = b.consoleEntries || [];
+  const list = entries.filter(isErrLevel);
+  const shown = list.length ? list : entries;
+  if (shown.length) {
+    lines.push('', `**Console (${shown.length}):**`, ...shown.slice(-20).map((e) => `- \`[${String(e?.level || e?.type || 'log').toUpperCase()}]\` ${String(e?.text ?? e?.message ?? '').trim()}`));
   }
   return lines.join('\n').trim() || 'Browser console snapshot attached.';
 }
 
 async function handleBrowserSendToChat(kind) {
-  if (isTeammateSession() || state.browser.sending) return;
   const b = state.browser;
+  if (isTeammateSession() || b.sending) return;
   const channel = composerChannel() || defaultChannelForWorkspace();
-  const to = b.targetAgent ? b.targetAgent : undefined;
+  const to = b.targetAgent || undefined;
+  const base = { channel, ...(to ? { to } : {}) };
   let payload = null;
-
   if (kind === 'element') {
-    if (!b.inspectedElement || b.inspectedElement.found === false) {
-      showToast('Click an element on the preview first.', 'info', 2400);
-      return;
-    }
-    payload = {
-      channel,
-      ...(to ? { to } : {}),
-      ...(b.note.trim() ? { note: b.note.trim() } : {}),
-      element: b.inspectedElement,
-      includeScreenshot: true,
-      ...(b.cropDataUrl ? { annotatedImageDataUrl: b.cropDataUrl } : {}),
-    };
+    if (!b.inspectedElement || b.inspectedElement.found === false) return showToast('Click an element on the preview first.', 'info', 2400);
+    payload = { ...base, ...(b.note.trim() ? { note: b.note.trim() } : {}), element: b.inspectedElement, includeScreenshot: true, ...(b.cropDataUrl ? { annotatedImageDataUrl: b.cropDataUrl } : {}) };
   } else if (kind === 'annotated') {
     const canvas = $('browserCanvas');
     drawBrowserCanvas();
     let annotatedImageDataUrl = '';
-    try {
-      annotatedImageDataUrl = canvas ? canvas.toDataURL('image/png') : '';
-    } catch {
-      annotatedImageDataUrl = b.screenshotDataUrl || '';
-    }
+    try { annotatedImageDataUrl = canvas ? canvas.toDataURL('image/png') : ''; } catch { annotatedImageDataUrl = b.screenshotDataUrl || ''; }
     const annotations = (b.annotations || []).map((a, idx) => ({
-      num: idx + 1,
-      kind: a.kind === 'box' ? 'box' : 'pin',
-      x: Math.round(Number(a.x || 0)),
-      y: Math.round(Number(a.y || 0)),
-      ...(a.kind === 'box' ? { w: Math.round(Number(a.w || 0)), h: Math.round(Number(a.h || 0)) } : {}),
-      note: String(a.note || '').trim(),
+      num: idx + 1, kind: a.kind === 'box' ? 'box' : 'pin', x: Math.round(Number(a.x || 0)), y: Math.round(Number(a.y || 0)),
+      ...(a.kind === 'box' ? { w: Math.round(Number(a.w || 0)), h: Math.round(Number(a.h || 0)) } : {}), note: String(a.note || '').trim(),
     }));
-    payload = {
-      channel,
-      ...(to ? { to } : {}),
-      ...(b.note.trim() ? { note: b.note.trim() } : {}),
-      includeScreenshot: true,
-      annotations,
-      ...(annotatedImageDataUrl ? { annotatedImageDataUrl } : {}),
-    };
+    payload = { ...base, ...(b.note.trim() ? { note: b.note.trim() } : {}), includeScreenshot: true, annotations, ...(annotatedImageDataUrl ? { annotatedImageDataUrl } : {}) };
   } else if (kind === 'console') {
-    payload = {
-      channel,
-      ...(to ? { to } : {}),
-      note: formatBrowserConsoleErrorsNote(),
-      includeScreenshot: Boolean(b.screenshotDataUrl),
-    };
+    payload = { ...base, note: formatBrowserConsoleErrorsNote(), includeScreenshot: Boolean(b.screenshotDataUrl) };
   }
-
   if (!payload) return;
   b.sending = true;
   b.error = '';
@@ -6151,14 +4338,8 @@ async function handleBrowserSendToChat(kind) {
   try {
     await sendBrowserToChat(payload);
     b.note = '';
-    const chDisplay = channelLabel(channel);
-    const label =
-      kind === 'element'
-        ? `Sent element + crop to #${chDisplay}${to ? ` (@${to})` : ''}`
-        : kind === 'annotated'
-          ? `Posted annotated screenshot to #${chDisplay}${to ? ` (@${to})` : ''}`
-          : `Sent browser console errors to #${chDisplay}${to ? ` (@${to})` : ''}`;
-    showToast(label, 'success', 2800);
+    const suffix = `to #${channelLabel(channel)}${to ? ` (@${to})` : ''}`;
+    showToast(kind === 'element' ? `Sent element + crop ${suffix}` : kind === 'annotated' ? `Posted annotated screenshot ${suffix}` : `Sent browser console errors ${suffix}`, 'success', 2800);
   } catch (err) {
     b.error = err?.message || 'Could not post browser preview to chat';
     showToast(b.error, 'error', 4000);
@@ -6169,247 +4350,124 @@ async function handleBrowserSendToChat(kind) {
 }
 
 function bindBrowserDrawerEvents() {
-  $('browserDrawerBtn')?.addEventListener('click', toggleBrowserDrawer);
-  $('closeBrowserDrawerBtn')?.addEventListener('click', closeBrowserDrawer);
-
-  $('browserModeTabs')?.addEventListener('click', (e) => {
-    const tab = e.target.closest('[data-browser-mode]');
-    if (!tab) return;
+  onClick('browserDrawerBtn', toggleBrowserDrawer);
+  onClick('closeBrowserDrawerBtn', closeBrowserDrawer);
+  onClick('browserRefreshBtn', refreshBrowserPreview);
+  onClick('browserStopBtn', stopBrowserSession);
+  delegate('browserModeTabs', 'click', [['[data-browser-mode]', (tab) => {
     const nextMode = tab.dataset.browserMode;
     if (!['inspect', 'annotate', 'interact', 'console'].includes(nextMode)) return;
     state.browser.mode = nextMode;
     browserDragBox = null;
-    syncBrowserHeaderAndStage();
-    renderBrowserInspectorUI();
-    drawBrowserCanvas();
+    syncBrowserUi({ redraw: true });
     if (nextMode === 'console' && state.browser.status?.running) {
-      getBrowserConsole()
-        .then((res) => {
-          if (Array.isArray(res?.entries)) state.browser.consoleEntries = res.entries;
-          if (Array.isArray(res?.network_errors)) state.browser.networkErrors = res.network_errors;
-          syncBrowserHeaderAndStage();
-          if (state.browser.mode === 'console') renderBrowserInspectorUI();
-        })
-        .catch(() => {});
+      getBrowserConsole().then((res) => {
+        if (Array.isArray(res?.entries)) state.browser.consoleEntries = res.entries;
+        if (Array.isArray(res?.network_errors)) state.browser.networkErrors = res.network_errors;
+        syncBrowserHeaderAndStage();
+        if (state.browser.mode === 'console') renderBrowserInspectorUI();
+      }).catch(() => {});
     }
-  });
-
-  $('browserUrlForm')?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const vp = parseBrowserViewportPreset($('browserViewportSelect')?.value);
-    openBrowserUrl($('browserUrlInput')?.value, vp);
-  });
-
-  $('browserViewportSelect')?.addEventListener('change', (e) => {
+  }]]);
+  on('browserUrlForm', 'submit', (e) => { e.preventDefault(); openBrowserUrl($('browserUrlInput')?.value, parseBrowserViewportPreset($('browserViewportSelect')?.value)); });
+  on('browserViewportSelect', 'change', (e) => {
     const vp = parseBrowserViewportPreset(e.target.value);
     state.browser.viewport = vp;
-    if (state.browser.status?.running || state.browser.screenshotDataUrl) {
-      openBrowserUrl($('browserUrlInput')?.value || state.browser.url, vp);
-    } else {
-      syncBrowserHeaderAndStage();
-      drawBrowserCanvas();
-    }
+    if (state.browser.status?.running || state.browser.screenshotDataUrl) openBrowserUrl($('browserUrlInput')?.value || state.browser.url, vp);
+    else { syncBrowserHeaderAndStage(); drawBrowserCanvas(); }
   });
 
-  $('browserRefreshBtn')?.addEventListener('click', refreshBrowserPreview);
-  $('browserStopBtn')?.addEventListener('click', stopBrowserSession);
-
-  // Interactive <canvas> pointer handlers (Inspect, Annotate Pin/Box, Interact Click)
+  const pushAnnotation = (ann) => {
+    state.browser.annotations.push({ num: (state.browser.annotations || []).length + 1, ...ann, note: '' });
+    renumberBrowserAnnotations();
+    syncBrowserUi({ redraw: true });
+    $('browserInspectorPane')?.querySelector(`[data-annotation-note-idx="${state.browser.annotations.length - 1}"]`)?.focus();
+  };
   const canvas = $('browserCanvas');
   if (canvas) {
-    canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || !state.browser.screenshotDataUrl) return;
+    on(canvas, 'pointerdown', (e) => {
+      if (e.button !== 0 || !state.browser.screenshotDataUrl || state.browser.mode !== 'annotate' || state.browser.annotateTool !== 'box') return;
       const pt = mapBrowserCanvasCoords(canvas, e.clientX, e.clientY);
-      const mode = state.browser.mode;
-      if (mode === 'annotate' && state.browser.annotateTool === 'box') {
-        browserDragBox = { startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y };
-        canvas.setPointerCapture?.(e.pointerId);
-        drawBrowserCanvas();
-        e.preventDefault();
-      }
+      browserDragBox = { startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y };
+      canvas.setPointerCapture?.(e.pointerId);
+      drawBrowserCanvas();
+      e.preventDefault();
     });
-
-    canvas.addEventListener('pointermove', (e) => {
+    on(canvas, 'pointermove', (e) => {
       if (!browserDragBox) return;
       const pt = mapBrowserCanvasCoords(canvas, e.clientX, e.clientY);
-      browserDragBox.curX = pt.x;
-      browserDragBox.curY = pt.y;
+      browserDragBox.curX = pt.x; browserDragBox.curY = pt.y;
       drawBrowserCanvas();
     });
-
-    const finishBoxDrag = (e) => {
+    on(canvas, 'pointerup', (e) => {
       if (!browserDragBox) return;
       const pt = mapBrowserCanvasCoords(canvas, e.clientX, e.clientY);
-      const bx = Math.min(browserDragBox.startX, pt.x);
-      const by = Math.min(browserDragBox.startY, pt.y);
-      const bw = Math.abs(pt.x - browserDragBox.startX);
-      const bh = Math.abs(pt.y - browserDragBox.startY);
+      const bx = Math.min(browserDragBox.startX, pt.x), by = Math.min(browserDragBox.startY, pt.y);
+      const bw = Math.abs(pt.x - browserDragBox.startX), bh = Math.abs(pt.y - browserDragBox.startY);
       browserDragBox = null;
-      try {
-        canvas.releasePointerCapture?.(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-      const nextNum = (state.browser.annotations || []).length + 1;
-      if (bw >= 8 && bh >= 8) {
-        state.browser.annotations.push({ num: nextNum, kind: 'box', x: bx, y: by, w: bw, h: bh, note: '' });
-      } else {
-        state.browser.annotations.push({ num: nextNum, kind: 'pin', x: pt.x, y: pt.y, note: '' });
-      }
-      renumberBrowserAnnotations();
-      syncBrowserHeaderAndStage();
-      renderBrowserInspectorUI();
-      drawBrowserCanvas();
-      const idx = state.browser.annotations.length - 1;
-      $('browserInspectorPane')?.querySelector(`[data-annotation-note-idx="${idx}"]`)?.focus();
-    };
-    canvas.addEventListener('pointerup', finishBoxDrag);
-    canvas.addEventListener('pointercancel', () => {
-      if (!browserDragBox) return;
-      browserDragBox = null;
-      drawBrowserCanvas();
+      try { canvas.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+      pushAnnotation(bw >= 8 && bh >= 8 ? { kind: 'box', x: bx, y: by, w: bw, h: bh } : { kind: 'pin', x: pt.x, y: pt.y });
     });
-
-    canvas.addEventListener('click', (e) => {
-      if (!state.browser.screenshotDataUrl) return;
+    on(canvas, 'pointercancel', () => { if (browserDragBox) { browserDragBox = null; drawBrowserCanvas(); } });
+    on(canvas, 'click', (e) => {
       const mode = state.browser.mode;
-      if (mode === 'annotate' && state.browser.annotateTool === 'box') return;
+      if (!state.browser.screenshotDataUrl || (mode === 'annotate' && state.browser.annotateTool === 'box')) return;
       const pt = mapBrowserCanvasCoords(canvas, e.clientX, e.clientY);
-      if (mode === 'inspect') {
-        handleBrowserInspectAt(pt.x, pt.y);
-      } else if (mode === 'interact') {
-        handleBrowserInteractClick(pt.x, pt.y);
-      } else if (mode === 'annotate' && state.browser.annotateTool === 'pin') {
-        const nextNum = (state.browser.annotations || []).length + 1;
-        state.browser.annotations.push({ num: nextNum, kind: 'pin', x: pt.x, y: pt.y, note: '' });
-        renumberBrowserAnnotations();
-        syncBrowserHeaderAndStage();
-        renderBrowserInspectorUI();
-        drawBrowserCanvas();
-        const idx = state.browser.annotations.length - 1;
-        $('browserInspectorPane')?.querySelector(`[data-annotation-note-idx="${idx}"]`)?.focus();
-      }
+      if (mode === 'inspect') handleBrowserInspectAt(pt.x, pt.y);
+      else if (mode === 'interact') handleBrowserInteractClick(pt.x, pt.y);
+      else if (mode === 'annotate' && state.browser.annotateTool === 'pin') pushAnnotation({ kind: 'pin', x: pt.x, y: pt.y });
     });
   }
 
-  // Delegated lower inspector pane interactions
   const pane = $('browserInspectorPane');
   if (pane) {
-    pane.addEventListener('input', (e) => {
+    on(pane, 'input', (e) => {
       const noteInp = e.target.closest('[data-browser-note-input]');
-      if (noteInp) {
-        state.browser.note = noteInp.value;
-        return;
-      }
+      if (noteInp) { state.browser.note = noteInp.value; return; }
       const annInp = e.target.closest('[data-annotation-note-idx]');
-      if (annInp) {
-        const idx = Number(annInp.dataset.annotationNoteIdx);
-        if (state.browser.annotations[idx]) {
-          state.browser.annotations[idx].note = annInp.value;
-        }
-        return;
-      }
-      const typeForm = e.target.closest('[data-browser-type-form]');
-      if (typeForm) {
+      if (annInp) { const a = state.browser.annotations[Number(annInp.dataset.annotationNoteIdx)]; if (a) a.note = annInp.value; return; }
+      if (e.target.closest('[data-browser-type-form]')) {
         if (e.target.name === 'selector') state.browser.typeSelector = e.target.value;
         if (e.target.name === 'text') state.browser.typeText = e.target.value;
       }
     });
-
-    pane.addEventListener('change', (e) => {
-      const typeForm = e.target.closest('[data-browser-type-form]');
-      if (typeForm) {
+    on(pane, 'change', (e) => {
+      if (e.target.closest('[data-browser-type-form]')) {
         if (e.target.name === 'clear') state.browser.typeClear = Boolean(e.target.checked);
         if (e.target.name === 'submit') state.browser.typeSubmit = Boolean(e.target.checked);
       }
     });
-
-    pane.addEventListener('submit', (e) => {
-      const typeForm = e.target.closest('[data-browser-type-form]');
-      if (!typeForm) return;
-      e.preventDefault();
-      handleBrowserTypeFormSubmit(typeForm);
-    });
-
-    pane.addEventListener('click', async (e) => {
-      const copySelBtn = e.target.closest('[data-browser-copy-selector]');
-      if (copySelBtn) {
-        await copyToClipboard(copySelBtn.dataset.browserCopySelector, 'CSS selector copied');
-        return;
-      }
-      const targetBtn = e.target.closest('[data-browser-target]');
-      if (targetBtn) {
-        state.browser.targetAgent = targetBtn.dataset.browserTarget || '';
-        renderBrowserInspectorUI();
-        return;
-      }
-      const toolBtn = e.target.closest('[data-annotate-tool]');
-      if (toolBtn) {
-        state.browser.annotateTool = toolBtn.dataset.annotateTool === 'box' ? 'box' : 'pin';
-        browserDragBox = null;
-        renderBrowserInspectorUI();
-        drawBrowserCanvas();
-        return;
-      }
-      if (e.target.closest('[data-annotate-undo]')) {
-        if (state.browser.annotations.length) {
-          state.browser.annotations.pop();
-          renumberBrowserAnnotations();
-          syncBrowserHeaderAndStage();
-          renderBrowserInspectorUI();
-          drawBrowserCanvas();
-        }
-        return;
-      }
-      if (e.target.closest('[data-annotate-clear]')) {
-        if (state.browser.annotations.length) {
-          state.browser.annotations = [];
-          syncBrowserHeaderAndStage();
-          renderBrowserInspectorUI();
-          drawBrowserCanvas();
-        }
-        return;
-      }
-      const removeAnnBtn = e.target.closest('[data-annotation-remove-idx]');
-      if (removeAnnBtn) {
-        const idx = Number(removeAnnBtn.dataset.annotationRemoveIdx);
-        if (Number.isInteger(idx) && idx >= 0 && idx < state.browser.annotations.length) {
-          state.browser.annotations.splice(idx, 1);
-          renumberBrowserAnnotations();
-          syncBrowserHeaderAndStage();
-          renderBrowserInspectorUI();
-          drawBrowserCanvas();
-        }
-        return;
-      }
-      const sendBtn = e.target.closest('[data-browser-send]');
-      if (sendBtn) {
-        await handleBrowserSendToChat(sendBtn.dataset.browserSend);
-      }
-    });
+    delegate(pane, 'submit', [['[data-browser-type-form]', (form, e) => { e.preventDefault(); handleBrowserTypeFormSubmit(form); }]]);
+    delegate(pane, 'click', [
+      ['[data-browser-copy-selector]', (b) => copyToClipboard(b.dataset.browserCopySelector, 'CSS selector copied')],
+      ['[data-browser-target]', (b) => { state.browser.targetAgent = b.dataset.browserTarget || ''; renderBrowserInspectorUI(); }],
+      ['[data-annotate-tool]', (b) => { state.browser.annotateTool = b.dataset.annotateTool === 'box' ? 'box' : 'pin'; browserDragBox = null; renderBrowserInspectorUI(); drawBrowserCanvas(); }],
+      ['[data-annotate-undo]', () => { if (state.browser.annotations.length) { state.browser.annotations.pop(); renumberBrowserAnnotations(); syncBrowserUi({ redraw: true }); } }],
+      ['[data-annotate-clear]', () => { if (state.browser.annotations.length) { state.browser.annotations = []; syncBrowserUi({ redraw: true }); } }],
+      ['[data-annotation-remove-idx]', (b) => {
+        const idx = Number(b.dataset.annotationRemoveIdx);
+        if (Number.isInteger(idx) && idx >= 0 && idx < state.browser.annotations.length) { state.browser.annotations.splice(idx, 1); renumberBrowserAnnotations(); syncBrowserUi({ redraw: true }); }
+      }],
+      ['[data-browser-send]', (b) => handleBrowserSendToChat(b.dataset.browserSend)],
+    ]);
   }
 }
 
 // ---------- 2-Pane Split View (Mod+\) ----------
 
 async function loadSplitRoomMessages() {
-  const ch = state.splitChannel || workspaceChannels().find((c) => !c.archived && c.name !== state.channel)?.name || state.channel;
+  const ch = state.splitChannel || activeChannels().find((c) => c.name !== state.channel)?.name || state.channel;
   state.splitChannel = ch;
   try {
     const qs = new URLSearchParams({ channel: ch, limit: '50', mark_read: 'false', workspace_id: state.workspaceId || 'default' });
-    const res = await api(`/api/messages?${qs.toString()}`);
+    const res = await api(`/api/messages?${qs}`);
     state.splitMessages = Array.isArray(res?.messages) ? res.messages : [];
-  } catch {
-    state.splitMessages = [];
-  }
+  } catch { state.splitMessages = []; }
   renderSplitPane();
 }
 
 function renderSplitPane() {
-  const grid = $('chatStageGrid');
-  const pane = $('splitPane');
-  const body = $('splitPaneBody');
-  const chSel = $('splitChannelSelect');
+  const grid = $('chatStageGrid'), pane = $('splitPane'), body = $('splitPaneBody'), chSel = $('splitChannelSelect');
   if (!grid || !pane || !body) return;
   const active = state.splitMode !== 'off' && state.uiMode !== 'simple' && state.view === 'chat';
   grid.classList.toggle('is-split', active);
@@ -6417,29 +4475,22 @@ function renderSplitPane() {
   $('splitViewBtn')?.classList.toggle('active-toggle', active);
   $('splitViewBtn')?.setAttribute('aria-pressed', String(active));
   if (!active) return;
-
   pane.querySelectorAll('[data-split-tab]').forEach((btn) => {
-    const isCur = btn.dataset.splitTab === state.splitMode;
-    btn.classList.toggle('active', isCur);
-    btn.setAttribute('aria-pressed', String(isCur));
+    const cur = btn.dataset.splitTab === state.splitMode;
+    btn.classList.toggle('active', cur);
+    btn.setAttribute('aria-pressed', String(cur));
   });
   if (chSel) {
     chSel.classList.toggle('hidden', state.splitMode !== 'room');
     if (state.splitMode === 'room') {
-      const chs = workspaceChannels().filter((c) => !c.archived);
-      chSel.innerHTML = chs
-        .map((c) => `<option value="${escHtml(c.name)}"${c.name === state.splitChannel ? ' selected' : ''}>#${escHtml(c.display_name || c.name)}</option>`)
-        .join('');
+      patchHtml(chSel, activeChannels().map((c) => `<option value="${escHtml(c.name)}"${c.name === state.splitChannel ? ' selected' : ''}>#${escHtml(c.display_name || c.name)}</option>`).join(''));
     }
   }
   if (state.splitMode === 'room') {
     body.innerHTML = `<div class="split-room-feed">${renderMessageFeed(state.splitMessages, { ...state, channel: state.splitChannel })}</div>`;
     body.scrollTop = body.scrollHeight;
-  } else if (state.splitMode === 'diff') {
-    renderDiffDrawerUI();
-  } else if (state.splitMode === 'terminal') {
-    renderTerminalDrawerUI();
-  }
+  } else if (state.splitMode === 'diff') renderDiffDrawerUI();
+  else if (state.splitMode === 'terminal') renderTerminalDrawerUI();
 }
 
 async function setSplitMode(mode, { persist = true } = {}) {
@@ -6457,29 +4508,17 @@ async function setSplitMode(mode, { persist = true } = {}) {
 function toggleSplitView() {
   if (state.uiMode === 'simple') return;
   if (state.view !== 'chat') switchView('chat');
-  if (state.splitMode !== 'off') setSplitMode('off');
-  else setSplitMode(state.gitStatus?.isGit ? 'diff' : 'room');
+  setSplitMode(state.splitMode !== 'off' ? 'off' : (state.gitStatus?.isGit ? 'diff' : 'room'));
 }
 
 // ---------- Visible Editable Prompt Queue Strip ----------
 
 function renderPromptQueueUI() {
-  const el = $('promptQueueStrip');
-  if (!el) return;
-  if (state.uiMode === 'simple' || state.view !== 'chat') {
-    el.classList.add('hidden');
-    el.innerHTML = '';
-    return;
-  }
-  const snap = runnerSnapshot();
-  const html = renderPromptQueueStrip(snap.queues || {}, { editingQueueKey: state.editingQueueKey });
-  if (!html) {
-    el.classList.add('hidden');
-    el.innerHTML = '';
-    return;
-  }
-  el.innerHTML = html;
-  el.classList.remove('hidden');
+  const strip = $('promptQueueStrip');
+  if (!strip) return;
+  const html = state.uiMode === 'simple' || state.view !== 'chat' ? '' : renderPromptQueueStrip(runnerSnapshot().queues || {}, { editingQueueKey: state.editingQueueKey });
+  strip.classList.toggle('hidden', !html);
+  patchHtml(strip, html);
 }
 
 async function sendAllQueuedPromptsForAgent(agentId, triggerBtn = null) {
@@ -6488,137 +4527,64 @@ async function sendAllQueuedPromptsForAgent(agentId, triggerBtn = null) {
   const items = (runnerSnapshot().queues?.[aid] || []).slice();
   const { count, combinedText, ids } = combineQueuedPrompts(items);
   if (count === 0 || !combinedText) return;
-
   const targetChannel = items.find((it) => it?.channel)?.channel || composerChannel() || defaultChannelForWorkspace();
-  const sender = state.currentSender || state.publicConfig.defaultHuman || 'human';
   const escapedAid = aid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const alreadyMentions = new RegExp(`(^|\\s)@${escapedAid}(?=\\b|\\s|$)`, 'i').test(combinedText);
-  const body = alreadyMentions ? combinedText : `@${aid}\n\n${combinedText}`;
-
-  if (triggerBtn) triggerBtn.disabled = true;
-  try {
+  const body = new RegExp(`(^|\\s)@${escapedAid}(?=\\b|\\s|$)`, 'i').test(combinedText) ? combinedText : `@${aid}\n\n${combinedText}`;
+  await withBtnBusy(triggerBtn, null, () => withToast(async () => {
     const deleteIds = ids.length ? ids : items.map((it) => it?.id).filter((id) => id != null && String(id) !== '');
-    for (const id of deleteIds) {
-      await removeQueuedTurn(aid, id);
-    }
-    await api('/api/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        channel: targetChannel,
-        sender,
-        to: [aid],
-        kind: 'chat',
-        body,
-        delivery_mode: 'steer',
-        wake: true,
-      }),
-    });
+    for (const id of deleteIds) await removeQueuedTurn(aid, id);
+    await postJson('/api/messages', { channel: targetChannel, sender: activeActor(), to: [aid], kind: 'chat', body, delivery_mode: 'steer', wake: true });
     state.editingQueueKey = null;
     renderPromptQueueUI();
-    showToast(`Sent ${count} queued prompts together to @${aid}`, 'success', 2800);
-  } catch (err) {
-    showToast(err?.message || `Could not send queued prompts to @${aid}`, 'error');
-  } finally {
-    if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-  }
+  }, { okMsg: `Sent ${count} queued prompts together to @${aid}`, errMsg: `Could not send queued prompts to @${aid}`, duration: 2800 }));
 }
 
 function bindPromptQueueEvents() {
-  const el = $('promptQueueStrip');
-  if (!el) return;
-  el.addEventListener('click', async (e) => {
-    const sendAllBtn = e.target.closest('[data-send-all-queue-agent]');
-    if (sendAllBtn) {
-      await sendAllQueuedPromptsForAgent(sendAllBtn.dataset.sendAllQueueAgent, sendAllBtn);
-      return;
-    }
-    const editBtn = e.target.closest('[data-queue-edit]');
-    if (editBtn) {
-      state.editingQueueKey = editBtn.dataset.queueEdit;
-      renderPromptQueueUI();
-      el.querySelector('.queue-edit-form input')?.focus();
-      return;
-    }
-    if (e.target.closest('[data-queue-cancel-edit]')) {
-      state.editingQueueKey = null;
-      renderPromptQueueUI();
-      return;
-    }
-    const modeBtn = e.target.closest('[data-queue-toggle-mode]');
-    if (modeBtn) {
-      const nextMode = modeBtn.dataset.mode === 'steer' ? 'queue' : 'steer';
-      try {
-        await updateQueuedTurn(modeBtn.dataset.queueToggleMode, modeBtn.dataset.queueItem, { mode: nextMode });
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const moveBtn = e.target.closest('[data-queue-move]');
-    if (moveBtn) {
-      const aid = moveBtn.dataset.queueMove;
-      const itemId = moveBtn.dataset.queueItem;
-      const dir = Number(moveBtn.dataset.dir || 0);
-      const list = (runnerSnapshot().queues?.[aid] || []).slice();
-      const idx = list.findIndex((x) => String(x.id) === String(itemId));
-      const targetIdx = idx + dir;
+  const strip = $('promptQueueStrip');
+  if (!strip) return;
+  delegate(strip, 'click', [
+    ['[data-send-all-queue-agent]', (b) => sendAllQueuedPromptsForAgent(b.dataset.sendAllQueueAgent, b)],
+    ['[data-queue-edit]', (b) => { state.editingQueueKey = b.dataset.queueEdit; renderPromptQueueUI(); strip.querySelector('.queue-edit-form input')?.focus(); }],
+    ['[data-queue-cancel-edit]', () => { state.editingQueueKey = null; renderPromptQueueUI(); }],
+    ['[data-queue-toggle-mode]', (b) => withToast(() => updateQueuedTurn(b.dataset.queueToggleMode, b.dataset.queueItem, { mode: b.dataset.mode === 'steer' ? 'queue' : 'steer' }))],
+    ['[data-queue-move]', (b) => {
+      const aid = b.dataset.queueMove, list = (runnerSnapshot().queues?.[aid] || []).slice();
+      const idx = list.findIndex((x) => String(x.id) === String(b.dataset.queueItem)), targetIdx = idx + Number(b.dataset.dir || 0);
       if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
-      const [moved] = list.splice(idx, 1);
-      list.splice(targetIdx, 0, moved);
-      try {
-        await reorderAgentQueue(aid, list.map((x) => x.id));
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const rmBtn = e.target.closest('[data-queue-remove]');
-    if (rmBtn) {
-      try {
-        await removeQueuedTurn(rmBtn.dataset.queueRemove, rmBtn.dataset.queueItem);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    }
-  });
-  el.addEventListener('submit', async (e) => {
-    const form = e.target.closest('[data-queue-edit-form]');
-    if (!form) return;
+      list.splice(targetIdx, 0, list.splice(idx, 1)[0]);
+      return withToast(() => reorderAgentQueue(aid, list.map((x) => x.id)));
+    }],
+    ['[data-queue-remove]', (b) => withToast(() => removeQueuedTurn(b.dataset.queueRemove, b.dataset.queueItem))],
+  ]);
+  delegate(strip, 'submit', [['[data-queue-edit-form]', (form, e) => {
     e.preventDefault();
     const text = form.querySelector('input[name="text"]')?.value?.trim() || '';
     if (!text) return;
-    try {
+    return withToast(async () => {
       await updateQueuedTurn(form.dataset.queueEditForm, form.dataset.queueItem, { text });
       state.editingQueueKey = null;
       renderPromptQueueUI();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
+    });
+  }]]);
 }
 
 // ---------- Any-File Attachments & Workspace Skills ----------
 
 function renderFileAttachmentsDraft() {
-  const el = $('fileAttachDraft');
-  if (!el) return;
-  if (!state.fileAttachments.length) {
-    el.classList.add('hidden');
-    el.innerHTML = '';
-    return;
-  }
-  const chips = state.fileAttachments
-    .map(
-      (f, idx) => `<span class="diff-chip file-attach-chip">
-        ${iconSvg('paperclip')}
-        <span>${escHtml(f.filename)}</span>
-        <span class="mono-meta">${f.uploading ? 'uploading…' : f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${f.size} B`}</span>
-        <button type="button" class="diff-chip-remove" data-remove-file-attach="${idx}" aria-label="Remove ${escHtml(f.filename)}">&times;</button>
-      </span>`,
-    )
-    .join('');
-  el.innerHTML = `<div class="diff-chips-list">${chips}</div>`;
-  el.classList.remove('hidden');
+  const box = $('fileAttachDraft');
+  if (!box) return;
+  const html = state.fileAttachments.length
+    ? `<div class="diff-chips-list">${state.fileAttachments.map((f, idx) => {
+        const sizeLbl = f.uploading ? 'uploading…' : f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${f.size} B`;
+        return `<span class="diff-chip file-attach-chip">
+          ${iconSvg('paperclip')}<span>${escHtml(f.filename)}</span>
+          <span class="mono-meta">${sizeLbl}</span>
+          <button type="button" class="diff-chip-remove" data-remove-file-attach="${idx}" aria-label="Remove ${escHtml(f.filename)}">&times;</button>
+        </span>`;
+      }).join('')}</div>`
+    : '';
+  box.classList.toggle('hidden', !html);
+  patchHtml(box, html);
 }
 
 async function attachAnyFiles(fileList, target = 'room') {
@@ -6628,12 +4594,8 @@ async function attachAnyFiles(fileList, target = 'room') {
   const others = files.filter((f) => !ALLOWED_IMAGE_TYPES.has(f.type));
   if (images.length) attachImageFiles(images, target);
   if (!others.length || target !== 'room') return;
-
   for (const file of others.slice(0, 6)) {
-    if (file.size > 5 * 1024 * 1024) {
-      showToast(`${file.name} exceeds the 5 MB attachment limit.`, 'error');
-      continue;
-    }
+    if (file.size > 5 * 1024 * 1024) { showToast(`${file.name} exceeds the 5 MB attachment limit.`, 'error'); continue; }
     const entry = { id: null, filename: file.name, mime: file.type || 'application/octet-stream', size: file.size, uploading: true };
     state.fileAttachments.push(entry);
     renderFileAttachmentsDraft();
@@ -6644,20 +4606,9 @@ async function attachAnyFiles(fileList, target = 'room') {
         reader.onerror = () => reject(new Error('Could not read file'));
         reader.readAsDataURL(file);
       });
-      const res = await api('/api/attachments', {
-        method: 'POST',
-        body: JSON.stringify({
-          workspace_id: state.workspaceId || 'default',
-          filename: file.name,
-          mime: file.type || 'text/plain',
-          data: b64,
-          content_base64: b64,
-        }),
-      });
+      const res = await postJson('/api/attachments', { workspace_id: state.workspaceId || 'default', filename: file.name, mime: file.type || 'text/plain', data: b64, content_base64: b64 });
       const att = res?.attachment || res;
-      entry.id = att.id;
-      entry.text_preview = att.text_preview || '';
-      entry.uploading = false;
+      Object.assign(entry, { id: att.id, text_preview: att.text_preview || '', uploading: false });
       renderFileAttachmentsDraft();
     } catch (err) {
       state.fileAttachments = state.fileAttachments.filter((x) => x !== entry);
@@ -6673,28 +4624,18 @@ const routineDrafts = new Map();
 const pendingRoutines = new Set();
 
 async function loadWorkspaceSkills() {
-  const ws = state.workspaceId || 'default';
-  const request = ++skillsRequest;
+  const ws = state.workspaceId || 'default', request = ++skillsRequest;
   const res = await api(`/api/skills?workspace=${encodeURIComponent(ws)}`).catch(() => null);
   if (ws !== state.workspaceId || request !== skillsRequest) return false;
   state.skills = Array.isArray(res?.skills) ? res.skills : [];
   return Array.isArray(res?.skills);
 }
 
-function routineDraftKey(kind, workspace = state.workspaceId) {
-  return `${workspace}:${kind}`;
-}
+const routineDraftKey = (kind, workspace = state.workspaceId) => `${workspace}:${kind}`;
 
 function syncRoutineFields(form) {
-  const type = form.elements.trigger_type.value;
-  const scheduled = type === 'cron';
-  const custom = form.elements.repeat.value === 'custom';
-  const script = form.elements.action_type.value === 'command';
-  const visible = {
-    cron: scheduled, custom: scheduled && custom, time: scheduled && !custom,
-    watch: type === 'file_watch', hook: type === 'hook',
-    agent: !script, prompt: !script, command: script,
-  };
+  const type = form.elements.trigger_type.value, scheduled = type === 'cron', custom = form.elements.repeat.value === 'custom', script = form.elements.action_type.value === 'command';
+  const visible = { cron: scheduled, custom: scheduled && custom, time: scheduled && !custom, watch: type === 'file_watch', hook: type === 'hook', agent: !script, prompt: !script, command: script };
   for (const [name, show] of Object.entries(visible)) {
     const field = form.querySelector(`[data-auto-field-${name}]`);
     field.classList.toggle('hidden', !show);
@@ -6704,39 +4645,25 @@ function syncRoutineFields(form) {
 }
 
 function renderAutomationsUI() {
-  const el = $('viewAutomations');
-  if (!el || state.view !== 'automations') return;
-  const active = el.contains(document.activeElement) ? document.activeElement : null;
-  const editing = active?.form && active.name
-    ? { name: active.name, start: active.selectionStart, end: active.selectionEnd } : null;
-  const wasTab = active?.dataset.autoTab;
-  const scrollTop = el.scrollTop;
-  el.setAttribute('aria-busy', String(state.automationsLoading));
-  el.innerHTML = renderAutomationsView({
-    activeTab: state.automationsTab,
-    automations: state.automations,
-    runs: state.automationRuns,
-    skills: state.skills,
+  const view = $('viewAutomations');
+  if (!view || state.view !== 'automations') return;
+  const active = view.contains(document.activeElement) ? document.activeElement : null;
+  const editing = active?.form && active.name ? { name: active.name, start: active.selectionStart, end: active.selectionEnd } : null;
+  const wasTab = active?.dataset.autoTab, scrollTop = view.scrollTop;
+  view.setAttribute('aria-busy', String(state.automationsLoading));
+  view.innerHTML = renderAutomationsView({
+    activeTab: state.automationsTab, automations: state.automations, runs: state.automationRuns, skills: state.skills,
     channels: workspaceChannels().length ? workspaceChannels() : [{ name: defaultChannelForWorkspace(), display_name: 'general' }],
-    agents: runnerSnapshot().agents || [],
-    showCreateForm: routineDrafts.has(routineDraftKey('routine')),
-    showSkillForm: routineDrafts.has(routineDraftKey('skill')),
-    loading: state.automationsLoading,
-    unavailable: state.automationsUnavailable,
-    status: state.automationStatus,
-    pending: pendingRoutines,
+    agents: runnerSnapshot().agents || [], showCreateForm: routineDrafts.has(routineDraftKey('routine')),
+    showSkillForm: routineDrafts.has(routineDraftKey('skill')), loading: state.automationsLoading,
+    unavailable: state.automationsUnavailable, status: state.automationStatus, pending: pendingRoutines,
   });
-  // Keep form values in memory only. Never share a prompt or command across projects.
-  const form = el.querySelector('form');
+  const form = view.querySelector('form');
   if (form) {
-    const routine = form.hasAttribute('data-auto-create-form');
-    const key = routineDraftKey(routine ? 'routine' : 'skill');
-    const values = routineDrafts.get(key) || {};
-    for (const [name, value] of Object.entries(values)) {
+    const routine = form.hasAttribute('data-auto-create-form'), key = routineDraftKey(routine ? 'routine' : 'skill');
+    for (const [name, value] of Object.entries(routineDrafts.get(key) || {})) {
       const input = form.elements.namedItem(name);
-      if (!input) continue;
-      if (input.type === 'checkbox') input.checked = value === 'on';
-      else input.value = value;
+      if (input) { if (input.type === 'checkbox') input.checked = value === 'on'; else input.value = value; }
     }
     if (routine) syncRoutineFields(form);
     form.querySelector('[type="submit"]').disabled = pendingRoutines.has(key);
@@ -6746,15 +4673,13 @@ function renderAutomationsUI() {
       if (input && editing.start != null) input.setSelectionRange(editing.start, editing.end);
     }
   }
-  if (wasTab) el.querySelector('[data-auto-tab][aria-selected="true"]')?.focus({ preventScroll: true });
-  if (active?.hasAttribute('data-auto-refresh')) el.querySelector('[data-auto-refresh]')?.focus({ preventScroll: true });
-  el.scrollTop = scrollTop;
+  if (wasTab) view.querySelector('[data-auto-tab][aria-selected="true"]')?.focus({ preventScroll: true });
+  if (active?.hasAttribute('data-auto-refresh')) view.querySelector('[data-auto-refresh]')?.focus({ preventScroll: true });
+  view.scrollTop = scrollTop;
 }
 
 async function loadAutomationsData() {
-  const ws = state.workspaceId || 'default';
-  const query = encodeURIComponent(ws);
-  const request = ++routinesRequest;
+  const ws = state.workspaceId || 'default', query = encodeURIComponent(ws), request = ++routinesRequest;
   state.automationsLoading = true;
   state.automationsUnavailable = [];
   renderAutomationsUI();
@@ -6770,16 +4695,14 @@ async function loadAutomationsData() {
   if (!Array.isArray(history?.runs)) state.automationsUnavailable.push('inbox');
   if (!skillsLoaded) state.automationsUnavailable.push('skills');
   state.automations = Array.isArray(items?.automations) ? items.automations : [];
-  // Older servers ignore the workspace filter. Never display another room's output.
-  const ids = new Set(state.automations.map(a => a.id));
-  state.automationRuns = Array.isArray(history?.runs)
-    ? history.runs.filter(r => r.workspace_id ? r.workspace_id === ws : ids.has(r.automation_id)) : [];
+  const ids = new Set(state.automations.map((a) => a.id));
+  state.automationRuns = Array.isArray(history?.runs) ? history.runs.filter((r) => (r.workspace_id ? r.workspace_id === ws : ids.has(r.automation_id))) : [];
   renderAutomationsUI();
 }
 
 function bindAutomationsEvents() {
-  const el = $('viewAutomations');
-  if (!el) return;
+  const view = $('viewAutomations');
+  if (!view) return;
   const saveDraft = (e) => {
     const form = e.target.form;
     if (!form) return;
@@ -6787,146 +4710,91 @@ function bindAutomationsEvents() {
     if (routine && e.type === 'change') syncRoutineFields(form);
     routineDrafts.set(routineDraftKey(routine ? 'routine' : 'skill'), Object.fromEntries(new FormData(form)));
   };
-  el.addEventListener('input', saveDraft);
-  el.addEventListener('change', saveDraft);
-  el.addEventListener('keydown', (e) => {
+  on(view, 'input', saveDraft);
+  on(view, 'change', saveDraft);
+  on(view, 'keydown', (e) => {
     const tab = e.target.closest('[data-auto-tab]');
     if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
-    const tabs = [...el.querySelectorAll('[data-auto-tab]')];
-    const delta = e.key === 'ArrowRight' ? 1 : -1;
-    const i = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1
-      : (tabs.indexOf(tab) + delta + tabs.length) % tabs.length;
+    const tabs = [...view.querySelectorAll('[data-auto-tab]')];
+    const i = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (tabs.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
     tabs[i].click();
   });
-  el.addEventListener('click', async (e) => {
-    const tab = e.target.closest('[data-auto-tab]');
-    if (tab) {
-      state.automationsTab = tab.dataset.autoTab;
-      renderAutomationsUI();
-      el.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
-      return;
-    }
-    if (e.target.closest('[data-auto-refresh]')) {
-      await loadAutomationsData();
-      return;
-    }
-    const toggle = e.target.closest('[data-auto-toggle-form], [data-skill-toggle-form]');
-    if (toggle) {
-      const routine = toggle.dataset.autoToggleForm != null;
-      const open = (toggle.dataset.autoToggleForm ?? toggle.dataset.skillToggleForm) === '1';
+  delegate(view, 'click', [
+    ['[data-auto-tab]', (tab) => { state.automationsTab = tab.dataset.autoTab; renderAutomationsUI(); view.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true }); }],
+    ['[data-auto-refresh]', () => loadAutomationsData()],
+    ['[data-auto-toggle-form], [data-skill-toggle-form]', (toggle) => {
+      const routine = toggle.dataset.autoToggleForm != null, open = (toggle.dataset.autoToggleForm ?? toggle.dataset.skillToggleForm) === '1';
       const key = routineDraftKey(routine ? 'routine' : 'skill');
-      if (open) routineDrafts.set(key, {});
-      else routineDrafts.delete(key);
+      if (open) routineDrafts.set(key, {}); else routineDrafts.delete(key);
       renderAutomationsUI();
-      el.querySelector(open ? 'form [name="name"]' : '[data-auto-toggle-form="1"], [data-skill-toggle-form="1"]')?.focus();
-      return;
-    }
-    const useSkill = e.target.closest('[data-skill-use]');
-    if (useSkill) {
+      view.querySelector(open ? 'form [name="name"]' : '[data-auto-toggle-form="1"], [data-skill-toggle-form="1"]')?.focus();
+    }],
+    ['[data-skill-use]', (b) => {
       switchView('chat');
-      const box = $('msgInput');
-      const prefix = `/${useSkill.dataset.skillUse} `;
+      const box = $('msgInput'), prefix = `/${b.dataset.skillUse} `;
       if (!box.value.startsWith(prefix)) box.value = prefix + box.value;
       box.dispatchEvent(new Event('input', { bubbles: true }));
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
-      return;
-    }
-    const jump = e.target.closest('[data-jump-seq]');
-    if (jump) {
-      await jumpToMessageInChannel(Number(jump.dataset.jumpSeq), jump.dataset.runChannel);
-      return;
-    }
-    const button = e.target.closest('[data-auto-run], [data-auto-toggle-enabled], [data-auto-delete], [data-skill-delete]');
-    if (!button) return;
-    const { autoRun, autoToggleEnabled, autoDelete, skillDelete, enabled } = button.dataset;
-    if ((autoDelete || skillDelete) && !armDestructiveButton(button)) return;
-    const ws = state.workspaceId;
-    const id = autoRun || autoToggleEnabled || autoDelete || skillDelete;
-    const key = `${autoRun ? 'run' : skillDelete ? 'skill-delete' : 'change'}:${id}`;
-    if (pendingRoutines.has(key)) return;
-    pendingRoutines.add(key);
-    button.disabled = true;
-    const url = `/api/automations/${encodeURIComponent(id)}`;
-    try {
-      if (autoRun) {
-        const response = await api(`${url}/run`, { method: 'POST', body: '{}' });
-        if (ws !== state.workspaceId) return;
-        if (response.skipped && response.reason === 'already_running') {
-          showToast('This routine is already running.', 'info');
-        } else if (!response.ok || response.skipped) {
-          showToast(response.run?.error || response.reason || 'Routine failed. Check Runs for details.', 'error');
-        } else {
-          const routine = state.automations.find(a => a.id === autoRun);
-          showToast(routine?.action_type === 'agent' ? 'Message posted' : 'Command completed', 'success');
+    }],
+    ['[data-jump-seq]', (b) => jumpToMessageInChannel(Number(b.dataset.jumpSeq), b.dataset.runChannel)],
+    ['[data-auto-run], [data-auto-toggle-enabled], [data-auto-delete], [data-skill-delete]', async (button) => {
+      const { autoRun, autoToggleEnabled, autoDelete, skillDelete, enabled } = button.dataset;
+      if ((autoDelete || skillDelete) && !armDestructiveButton(button)) return;
+      const ws = state.workspaceId, id = autoRun || autoToggleEnabled || autoDelete || skillDelete;
+      const key = `${autoRun ? 'run' : skillDelete ? 'skill-delete' : 'change'}:${id}`;
+      if (pendingRoutines.has(key)) return;
+      pendingRoutines.add(key);
+      button.disabled = true;
+      const url = `/api/automations/${encodeURIComponent(id)}`;
+      try {
+        if (autoRun) {
+          const response = await postJson(`${url}/run`, {});
+          if (ws !== state.workspaceId) return;
+          if (response.skipped && response.reason === 'already_running') showToast('This routine is already running.', 'info');
+          else if (!response.ok || response.skipped) showToast(response.run?.error || response.reason || 'Routine failed. Check Runs for details.', 'error');
+          else showToast(state.automations.find((a) => a.id === autoRun)?.action_type === 'agent' ? 'Message posted' : 'Command completed', 'success');
+        } else if (autoToggleEnabled) await patchJson(url, { enabled: enabled !== '1' });
+        else {
+          await delJson(skillDelete ? `/api/skills/${encodeURIComponent(id)}?workspace=${encodeURIComponent(ws)}` : url);
+          if (ws === state.workspaceId) showToast(skillDelete ? 'Skill removed' : 'Routine deleted', 'info');
         }
-      } else if (autoToggleEnabled) {
-        await api(url, { method: 'PATCH', body: JSON.stringify({ enabled: enabled !== '1' }) });
-      } else {
-        const endpoint = skillDelete ? `/api/skills/${encodeURIComponent(id)}?workspace=${encodeURIComponent(ws)}` : url;
-        await api(endpoint, { method: 'DELETE' });
-        if (ws === state.workspaceId) showToast(skillDelete ? 'Skill removed' : 'Routine deleted', 'info');
-      }
-    } catch (err) {
-      if (ws === state.workspaceId) showToast(err.message, 'error');
-    } finally {
-      pendingRoutines.delete(key);
-      if (ws === state.workspaceId) await loadAutomationsData();
-    }
-  });
-  el.addEventListener('submit', async (e) => {
-    const form = e.target.closest('[data-auto-create-form], [data-skill-create-form]');
-    if (!form) return;
+      } catch (err) { if (ws === state.workspaceId) showToast(err.message, 'error'); }
+      finally { pendingRoutines.delete(key); if (ws === state.workspaceId) await loadAutomationsData(); }
+    }],
+  ]);
+  delegate(view, 'submit', [['[data-auto-create-form], [data-skill-create-form]', async (form, e) => {
     e.preventDefault();
-    const ws = state.workspaceId;
-    const routine = form.hasAttribute('data-auto-create-form');
-    const key = routineDraftKey(routine ? 'routine' : 'skill', ws);
+    const ws = state.workspaceId, routine = form.hasAttribute('data-auto-create-form'), key = routineDraftKey(routine ? 'routine' : 'skill', ws);
     if (pendingRoutines.has(key)) return;
-    const draft = routineDrafts.get(key);
-    const fields = new FormData(form);
-    const value = name => String(fields.get(name) || '').trim();
-    const trigger = value('trigger_type');
-    const script = value('action_type') === 'command';
-    const payload = { workspace_id: ws, name: value('name'), prompt: script ? '' : value('prompt') };
+    const draft = routineDrafts.get(key), fields = new FormData(form), val = (n) => String(fields.get(n) || '').trim();
+    const trigger = val('trigger_type'), script = val('action_type') === 'command';
+    const payload = { workspace_id: ws, name: val('name'), prompt: script ? '' : val('prompt') };
     if (routine) {
-      const cron = trigger === 'cron' ? scheduleExpression(value('repeat'), value('time'), value('cron_expr')) : '';
-      if (trigger === 'cron' && !cron) {
-        showToast('Choose a time or enter a cron expression.', 'error');
-        return;
-      }
+      const cron = trigger === 'cron' ? scheduleExpression(val('repeat'), val('time'), val('cron_expr')) : '';
+      if (trigger === 'cron' && !cron) return showToast('Choose a time or enter a cron expression.', 'error');
       Object.assign(payload, {
         trigger_type: trigger,
         cron_expr: cron,
-        watch_glob: trigger === 'file_watch' ? value('watch_glob') : '',
-        hook_event: trigger === 'hook' ? value('hook_event') : '',
+        watch_glob: trigger === 'file_watch' ? val('watch_glob') : '',
+        hook_event: trigger === 'hook' ? val('hook_event') : '',
         action_type: script ? 'command' : 'agent',
-        channel: value('channel'),
-        agent_id: script ? '' : value('agent_id'),
-        command: script ? value('command') : '',
+        channel: val('channel'),
+        agent_id: script ? '' : val('agent_id'),
+        command: script ? val('command') : '',
         worktree: fields.has('worktree'),
       });
-    } else {
-      Object.assign(payload, { description: value('description'), kind: 'skill' });
-    }
+    } else Object.assign(payload, { description: val('description'), kind: 'skill' });
     pendingRoutines.add(key);
     form.querySelector('[type="submit"]').disabled = true;
     try {
-      const result = await api(routine ? '/api/automations' : '/api/skills', {
-        method: 'POST', body: JSON.stringify(payload),
-      });
-      // A slow save must not erase a new draft in either project.
+      const result = await postJson(routine ? '/api/automations' : '/api/skills', payload);
       if (routineDrafts.get(key) === draft) routineDrafts.delete(key);
-      if (ws === state.workspaceId) {
-        showToast(routine ? `Created routine “${payload.name}”` : `Saved skill /${result.skill?.id || payload.name}`, 'success');
-      }
-    } catch (err) {
-      if (ws === state.workspaceId) showToast(err.message, 'error');
-    } finally {
-      pendingRoutines.delete(key);
-      if (ws === state.workspaceId) await loadAutomationsData();
-    }
-  });
+      if (ws === state.workspaceId) showToast(routine ? `Created routine “${payload.name}”` : `Saved skill /${result.skill?.id || payload.name}`, 'success');
+    } catch (err) { if (ws === state.workspaceId) showToast(err.message, 'error'); }
+    finally { pendingRoutines.delete(key); if (ws === state.workspaceId) await loadAutomationsData(); }
+  }]]);
 }
 
 // ---------- Turn Actions Dialog (Rewind, Fork, Save Skill, New Worktree) ----------
@@ -6934,33 +4802,35 @@ function bindAutomationsEvents() {
 function openTurnActionDialog({ title, desc, bodyHtml, onSubmit }) {
   const dlg = $('turnActionDialog');
   if (!dlg) return;
-  $('turnActionTitle').textContent = title;
-  $('turnActionDesc').textContent = desc || '';
+  setText('turnActionTitle', title);
+  setText('turnActionDesc', desc || '');
   const body = $('turnActionBody');
   body.innerHTML = bodyHtml;
   const form = body.querySelector('form');
   if (form && typeof onSubmit === 'function') {
-    form.addEventListener('submit', async (e) => {
+    on(form, 'submit', async (e) => {
       e.preventDefault();
-      const ok = await onSubmit(form);
-      if (ok !== false && form.isConnected) dlg.close();
+      if ((await onSubmit(form)) !== false && form.isConnected) dlg.close();
     });
   }
-  body.querySelector('[data-cancel-turn-action]')?.addEventListener('click', () => dlg.close());
+  onClick(body.querySelector('[data-cancel-turn-action]'), () => dlg.close());
   if (!dlg.open) dlg.showModal();
   body.querySelector('input, select, textarea, button')?.focus();
   return form;
 }
 
 function openRewindDialog(seq, checkpointRef = '') {
-  const ch = composerChannel();
-  const inWorktree = Boolean(state.channelWorktrees[ch]?.worktree_path);
+  const ch = composerChannel(), inWorktree = Boolean(state.channelWorktrees[ch]?.worktree_path);
   openTurnActionDialog({
     title: `Rewind to #${seq}`,
     desc: 'Roll back the conversation history to this turn and pre-fill your composer with the prompt.',
     bodyHtml: `<form class="turn-action-form">
-      <label class="check-row"><input type="radio" name="mode" value="chat" checked /><span><strong>Rewind chat only</strong> (keep current files on disk)</span></label>
-      <label class="check-row"><input type="radio" name="mode" value="files_and_chat"${checkpointRef ? '' : ' disabled'} /><span><strong>Rewind files + chat</strong>${checkpointRef ? (inWorktree ? ' (isolated worktree checkpoint)' : ' (requires isolated worktree or confirmation)') : ' (no git checkpoint on this turn)'}</span></label>
+      <label class="check-row"><input type="radio" name="mode" value="chat" checked />
+        <span><strong>Rewind chat only</strong> (keep current files on disk)</span></label>
+      <label class="check-row"><input type="radio" name="mode" value="files_and_chat"${checkpointRef ? '' : ' disabled'} />
+        <span><strong>Rewind files + chat</strong>${checkpointRef
+          ? (inWorktree ? ' (isolated worktree checkpoint)' : ' (requires isolated worktree or confirmation)')
+          : ' (no git checkpoint on this turn)'}</span></label>
       <div class="form-actions">
         <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Cancel</button>
         <button type="submit" class="btn-primary btn-sm">Rewind</button>
@@ -6968,47 +4838,26 @@ function openRewindDialog(seq, checkpointRef = '') {
     </form>`,
     async onSubmit(form) {
       const mode = form.querySelector('input[name="mode"]:checked')?.value || 'chat';
-      try {
-        const res = await api('/api/git/checkpoints/rewind', {
-          method: 'POST',
-          body: JSON.stringify({
-            channel: ch,
-            workspace: state.workspaceId,
-            ref: checkpointRef || undefined,
-            mode,
-            up_to_seq: seq,
-          }),
-        });
+      const { ok } = await withToast(async () => {
+        const res = await postJson('/api/git/checkpoints/rewind', { channel: ch, workspace: state.workspaceId, ref: checkpointRef || undefined, mode, up_to_seq: seq });
         await loadMessages();
         const revertedPrompt = res?.reverted_prompt || res?.prompt || '';
-        if (revertedPrompt) {
-          const box = $('msgInput');
-          box.value = revertedPrompt;
-          syncComposerRows(box, 2, 8);
-          persistCurrentDraft(ch);
-          box.focus();
-        }
-        showToast(mode === 'files_and_chat' ? `Rewound files and chat to #${seq}` : `Rewound chat to #${seq}`, 'success');
+        if (revertedPrompt) { const box = $('msgInput'); box.value = revertedPrompt; syncComposerRows(box, 2, 8); persistCurrentDraft(ch); box.focus(); }
         if (state.diffOpen) refreshDiffDrawer();
-      } catch (err) {
-        showToast(err.message, 'error');
-        return false;
-      }
+      }, { okMsg: mode === 'files_and_chat' ? `Rewound files and chat to #${seq}` : `Rewound chat to #${seq}` });
+      return ok;
     },
   });
 }
 
 function openForkDialog(seq) {
-  const ch = composerChannel();
-  const suggested = `${channelLabel(ch)}-fork-${seq}`;
+  const ch = composerChannel(), suggested = `${channelLabel(ch)}-fork-${seq}`;
   openTurnActionDialog({
     title: `Fork room from #${seq}`,
     desc: 'Branch this conversation up to this turn into a new room to try another model or approach.',
     bodyHtml: `<form class="turn-action-form">
-      <label class="field-label">
-        <span>New room name</span>
-        <input class="field-input mono-input" name="name" type="text" required maxlength="64" value="${escHtml(suggested)}" />
-      </label>
+      <label class="field-label"><span>New room name</span>
+        <input class="field-input mono-input" name="name" type="text" required maxlength="64" value="${escHtml(suggested)}" /></label>
       ${state.gitStatus?.isGit ? '<label class="check-row"><input type="checkbox" name="worktree" /><span>Also create an isolated Git worktree for the forked room</span></label>' : ''}
       <div class="form-actions">
         <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Cancel</button>
@@ -7018,19 +4867,14 @@ function openForkDialog(seq) {
     async onSubmit(form) {
       const name = form.querySelector('input[name="name"]')?.value?.trim() || suggested;
       const worktree = form.querySelector('input[name="worktree"]')?.checked === true;
-      try {
-        const res = await api(`/api/channels/${encodeURIComponent(ch)}/fork`, {
-          method: 'POST',
-          body: JSON.stringify({ up_to_seq: seq, name, worktree, workspace_id: state.workspaceId }),
-        });
+      const { ok } = await withToast(async () => {
+        const res = await postJson(`/api/channels/${encodeURIComponent(ch)}/fork`, { up_to_seq: seq, name, worktree, workspace_id: state.workspaceId });
         await refreshChannels();
         const target = res?.channel?.name || res?.channel || name;
         if (target) selectChannel(target);
-        showToast(`Forked #${channelLabel(ch)} into #${channelLabel(target)}`, 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-        return false;
-      }
+        return target;
+      }, { okMsg: (target) => `Forked #${channelLabel(ch)} into #${channelLabel(target)}` });
+      return ok;
     },
   });
 }
@@ -7112,15 +4956,11 @@ function openPrReview(num, agent, scope, { pr, review }) {
 
 function handoffScope() {
   const root = state.threadData?.root;
-  if (root) return { channel: root.channel, reply_to: root.seq };
-  return { channel: composerChannel(), reply_to: state.replyTo || undefined };
+  return root ? { channel: root.channel, reply_to: root.seq } : { channel: composerChannel(), reply_to: state.replyTo || undefined };
 }
 
 async function executeThreadHandoff({ to_agent, prompt = '', context_id }, scope = handoffScope()) {
-  if (isTeammateSession()) {
-    showToast('Only the workspace owner can hand off work.', 'error');
-    return false;
-  }
+  if (isTeammateSession()) { showToast('Only the workspace owner can hand off work.', 'error'); return false; }
   const result = await handoffAgentRun({ ...scope, to_agent, prompt, context_id });
   if (!result?.queued) throw new Error(`Could not queue the handoff to @${to_agent}. ${result?.reason || 'Try again.'}`);
   showToast(`Handoff queued for @${to_agent}`, 'success', 3600);
@@ -7131,46 +4971,23 @@ function openHandoffDialog(scope = handoffScope()) {
   if (isTeammateSession()) return;
   const { channel, reply_to } = scope;
   const targets = eligibleManagedAgents(channel).filter(({ config }) => config.id !== scope.from_agent);
-  const title = reply_to ? `Hand off thread #${reply_to}` : `Hand off #${channelLabel(channel)}`;
-  let contextId;
-  let contextText = '';
-  let revision = 0;
+  let contextId, contextText = '', revision = 0;
   const form = openTurnActionDialog({
-    title,
+    title: reply_to ? `Hand off thread #${reply_to}` : `Hand off #${channelLabel(channel)}`,
     desc: reply_to
       ? `Review the history from this thread in #${channelLabel(channel)}. Other runs will keep working.`
       : 'This includes recent messages across the channel. Open a thread to narrow the history.',
     bodyHtml: `<form class="turn-action-form">
       <div class="handoff-options">
-        <label class="field-label">
-        <span>Destination</span>
-        <select class="field-select" name="to_agent">
-          ${targets.map(({ config: c }) => `<option value="${escHtml(c.id)}">@${escHtml(c.id)} · ${escHtml(c.model || c.provider)}</option>`).join('')}
-          <option value="">Copy for another app</option>
-        </select>
-        </label>
-        <label class="field-label">
-          <span>History</span>
-          <select class="field-select" name="history">
-            <option value="full">${reply_to ? 'Goal + recent replies' : 'Recent messages'}</option>
-            <option value="compact">${reply_to ? 'Goal + last 5 replies' : 'Last 5 messages'}</option>
-          </select>
-        </label>
+        <label class="field-label"><span>Destination</span><select class="field-select" name="to_agent">${targets.map(({ config: c }) => `<option value="${escHtml(c.id)}">@${escHtml(c.id)} · ${escHtml(c.model || c.provider)}</option>`).join('')}<option value="">Copy for another app</option></select></label>
+        <label class="field-label"><span>History</span><select class="field-select" name="history"><option value="full">${reply_to ? 'Goal + recent replies' : 'Recent messages'}</option><option value="compact">${reply_to ? 'Goal + last 5 replies' : 'Last 5 messages'}</option></select></label>
       </div>
       <label class="check-row"><input type="checkbox" name="work" ${targets.length ? 'checked' : ''}>Include workspace claims and recorded file changes</label>
-      <div class="review-heading"><strong>Handoff context</strong>
-        <button type="button" class="btn-secondary btn-xs" data-refresh>Refresh</button>
-      </div>
+      <div class="review-heading"><strong>Handoff context</strong><button type="button" class="btn-secondary btn-xs" data-refresh>Refresh</button></div>
       <pre class="review-preview" tabindex="0" aria-label="Handoff context"></pre>
       <p class="review-note" role="status"></p>
-      <label class="field-label">
-        <span>Instructions (optional)</span>
-        <textarea class="field-textarea" name="prompt" rows="3" maxlength="16000" placeholder="What should the next agent check or finish?"></textarea>
-      </label>
-      <div class="form-actions">
-        <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action>Cancel</button>
-        <button type="submit" class="btn-primary btn-sm" disabled>Hand off</button>
-      </div>
+      <label class="field-label"><span>Instructions (optional)</span><textarea class="field-textarea" name="prompt" rows="3" maxlength="16000" placeholder="What should the next agent check or finish?"></textarea></label>
+      <div class="form-actions"><button type="button" class="btn-secondary btn-sm" data-cancel-turn-action>Cancel</button><button type="submit" class="btn-primary btn-sm" disabled>Hand off</button></div>
     </form>`,
     async onSubmit() {
       if (!contextId || submit.disabled) return false;
@@ -7203,55 +5020,33 @@ function openHandoffDialog(scope = handoffScope()) {
       }
     },
   });
-  const select = form.elements.to_agent;
-  const work = form.elements.work;
-  const history = form.elements.history;
+  const { to_agent: select, work, history, prompt: promptEl } = form.elements;
   const options = () => ({ ...scope, compact: history.value === 'compact', include_work: work.checked });
-  const preview = form.querySelector('pre');
-  const status = form.querySelector('[role="status"]');
-  const submit = form.querySelector('[type="submit"]');
-  const refresh = form.querySelector('[data-refresh]');
+  const preview = form.querySelector('pre'), status = form.querySelector('[role="status"]'), submit = form.querySelector('[type="submit"]'), refresh = form.querySelector('[data-refresh]');
   async function loadPreview() {
     const request = ++revision;
-    contextId = null;
-    submit.disabled = true;
-    submit.textContent = select.value ? 'Hand off' : 'Copy handoff';
-    status.classList.remove('is-error');
-    status.textContent = 'Preparing context…';
-    contextText = preview.textContent = '';
+    contextId = null; submit.disabled = true; submit.textContent = select.value ? 'Hand off' : 'Copy handoff';
+    status.classList.remove('is-error'); status.textContent = 'Preparing context…'; contextText = preview.textContent = '';
     try {
-      const data = select.value
-        ? await handoffAgentRun({ ...options(), to_agent: select.value }, { preview: true })
-        : await api('/api/handoff/brief', { method: 'POST', body: JSON.stringify(options()) });
+      const data = select.value ? await handoffAgentRun({ ...options(), to_agent: select.value }, { preview: true }) : await postJson('/api/handoff/brief', options());
       if (request !== revision || !form.isConnected) return;
       if (!data.context || (select.value && !data.context_id)) throw new Error('No preview available. Refresh before handing off.');
       contextId = data.context_id || 'clipboard';
       contextText = preview.textContent = data.context;
       preview.scrollTop = 0;
-      const notice = select.value
-        ? 'The agent also uses its session and saved memory. Your instructions appear in the channel.'
-        : 'Review for private details. Copying includes your instructions and starts no runs.';
-      status.textContent = `${data.context_chars.toLocaleString()} characters. ${notice}`;
+      status.textContent = `${data.context_chars.toLocaleString()} characters. ${select.value ? 'The agent also uses its session and saved memory. Your instructions appear in the channel.' : 'Review for private details. Copying includes your instructions and starts no runs.'}`;
       submit.disabled = false;
     } catch (err) {
-      if (request !== revision) return;
-      status.classList.add('is-error');
-      status.textContent = err.message;
+      if (request === revision) { status.classList.add('is-error'); status.textContent = err.message; }
     }
   }
-  select.addEventListener('change', () => {
-    work.checked = Boolean(select.value);
-    loadPreview();
+  on(select, 'change', () => { work.checked = Boolean(select.value); loadPreview(); });
+  on(work, 'change', loadPreview);
+  on(history, 'change', loadPreview);
+  on(promptEl, 'input', () => {
+    if (!select.value && preview.textContent !== contextText) { preview.textContent = contextText; status.textContent = 'Copy again to include your updated instructions.'; }
   });
-  work.addEventListener('change', loadPreview);
-  history.addEventListener('change', loadPreview);
-  form.elements.prompt.addEventListener('input', () => {
-    if (!select.value && preview.textContent !== contextText) {
-      preview.textContent = contextText;
-      status.textContent = 'Copy again to include your updated instructions.';
-    }
-  });
-  refresh.addEventListener('click', loadPreview);
+  onClick(refresh, loadPreview);
   loadPreview();
 }
 
@@ -7262,14 +5057,10 @@ function openSaveSkillDialog(seq) {
     title: `Save #${seq} as Skill`,
     desc: 'Save this reply as a SKILL.md file. Reuse it through slash commands or MCP in your connected apps.',
     bodyHtml: `<form class="turn-action-form">
-      <label class="field-label">
-        <span>Skill name (slash slug)</span>
-        <input class="field-input mono-input" name="name" type="text" required maxlength="64" value="${escHtml(defaultName)}" />
-      </label>
-      <label class="field-label">
-        <span>Short description</span>
-        <input class="field-input" name="description" type="text" maxlength="160" placeholder="When should agents invoke this skill?" />
-      </label>
+      <label class="field-label"><span>Skill name (slash slug)</span>
+        <input class="field-input mono-input" name="name" type="text" required maxlength="64" value="${escHtml(defaultName)}" /></label>
+      <label class="field-label"><span>Short description</span>
+        <input class="field-input" name="description" type="text" maxlength="160" placeholder="When should agents invoke this skill?" /></label>
       <div class="form-actions">
         <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Cancel</button>
         <button type="submit" class="btn-primary btn-sm">Save Skill</button>
@@ -7278,36 +5069,25 @@ function openSaveSkillDialog(seq) {
     async onSubmit(form) {
       const name = form.querySelector('input[name="name"]')?.value?.trim() || defaultName;
       const description = form.querySelector('input[name="description"]')?.value?.trim() || '';
-      try {
-        await api(`/api/messages/${encodeURIComponent(seq)}/save-skill`, {
-          method: 'POST',
-          body: JSON.stringify({ name, description, kind: 'skill', workspace_id: state.workspaceId }),
-        });
+      const { ok } = await withToast(async () => {
+        await postJson(`/api/messages/${encodeURIComponent(seq)}/save-skill`, { name, description, kind: 'skill', workspace_id: state.workspaceId });
         await loadWorkspaceSkills();
-        showToast(`Saved skill /${name}`, 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-        return false;
-      }
+      }, { okMsg: `Saved skill /${name}` });
+      return ok;
     },
   });
 }
 
 function openNewWorktreeQuickDialog() {
-  const ch = composerChannel();
-  const slugDefault = channelLabel(ch).replace(/[^a-z0-9_-]/gi, '-').slice(0, 32) || 'feature';
+  const ch = composerChannel(), slugDefault = channelLabel(ch).replace(/[^a-z0-9_-]/gi, '-').slice(0, 32) || 'feature';
   openTurnActionDialog({
     title: 'New isolated worktree',
     desc: `Create an isolated Git branch and bind #${channelLabel(ch)} to it so agents work without disturbing your main tree.`,
     bodyHtml: `<form class="turn-action-form">
-      <label class="field-label">
-        <span>Worktree slug</span>
-        <input class="field-input mono-input" name="slug" type="text" required maxlength="48" value="${escHtml(slugDefault)}" />
-      </label>
-      <label class="field-label">
-        <span>Base branch (optional)</span>
-        <input class="field-input mono-input" name="base" type="text" maxlength="64" placeholder="${escHtml(state.gitStatus?.branch || 'current HEAD')}" />
-      </label>
+      <label class="field-label"><span>Worktree slug</span>
+        <input class="field-input mono-input" name="slug" type="text" required maxlength="48" value="${escHtml(slugDefault)}" /></label>
+      <label class="field-label"><span>Base branch (optional)</span>
+        <input class="field-input mono-input" name="base" type="text" maxlength="64" placeholder="${escHtml(state.gitStatus?.branch || 'current HEAD')}" /></label>
       <div class="form-actions">
         <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Cancel</button>
         <button type="submit" class="btn-primary btn-sm">Create &amp; Bind</button>
@@ -7316,212 +5096,120 @@ function openNewWorktreeQuickDialog() {
     async onSubmit(form) {
       const slug = form.querySelector('input[name="slug"]')?.value?.trim() || slugDefault;
       const base = form.querySelector('input[name="base"]')?.value?.trim() || '';
-      try {
-        const created = await api('/api/worktrees', {
-          method: 'POST',
-          body: JSON.stringify({
-            agent: activeTerminalAgent() || state.currentSender || 'room',
-            slug,
-            base_branch: base || undefined,
-            workspace_id: state.workspaceId,
-          }),
-        });
+      const { ok } = await withToast(async () => {
+        const created = await postJson('/api/worktrees', { agent: activeTerminalAgent() || state.currentSender || 'room', slug, base_branch: base || undefined, workspace_id: state.workspaceId });
         const wt = created?.worktree || created;
         if (wt && ch && ch !== 'all') {
-          await api(`/api/channels/${encodeURIComponent(ch)}/worktree`, {
-            method: 'PUT',
-            body: JSON.stringify({
-              workspace_id: state.workspaceId,
-              worktree_id: wt.id || slug,
-              worktree_path: wt.path || '',
-              branch: wt.branch || '',
-            }),
-          });
-          state.channelWorktrees[ch] = { worktree_id: wt.id || slug, worktree_path: wt.path || '', branch: wt.branch || '' };
+          const binding = { worktree_id: wt.id || slug, worktree_path: wt.path || '', branch: wt.branch || '' };
+          await putJson(`/api/channels/${encodeURIComponent(ch)}/worktree`, { workspace_id: state.workspaceId, ...binding });
+          state.channelWorktrees[ch] = binding;
         }
         await Promise.all([loadWorktrees(), loadGitStatus()]);
         renderChannels();
-        showToast(`Bound #${channelLabel(ch)} to worktree ${wt?.branch || slug}`, 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-        return false;
-      }
+        return wt?.branch || slug;
+      }, { okMsg: (br) => `Bound #${channelLabel(ch)} to worktree ${br}` });
+      return ok;
     },
   });
 }
 
 // ---------- Inline Composer Kitchen Bar, Kitchen Inspector & Command Board ----------
 
-let lastKitchenBarHtml = null;
-
 function renderKitchenBarUI() {
   const wrap = $('kitchenBar');
   if (!wrap) return;
-  if (state.view !== 'chat') {
-    wrap.classList.add('hidden');
-    return;
-  }
   const snap = runnerSnapshot();
-  if (!snap.enabled) {
+  if (state.view !== 'chat' || !snap.enabled) return wrap.classList.add('hidden');
+  let dismissed = false;
+  try { dismissed = localStorage.getItem('ahub_kitchen_discovery_dismissed') === '1'; } catch { /* ignore */ }
+  if (!snap.agents.length && (state.uiMode === 'simple' || dismissed)) {
     wrap.classList.add('hidden');
+    lastHtmlCache.set(wrap, '');
     return;
   }
-  if (!snap.agents.length) {
-    if (state.uiMode === 'simple') {
-      wrap.classList.add('hidden');
-      lastKitchenBarHtml = '';
-      return;
-    }
-    try {
-      if (localStorage.getItem('ahub_kitchen_discovery_dismissed') === '1') {
-        wrap.classList.add('hidden');
-        lastKitchenBarHtml = '';
-        return;
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-  const chef = resolveActiveChef($('msgInput').value, {
-    selectedChefId: state.selectedChefId,
-    managedAgents: snap.agents,
-  });
+  const chef = resolveActiveChef($('msgInput').value, { selectedChefId: state.selectedChefId, managedAgents: snap.agents });
   const liveRun = chef ? snap.live.find((r) => r.agent === chef.config.id) || null : null;
   const ch = composerChannel();
   const lastCtxMsg = [...state.messages].reverse().find((m) => m.sender === chef?.config?.id && (m.meta?.usage_live?.pct != null || (m.meta?.context_window > 0 && m.meta?.context_used > 0)));
-  const contextPct =
-    liveRun?.usage_live?.pct ??
-    lastCtxMsg?.meta?.usage_live?.pct ??
-    (lastCtxMsg?.meta?.context_window > 0 ? Math.round((lastCtxMsg.meta.context_used / lastCtxMsg.meta.context_window) * 100) : null);
-
+  const contextPct = liveRun?.usage_live?.pct ?? lastCtxMsg?.meta?.usage_live?.pct ?? (lastCtxMsg?.meta?.context_window > 0 ? Math.round((lastCtxMsg.meta.context_used / lastCtxMsg.meta.context_window) * 100) : null);
   const html = renderKitchenBar({
-    chef,
-    managedAgents: snap.agents,
-    providerInfo: snap.info,
-    liveRun,
-    runnersEnabled: snap.enabled,
-    usage: state.usageData,
-    uiMode: state.uiMode,
-    gitStatus: state.gitStatus,
-    channelWorktree: state.channelWorktrees[ch] || null,
-    worktrees: state.worktrees,
-    planMode: Boolean(state.planModeByChannel[ch]),
-    contextPct,
+    chef, managedAgents: snap.agents, providerInfo: snap.info, liveRun, runnersEnabled: snap.enabled,
+    usage: state.usageData, uiMode: state.uiMode, gitStatus: state.gitStatus,
+    channelWorktree: state.channelWorktrees[ch] || null, worktrees: state.worktrees,
+    planMode: Boolean(state.planModeByChannel[ch]), contextPct,
   });
-  if (!html) {
-    wrap.classList.add('hidden');
-    lastKitchenBarHtml = '';
-    return;
-  }
+  if (!html) { wrap.classList.add('hidden'); lastHtmlCache.set(wrap, ''); return; }
   wrap.classList.remove('hidden');
-  if (html !== lastKitchenBarHtml && !wrap.contains(document.activeElement)) {
+  if (html !== lastHtmlCache.get(wrap) && !wrap.contains(document.activeElement)) {
     const expandedFor = wrap.querySelector('.kitchen-options[open]')?.closest('[data-active-chef]')?.dataset.activeChef;
     wrap.innerHTML = html;
     const options = wrap.querySelector('.kitchen-options');
     if (options && expandedFor && expandedFor === chef?.config.id) options.open = true;
-    lastKitchenBarHtml = html;
+    lastHtmlCache.set(wrap, html);
   }
 }
 
 function renderKitchenInspectorUI() {
   if (!state.inspectedAgentId) return;
   const agent = state.agents.find((a) => a.id === state.inspectedAgentId);
-  if (!agent) {
-    closeKitchenInspector();
-    return;
-  }
+  if (!agent) return closeKitchenInspector();
   const snap = runnerSnapshot();
   const managed = snap.agents.find((a) => a.config.id === agent.id) || null;
-  const liveRun = snap.live.find((r) => r.agent === agent.id) || null;
-  const recentMessages = (state.boardMessages.length ? state.boardMessages : state.messages).filter((m) => m.sender === agent.id);
-  const claims = state.boardClaims.length ? state.boardClaims : state.claims;
-  $('kitchenTitle').textContent = `${agent.display_name || agent.id}`;
-  $('kitchenSub').textContent = managed ? `@${agent.id} · Managed native harness` : `@${agent.id} · ${agent.client || 'External MCP'}`;
-  $('kitchenBody').innerHTML = renderKitchenInspector({
-    agent,
-    managed,
-    providerInfo: snap.info,
-    claims,
-    runs: state.inspectedData.runs || [],
-    liveRun,
+  setText('kitchenTitle', `${agent.display_name || agent.id}`);
+  setText('kitchenSub', managed ? `@${agent.id} · Managed native harness` : `@${agent.id} · ${agent.client || 'External MCP'}`);
+  patchHtml('kitchenBody', renderKitchenInspector({
+    agent, managed, providerInfo: snap.info,
+    claims: state.boardClaims.length ? state.boardClaims : state.claims,
+    runs: state.inspectedData.runs || [], liveRun: snap.live.find((r) => r.agent === agent.id) || null,
     memory: state.inspectedData.memory || [],
-    recentMessages,
-    defaultHuman: state.publicConfig.defaultHuman || 'human',
-    currentChannel: state.channel,
-    selectedDiffRunId: state.inspectedData.diffRunId || null,
-    selectedDiff: state.inspectedData.diff || null,
-    selectedOutputRunId: state.inspectedData.outputRunId || null,
-    selectedOutput: state.inspectedData.output || null,
-    usage: state.inspectedData.usage || state.boardUsage || null,
-    rules: state.inspectedData.rules || [],
-  });
+    recentMessages: (state.boardMessages.length ? state.boardMessages : state.messages).filter((m) => m.sender === agent.id),
+    defaultHuman: state.publicConfig.defaultHuman || 'human', currentChannel: state.channel,
+    selectedDiffRunId: state.inspectedData.diffRunId || null, selectedDiff: state.inspectedData.diff || null,
+    selectedOutputRunId: state.inspectedData.outputRunId || null, selectedOutput: state.inspectedData.output || null,
+    usage: state.inspectedData.usage || state.boardUsage || null, rules: state.inspectedData.rules || [],
+  }));
 }
 
-async function removeExternalAgent(agentId, channel = null) {
+async function mutateExternalAgent(agentId, channel, reqFn, okMsgFn, variant) {
   const ch = channel && channel !== 'all' ? channel : null;
-  const qs = ch ? `?channel=${encodeURIComponent(ch)}` : '';
-  const res = await api(`/api/agents/${encodeURIComponent(agentId)}${qs}`, { method: 'DELETE' });
+  const res = await reqFn(ch);
   if (Array.isArray(res.agents)) state.agents = res.agents;
   renderRoster();
   populateAgentControls();
   renderKitchenInspectorUI();
   if ($('settingsDialog')?.open) renderSettingsModal();
-  const revNote = res.revoked_tokens ? ` (${res.revoked_tokens} token${res.revoked_tokens === 1 ? '' : 's'} revoked)` : '';
-  showToast(res.mode === 'channel' ? `Removed @${agentId} from #${res.channel}` : `Removed @${agentId} from Hub${revNote}`, 'info', 3200);
+  showToast(okMsgFn(res, ch), variant, variant === 'info' ? 3200 : 2800);
 }
-
-async function restoreExternalAgent(agentId, channel = null) {
-  const ch = channel && channel !== 'all' ? channel : null;
-  const res = await api(`/api/agents/${encodeURIComponent(agentId)}/restore`, {
-    method: 'POST',
-    body: JSON.stringify(ch ? { channel: ch } : {}),
-  });
-  if (Array.isArray(res.agents)) state.agents = res.agents;
-  renderRoster();
-  populateAgentControls();
-  renderKitchenInspectorUI();
-  if ($('settingsDialog')?.open) renderSettingsModal();
-  showToast(ch ? `Restored @${agentId} in #${ch}` : `Restored @${agentId} to Hub`, 'success', 2800);
-}
+const removeExternalAgent = (id, channel = null) => mutateExternalAgent(
+  id, channel, (ch) => delJson(`/api/agents/${encodeURIComponent(id)}${ch ? `?channel=${encodeURIComponent(ch)}` : ''}`),
+  (res) => res.mode === 'channel' ? `Removed @${id} from #${res.channel}` : `Removed @${id} from Hub${res.revoked_tokens ? ` (${res.revoked_tokens} token${res.revoked_tokens === 1 ? '' : 's'} revoked)` : ''}`, 'info',
+);
+const restoreExternalAgent = (id, channel = null) => mutateExternalAgent(
+  id, channel, (ch) => postJson(`/api/agents/${encodeURIComponent(id)}/restore`, ch ? { channel: ch } : {}),
+  (_res, ch) => (ch ? `Restored @${id} in #${ch}` : `Restored @${id} to Hub`), 'success',
+);
 
 async function openKitchenInspector(agentId) {
-  const agent = state.agents.find((a) => a.id === agentId);
-  if (!agent) {
-    showToast(`Agent @${agentId} not found`, 'error');
-    return;
-  }
+  if (!state.agents.some((a) => a.id === agentId)) return showToast(`Agent @${agentId} not found`, 'error');
   state.inspectedAgentId = agentId;
   closeThread();
   if (state.diffOpen) closeDiffDrawer();
   state.inspectedData = { runs: [], memory: [] };
-  $('rosterMode').classList.add('hidden');
-  $('threadMode').classList.add('hidden');
-  $('diffMode')?.classList.add('hidden');
-  $('kitchenMode').classList.remove('hidden');
+  for (const id of ['rosterMode', 'threadMode', 'diffMode']) setHidden(id, true);
+  setHidden('kitchenMode', false);
   renderKitchenInspectorUI();
   if (window.innerWidth <= 1120) openRightDrawer();
 
-  const snap = runnerSnapshot();
-  const isManaged = snap.agents.some((a) => a.config.id === agentId);
   const workspace = state.workspaceId;
-  const tasks = [api(`/api/claims?status=all&workspace_id=${encodeURIComponent(workspace)}`).then((d) => {
-    if (workspace === state.workspaceId) state.boardClaims = d.claims || [];
-  }).catch(() => {})];
-  if (isManaged) {
-    tasks.push(
-      api(`/api/runner/runs?agent=${encodeURIComponent(agentId)}&limit=15`)
-        .then((d) => { if (state.inspectedAgentId === agentId) state.inspectedData.runs = d.runs || []; })
-        .catch(() => {}),
-      api(`/api/runner/agents/${encodeURIComponent(agentId)}/memory`)
-        .then((d) => { if (state.inspectedAgentId === agentId) state.inspectedData.memory = d.memory || []; })
-        .catch(() => {}),
-      api('/api/runner/usage?days=7')
-        .then((d) => { if (state.inspectedAgentId === agentId) state.inspectedData.usage = d; })
-        .catch(() => {}),
-      api(`/api/runner/rules?agent=${encodeURIComponent(agentId)}`)
-        .then((d) => { if (state.inspectedAgentId === agentId) state.inspectedData.rules = d.rules || []; })
-        .catch(() => {}),
-    );
+  const tasks = [api(`/api/claims?status=all&workspace_id=${encodeURIComponent(workspace)}`).then((d) => { if (workspace === state.workspaceId) state.boardClaims = d.claims || []; }).catch(() => {})];
+  if (runnerSnapshot().agents.some((a) => a.config.id === agentId)) {
+    const enc = encodeURIComponent(agentId);
+    for (const [url, key, pick] of [
+      [`/api/runner/runs?agent=${enc}&limit=15`, 'runs', (d) => d.runs || []],
+      [`/api/runner/agents/${enc}/memory`, 'memory', (d) => d.memory || []],
+      ['/api/runner/usage?days=7', 'usage', (d) => d],
+      [`/api/runner/rules?agent=${enc}`, 'rules', (d) => d.rules || []],
+    ]) tasks.push(api(url).then((d) => { if (state.inspectedAgentId === agentId) state.inspectedData[key] = pick(d); }).catch(() => {}));
   }
   await Promise.all(tasks);
   if (state.inspectedAgentId === agentId) renderKitchenInspectorUI();
@@ -7530,84 +5218,59 @@ async function openKitchenInspector(agentId) {
 function closeKitchenInspector() {
   state.inspectedAgentId = null;
   state.inspectedData = { runs: [], memory: [] };
-  $('kitchenMode').classList.add('hidden');
-  if (!state.threadData) $('rosterMode').classList.remove('hidden');
+  setHidden('kitchenMode', true);
+  if (!state.threadData) setHidden('rosterMode', false);
 }
 
 function updateBoardBadge() {
   const snap = runnerSnapshot();
   const count = snap.approvals.length + snap.recovery.length;
-  for (const id of ['boardBadge', 'mobileBoardBadge']) {
-    const badge = $(id);
-    if (!badge) continue;
-    badge.textContent = String(count);
-    badge.classList.toggle('hidden', count === 0);
-  }
+  for (const id of ['boardBadge', 'mobileBoardBadge']) { setText(id, String(count)); setHidden(id, count === 0); }
   updateDocumentTitle();
 }
 
-let lastBoardHtml = null;
 function renderBoard() {
   updateBoardBadge();
   if (state.view !== 'board') return;
   const snap = runnerSnapshot();
   const model = buildBoardModel({
-    agents: state.agents,
-    managed: managedAgentStates(),
-    liveRuns: snap.live,
-    approvals: snap.approvals,
-    recovery: snap.recovery,
+    agents: state.agents, managed: managedAgentStates(), liveRuns: snap.live, approvals: snap.approvals, recovery: snap.recovery,
     claims: state.boardClaims.length ? state.boardClaims : state.claims,
     messages: state.boardMessages.length ? state.boardMessages : state.messages,
     findings: state.boardFindings.length ? state.boardFindings : state.findings,
-    defaultHuman: state.publicConfig.defaultHuman || 'human',
-    viewer: state.currentSender || state.publicConfig.defaultHuman || 'human',
-    reachability: state.reachability,
+    defaultHuman: state.publicConfig.defaultHuman || 'human', viewer: activeActor(), reachability: state.reachability,
   });
   const board = $('viewBoard');
   const html = renderBoardView(model, {
-    channelLabel,
-    defaultHuman: state.publicConfig.defaultHuman || 'human',
-    runnersEnabled: snap.enabled,
-    paused: snap.paused,
-    usage: state.boardUsage || null,
-    system: state.boardSystem || null,
-    jobs: state.boardJobs || null,
-    showJobForm: Boolean(state.boardJobFormOpen),
-    selectedJobId: state.boardJobLogsId || null,
-    selectedJobLogs: state.boardJobLogs || null,
+    channelLabel, defaultHuman: state.publicConfig.defaultHuman || 'human', runnersEnabled: snap.enabled, paused: snap.paused,
+    usage: state.boardUsage || null, system: state.boardSystem || null, jobs: state.boardJobs || null,
+    showJobForm: Boolean(state.boardJobFormOpen), selectedJobId: state.boardJobLogsId || null, selectedJobLogs: state.boardJobLogs || null,
   });
-
-  if (lastBoardHtml === html) return;
+  if (lastHtmlCache.get(board) === html) return;
   const template = document.createElement('template');
   template.innerHTML = html;
-  // Status changes arrive while people are typing. Keep their draft and open sections.
-  const section = (el) => el.closest('.board-col')?.querySelector('h4')?.textContent || el.className;
+  const section = (n) => n.closest('.board-col')?.querySelector('h4')?.textContent || n.className;
   const expanded = new Set([...board.querySelectorAll('details[open]')].map(section));
-  for (const el of template.content.querySelectorAll('details')) el.open = expanded.has(section(el));
-  const form = board.querySelector('#boardJobForm');
-  const active = document.activeElement;
-  const restoreFocus = form?.contains(active);
+  for (const n of template.content.querySelectorAll('details')) n.open = expanded.has(section(n));
+  const form = board.querySelector('#boardJobForm'), active = document.activeElement, restoreFocus = form?.contains(active);
   if (form) template.content.querySelector('#boardJobForm')?.replaceWith(form);
   board.replaceChildren(template.content);
-  lastBoardHtml = html;
+  lastHtmlCache.set(board, html);
   if (restoreFocus && active.isConnected) active.focus({ preventScroll: true });
 }
 
 let boardRequest = 0;
 async function loadBoardData() {
-  const request = ++boardRequest;
-  const workspace = state.workspaceId;
+  const request = ++boardRequest, workspace = state.workspaceId;
   try {
-    const snap = runnerSnapshot();
-    const wsQs = encodeURIComponent(workspace || 'default');
+    const snap = runnerSnapshot(), wsQs = encodeURIComponent(workspace || 'default');
     const [claimsRes, msgsRes, findingsRes, usageRes, sysRes, jobsRes] = await Promise.all([
       api(`/api/claims?status=all&workspace_id=${wsQs}`),
       api(`/api/messages?limit=60&mark_read=false&workspace_id=${wsQs}`),
       api(`/api/findings?limit=20&workspace_id=${wsQs}`),
-      snap.enabled ? api('/api/runner/usage?days=7').catch(() => null) : Promise.resolve(null),
-      snap.enabled ? api('/api/runner/system').catch(() => null) : Promise.resolve(null),
-      snap.enabled ? api('/api/runner/jobs').catch(() => null) : Promise.resolve(null),
+      snap.enabled ? api('/api/runner/usage?days=7').catch(() => null) : null,
+      snap.enabled ? api('/api/runner/system').catch(() => null) : null,
+      snap.enabled ? api('/api/runner/jobs').catch(() => null) : null,
     ]);
     if (request !== boardRequest || workspace !== state.workspaceId) return;
     state.boardClaims = claimsRes.claims || [];
@@ -7616,9 +5279,7 @@ async function loadBoardData() {
     if (usageRes) state.boardUsage = usageRes;
     if (sysRes) state.boardSystem = sysRes;
     if (jobsRes) state.boardJobs = jobsRes.jobs || [];
-  } catch {
-    /* keep existing snapshot */
-  }
+  } catch { /* keep snapshot */ }
   renderBoard();
 }
 
@@ -7627,129 +5288,65 @@ let threadLibrary;
 function renderThreadDrawer() {
   if (!state.threadData) return;
   threadLibrary?.syncSaveButton();
-  const { root, replies } = state.threadData;
-  const rs = messageRenderState();
-  $('threadTitle').textContent = `Thread #${root.seq}`;
-  $('threadHandoffBtn').classList.toggle('hidden', isTeammateSession() || Boolean(root.deleted_at));
-  $('threadSub').textContent = `#${channelLabel(root.channel)} · ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}`;
-  $('threadReplyAs').textContent = `Replying as @${state.currentSender}`;
-  const compareTargets = getCompareTargets(root);
-  const blindRound = getBlindRound(root);
-  const isCompare = compareTargets.length >= 2;
+  const { root, replies } = state.threadData, rs = messageRenderState();
+  setText('threadTitle', `Thread #${root.seq}`);
+  setHidden('threadHandoffBtn', isTeammateSession() || Boolean(root.deleted_at));
+  setText('threadSub', `#${channelLabel(root.channel)} · ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}`);
+  setText('threadReplyAs', `Replying as @${state.currentSender}`);
+  const compareTargets = getCompareTargets(root), blindRound = getBlindRound(root), isCompare = compareTargets.length >= 2;
   if (isCompare && state.threadCompareMode !== 'linear') {
-    const toolbarLabel = blindRound
-      ? blindRound.status === 'revealed'
-        ? `Blind compare · ${compareTargets.length} independent answers`
-        : `Blind compare · ${compareTargets.length} agents (sealed)`
+    const lbl = blindRound
+      ? (blindRound.status === 'revealed' ? `Blind compare · ${compareTargets.length} independent answers` : `Blind compare · ${compareTargets.length} agents (sealed)`)
       : `Comparing ${compareTargets.length} agents side by side`;
-    const canReview = reviewAnswers(state.threadData).length >= 2;
     const toolbar = `<div class="compare-toolbar">
-      <span class="mono-meta">${escHtml(toolbarLabel)}</span>
-      ${canReview ? '<button type="button" class="btn-secondary btn-xs" data-review-answers>Compare without names</button>' : ''}
+      <span class="mono-meta">${escHtml(lbl)}</span>
+      ${reviewAnswers(state.threadData).length >= 2 ? '<button type="button" class="btn-secondary btn-xs" data-review-answers>Compare without names</button>' : ''}
       <button type="button" class="btn-secondary btn-xs" data-compare-mode="linear">Linear thread</button>
     </div>`;
-    $('threadMessages').innerHTML =
-      renderMessageHtml(root, rs, { inThread: true }) + toolbar + renderCompareDeck(root, replies, rs);
+    $('threadMessages').innerHTML = renderMessageHtml(root, rs, { inThread: true }) + toolbar + renderCompareDeck(root, replies, rs);
   } else {
-    const toolbar = isCompare
-      ? `<div class="compare-toolbar">
-          <span class="mono-meta">Linear thread view</span>
-          <button type="button" class="btn-secondary btn-xs" data-compare-mode="grid">Side-by-side compare</button>
-        </div>`
-      : '';
-    const items = [root, ...replies];
-    $('threadMessages').innerHTML =
-      renderMessageHtml(items[0], rs, { inThread: true }) +
-      toolbar +
-      items.slice(1).map((m) => renderMessageHtml(m, rs, { inThread: true })).join('');
+    const toolbar = isCompare ? '<div class="compare-toolbar"><span class="mono-meta">Linear thread view</span><button type="button" class="btn-secondary btn-xs" data-compare-mode="grid">Side-by-side compare</button></div>' : '';
+    $('threadMessages').innerHTML = renderMessageHtml(root, rs, { inThread: true }) + toolbar + replies.map((m) => renderMessageHtml(m, rs, { inThread: true })).join('');
   }
   if (state.speakingSeq != null) syncReadAloudUI();
-  if (!isCompare || state.threadCompareMode === 'linear') {
-    $('threadMessages').scrollTop = $('threadMessages').scrollHeight;
-  }
+  if (!isCompare || state.threadCompareMode === 'linear') $('threadMessages').scrollTop = $('threadMessages').scrollHeight;
 }
 
 function applyBlindRoundUpdate(payload, { revealed = false } = {}) {
   if (!payload || typeof payload !== 'object') return;
-  const prompt = payload.prompt && Number(payload.prompt.seq) > 0 ? payload.prompt : null;
-  const replyList = Array.isArray(payload.replies)
-    ? payload.replies.filter((r) => r && Number(r.seq) > 0)
-    : payload.reply && Number(payload.reply.seq) > 0
-      ? [payload.reply]
-      : [];
+  const prompt = Number(payload.prompt?.seq) > 0 ? payload.prompt : null;
+  const replyList = Array.isArray(payload.replies) ? payload.replies.filter((r) => Number(r?.seq) > 0) : Number(payload.reply?.seq) > 0 ? [payload.reply] : [];
   const rawRound = payload.round || prompt?.meta?.blind_round || null;
   const roundId = String(rawRound?.id || payload.round_id || payload.id || '').trim();
-  const isRevealed = Boolean(
-    revealed ||
-      payload.revealed ||
-      String(rawRound?.status || '').toLowerCase() === 'revealed' ||
-      String(prompt?.meta?.blind_round?.status || '').toLowerCase() === 'revealed',
-  );
+  const isRevealed = Boolean(revealed || payload.revealed || String(rawRound?.status || '').toLowerCase() === 'revealed' || String(prompt?.meta?.blind_round?.status || '').toLowerCase() === 'revealed');
 
   const feedMerged = mergeBlindRoundIntoMessages(state.messages, payload, { revealed: isRevealed });
-  let nextMessages = feedMerged.messages;
-  let feedChanged = feedMerged.changed;
-  const existingFeedSeqs = new Set(nextMessages.map((m) => Number(m.seq)));
-  const candidates = [...(prompt ? [prompt] : []), ...replyList];
-  for (const item of candidates) {
-    const seqNum = Number(item.seq);
-    if (!existingFeedSeqs.has(seqNum) && matchesCurrentFeedFilter(item)) {
+  let nextMessages = feedMerged.messages, feedChanged = feedMerged.changed;
+  const existingSeqs = new Set(nextMessages.map((m) => Number(m.seq)));
+  for (const item of [...(prompt ? [prompt] : []), ...replyList]) {
+    if (!existingSeqs.has(Number(item.seq)) && matchesCurrentFeedFilter(item)) {
       nextMessages = [...nextMessages, item];
-      existingFeedSeqs.add(seqNum);
+      existingSeqs.add(Number(item.seq));
       feedChanged = true;
     }
   }
-  if (feedChanged) {
-    nextMessages.sort((a, b) => Number(a.seq) - Number(b.seq));
-    state.messages = nextMessages;
-    renderMessages({ stickToBottom: false });
-  }
+  if (feedChanged) { state.messages = nextMessages.sort((a, b) => Number(a.seq) - Number(b.seq)); renderMessages({ stickToBottom: false }); }
 
   const boardMerged = mergeBlindRoundIntoMessages(state.boardMessages, payload, { revealed: isRevealed });
-  if (boardMerged.changed) {
-    state.boardMessages = boardMerged.messages;
-    if (state.view === 'board') renderBoard();
-    if (state.view === 'radar') renderRadar();
-  }
+  if (boardMerged.changed) { state.boardMessages = boardMerged.messages; if (state.view === 'board') renderBoard(); if (state.view === 'radar') renderRadar(); }
 
   const openRoot = state.threadData?.root || null;
-  const matchesOpenThread = Boolean(
-    openRoot &&
-      ((prompt && Number(openRoot.seq) === Number(prompt.seq)) ||
-        (roundId && openRoot.meta?.blind_round?.id === roundId)),
-  );
-  if (matchesOpenThread) {
-    const mergedRoot = prompt
-      ? prompt
-      : rawRound
-        ? {
-            ...openRoot,
-            meta: {
-              ...openRoot.meta,
-              blind_round: {
-                ...openRoot.meta?.blind_round,
-                ...rawRound,
-                ...(isRevealed ? { status: 'revealed' } : {}),
-              },
-            },
-          }
-        : openRoot;
-    const prevReplies = Array.isArray(state.threadData.replies) ? state.threadData.replies : [];
-    const replyMap = new Map(prevReplies.map((r) => [Number(r.seq), r]));
+  if (openRoot && ((prompt && Number(openRoot.seq) === Number(prompt.seq)) || (roundId && openRoot.meta?.blind_round?.id === roundId))) {
+    const mergedRoot = prompt || (rawRound ? { ...openRoot, meta: { ...openRoot.meta, blind_round: { ...openRoot.meta?.blind_round, ...rawRound, ...(isRevealed ? { status: 'revealed' } : {}) } } } : openRoot);
+    const replyMap = new Map((state.threadData.replies || []).map((r) => [Number(r.seq), r]));
     for (const r of replyList) replyMap.set(Number(r.seq), r);
     const nextReplies = [...replyMap.values()]
-      .map((r) =>
-        roundId && isRevealed && r?.meta?.blind_round_id === roundId && r?.meta?.blind_sealed === true
-          ? { ...r, meta: { ...r.meta, blind_sealed: false } }
-          : r,
-      )
+      .map((r) => (roundId && isRevealed && r?.meta?.blind_round_id === roundId && r?.meta?.blind_sealed === true ? { ...r, meta: { ...r.meta, blind_sealed: false } } : r))
       .sort((a, b) => Number(a.seq) - Number(b.seq));
     state.threadData = { ...state.threadData, root: mergedRoot, replies: nextReplies };
     renderThreadDrawer();
     applyRightPanelWidth({ expand: isCompareThreadWide() });
-    if (!prompt || !Array.isArray(payload.replies)) {
-      openThread(state.threadSeq, { refresh: true });
-    }
+    if (!prompt || !Array.isArray(payload.replies)) openThread(state.threadSeq, { refresh: true });
   }
 }
 
@@ -7760,44 +5357,28 @@ async function revealBlindRound(roundId, triggerBtn = null) {
   try {
     recentlyRevealedBlindIds.add(id);
     setTimeout(() => recentlyRevealedBlindIds.delete(id), 10000);
-    const res = await api(`/api/blind/${encodeURIComponent(id)}/reveal`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
+    const res = await postJson(`/api/blind/${encodeURIComponent(id)}/reveal`, {});
     applyBlindRoundUpdate(res, { revealed: true });
     playCue('done');
     showToast('Blind round revealed — all answers are now visible', 'success', 3200);
   } catch (err) {
     recentlyRevealedBlindIds.delete(id);
     showToast(err.message || 'Could not reveal blind round', 'error');
-    if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
+    if (triggerBtn?.isConnected) triggerBtn.disabled = false;
   }
 }
 
 function prefillBlindCrosscheck(roundId, fallbackTargets = '') {
   const id = String(roundId || '').trim();
-  let targets = [];
   const openRound = getBlindRound(state.threadData?.root);
-  if (openRound && (!id || openRound.id === id)) {
-    targets = openRound.targets;
-  }
-  if (!targets.length && id) {
-    const promptMsg = state.messages.find((m) => m?.meta?.blind_round?.id === id);
-    const found = getBlindRound(promptMsg);
-    if (found) targets = found.targets;
-  }
-  if (!targets.length && fallbackTargets) {
-    targets = String(fallbackTargets)
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-  const text = buildBlindCrosscheckPrompt(targets);
+  let targets = openRound && (!id || openRound.id === id) ? openRound.targets : [];
+  if (!targets.length && id) targets = getBlindRound(state.messages.find((m) => m?.meta?.blind_round?.id === id))?.targets || [];
+  if (!targets.length && fallbackTargets) targets = String(fallbackTargets).split(',').map((s) => s.trim()).filter(Boolean);
   if (state.view !== 'chat') switchView('chat');
   if (window.innerWidth <= 1120) closeMobileDrawers();
   const box = $('msgInput');
   if (!box) return;
-  box.value = text;
+  box.value = buildBlindCrosscheckPrompt(targets);
   syncComposerRows(box, 2, 8);
   persistCurrentDraft(composerChannel());
   updateNotifyBar();
@@ -7812,23 +5393,18 @@ async function loadPublicConfig() {
   try {
     const cfg = await api('/api/config/public');
     state.publicConfig = { ...state.publicConfig, ...cfg };
-    if (Array.isArray(cfg.workspaces) && cfg.workspaces.length) {
-      state.workspaces = cfg.workspaces;
-    }
+    if (Array.isArray(cfg.workspaces) && cfg.workspaces.length) state.workspaces = cfg.workspaces;
     if (cfg.uiHash && !state.uiHash) state.uiHash = cfg.uiHash;
     if (cfg.version) applyVersionBadge(cfg.version);
     renderWorkspaceBar();
     updateDocumentTitle();
-    $('hubNameEl').textContent = cfg.hubName || 'Agent Hub';
-    const hasSavedMode = Boolean(window.localStorage.getItem(WORKSPACE_MODE_STORAGE_KEY));
-    const resolvedMode = loadWorkspaceMode(window.localStorage, { preset: state.publicConfig.preset });
-    applyWorkspaceMode(resolvedMode, { persist: !hasSavedMode, silent: true });
-    $('bridgeFooterRow').classList.toggle('hidden', !cfg.bridgeEnabled);
+    setText('hubNameEl', cfg.hubName || 'Agent Hub');
+    const hasSaved = Boolean(window.localStorage.getItem(WORKSPACE_MODE_STORAGE_KEY));
+    applyWorkspaceMode(loadWorkspaceMode(window.localStorage, { preset: state.publicConfig.preset }), { persist: !hasSaved, silent: true });
+    setHidden('bridgeFooterRow', !cfg.bridgeEnabled);
     syncActorSession();
     populateAgentControls();
-  } catch {
-    // 401 handled globally
-  }
+  } catch { /* 401 handled globally */ }
 }
 
 function rememberRoomAuthors(messages) {
@@ -7846,37 +5422,22 @@ async function loadOverview() {
   const data = await api('/api/overview?limit=15');
   rememberRoomAuthors(data.recent_messages || []);
   state.channels = data.channels || [];
-  if (Array.isArray(data.workspaces) && data.workspaces.length) {
-    state.workspaces = data.workspaces;
-  }
+  if (Array.isArray(data.workspaces) && data.workspaces.length) state.workspaces = data.workspaces;
   state.agents = data.agents || [];
   state.projects = data.projects || [];
   state.latestSeq = data.latest_seq || 0;
   state.totalMessages = data.total_messages ?? state.channels.reduce((s, c) => s + (c.message_count || 0), 0);
-
-  if (!state.workspaces.some((w) => w.id === state.workspaceId && !w.archived)) {
-    state.workspaceId = saveActiveWorkspace(window.localStorage, 'default');
-  }
+  if (!state.workspaces.some((w) => w.id === state.workspaceId && !w.archived)) state.workspaceId = saveActiveWorkspace(window.localStorage, 'default');
   if (state.channel !== 'all') {
     const curCh = state.channels.find((c) => c.name === state.channel);
-    if (!curCh || (curCh.workspace_id || 'default') !== state.workspaceId) {
-      state.channel = defaultChannelForWorkspace(state.workspaceId);
-    }
+    if (!curCh || (curCh.workspace_id || 'default') !== state.workspaceId) state.channel = defaultChannelForWorkspace(state.workspaceId);
   }
-
   const activeClaimCount = (data.active_claims || []).filter((c) => (c.workspace_id || 'default') === state.workspaceId).length;
-  for (const id of ['claimsBadge', 'mobileClaimsBadge']) {
-    const el = $(id);
-    if (!el) continue;
-    el.textContent = String(activeClaimCount);
-    el.classList.toggle('hidden', activeClaimCount === 0);
-  }
-
+  for (const id of ['claimsBadge', 'mobileClaimsBadge']) { setText(id, String(activeClaimCount)); setHidden(id, activeClaimCount === 0); }
   if (data.bridge_enabled) {
-    $('bridgeFooterRow').classList.remove('hidden');
-    $('bridgeStat').textContent = `bus: ${data.bridge?.inbound || 0} in / ${data.bridge?.outbound || 0} out`;
+    setHidden('bridgeFooterRow', false);
+    setText('bridgeStat', `bus: ${data.bridge?.inbound || 0} in / ${data.bridge?.outbound || 0} out`);
   }
-
   await refreshChannels();
   renderWorkspaceBar();
   populateAgentControls();
@@ -7895,48 +5456,32 @@ async function loadMessages({ beforeSeq = null, appendOlder = false } = {}) {
   if (state.channel !== 'all') qs.set('channel', state.channel);
   if (state.kindFilter !== 'all') qs.set('kind', state.kindFilter);
   if (state.pinnedOnly) qs.set('pinned', 'true');
-  if (state.mentionsOnly) qs.set('mentions_for', state.currentSender || state.publicConfig.defaultHuman || 'human');
+  if (state.mentionsOnly) qs.set('mentions_for', activeActor());
   if (state.search.trim()) qs.set('query', state.search.trim());
   if (beforeSeq != null) qs.set('before_seq', String(beforeSeq));
 
-  const data = await api(`/api/messages?${qs.toString()}`);
+  const data = await api(`/api/messages?${qs}`);
   if (request !== feedRequest || workspaceId !== state.workspaceId || channel !== state.channel) return;
   rememberRoomAuthors(data.messages || []);
   state.latestSeq = Math.max(state.latestSeq, data.latest_seq || 0);
   state.hasMoreMessages = Boolean(data.has_more);
 
   if (appendOlder) {
-    const pane = $('viewChat');
-    const prevHeight = pane.scrollHeight;
-    const existingSeqs = new Set(state.messages.map((m) => m.seq));
-    const older = (data.messages || []).filter((m) => !existingSeqs.has(m.seq));
-    state.messages = [...older, ...state.messages];
+    const pane = $('viewChat'), prevHeight = pane.scrollHeight;
+    const seen = new Set(state.messages.map((m) => m.seq));
+    state.messages = [...(data.messages || []).filter((m) => !seen.has(m.seq)), ...state.messages];
     renderMessages({ stickToBottom: false });
     pane.scrollTop = pane.scrollHeight - prevHeight;
   } else {
     state.messages = data.messages || [];
-    const actor = state.currentSender || state.publicConfig.defaultHuman || 'human';
-    const isUnfilteredChannel =
-      state.channel !== 'all' &&
-      !state.search.trim() &&
-      !state.pinnedOnly &&
-      !state.mentionsOnly &&
-      state.kindFilter === 'all';
-    if (isUnfilteredChannel) {
-      const prevRead = getLastRead(state.lastReadByChannel, state.channel, state.workspaceId);
-      state.unreadDividerSeq = findFirstUnreadSeq(state.messages, prevRead, actor);
-      const maxChannelSeq = state.messages.length ? Number(state.messages[state.messages.length - 1].seq) : 0;
-      if (maxChannelSeq > 0) {
-        state.lastReadByChannel = saveLastRead(window.localStorage, state.channel, maxChannelSeq, state.workspaceId);
-      }
-    } else {
-      state.unreadDividerSeq = null;
-    }
-    if (state.channel === 'all') {
-      for (const c of workspaceChannels()) delete state.unreadByChannel[c.name];
-    } else {
-      delete state.unreadByChannel[state.channel];
-    }
+    const unfiltered = state.channel !== 'all' && !state.search.trim() && !state.pinnedOnly && !state.mentionsOnly && state.kindFilter === 'all';
+    if (unfiltered) {
+      state.unreadDividerSeq = findFirstUnreadSeq(state.messages, getLastRead(state.lastReadByChannel, state.channel, state.workspaceId), activeActor());
+      const maxSeq = state.messages.length ? Number(state.messages[state.messages.length - 1].seq) : 0;
+      if (maxSeq > 0) state.lastReadByChannel = saveLastRead(window.localStorage, state.channel, maxSeq, state.workspaceId);
+    } else state.unreadDividerSeq = null;
+    if (state.channel === 'all') for (const c of workspaceChannels()) delete state.unreadByChannel[c.name];
+    else delete state.unreadByChannel[state.channel];
     renderChannels();
     renderMessages({ stickToBottom: true });
   }
@@ -7944,69 +5489,41 @@ async function loadMessages({ beforeSeq = null, appendOlder = false } = {}) {
 }
 
 async function loadClaims() {
-  const wsId = state.workspaceId || 'default';
+  const wsId = state.workspaceId || 'default', proj = $('claimProjectFilter').value;
   const qs = new URLSearchParams({ status: $('claimStatusFilter').value, workspace_id: wsId });
-  const proj = $('claimProjectFilter').value;
-  if (proj && proj !== 'all') qs.set('project', proj);
   const readyQs = new URLSearchParams({ workspace_id: wsId });
-  if (proj && proj !== 'all') readyQs.set('project', proj);
-
-  const [data, readyRes] = await Promise.all([
-    api(`/api/claims?${qs.toString()}`),
-    api(`/api/claims/ready?${readyQs.toString()}`).catch(() => null),
-  ]);
+  if (proj && proj !== 'all') { qs.set('project', proj); readyQs.set('project', proj); }
+  const [data, readyRes] = await Promise.all([api(`/api/claims?${qs}`), api(`/api/claims/ready?${readyQs}`).catch(() => null)]);
   if (wsId !== (state.workspaceId || 'default')) return;
-  const readyList = Array.isArray(readyRes?.claims)
-    ? readyRes.claims
-    : Array.isArray(readyRes?.ready)
-      ? readyRes.ready
-      : [];
-  state.readyClaimKeys = new Set(
-    readyList.map((item) => (typeof item === 'string' ? item : item?.scope_key)).filter(Boolean),
-  );
-
-  let rows = data.claims || [];
-  if (state.search.trim()) {
-    const q = state.search.trim().toLowerCase();
-    rows = rows.filter(
-      (c) =>
-        (c.target || '').toLowerCase().includes(q) ||
-        (c.scope_key || '').toLowerCase().includes(q) ||
-        (c.summary || '').toLowerCase().includes(q) ||
-        (c.owner || '').toLowerCase().includes(q),
-    );
-  }
-  state.claims = rows;
+  const readyList = Array.isArray(readyRes?.claims) ? readyRes.claims : Array.isArray(readyRes?.ready) ? readyRes.ready : [];
+  state.readyClaimKeys = new Set(readyList.map((item) => (typeof item === 'string' ? item : item?.scope_key)).filter(Boolean));
+  const q = state.search.trim().toLowerCase();
+  state.claims = (data.claims || []).filter((c) => !q || `${c.target || ''} ${c.scope_key || ''} ${c.summary || ''} ${c.owner || ''}`.toLowerCase().includes(q));
   renderClaims();
 }
 
 async function loadLedgerMemory() {
-  const qs = new URLSearchParams();
-  if (state.search.trim()) qs.set('query', state.search.trim());
   try {
-    const res = await api(`/api/memory?${qs.toString()}`);
+    const q = state.search.trim();
+    const res = await api(`/api/memory${q ? `?query=${encodeURIComponent(q)}` : ''}`);
     state.ledgerMemory = Array.isArray(res?.memory) ? res.memory : [];
-  } catch {
-    state.ledgerMemory = [];
-  }
+  } catch { state.ledgerMemory = []; }
   renderFindings();
 }
 
+function filterLedgerHandoffs(messages) {
+  const q = state.search.trim().toLowerCase();
+  return (messages || [])
+    .filter((m) => m && !m.deleted_at && ['handoff', 'proposal', 'decision'].includes(String(m.kind || '').toLowerCase()))
+    .filter((m) => !q || `${m.subject || ''} ${m.body || ''} ${m.sender || ''}`.toLowerCase().includes(q))
+    .reverse();
+}
+
 async function loadLedgerHandoffs() {
-  const wsQs = encodeURIComponent(state.workspaceId || 'default');
   try {
-    const res = await api(`/api/messages?limit=80&mark_read=false&workspace_id=${wsQs}`);
-    const q = state.search.trim().toLowerCase();
-    state.ledgerHandoffs = (res?.messages || [])
-      .filter((m) => m && !m.deleted_at && ['handoff', 'proposal', 'decision'].includes(String(m.kind || '').toLowerCase()))
-      .filter((m) => {
-        if (!q) return true;
-        return `${m.subject || ''} ${m.body || ''} ${m.sender || ''}`.toLowerCase().includes(q);
-      })
-      .reverse();
-  } catch {
-    state.ledgerHandoffs = [];
-  }
+    const res = await api(`/api/messages?limit=80&mark_read=false&workspace_id=${wsEnc()}`);
+    state.ledgerHandoffs = filterLedgerHandoffs(res?.messages);
+  } catch { state.ledgerHandoffs = []; }
   renderFindings();
 }
 
@@ -8014,65 +5531,38 @@ async function loadLedgerSecrets() {
   try {
     const res = await api('/api/secrets');
     state.ledgerSecrets = Array.isArray(res?.secrets) ? res.secrets : [];
-  } catch {
-    state.ledgerSecrets = [];
-  }
+  } catch { state.ledgerSecrets = []; }
   renderFindings();
 }
 
 async function loadFindings() {
-  const workspace = state.workspaceId;
-  const qs = new URLSearchParams({ workspace_id: workspace || 'default' });
-  const proj = $('findingProjectFilter').value;
-  const kind = $('findingKindFilter').value;
-  const status = $('findingStatusFilter').value;
-  const sev = $('findingSeverityFilter').value;
-  if (proj && proj !== 'all') qs.set('project', proj);
-  if (kind && kind !== 'all') qs.set('kind', kind);
-  if (status && status !== 'all') qs.set('status', status);
-  if (sev && sev !== 'all') qs.set('severity', sev);
-  if (state.search.trim()) qs.set('query', state.search.trim());
-
+  const workspace = state.workspaceId, qs = new URLSearchParams({ workspace_id: workspace || 'default' });
+  for (const [param, id] of [['project', 'findingProjectFilter'], ['kind', 'findingKindFilter'], ['status', 'findingStatusFilter'], ['severity', 'findingSeverityFilter']]) {
+    const v = $(id).value;
+    if (v && v !== 'all') qs.set(param, v);
+  }
+  const q = state.search.trim();
+  if (q) qs.set('query', q);
   const [data] = await Promise.all([
-    api(`/api/findings?${qs.toString()}`),
-    state.ledgerTab === 'memory'
-      ? api(`/api/memory${state.search.trim() ? `?query=${encodeURIComponent(state.search.trim())}` : ''}`)
-          .then((r) => { state.ledgerMemory = Array.isArray(r?.memory) ? r.memory : []; })
-          .catch(() => {})
-      : state.ledgerMemory.length === 0
-        ? api('/api/memory').then((r) => { state.ledgerMemory = Array.isArray(r?.memory) ? r.memory : []; }).catch(() => {})
-        : Promise.resolve(),
-    state.ledgerTab === 'handoffs' || state.ledgerHandoffs.length === 0
-      ? api(`/api/messages?limit=80&mark_read=false&workspace_id=${encodeURIComponent(state.workspaceId || 'default')}`)
-          .then((r) => {
-            if (workspace !== state.workspaceId) return;
-            const q = state.search.trim().toLowerCase();
-            state.ledgerHandoffs = (r?.messages || [])
-              .filter((m) => m && !m.deleted_at && ['handoff', 'proposal', 'decision'].includes(String(m.kind || '').toLowerCase()))
-              .filter((m) => !q || `${m.subject || ''} ${m.body || ''} ${m.sender || ''}`.toLowerCase().includes(q))
-              .reverse();
-          })
-          .catch(() => {})
-      : Promise.resolve(),
-    !isTeammateSession() && (state.ledgerTab === 'secrets' || state.ledgerSecrets.length === 0)
-      ? api('/api/secrets')
-          .then((r) => { state.ledgerSecrets = Array.isArray(r?.secrets) ? r.secrets : []; })
-          .catch(() => {})
-      : Promise.resolve(),
+    api(`/api/findings?${qs}`),
+    state.ledgerTab === 'memory' || !state.ledgerMemory.length
+      ? api(`/api/memory${state.ledgerTab === 'memory' && q ? `?query=${encodeURIComponent(q)}` : ''}`).then((r) => { state.ledgerMemory = Array.isArray(r?.memory) ? r.memory : []; }).catch(() => {})
+      : null,
+    state.ledgerTab === 'handoffs' || !state.ledgerHandoffs.length
+      ? api(`/api/messages?limit=80&mark_read=false&workspace_id=${wsEnc()}`).then((r) => { if (workspace === state.workspaceId) state.ledgerHandoffs = filterLedgerHandoffs(r?.messages); }).catch(() => {})
+      : null,
+    !isTeammateSession() && (state.ledgerTab === 'secrets' || !state.ledgerSecrets.length)
+      ? api('/api/secrets').then((r) => { state.ledgerSecrets = Array.isArray(r?.secrets) ? r.secrets : []; }).catch(() => {})
+      : null,
   ]);
   if (workspace !== state.workspaceId) return;
   state.findings = data.findings || [];
-  if (data.projects) {
-    state.projects = data.projects;
-    populateChannelAndProjectSelects();
-  }
+  if (data.projects) { state.projects = data.projects; populateChannelAndProjectSelects(); }
   renderFindings();
 }
 
-// A root sequence is unique across workspaces in this room. Keep unsent replies in this tab only.
 const threadDrafts = new Map();
-let threadRequest = 0;
-let requestedThread = null;
+let threadRequest = 0, requestedThread = null;
 
 function selectThreadDraft(nextSeq) {
   if (state.threadSeq === nextSeq) return;
@@ -8098,21 +5588,13 @@ async function openThread(seq, { refresh = false } = {}) {
     state.threadData = data;
     state.inspectedAgentId = null;
     if (state.diffOpen) closeDiffDrawer();
-    $('rosterMode').classList.add('hidden');
-    $('kitchenMode').classList.add('hidden');
-    $('diffMode')?.classList.add('hidden');
-    $('threadMode').classList.remove('hidden');
+    for (const id of ['rosterMode', 'kitchenMode', 'diffMode']) setHidden(id, true);
+    setHidden('threadMode', false);
     renderThreadDrawer();
     applyRightPanelWidth({ expand: isCompareThreadWide() });
-    if (!refresh && window.innerWidth <= 1120) {
-      openRightDrawer();
-      // Release the room keyboard so the new comparison is visible.
-      $('threadTitle').focus({ preventScroll: true });
-    }
+    if (!refresh && window.innerWidth <= 1120) { openRightDrawer(); $('threadTitle').focus({ preventScroll: true }); }
   } catch (err) {
-    if (request !== threadRequest) return;
-    requestedThread = state.threadSeq;
-    showToast(err.message, 'error');
+    if (request === threadRequest) { requestedThread = state.threadSeq; showToast(err.message, 'error'); }
   }
 }
 
@@ -8121,183 +5603,105 @@ function closeThread() {
   requestedThread = null;
   selectThreadDraft(null);
   state.threadData = null;
-  $('threadMode').classList.add('hidden');
-  if (!state.inspectedAgentId && !state.diffOpen) $('rosterMode').classList.remove('hidden');
+  setHidden('threadMode', true);
+  if (!state.inspectedAgentId && !state.diffOpen) setHidden('rosterMode', false);
   applyRightPanelWidth();
 }
 
 function jumpToMessage(seq) {
-  const el = $('messageList').querySelector(`[data-seq="${seq}"]`);
-  if (el) {
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    el.classList.add('highlight-flash');
-    setTimeout(() => el.classList.remove('highlight-flash'), 1600);
-  } else {
-    openThread(seq);
-  }
+  const row = $('messageList').querySelector(`[data-seq="${seq}"]`);
+  if (!row) return openThread(seq);
+  row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  row.classList.add('highlight-flash');
+  setTimeout(() => row.classList.remove('highlight-flash'), 1600);
 }
 
 // ---------------- View Navigation ----------------
 
 function switchView(view) {
   if (state.view === 'findings' && view !== 'findings') clearRevealedSecrets();
-  if (state.view === 'chat' && view !== 'chat' && state.voice.active) stopVoiceDictation();
-  if (state.view === 'chat' && view !== 'chat' && state.findInThread.open) closeFindInThread();
+  if (state.view === 'chat' && view !== 'chat') {
+    if (state.voice.active) stopVoiceDictation();
+    if (state.findInThread.open) closeFindInThread();
+  }
   state.view = view;
   document.querySelectorAll('.view-tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
-  $('chatStageGrid')?.classList.toggle('hidden', view !== 'chat');
-  $('viewChat').classList.toggle('hidden', view !== 'chat');
-  $('composerWrap').classList.toggle('hidden', view !== 'chat');
-  $('viewBoard').classList.toggle('hidden', view !== 'board');
-  $('viewRadar')?.classList.toggle('hidden', view !== 'radar');
-  $('viewAutomations')?.classList.toggle('hidden', view !== 'automations');
+  for (const [id, v] of [['chatStageGrid', 'chat'], ['viewChat', 'chat'], ['composerWrap', 'chat'], ['viewBoard', 'board'], ['viewRadar', 'radar'], ['viewAutomations', 'automations'], ['viewClaims', 'claims'], ['viewFindings', 'findings']]) {
+    setHidden(id, view !== v);
+  }
   renderLiveRuns();
   renderKitchenBarUI();
   renderPromptQueueUI();
   renderTerminalDrawerUI();
   renderSplitPane();
-  $('viewClaims').classList.toggle('hidden', view !== 'claims');
-  $('viewFindings').classList.toggle('hidden', view !== 'findings');
-  $('jumpBottomBtn').classList.add('hidden');
+  setHidden('jumpBottomBtn', true);
   renderChannels();
   updateHeader();
   renderAttention();
   if (view === 'chat') {
     renderPlaybookStrip();
-    // Room selection may start the feed request itself before this microtask.
     if (state.chatNeedsRefresh) queueMicrotask(() => {
       if (state.view === 'chat' && state.chatNeedsRefresh) loadMessages().catch((err) => showToast(err.message, 'error'));
     });
+  } else {
+    ({ board: loadBoardData, radar: loadRadarData, automations: loadAutomationsData, findings: loadFindings, claims: () => (state.claimsViewMode === 'worktrees' ? loadWorktrees() : loadClaims()) })[view]?.();
   }
-  if (view === 'board') loadBoardData();
-  if (view === 'radar') loadRadarData();
-  if (view === 'automations') loadAutomationsData();
-  if (view === 'claims') {
-    if (state.claimsViewMode === 'worktrees') loadWorktrees();
-    else loadClaims();
-  }
-  if (view === 'findings') loadFindings();
   closeMobileDrawers();
 }
 
 // ---------------- Realtime SSE with Last-Event-ID Replay ----------------
 
+function channelWorkspaceId(channelName) {
+  const ch = state.channels.find((c) => c.name === channelName);
+  return ch ? ch.workspace_id || 'default' : (String(channelName || '').includes('__') ? String(channelName).split('__')[0] : 'default');
+}
+
 function matchesCurrentFeedFilter(msg) {
-  const msgCh = state.channels.find((c) => c.name === msg.channel);
-  const msgWs = msgCh ? msgCh.workspace_id || 'default' : (msg.channel.includes('__') ? msg.channel.split('__')[0] : 'default');
-  if (msgWs !== (state.workspaceId || 'default')) return false;
+  if (channelWorkspaceId(msg.channel) !== (state.workspaceId || 'default')) return false;
   if (state.channel !== 'all' && msg.channel !== state.channel) return false;
   if (state.kindFilter !== 'all' && msg.kind !== state.kindFilter) return false;
   if (state.pinnedOnly && !msg.pinned) return false;
-  if (state.mentionsOnly && !messageMentionsActor(msg, state.currentSender || state.publicConfig.defaultHuman || 'human')) {
-    return false;
-  }
-  if (state.search.trim()) {
-    const q = state.search.trim().toLowerCase();
-    return (
-      (msg.body || '').toLowerCase().includes(q) ||
-      (msg.subject || '').toLowerCase().includes(q) ||
-      (msg.sender || '').toLowerCase().includes(q)
-    );
-  }
-  return true;
+  if (state.mentionsOnly && !messageMentionsActor(msg, activeActor())) return false;
+  const q = state.search.trim().toLowerCase();
+  return !q || `${msg.body || ''} ${msg.subject || ''} ${msg.sender || ''}`.toLowerCase().includes(q);
 }
 
-// Coalesce high-frequency SSE presence/reachability/runner/terminal bursts into 1 paint per animation frame
-const ssePaintDirty = {
-  rafId: 0,
-  agentControls: false,
-  roster: false,
-  channels: false,
-  kitchenBar: false,
-  promptQueue: false,
-  board: false,
-  radar: false,
-  kitchenInspector: false,
-  docTitle: false,
-  wakeBarsAll: false,
-  wakeBarSeqs: new Set(),
-  termOutput: false,
-  inspector: false,
-};
+const ssePaintDirty = { rafId: 0, flags: new Set(), wakeBarSeqs: new Set() };
 
 function flushSseBurstPaint() {
   ssePaintDirty.rafId = 0;
-  const doAgentControls = ssePaintDirty.agentControls;
-  const doRoster = ssePaintDirty.roster;
-  const doChannels = ssePaintDirty.channels;
-  const doKitchenBar = ssePaintDirty.kitchenBar;
-  const doPromptQueue = ssePaintDirty.promptQueue;
-  const doBoard = ssePaintDirty.board;
-  const doRadar = ssePaintDirty.radar;
-  const doKitchenInspector = ssePaintDirty.kitchenInspector;
-  const doDocTitle = ssePaintDirty.docTitle;
-  const doWakeBarsAll = ssePaintDirty.wakeBarsAll;
+  const flags = new Set(ssePaintDirty.flags);
   const wakeSeqs = ssePaintDirty.wakeBarSeqs.size ? [...ssePaintDirty.wakeBarSeqs] : null;
-  const doTermOutput = ssePaintDirty.termOutput;
-  const doInspector = ssePaintDirty.inspector;
-
-  ssePaintDirty.agentControls = false;
-  ssePaintDirty.roster = false;
-  ssePaintDirty.channels = false;
-  ssePaintDirty.kitchenBar = false;
-  ssePaintDirty.promptQueue = false;
-  ssePaintDirty.board = false;
-  ssePaintDirty.radar = false;
-  ssePaintDirty.kitchenInspector = false;
-  ssePaintDirty.docTitle = false;
-  ssePaintDirty.wakeBarsAll = false;
+  ssePaintDirty.flags.clear();
   ssePaintDirty.wakeBarSeqs.clear();
-  ssePaintDirty.termOutput = false;
-  ssePaintDirty.inspector = false;
 
-  if (doAgentControls) populateAgentControls();
-  if (doRoster) renderRoster();
-  if (doChannels) renderChannels();
-  if (doKitchenBar) {
-    lastKitchenBarHtml = null;
-    renderKitchenBarUI();
-  }
-  if (doPromptQueue) renderPromptQueueUI();
-  if (doBoard) renderBoard();
-  if (doRadar) renderRadar();
-  if (doKitchenInspector) renderKitchenInspectorUI();
-  if (doDocTitle && !doChannels) updateDocumentTitle();
-  if (doWakeBarsAll) {
-    syncVisibleMessageWakeBars();
-  } else if (wakeSeqs) {
-    for (const seq of wakeSeqs) syncMessageWakeBar(seq);
-  }
-  if (doTermOutput && (state.terminalOpen || state.splitMode === 'terminal') && state.terminalActiveRunId) {
+  if (flags.has('agentControls')) populateAgentControls();
+  if (flags.has('roster')) renderRoster();
+  if (flags.has('channels')) renderChannels();
+  if (flags.has('kitchenBar')) { resetHtmlCache('kitchenBar'); renderKitchenBarUI(); }
+  if (flags.has('promptQueue')) renderPromptQueueUI();
+  if (flags.has('board')) renderBoard();
+  if (flags.has('radar')) renderRadar();
+  if (flags.has('kitchenInspector')) renderKitchenInspectorUI();
+  if (flags.has('docTitle') && !flags.has('channels')) updateDocumentTitle();
+  if (flags.has('wakeBarsAll')) syncVisibleMessageWakeBars();
+  else if (wakeSeqs) for (const seq of wakeSeqs) syncMessageWakeBar(seq);
+  if (flags.has('termOutput') && (state.terminalOpen || state.splitMode === 'terminal') && state.terminalActiveRunId) {
     const activeRun = state.terminalRuns.find((r) => r.id === state.terminalActiveRunId);
     if (activeRun) {
       const rendered = renderAnsiChunks(activeRun.chunks || []);
-      document.querySelectorAll('[data-term-output]').forEach((out) => {
-        out.innerHTML = rendered;
-        out.scrollTop = out.scrollHeight;
-      });
+      document.querySelectorAll('[data-term-output]').forEach((out) => { out.innerHTML = rendered; out.scrollTop = out.scrollHeight; });
     }
   }
-  if (doInspector) {
-    syncInspectorPill();
-    if ($('inspectorDialog')?.open) renderInspector();
-  }
+  if (flags.has('inspector')) { syncInspectorPill(); if ($('inspectorDialog')?.open) renderInspector(); }
 }
 
 function scheduleSseBurstPaint(flags = {}) {
-  if (flags.agentControls) ssePaintDirty.agentControls = true;
-  if (flags.roster) ssePaintDirty.roster = true;
-  if (flags.channels) ssePaintDirty.channels = true;
-  if (flags.kitchenBar) ssePaintDirty.kitchenBar = true;
-  if (flags.promptQueue) ssePaintDirty.promptQueue = true;
-  if (flags.board) ssePaintDirty.board = true;
-  if (flags.radar) ssePaintDirty.radar = true;
-  if (flags.kitchenInspector) ssePaintDirty.kitchenInspector = true;
-  if (flags.docTitle) ssePaintDirty.docTitle = true;
-  if (flags.wakeBarsAll) ssePaintDirty.wakeBarsAll = true;
-  if (flags.wakeBarSeq) ssePaintDirty.wakeBarSeqs.add(Number(flags.wakeBarSeq));
-  if (flags.termOutput) ssePaintDirty.termOutput = true;
-  if (flags.inspector) ssePaintDirty.inspector = true;
+  for (const [k, v] of Object.entries(flags)) {
+    if (!v) continue;
+    if (k === 'wakeBarSeq') ssePaintDirty.wakeBarSeqs.add(Number(v));
+    else ssePaintDirty.flags.add(k);
+  }
   if (!ssePaintDirty.rafId) {
     const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 0);
     ssePaintDirty.rafId = raf(flushSseBurstPaint);
@@ -8312,53 +5716,39 @@ function flushSseBurstPaintNow() {
 }
 
 function connectSSE() {
-  if (state.es) {
-    state.es.close();
-    state.es = null;
-  }
+  if (state.es) { state.es.close(); state.es = null; }
   clearTimeout(state.reconnectTimer);
   setConnectionState('connecting', 'Syncing stream…');
 
-  const url = state.latestSeq > 0 ? `/events?since_seq=${state.latestSeq}` : '/events';
-  const es = new EventSource(url);
+  const es = new EventSource(state.latestSeq > 0 ? `/events?since_seq=${state.latestSeq}` : '/events');
   state.es = es;
   attachRunnerSSE(es);
+
+  const notifyOnce = (key, kind, payload, onOpen) => {
+    if (key && state.notifiedEventKeys.has(key)) return;
+    if (key) state.notifiedEventKeys.add(key);
+    sendDesktopNotification(kind, payload, onOpen);
+  };
 
   es.addEventListener('ready', (ev) => {
     const wasDropped = Boolean(state.sseHadDrop);
     state.sseHadDrop = false;
     clearTimeout(state.offlineGraceTimer);
     state.offlineGraceTimer = null;
-    $('reconnectBanner')?.classList.add('hidden');
+    setHidden('reconnectBanner', true);
     state.reconnectDelay = 1200;
     setConnectionState('live', 'Connected');
-    try {
-      const d = JSON.parse(ev.data);
-      if (d.latest_seq) {
-        state.latestSeq = Math.max(state.latestSeq, d.latest_seq);
-        syncLatestSeqDisplays();
+    const d = safeJson(ev);
+    if (d?.latest_seq) { state.latestSeq = Math.max(state.latestSeq, d.latest_seq); syncLatestSeqDisplays(); }
+    if (d?.ui_hash) {
+      if (!state.uiHash) state.uiHash = d.ui_hash;
+      else if (d.ui_hash !== state.uiHash) {
+        setText('updateAvailableText', d.version ? `Updated v${d.version} · Reload` : 'Update ready · Reload');
+        setHidden('updateAvailableBtn', false);
       }
-      if (d.ui_hash) {
-        if (!state.uiHash) {
-          state.uiHash = d.ui_hash;
-        } else if (d.ui_hash !== state.uiHash) {
-          const btn = $('updateAvailableBtn');
-          const txt = $('updateAvailableText');
-          if (txt) txt.textContent = d.version ? `Updated v${d.version} · Reload` : 'Update ready · Reload';
-          if (btn) btn.classList.remove('hidden');
-        }
-      }
-      if (d.version && !state.serverVersion) state.serverVersion = d.version;
-    } catch {
-      /* ignore */
     }
-    if (wasDropped) {
-      loadOverview().catch(() => {});
-      loadMessages().catch(() => {});
-      loadAttention().catch(() => {});
-      loadNeedsYou().catch(() => {});
-      loadReachability().catch(() => {});
-    }
+    if (d?.version && !state.serverVersion) state.serverVersion = d.version;
+    if (wasDropped) for (const fn of [loadOverview, loadMessages, loadAttention, loadNeedsYou, loadReachability]) fn().catch(() => {});
   });
 
   es.addEventListener('message', (ev) => {
@@ -8367,101 +5757,62 @@ function connectSSE() {
     const isNew = msg.seq > state.latestSeq;
     state.latestSeq = Math.max(state.latestSeq, msg.seq);
     syncLatestSeqDisplays();
-
     if (isNew) {
       state.totalMessages += 1;
       const ch = state.channels.find((c) => c.name === msg.channel);
-      if (ch) {
-        ch.message_count = (ch.message_count || 0) + 1;
-      } else {
-        loadOverview();
-      }
+      if (ch) ch.message_count = (ch.message_count || 0) + 1; else loadOverview();
       if (state.view !== 'chat' || (state.channel !== 'all' && state.channel !== msg.channel)) {
         state.unreadByChannel[msg.channel] = (state.unreadByChannel[msg.channel] || 0) + 1;
       }
       renderChannels();
     }
-
-    // Update parent reply_count if present in feed
     if (msg.reply_to) {
       const parent = state.messages.find((m) => m.seq === msg.reply_to);
       if (parent) parent.reply_count = (parent.reply_count || 0) + 1;
-      if (state.threadSeq && (msg.reply_to === state.threadSeq || msg.seq === state.threadSeq)) {
-        openThread(state.threadSeq, { refresh: true });
-      }
+      if (state.threadSeq && (msg.reply_to === state.threadSeq || msg.seq === state.threadSeq)) openThread(state.threadSeq, { refresh: true });
     }
     if (msg.meta?.blind_round_id) {
-      const blindId = String(msg.meta.blind_round_id);
-      const senderLow = String(msg.sender || '').trim().toLowerCase();
-      const blindParent = state.messages.find((m) => m?.meta?.blind_round?.id === blindId);
-      if (blindParent && senderLow) {
-        const prevSub = Array.isArray(blindParent.meta.blind_round.submitted) ? blindParent.meta.blind_round.submitted : [];
-        if (!prevSub.includes(senderLow)) {
-          blindParent.meta = {
-            ...blindParent.meta,
-            blind_round: { ...blindParent.meta.blind_round, submitted: [...prevSub, senderLow] },
-          };
-        }
+      const blindId = String(msg.meta.blind_round_id), senderLow = String(msg.sender || '').trim().toLowerCase();
+      const bp = state.messages.find((m) => m?.meta?.blind_round?.id === blindId);
+      if (bp && senderLow) {
+        const prevSub = Array.isArray(bp.meta.blind_round.submitted) ? bp.meta.blind_round.submitted : [];
+        if (!prevSub.includes(senderLow)) bp.meta = { ...bp.meta, blind_round: { ...bp.meta.blind_round, submitted: [...prevSub, senderLow] } };
       }
-      if (state.threadSeq && state.threadData?.root?.meta?.blind_round?.id === blindId) {
-        openThread(state.threadSeq, { refresh: true });
-      }
+      if (state.threadSeq && state.threadData?.root?.meta?.blind_round?.id === blindId) openThread(state.threadSeq, { refresh: true });
     }
 
     if (matchesCurrentFeedFilter(msg) && !state.messages.some((m) => m.seq === msg.seq)) {
       const pane = $('viewChat');
-      // The first message replaces a potentially tall welcome card. Its
-      // scroll position never means someone is reading earlier messages.
       const welcomeOnly = !$('messageList').childElementCount && !$('playbookStrip').classList.contains('hidden');
       const nearBottom = welcomeOnly || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
       state.messages.push(msg);
-      renderMessages({ stickToBottom: nearBottom });
+      appendMessageToFeed(msg, { stickToBottom: nearBottom });
       if (nearBottom && state.channel !== 'all' && msg.channel === state.channel) {
         state.lastReadByChannel = saveLastRead(window.localStorage, state.channel, msg.seq, state.workspaceId);
-      }
-      if (!nearBottom) {
+      } else if (!nearBottom) {
         state.unreadBelow += 1;
-        $('jumpBottomText').textContent = `${state.unreadBelow} new ${state.unreadBelow === 1 ? 'message' : 'messages'}`;
-        $('jumpBottomBtn').classList.remove('hidden');
+        setText('jumpBottomText', `${state.unreadBelow} new ${state.unreadBelow === 1 ? 'message' : 'messages'}`);
+        setHidden('jumpBottomBtn', false);
         updateDocumentTitle();
       }
     } else if (state.view === 'chat' && (state.channel === 'all' || state.channel === msg.channel)) {
       renderRoomIndicators();
     }
-    const msgChObj = state.channels.find((c) => c.name === msg.channel);
-    const msgWsId = msgChObj ? msgChObj.workspace_id || 'default' : (msg.channel.includes('__') ? msg.channel.split('__')[0] : 'default');
-    if (msgWsId === (state.workspaceId || 'default') && !state.boardMessages.some((m) => m.seq === msg.seq)) {
+    if (channelWorkspaceId(msg.channel) === (state.workspaceId || 'default') && !state.boardMessages.some((m) => m.seq === msg.seq)) {
       state.boardMessages.push(msg);
       if (state.boardMessages.length > 80) state.boardMessages.shift();
       if (state.view === 'board') renderBoard();
       if (state.view === 'radar') renderRadar();
     }
     if (isNew) {
-      const actor = state.currentSender || state.publicConfig.defaultHuman || 'human';
+      const actor = activeActor(), mentioned = messageMentionsActor(msg, actor);
       if (msg.sender !== actor) {
-        if (msg.kind === 'proposal') {
-          playCue('proposal');
-          const key = `proposal:${msg.seq}`;
-          if (!state.notifiedEventKeys.has(key)) {
-            state.notifiedEventKeys.add(key);
-            sendDesktopNotification('proposal', msg, () => jumpToMessageInChannel(msg.seq, msg.channel));
-          }
-        } else if (msg.kind === 'alert') {
-          playCue('alert');
-        } else if (msg.kind === 'handoff' || messageMentionsActor(msg, actor)) {
-          playCue('mention');
-        }
-        if (messageMentionsActor(msg, actor)) {
-          const key = `mention:${msg.seq}`;
-          if (!state.notifiedEventKeys.has(key)) {
-            state.notifiedEventKeys.add(key);
-            sendDesktopNotification('owner_mention', msg, () => jumpToMessageInChannel(msg.seq, msg.channel));
-          }
-        }
+        if (msg.kind === 'proposal') { playCue('proposal'); notifyOnce(`proposal:${msg.seq}`, 'proposal', msg, () => jumpToMessageInChannel(msg.seq, msg.channel)); }
+        else if (msg.kind === 'alert') playCue('alert');
+        else if (msg.kind === 'handoff' || mentioned) playCue('mention');
+        if (mentioned) notifyOnce(`mention:${msg.seq}`, 'owner_mention', msg, () => jumpToMessageInChannel(msg.seq, msg.channel));
       }
-      if (msg.kind === 'proposal' || msg.ack_required || messageMentionsActor(msg, actor)) {
-        loadAttention();
-      }
+      if (msg.kind === 'proposal' || msg.ack_required || mentioned) loadAttention();
     }
     if (state.inspectedAgentId && msg.sender === state.inspectedAgentId) renderKitchenInspectorUI();
     clearWakeStatusForAgent(msg.sender, msg.channel, Number(msg.seq) || Infinity);
@@ -8471,39 +5822,23 @@ function connectSSE() {
   es.addEventListener('message_updated', (ev) => {
     const updated = JSON.parse(ev.data);
     const idx = state.messages.findIndex((m) => m.seq === updated.seq);
-    if (idx !== -1) {
-      state.messages[idx] = updated;
-      renderMessages({ stickToBottom: false });
-    }
+    if (idx !== -1) { state.messages[idx] = updated; patchMessageInFeed(updated); }
     const bIdx = state.boardMessages.findIndex((m) => m.seq === updated.seq);
-    if (bIdx !== -1) {
-      state.boardMessages[bIdx] = updated;
-      if (state.view === 'board') renderBoard();
-      if (state.view === 'radar') renderRadar();
-    }
-    if (state.threadSeq && (updated.seq === state.threadSeq || updated.reply_to === state.threadSeq)) {
-      openThread(state.threadSeq, { refresh: true });
-    }
+    if (bIdx !== -1) { state.boardMessages[bIdx] = updated; if (state.view === 'board') renderBoard(); if (state.view === 'radar') renderRadar(); }
+    if (state.threadSeq && (updated.seq === state.threadSeq || updated.reply_to === state.threadSeq)) openThread(state.threadSeq, { refresh: true });
   });
 
   es.addEventListener('message_deleted', (ev) => {
     const deleted = JSON.parse(ev.data);
-    const removedMsg = state.messages.find((m) => m.seq === deleted.seq) || state.boardMessages.find((m) => m.seq === deleted.seq) || null;
-    const replyTo = deleted.reply_to || removedMsg?.reply_to || null;
-    const chName = deleted.channel || removedMsg?.channel || null;
-    if (replyTo) {
-      const parent = state.messages.find((m) => m.seq === replyTo);
-      if (parent && parent.reply_count > 0) parent.reply_count = Math.max(0, parent.reply_count - 1);
-    }
-    if (chName) {
-      const ch = state.channels.find((c) => c.name === chName);
-      if (ch && ch.message_count > 0) ch.message_count = Math.max(0, ch.message_count - 1);
-    }
+    const removed = state.messages.find((m) => m.seq === deleted.seq) || state.boardMessages.find((m) => m.seq === deleted.seq);
+    const replyTo = deleted.reply_to || removed?.reply_to || null, chName = deleted.channel || removed?.channel || null;
+    if (replyTo) { const p = state.messages.find((m) => m.seq === replyTo); if (p?.reply_count > 0) p.reply_count = Math.max(0, p.reply_count - 1); }
+    if (chName) { const c = state.channels.find((x) => x.name === chName); if (c?.message_count > 0) c.message_count = Math.max(0, c.message_count - 1); }
     state.messages = state.messages.filter((m) => m.seq !== deleted.seq);
     state.boardMessages = state.boardMessages.filter((m) => m.seq !== deleted.seq);
     state.deliveryBySeq.delete(Number(deleted.seq));
     state.totalMessages = Math.max(0, state.totalMessages - 1);
-    renderMessages({ stickToBottom: false });
+    removeMessageFromFeed(deleted.seq, { replyTo });
     renderChannels();
     if (state.view === 'board') renderBoard();
     if (state.view === 'radar') renderRadar();
@@ -8511,287 +5846,123 @@ function connectSSE() {
     else if (state.threadSeq && replyTo === state.threadSeq) openThread(state.threadSeq, { refresh: true });
   });
 
-  es.addEventListener('blind_round_updated', (ev) => {
-    try {
-      const data = JSON.parse(ev.data);
-      applyBlindRoundUpdate(data, { revealed: false });
-      loadNeedsYou().catch(() => {});
-    } catch {
-      /* ignore malformed blind_round_updated SSE */
-    }
-  });
-
+  es.addEventListener('blind_round_updated', (ev) => { const d = safeJson(ev); if (d) { applyBlindRoundUpdate(d, { revealed: false }); loadNeedsYou().catch(() => {}); } });
   es.addEventListener('blind_round_revealed', (ev) => {
-    try {
-      const data = JSON.parse(ev.data);
-      const roundId = String(data?.round?.id || data?.prompt?.meta?.blind_round?.id || data?.round_id || '').trim();
-      const wasManual = Boolean(roundId && recentlyRevealedBlindIds.has(roundId));
-      applyBlindRoundUpdate(data, { revealed: true });
-      loadNeedsYou().catch(() => {});
-      if (!wasManual) {
-        playCue('done');
-        const targetCount = Array.isArray(data?.round?.targets) ? data.round.targets.length : 0;
-        showToast(
-          targetCount ? `Blind round revealed — all ${targetCount} models submitted` : 'Blind round revealed',
-          'success',
-          3500,
-        );
-      }
-    } catch {
-      /* ignore malformed blind_round_revealed SSE */
+    const d = safeJson(ev);
+    if (!d) return;
+    const roundId = String(d?.round?.id || d?.prompt?.meta?.blind_round?.id || d?.round_id || '').trim();
+    const wasManual = Boolean(roundId && recentlyRevealedBlindIds.has(roundId));
+    applyBlindRoundUpdate(d, { revealed: true });
+    loadNeedsYou().catch(() => {});
+    if (!wasManual) {
+      playCue('done');
+      const n = Array.isArray(d?.round?.targets) ? d.round.targets.length : 0;
+      showToast(n ? `Blind round revealed — all ${n} models submitted` : 'Blind round revealed', 'success', 3500);
     }
   });
-
   es.addEventListener('relay_pending', (ev) => {
-    try {
-      const d = ev.data ? JSON.parse(ev.data) : null;
-      const r = d?.relay || d;
-      playCue('proposal');
-      if (r?.channel && r.channel !== state.channel) {
-        showToast(`Relay pending in #${channelLabel(r.channel)}: @${r.from_agent || 'agent'} -> @${r.target_agent || 'agent'}`, 'info', 3200);
-      }
-    } catch {
-      /* ignore malformed relay_pending */
-    }
+    const d = safeJson(ev), r = d?.relay || d;
+    if (d) { playCue('proposal'); if (r?.channel && r.channel !== state.channel) showToast(`Relay pending in #${channelLabel(r.channel)}: @${r.from_agent || 'agent'} -> @${r.target_agent || 'agent'}`, 'info', 3200); }
     loadNeedsYou().catch(() => {});
   });
-
   es.addEventListener('relay_resolved', (ev) => {
-    try {
-      const d = ev.data ? JSON.parse(ev.data) : null;
-      const rid = d?.relay?.id ?? d?.id;
-      if (rid != null) state.relayDrafts.delete(String(rid));
-    } catch {
-      /* ignore malformed relay_resolved */
-    }
+    const d = safeJson(ev), rid = d?.relay?.id ?? d?.id;
+    if (rid != null) state.relayDrafts.delete(String(rid));
     loadNeedsYou().catch(() => {});
   });
-
   es.addEventListener('hop_ceiling', (ev) => {
-    try {
-      const d = ev.data ? JSON.parse(ev.data) : null;
-      const who = d?.target || d?.agent || d?.from;
-      playCue('alert');
-      if (who) {
-        showToast(`@${who} paused at hop ceiling — open Needs You to resume`, 'info', 3600);
-      }
-    } catch {
-      /* ignore malformed hop_ceiling */
-    }
+    const d = safeJson(ev), who = d?.target || d?.agent || d?.from;
+    if (d) { playCue('alert'); if (who) showToast(`@${who} paused at hop ceiling — open Needs You to resume`, 'info', 3600); }
     loadNeedsYou().catch(() => {});
   });
-
   es.addEventListener('channel_updated', (ev) => {
-    try {
-      const d = ev.data ? JSON.parse(ev.data) : null;
-      const chObj = d?.channel && typeof d.channel === 'object' ? d.channel : d;
-      const chName = typeof d?.channel === 'string' ? d.channel : chObj?.name;
-      if (chName) {
-        const existing = state.channels.find((c) => c.name === chName);
-        if (existing) {
-          if (d?.relay_mode) existing.relay_mode = d.relay_mode;
-          if (chObj && typeof chObj === 'object') Object.assign(existing, chObj);
-        }
-        renderChannels();
-        updateHeader();
-      }
-    } catch {
-      /* ignore malformed channel_updated */
+    const d = safeJson(ev), chObj = d?.channel && typeof d.channel === 'object' ? d.channel : d;
+    const chName = typeof d?.channel === 'string' ? d.channel : chObj?.name;
+    if (chName) {
+      const existing = state.channels.find((c) => c.name === chName);
+      if (existing) { if (d?.relay_mode) existing.relay_mode = d.relay_mode; if (chObj && typeof chObj === 'object') Object.assign(existing, chObj); }
+      renderChannels(); updateHeader();
     }
     loadNeedsYou().catch(() => {});
   });
-
   es.addEventListener('agents_updated', (ev) => {
-    const d = JSON.parse(ev.data);
-    if (d.agents) {
-      state.agents = d.agents;
-      scheduleSseBurstPaint({
-        agentControls: true,
-        roster: true,
-        board: true,
-        radar: true,
-        kitchenInspector: true,
-      });
-    }
+    const d = safeJson(ev);
+    if (d?.agents) { state.agents = d.agents; scheduleSseBurstPaint({ agentControls: true, roster: true, board: true, radar: true, kitchenInspector: true }); }
   });
-
   es.addEventListener('channel_renamed', (ev) => {
     const d = JSON.parse(ev.data);
     syncPinnedChannelRename(d.from, d.to);
-    if ($('memoryDialog').open && memoryRoom === d.from) {
-      setMemoryRoom(d.to);
-      loadMemoryList();
-    }
-    if (state.recentAuthors.has(d.from)) {
-      state.recentAuthors.set(d.to, state.recentAuthors.get(d.from));
-      state.recentAuthors.delete(d.from);
-    }
-    if (state.channel === d.from) {
-      state.channel = d.to;
-      loadMessages();
-    }
+    if ($('memoryDialog').open && memoryRoom === d.from) { setMemoryRoom(d.to); loadMemoryList(); }
+    if (state.recentAuthors.has(d.from)) { state.recentAuthors.set(d.to, state.recentAuthors.get(d.from)); state.recentAuthors.delete(d.from); }
+    if (state.channel === d.from) { state.channel = d.to; loadMessages(); }
   });
   es.addEventListener('channel_deleted', (ev) => {
     const d = JSON.parse(ev.data);
     syncPinnedChannelDelete(d.name);
-    if ($('memoryDialog').open && memoryRoom === d.name) {
-      setMemoryRoom(null);
-      loadMemoryList();
-    }
+    if ($('memoryDialog').open && memoryRoom === d.name) { setMemoryRoom(null); loadMemoryList(); }
     state.recentAuthors.delete(d.name);
     renderRoomIndicators();
     if (state.channel === d.name) {
       state.channel = defaultChannelForWorkspace();
       loadMessages();
-      // The owner who deleted it gets their own toast from the dialog.
       if (!(chDlg.mode === 'delete' && chDlg.name === d.name)) showToast(`#${channelLabel(d.name)} was deleted`, 'info');
     }
   });
-
   es.addEventListener('workspaces_updated', (ev) => {
     const d = JSON.parse(ev.data);
-    if (Array.isArray(d.workspaces) && d.workspaces.length) {
-      state.workspaces = d.workspaces;
-      const stillValid = state.workspaces.some((w) => w.id === state.workspaceId && !w.archived);
-      if (!stillValid) {
-        selectWorkspace('default');
-        return;
-      }
-      renderWorkspaceBar();
-      renderChannels();
-      updateHeader();
-    }
+    if (!Array.isArray(d.workspaces) || !d.workspaces.length) return;
+    state.workspaces = d.workspaces;
+    if (!state.workspaces.some((w) => w.id === state.workspaceId && !w.archived)) return selectWorkspace('default');
+    renderWorkspaceBar(); renderChannels(); updateHeader();
   });
-
   es.addEventListener('settings_updated', (ev) => {
-    try {
-      const d = JSON.parse(ev.data);
-      if (d?.effective) {
-        state.publicConfig = { ...state.publicConfig, ...d.effective };
-        $('hubNameEl').textContent = state.publicConfig.hubName || 'Agent Hub';
-        updateDocumentTitle();
-      }
-      if (d?.settings && state.settingsData) {
-        state.settingsData.settings = d.settings;
-        if (d.effective) state.settingsData.effective = d.effective;
-        if ($('settingsDialog')?.open) renderSettingsModal();
-      }
-    } catch {
-      /* ignore */
+    const d = safeJson(ev);
+    if (d?.effective) { state.publicConfig = { ...state.publicConfig, ...d.effective }; setText('hubNameEl', state.publicConfig.hubName || 'Agent Hub'); updateDocumentTitle(); }
+    if (d?.settings && state.settingsData) {
+      state.settingsData.settings = d.settings;
+      if (d.effective) state.settingsData.effective = d.effective;
+      if ($('settingsDialog')?.open) renderSettingsModal();
     }
   });
-
-  es.addEventListener('providers_updated', () => {
-    if ($('settingsDialog')?.open && state.settingsTab === 'tools') {
-      loadSettingsData({ refreshProviders: true }).catch(() => {});
-    }
-  });
-
-  es.addEventListener('setup_updated', () => {
-    if ($('connectDialog')?.open) {
-      loadSetupClients({ keepApplyResult: true }).catch(() => {});
-      loadSetupHooks().catch(() => {});
-    }
-  });
-
+  es.addEventListener('providers_updated', () => { if ($('settingsDialog')?.open && state.settingsTab === 'tools') loadSettingsData({ refreshProviders: true }).catch(() => {}); });
+  es.addEventListener('setup_updated', () => { if ($('connectDialog')?.open) { loadSetupClients({ keepApplyResult: true }).catch(() => {}); loadSetupHooks().catch(() => {}); } });
   es.addEventListener('reachability_updated', (ev) => {
-    try {
-      const d = ev.data ? JSON.parse(ev.data) : null;
-      const activeCh = composerChannel();
-      if (d && Array.isArray(d.agents) && (!d.channel || d.channel === activeCh)) {
-        state.reachability = d;
-        state.reachabilityUnavailable = false;
-        if (d.channel_roster && (!d.channel_roster.channel || d.channel_roster.channel === activeCh)) {
-          const prev = state.channelRoster && state.channelRoster.channel === activeCh ? state.channelRoster : null;
-          state.channelRoster = normalizeChannelRoster(
-            {
-              ...(prev || {}),
-              ...d.channel_roster,
-              effective_all: Array.isArray(d.channel_roster.effective_all)
-                ? d.channel_roster.effective_all
-                : prev?.effective_all || null,
-              available: Array.isArray(d.channel_roster.available)
-                ? d.channel_roster.available
-                : prev?.available || null,
-              offline_count: typeof d.channel_roster.offline_count === 'number'
-                ? d.channel_roster.offline_count
-                : prev?.offline_count ?? null,
-            },
-            activeCh,
-          );
-          state.channelRosterUnavailable = false;
-        }
-        scheduleSseBurstPaint({ roster: true, wakeBarsAll: true });
-        return;
+    const d = safeJson(ev), activeCh = composerChannel();
+    if (d && Array.isArray(d.agents) && (!d.channel || d.channel === activeCh)) {
+      state.reachability = d; state.reachabilityUnavailable = false;
+      if (d.channel_roster && (!d.channel_roster.channel || d.channel_roster.channel === activeCh)) {
+        state.channelRoster = mergeRosterPayload(d.channel_roster, activeCh, state.channelRoster?.channel === activeCh ? state.channelRoster : null);
+        state.channelRosterUnavailable = false;
       }
-    } catch {
-      /* fall through to fresh fetch */
+      return scheduleSseBurstPaint({ roster: true, wakeBarsAll: true });
     }
     loadReachability().catch(() => {});
   });
-
   const handleChannelRosterSse = (ev) => {
-    try {
-      const d = ev.data ? JSON.parse(ev.data) : null;
-      const activeCh = composerChannel();
-      if (d && (!d.channel || d.channel === activeCh)) {
-        const prev = state.channelRoster && state.channelRoster.channel === activeCh ? state.channelRoster : null;
-        state.channelRoster = normalizeChannelRoster(
-          {
-            ...(prev || {}),
-            ...d,
-            effective_all: Array.isArray(d.effective_all) ? d.effective_all : null,
-            available: Array.isArray(d.available) ? d.available : prev?.available || null,
-            offline_count: typeof d.offline_count === 'number' ? d.offline_count : prev?.offline_count ?? null,
-          },
-          activeCh,
-        );
-        state.channelRosterUnavailable = false;
-        scheduleSseBurstPaint({ roster: true, agentControls: true, wakeBarsAll: true });
-        if (Array.isArray(d.effective_all) && Array.isArray(d.available)) return;
-      }
-    } catch {
-      /* fall through to fresh fetch */
+    const d = safeJson(ev), activeCh = composerChannel();
+    if (d && (!d.channel || d.channel === activeCh)) {
+      const prev = state.channelRoster?.channel === activeCh ? state.channelRoster : null;
+      state.channelRoster = normalizeChannelRoster({ ...(prev || {}), ...d, effective_all: Array.isArray(d.effective_all) ? d.effective_all : null, available: Array.isArray(d.available) ? d.available : prev?.available || null, offline_count: typeof d.offline_count === 'number' ? d.offline_count : prev?.offline_count ?? null }, activeCh);
+      state.channelRosterUnavailable = false;
+      scheduleSseBurstPaint({ roster: true, agentControls: true, wakeBarsAll: true });
+      if (Array.isArray(d.effective_all) && Array.isArray(d.available)) return;
     }
     loadChannelMembers().catch(() => {});
   };
   es.addEventListener('channel_members_updated', handleChannelRosterSse);
   es.addEventListener('channel_roster_updated', handleChannelRosterSse);
-
-  es.addEventListener('auto_wake_status', (ev) => {
-    try {
-      handleAutoWakeStatus(JSON.parse(ev.data), { deferPaint: true });
-    } catch {
-      /* ignore malformed wake event */
-    }
-  });
-
+  es.addEventListener('auto_wake_status', (ev) => { const d = safeJson(ev); if (d) handleAutoWakeStatus(d, { deferPaint: true }); });
   es.addEventListener('mention_delivery', (ev) => {
-    try {
-      const d = JSON.parse(ev.data);
-      const seq = Number(d?.seq || 0);
-      if (!seq || !d?.delivery) return;
-      state.deliveryBySeq.set(seq, d.delivery);
-      if (state.deliveryBySeq.size > 100) {
-        const oldest = state.deliveryBySeq.keys().next().value;
-        state.deliveryBySeq.delete(oldest);
-      }
-      scheduleSseBurstPaint({ wakeBarSeq: seq });
-    } catch {
-      /* ignore malformed delivery event */
-    }
+    const d = safeJson(ev), seq = Number(d?.seq || 0);
+    if (!seq || !d?.delivery) return;
+    state.deliveryBySeq.set(seq, d.delivery);
+    if (state.deliveryBySeq.size > 100) state.deliveryBySeq.delete(state.deliveryBySeq.keys().next().value);
+    scheduleSseBurstPaint({ wakeBarSeq: seq });
   });
-
   es.addEventListener('channels_updated', (ev) => {
-    const d = JSON.parse(ev.data);
-    if (d.channels) {
-      state.channels = d.channels;
-      populateChannelAndProjectSelects();
-      renderChannels();
-      updateHeader();
-    }
+    const d = safeJson(ev);
+    if (d?.channels) { state.channels = d.channels; populateChannelAndProjectSelects(); renderChannels(); updateHeader(); }
   });
-
   es.addEventListener('claims_updated', () => {
     loadOverview();
     if (state.view === 'claims') loadClaims();
@@ -8801,230 +5972,107 @@ function connectSSE() {
     loadAttention();
     loadNeedsYou().catch(() => {});
   });
-
   es.addEventListener('invites_updated', () => {
     if (isTeammateSession() || !$('settingsDialog')?.open) return;
-    listInvites()
-      .then((res) => {
-        if (Array.isArray(res?.invites)) {
-          state.settingsInvites = res.invites;
-          renderSettingsModal();
-        }
-      })
-      .catch(() => {});
+    listInvites().then((res) => { if (Array.isArray(res?.invites)) { state.settingsInvites = res.invites; renderSettingsModal(); } }).catch(() => {});
   });
-
   es.addEventListener('mcp_trace', (ev) => {
-    try {
-      const trace = JSON.parse(ev.data);
-      if (trace && typeof trace === 'object') {
-        state.mcpTraces.push(trace);
-        if (state.mcpTraces.length > 500) state.mcpTraces.splice(0, state.mcpTraces.length - 500);
-        scheduleSseBurstPaint({ inspector: true });
-      }
-    } catch {
-      /* ignore malformed trace */
-    }
+    const trace = safeJson(ev);
+    if (!trace || typeof trace !== 'object') return;
+    state.mcpTraces.push(trace);
+    if (state.mcpTraces.length > 500) state.mcpTraces.splice(0, state.mcpTraces.length - 500);
+    scheduleSseBurstPaint({ inspector: true });
   });
-
   es.addEventListener('attention_updated', (ev) => {
-    try {
-      const payload = JSON.parse(ev.data);
-      if (payload && typeof payload === 'object') {
-        const prevProposals = Array.isArray(state.attention?.proposals) ? state.attention.proposals.length : 0;
-        const nextProposals = Array.isArray(payload.proposals) ? payload.proposals.length : 0;
-        state.attention = payload;
-        renderAttention();
-        if (nextProposals > prevProposals) playCue('proposal');
-      } else {
-        loadAttention();
-      }
-    } catch {
-      loadAttention();
-    }
+    const payload = safeJson(ev);
+    if (!payload || typeof payload !== 'object') return loadAttention();
+    const prev = Array.isArray(state.attention?.proposals) ? state.attention.proposals.length : 0;
+    const next = Array.isArray(payload.proposals) ? payload.proposals.length : 0;
+    state.attention = payload;
+    renderAttention();
+    if (next > prev) playCue('proposal');
   });
-
-  es.addEventListener('proposal_decided', () => {
-    loadAttention();
-    if (state.view === 'radar') renderRadar();
-  });
-
-  es.addEventListener('findings_updated', () => {
-    if (state.view === 'findings') loadFindings();
-    if (state.view === 'board') loadBoardData();
-  });
-
-  es.addEventListener('job_updated', () => {
-    if (state.view === 'board') loadBoardData();
-  });
+  es.addEventListener('proposal_decided', () => { loadAttention(); if (state.view === 'radar') renderRadar(); });
+  es.addEventListener('findings_updated', () => { if (state.view === 'findings') loadFindings(); if (state.view === 'board') loadBoardData(); });
+  es.addEventListener('job_updated', () => { if (state.view === 'board') loadBoardData(); });
 
   let routineRefresh = null;
   const onRoutineChange = (event) => {
-    const data = JSON.parse(event.data);
-    const ws = state.workspaceId;
+    const data = JSON.parse(event.data), ws = state.workspaceId;
     if (data.workspace_id && data.workspace_id !== ws && data.previous_workspace_id !== ws) return;
-    if (state.view !== 'automations') {
-      if (event.type === 'skills_updated') loadWorkspaceSkills().catch(() => {});
-      return;
-    }
-    // Our own action reloads after the server responds. Batch updates from other windows.
-    if (pendingRoutines.has(`run:${data.automationId}`) || pendingRoutines.has(`change:${data.id}`) ||
-        pendingRoutines.has(`skill-delete:${data.id}`) ||
-        pendingRoutines.has(routineDraftKey(event.type === 'skills_updated' ? 'skill' : 'routine'))) return;
+    if (state.view !== 'automations') { if (event.type === 'skills_updated') loadWorkspaceSkills().catch(() => {}); return; }
+    if (pendingRoutines.has(`run:${data.automationId}`) || pendingRoutines.has(`change:${data.id}`) || pendingRoutines.has(`skill-delete:${data.id}`) || pendingRoutines.has(routineDraftKey(event.type === 'skills_updated' ? 'skill' : 'routine'))) return;
     clearTimeout(routineRefresh);
-    routineRefresh = setTimeout(() => {
-      if (ws === state.workspaceId && state.view === 'automations') loadAutomationsData();
-    }, 150);
+    routineRefresh = setTimeout(() => { if (ws === state.workspaceId && state.view === 'automations') loadAutomationsData(); }, 150);
   };
-  for (const event of ['automation_run', 'automations_updated', 'skills_updated']) {
-    es.addEventListener(event, onRoutineChange);
-  }
+  for (const event of ['automation_run', 'automations_updated', 'skills_updated']) es.addEventListener(event, onRoutineChange);
 
-  es.addEventListener('usage_updated', () => {
-    loadUsageData().catch(() => {});
-    loadNeedsYou().catch(() => {});
-  });
-
+  es.addEventListener('usage_updated', () => { loadUsageData().catch(() => {}); loadNeedsYou().catch(() => {}); });
   es.addEventListener('computer_approval_updated', (ev) => {
     if (isTeammateSession()) return;
-    try {
-      const d = ev.data ? JSON.parse(ev.data) : null;
-      const ap = d?.approval || d;
-      if (ap?.status === 'pending' || d?.action === 'requested') {
-        playCue('proposal');
-        if (ap?.agent) {
-          showToast(`Computer use approval requested by @${ap.agent}`, 'info', 3600);
-        }
-      }
-    } catch {
-      /* ignore malformed computer_approval_updated */
+    const d = safeJson(ev), ap = d?.approval || d;
+    if (ap?.status === 'pending' || d?.action === 'requested') {
+      playCue('proposal');
+      if (ap?.agent) showToast(`Computer use approval requested by @${ap.agent}`, 'info', 3600);
     }
     loadNeedsYou().catch(() => {});
-    if ($('settingsDialog')?.open && state.settingsTab === 'safety') {
-      loadComputerUseStatus().catch(() => {});
-    }
+    if ($('settingsDialog')?.open && state.settingsTab === 'safety') loadComputerUseStatus().catch(() => {});
   });
-
   es.addEventListener('owner_mention', (ev) => {
-    try {
-      const payload = JSON.parse(ev.data);
-      playCue('mention');
-      const key = payload?.seq ? `mention:${payload.seq}` : '';
-      if (!key || !state.notifiedEventKeys.has(key)) {
-        if (key) state.notifiedEventKeys.add(key);
-        sendDesktopNotification('owner_mention', payload, () => {
-          jumpToMessageInChannel(Number(payload.seq), payload.channel || null);
-        });
-      }
-    } catch {
-      /* ignore malformed */
-    }
+    const payload = safeJson(ev);
+    if (!payload) return;
+    playCue('mention');
+    notifyOnce(payload.seq ? `mention:${payload.seq}` : '', 'owner_mention', payload, () => jumpToMessageInChannel(Number(payload.seq), payload.channel || null));
   });
-
   es.addEventListener('approval_requested', (ev) => {
-    try {
-      const { approval } = JSON.parse(ev.data);
-      playCue('proposal');
-      loadAttention();
-      loadNeedsYou().catch(() => {});
-      if (approval) sendDesktopNotification('approval', approval, () => jumpToApprovalById(approval.id));
-    } catch {
-      /* ignore */
-    }
-  });
-
-  es.addEventListener('approval_resolved', () => {
+    const approval = safeJson(ev)?.approval;
+    playCue('proposal');
     loadAttention();
     loadNeedsYou().catch(() => {});
+    if (approval) sendDesktopNotification('approval', approval, () => jumpToApprovalById(approval.id));
   });
-
+  es.addEventListener('approval_resolved', () => { loadAttention(); loadNeedsYou().catch(() => {}); });
   es.addEventListener('run_finished', (ev) => {
-    try {
-      const data = JSON.parse(ev.data);
-      if (data?.status === 'error') {
-        playCue('alert');
-        sendDesktopNotification('run_error', data, () => {
-          if (data.message_seq) {
-            switchView('chat');
-            jumpToMessage(Number(data.message_seq));
-          }
-        });
-      } else if (data?.status === 'done') {
-        playCue('done');
-      }
-      // Flush any pending burst frame immediately so final run_finished state is never delayed
-      flushSseBurstPaintNow();
-      loadUsageData().catch(() => {});
-      if ($('needsYouDrawer')?.open && !isTeammateSession()) {
-        loadNeedsYou().catch(() => {});
-      }
-    } catch {
-      /* ignore */
-    }
+    const data = safeJson(ev);
+    if (data?.status === 'error') {
+      playCue('alert');
+      sendDesktopNotification('run_error', data, () => { if (data.message_seq) { switchView('chat'); jumpToMessage(Number(data.message_seq)); } });
+    } else if (data?.status === 'done') playCue('done');
+    flushSseBurstPaintNow();
+    loadUsageData().catch(() => {});
+    if ($('needsYouDrawer')?.open && !isTeammateSession()) loadNeedsYou().catch(() => {});
   });
-
   es.addEventListener('term_start', (ev) => {
-    try {
-      const run = JSON.parse(ev.data);
-      if (!run?.id) return;
-      const entry = { ...run, status: 'running', chunks: Array.isArray(run.chunks) ? run.chunks : [] };
-      state.terminalRuns = [entry, ...state.terminalRuns.filter((r) => r.id !== run.id)].slice(0, 30);
-      state.terminalActiveRunId = run.id;
-      if (state.terminalOpen || state.splitMode === 'terminal') renderTerminalDrawerUI();
-    } catch {
-      /* ignore */
-    }
+    const run = safeJson(ev);
+    if (!run?.id) return;
+    state.terminalRuns = [{ ...run, status: 'running', chunks: Array.isArray(run.chunks) ? run.chunks : [] }, ...state.terminalRuns.filter((r) => r.id !== run.id)].slice(0, 30);
+    state.terminalActiveRunId = run.id;
+    if (state.terminalOpen || state.splitMode === 'terminal') renderTerminalDrawerUI();
   });
-
   es.addEventListener('term_chunk', (ev) => {
-    try {
-      const d = JSON.parse(ev.data);
-      const id = d.id || d.run_id;
-      if (!id) return;
-      let run = state.terminalRuns.find((r) => r.id === id);
-      if (!run) {
-        run = { id, command: d.command || '', status: 'running', chunks: [] };
-        state.terminalRuns.unshift(run);
-      }
-      const chunk = { stream: d.stream || 'stdout', text: d.text || '', segments: d.segments };
-      run.chunks = [...(run.chunks || []), chunk].slice(-300);
-      if ((state.terminalOpen || state.splitMode === 'terminal') && state.terminalActiveRunId === id) {
-        scheduleSseBurstPaint({ termOutput: true });
-      }
-    } catch {
-      /* ignore */
-    }
+    const d = safeJson(ev), id = d?.id || d?.run_id;
+    if (!id) return;
+    let run = state.terminalRuns.find((r) => r.id === id);
+    if (!run) { run = { id, command: d.command || '', status: 'running', chunks: [] }; state.terminalRuns.unshift(run); }
+    run.chunks = [...(run.chunks || []), { stream: d.stream || 'stdout', text: d.text || '', segments: d.segments }].slice(-300);
+    if ((state.terminalOpen || state.splitMode === 'terminal') && state.terminalActiveRunId === id) scheduleSseBurstPaint({ termOutput: true });
   });
-
   es.addEventListener('term_exit', (ev) => {
-    try {
-      const d = JSON.parse(ev.data);
-      const id = d.id || d.run_id;
-      const run = state.terminalRuns.find((r) => r.id === id);
-      if (run) {
-        run.status = d.status || (d.signal ? 'killed' : 'exited');
-        run.exitCode = d.exitCode ?? d.code ?? 0;
-      }
-      ssePaintDirty.termOutput = false;
-      if (state.terminalOpen || state.splitMode === 'terminal') renderTerminalDrawerUI();
-    } catch {
-      /* ignore */
-    }
+    const d = safeJson(ev), id = d?.id || d?.run_id;
+    const run = id && state.terminalRuns.find((r) => r.id === id);
+    if (run) { run.status = d.status || (d.signal ? 'killed' : 'exited'); run.exitCode = d.exitCode ?? d.code ?? 0; }
+    ssePaintDirty.flags.delete('termOutput');
+    if (state.terminalOpen || state.splitMode === 'terminal') renderTerminalDrawerUI();
   });
 
   es.onerror = () => {
-    es.close();
-    state.es = null;
-    state.sseHadDrop = true;
+    es.close(); state.es = null; state.sseHadDrop = true;
     clearTimeout(state.offlineGraceTimer);
-    // 2s grace timer before flashing Offline during fast restarts or WebView2 reconnects
     state.offlineGraceTimer = setTimeout(() => {
       if (!state.es || state.es.readyState !== EventSource.OPEN) {
         setConnectionState('offline', 'Reconnecting…');
-        const banner = $('reconnectBanner');
-        const bannerText = $('reconnectBannerText');
-        if (bannerText) bannerText.textContent = 'Connection lost — reconnecting to local Agent Hub…';
-        if (banner) banner.classList.remove('hidden');
+        setText('reconnectBannerText', 'Connection lost — reconnecting to local Agent Hub…');
+        setHidden('reconnectBanner', false);
       }
     }, 2000);
     state.reconnectTimer = setTimeout(() => {
@@ -9041,11 +6089,9 @@ const screenshotDrafts = { room: null, thread: null };
 let sendingMessage = false;
 let sendingThread = false;
 
-function screenshotDom(target = 'room') {
-  return target === 'thread'
-    ? { wrap: $('threadScreenshotDraft'), preview: $('threadScreenshotPreview'), status: $('threadScreenshotStatus') }
-    : { wrap: $('screenshotDraft'), preview: $('screenshotPreview'), status: $('screenshotStatus') };
-}
+const screenshotDom = (target = 'room') => target === 'thread'
+  ? { wrap: $('threadScreenshotDraft'), preview: $('threadScreenshotPreview'), status: $('threadScreenshotStatus') }
+  : { wrap: $('screenshotDraft'), preview: $('screenshotPreview'), status: $('screenshotStatus') };
 
 function clearScreenshot(target = 'room') {
   screenshotDrafts[target] = null;
@@ -9060,17 +6106,13 @@ function clearScreenshotForOtherChannel() {
   if (screenshotDrafts.room && screenshotDrafts.room.channel !== composerChannel()) clearScreenshot('room');
 }
 
-function extractClipboardImages(clipboardData) {
-  const fromFiles = Array.from(clipboardData?.files || []).filter((file) => file.type?.startsWith('image/'));
-  if (fromFiles.length) return fromFiles;
-  const fromItems = [];
-  for (const item of Array.from(clipboardData?.items || [])) {
-    if (item.kind === 'file' && item.type?.startsWith('image/')) {
-      const f = item.getAsFile?.();
-      if (f) fromItems.push(f);
-    }
-  }
-  return fromItems;
+function extractClipboardImages(dt) {
+  const files = Array.from(dt?.files || []).filter((f) => f.type?.startsWith('image/'));
+  if (files.length) return files;
+  return Array.from(dt?.items || [])
+    .filter((it) => it.kind === 'file' && it.type?.startsWith('image/'))
+    .map((it) => it.getAsFile?.())
+    .filter(Boolean);
 }
 
 function renderScreenshotDraft(target) {
@@ -9078,31 +6120,23 @@ function renderScreenshotDraft(target) {
   if (!draft?.items.length) return clearScreenshot(target);
   const dom = screenshotDom(target);
   dom.wrap.classList.remove('hidden');
-  const previews = draft.items.map((item, index) => {
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'draft-thumbnail';
-    remove.title = `Remove image ${index + 1}`;
-    remove.setAttribute('aria-label', remove.title);
+  dom.preview.replaceChildren(...draft.items.map((item, i) => {
+    const btn = mkEl('button', { type: 'button', className: 'draft-thumbnail', title: `Remove image ${i + 1}`, 'aria-label': `Remove image ${i + 1}` });
     if (item.url) {
       const img = new Image();
       img.alt = '';
       img.src = item.url;
-      remove.append(img);
-    } else {
-      remove.textContent = 'Reading…';
-    }
-    remove.addEventListener('click', () => {
+      btn.append(img);
+    } else btn.textContent = 'Reading…';
+    btn.addEventListener('click', () => {
       if (screenshotDrafts[target] !== draft || (target === 'thread' ? sendingThread : sendingMessage)) return;
-      draft.items = draft.items.filter((candidate) => candidate !== item);
+      draft.items = draft.items.filter((c) => c !== item);
       renderScreenshotDraft(target);
     });
-    return remove;
-  });
-  dom.preview.replaceChildren(...previews);
-  const count = draft.items.length;
-  dom.status.textContent = draft.items.some((item) => !item.url)
-    ? 'Reading images…' : `${count} ${count === 1 ? 'image' : 'images'} ready`;
+    return btn;
+  }));
+  const n = draft.items.length;
+  dom.status.textContent = draft.items.some((i) => !i.url) ? 'Reading images…' : `${n} ${n === 1 ? 'image' : 'images'} ready`;
 }
 
 function attachImageFiles(files, target) {
@@ -9112,11 +6146,9 @@ function attachImageFiles(files, target) {
   if (target === 'room') clearScreenshotForOtherChannel();
   const draft = screenshotDrafts[target] || { channel, items: [] };
   if (files.length + draft.items.length > MAX_SCREENSHOTS) return showToast(`Attach up to ${MAX_SCREENSHOTS} images per message.`, 'info');
-  if (files.some((file) => !ALLOWED_IMAGE_TYPES.has(file.type))) return showToast('Choose PNG, JPEG, WebP, or GIF images.', 'error');
-  if (files.some((file) => !file.size || file.size > MAX_SCREENSHOT_BYTES)) return showToast('Each image must be 8 MB or smaller.', 'error');
-  const bytes = [...files, ...draft.items].reduce((total, item) => total + item.size, 0);
-  if (bytes > MAX_GALLERY_BYTES) return showToast('Choose up to 24 MB of images per message.', 'error');
-
+  if (files.some((f) => !ALLOWED_IMAGE_TYPES.has(f.type))) return showToast('Choose PNG, JPEG, WebP, or GIF images.', 'error');
+  if (files.some((f) => !f.size || f.size > MAX_SCREENSHOT_BYTES)) return showToast('Each image must be 8 MB or smaller.', 'error');
+  if ([...files, ...draft.items].reduce((sum, i) => sum + i.size, 0) > MAX_GALLERY_BYTES) return showToast('Choose up to 24 MB of images per message.', 'error');
   screenshotDrafts[target] = draft;
   for (const file of files) {
     const item = { size: file.size, url: null };
@@ -9129,7 +6161,7 @@ function attachImageFiles(files, target) {
     };
     reader.onerror = () => {
       if (screenshotDrafts[target] !== draft || !draft.items.includes(item)) return;
-      draft.items = draft.items.filter((candidate) => candidate !== item);
+      draft.items = draft.items.filter((c) => c !== item);
       renderScreenshotDraft(target);
       showToast('Could not read an image. Please attach it again.', 'error');
     };
@@ -9141,215 +6173,102 @@ function attachImageFiles(files, target) {
 function pasteScreenshot(event, target = 'room') {
   const dt = event.clipboardData;
   const images = extractClipboardImages(dt);
-  if (images.length) {
-    event.preventDefault();
-    attachImageFiles(images, target);
-    return;
-  }
-  const otherFiles = Array.from(dt?.files || []).filter((f) => !f.type?.startsWith('image/'));
-  if (otherFiles.length && target === 'room') {
-    event.preventDefault();
-    attachAnyFiles(otherFiles, target);
-  }
+  if (images.length) { event.preventDefault(); attachImageFiles(images, target); return; }
+  const others = Array.from(dt?.files || []).filter((f) => !f.type?.startsWith('image/'));
+  if (others.length && target === 'room') { event.preventDefault(); attachAnyFiles(others, target); }
 }
 
 function screenshotPayload(draft) {
   if (!draft) return {};
-  const images = draft.items.map((item) => item.url.split(',')[1]);
+  const images = draft.items.map((i) => i.url.split(',')[1]);
   return images.length === 1 ? { screenshot: images[0] } : { screenshots: images };
 }
 
 async function executeSlashCommand(parsed) {
-  if (parsed.error) {
-    showToast(parsed.error, 'error');
-    return false;
-  }
-  if (parsed.command === 'help') {
-    showToast('Commands: /add, /kick, /members, /handoff, /model, /effort, /speed, /context, /mode, /compare, /blind, /diff, /terminal, /compact, /rewind, /fork, /automations, /skills, /new, /stop, /inspect, /board, /secrets, /worktrees, /usage, /claim, /memory, /keys, /feedback, /about', 'info', 6500);
-    return true;
-  }
-  if (parsed.command === 'handoff') {
-    // A command typed in the room follows its reply target, even with a different thread open.
-    return executeThreadHandoff(parsed, { channel: composerChannel(), reply_to: state.replyTo || undefined });
-  }
-  if (parsed.command === 'add' || parsed.command === 'invite') {
-    return setChannelMember(parsed.agentId, 'add', composerChannel());
-  }
-  if (parsed.command === 'kick' || parsed.command === 'remove') {
-    return setChannelMember(parsed.agentId, 'kick', composerChannel());
-  }
-  if (parsed.command === 'members') {
-    const ch = composerChannel();
+  if (parsed.error) return showToast(parsed.error, 'error'), false;
+  const cmd = parsed.command;
+  const ch = composerChannel();
+  const simpleCmds = {
+    help: () => showToast('Commands: /add, /kick, /members, /handoff, /model, /effort, /speed, /context, /mode, /compare, /blind, /diff, /terminal, /compact, /rewind, /fork, /automations, /skills, /new, /stop, /inspect, /board, /secrets, /worktrees, /usage, /claim, /memory, /keys, /feedback, /about', 'info', 6500),
+    board: () => switchView('board'),
+    secrets: () => { switchView('findings'); setLedgerTab('secrets'); },
+    worktrees: () => { switchView('claims'); setClaimsViewMode('worktrees'); },
+    usage: () => openUsageDialog(),
+    keys: () => openShortcutsDialog(),
+    feedback: () => openFeedbackDialog(),
+    about: () => openAboutDialog(),
+    version: () => openAboutDialog(),
+    claim: () => { switchView('claims'); setHidden('newClaimForm', false); $('claimTargetInput').value = parsed.value; $('claimTargetInput').focus(); },
+  };
+  if (simpleCmds[cmd]) return simpleCmds[cmd](), true;
+  if (cmd === 'handoff') return executeThreadHandoff(parsed, { channel: ch, reply_to: state.replyTo || undefined });
+  if (cmd === 'add' || cmd === 'invite') return setChannelMember(parsed.agentId, 'add', ch);
+  if (cmd === 'kick' || cmd === 'remove') return setChannelMember(parsed.agentId, 'kick', ch);
+  if (cmd === 'members') {
     const chDisplay = channelLabel(ch);
     openRoomRoster({ expandAdd: false });
-    const fresh = await loadChannelMembers(ch);
-    const roster = fresh || activeChannelRoster(ch);
-    const buckets = computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
-      reachability: state.reachability,
-      channel: ch,
-      channelRoster: roster,
-    });
+    const roster = (await loadChannelMembers(ch)) || activeChannelRoster(ch);
+    const buckets = computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, { reachability: state.reachability, channel: ch, channelRoster: roster });
     const list = Array.isArray(roster.effective_all) ? roster.effective_all : buckets.activeInRoomIds;
     const policyTag = roster.restricted ? ' · Only invited' : '';
-    if (list.length) {
-      showToast(`#${chDisplay} (${list.length}${policyTag}): ${list.map((id) => `@${id}`).join(', ')}`, 'info', 4500);
-    } else {
-      showToast(`No AIs in #${chDisplay} yet${policyTag} — use /add @agent or + Add AI`, 'info', 4000);
-    }
+    showToast(list.length ? `#${chDisplay} (${list.length}${policyTag}): ${list.map((id) => `@${id}`).join(', ')}` : `No AIs in #${chDisplay} yet${policyTag} — use /add @agent or + Add AI`, 'info', list.length ? 4500 : 4000);
     return true;
   }
-  if (parsed.command === 'diff') {
-    if (state.uiMode === 'simple') {
-      showGitChanges();
-      return true;
-    }
-    await openDiffDrawer();
-    return true;
-  }
-  if (parsed.command === 'terminal') {
-    if (state.uiMode === 'simple') return showToast('Switch to Full mode to open the terminal.', 'info'), true;
-    toggleTerminalDrawer();
-    return true;
-  }
-  if (parsed.command === 'automations' || parsed.command === 'skills') {
+  if (cmd === 'diff') return state.uiMode === 'simple' ? showGitChanges() : await openDiffDrawer(), true;
+  if (cmd === 'terminal') return state.uiMode === 'simple' ? showToast('Switch to Full mode to open the terminal.', 'info') : toggleTerminalDrawer(), true;
+  if (cmd === 'automations' || cmd === 'skills') {
     if (state.uiMode === 'simple') return showToast('Switch to Full mode to manage Routines & Skills.', 'info'), true;
-    state.automationsTab = parsed.command === 'skills' ? 'skills' : 'routines';
+    state.automationsTab = cmd === 'skills' ? 'skills' : 'routines';
     switchView('automations');
     return true;
   }
-  if (parsed.command === 'compact') {
-    const ch = composerChannel();
+  if (cmd === 'compact') {
     if (parsed.agentId) {
       await compactAgentSession(parsed.agentId, ch);
       showToast(`Compacted session context for @${parsed.agentId}`, 'success');
     } else {
-      await api(`/api/channels/${encodeURIComponent(ch)}/compact`, {
-        method: 'POST',
-        body: JSON.stringify({ summary: parsed.value || undefined, workspace_id: state.workspaceId }),
-      });
+      await postJson(`/api/channels/${encodeURIComponent(ch)}/compact`, { summary: parsed.value || undefined, workspace_id: state.workspaceId });
       showToast(`Compacted context for #${channelLabel(ch)}`, 'success');
     }
     return true;
   }
-  if (parsed.command === 'rewind') {
+  if (cmd === 'rewind' || cmd === 'fork') {
     const lastMsg = [...state.messages].reverse().find((m) => !m.deleted_at);
-    if (!lastMsg) return showToast('No turn to rewind in this room.', 'info'), true;
-    openRewindDialog(lastMsg.seq, lastMsg.meta?.checkpoint_before || lastMsg.meta?.checkpoint_after || '');
+    if (!lastMsg) return showToast(cmd === 'rewind' ? 'No turn to rewind in this room.' : 'No messages to fork yet.', 'info'), true;
+    if (cmd === 'rewind') openRewindDialog(lastMsg.seq, lastMsg.meta?.checkpoint_before || lastMsg.meta?.checkpoint_after || '');
+    else openForkDialog(lastMsg.seq);
     return true;
   }
-  if (parsed.command === 'fork') {
-    const lastMsg = [...state.messages].reverse().find((m) => !m.deleted_at);
-    if (!lastMsg) return showToast('No messages to fork yet.', 'info'), true;
-    openForkDialog(lastMsg.seq);
-    return true;
-  }
-  if (parsed.command === 'secrets') {
-    switchView('findings');
-    setLedgerTab('secrets');
-    return true;
-  }
-  if (parsed.command === 'worktrees') {
-    switchView('claims');
-    setClaimsViewMode('worktrees');
-    return true;
-  }
-  if (parsed.command === 'usage') {
-    openUsageDialog();
-    return true;
-  }
-  if (parsed.command === 'keys') {
-    openShortcutsDialog();
-    return true;
-  }
-  if (parsed.command === 'feedback') {
-    openFeedbackDialog();
-    return true;
-  }
-  if (parsed.command === 'about' || parsed.command === 'version') {
-    openAboutDialog();
-    return true;
-  }
-  if (parsed.command === 'blind' || (parsed.command === 'compare' && (parsed.blind || state.blindCompose))) {
-    const ch = composerChannel();
+  if (cmd === 'blind' || (cmd === 'compare' && (parsed.blind || state.blindCompose))) {
     const workspace = state.workspaceId;
-    const mentionLine = parsed.agents.map((a) => `@${a}`).join(' ');
-    const posted = await api('/api/messages', {
-      method: 'POST',
-      body: JSON.stringify({
-        channel: ch,
-        sender: $('senderSelect').value,
-        to: parsed.agents,
-        require_blind_round: true,
-        kind: 'chat',
-        subject: `Blind Compare: ${parsed.agents.map((a) => `@${a}`).join(' vs ')}`,
-        body: `${mentionLine}\n\n${parsed.value}`,
-        meta: {
-          compare: true,
-          blind_compare: true,
-        },
-        wake: true,
-      }),
+    const posted = await postJson('/api/messages', {
+      channel: ch, sender: $('senderSelect').value, to: parsed.agents, require_blind_round: true, kind: 'chat',
+      subject: `Blind Compare: ${parsed.agents.map((a) => `@${a}`).join(' vs ')}`,
+      body: `${parsed.agents.map((a) => `@${a}`).join(' ')}\n\n${parsed.value}`,
+      meta: { compare: true, blind_compare: true }, wake: true,
     });
     const seq = Number(posted?.message?.seq || 0);
     if (posted?.delivery && seq) {
       state.deliveryBySeq.set(seq, posted.delivery);
       setTimeout(() => syncMessageWakeBar(seq), 80);
     }
-    showToast(
-      `Blind round started for ${parsed.agents.map((a) => `@${a}`).join(', ')}${seq ? ` (#${seq})` : ''} — sealed until everyone submits`,
-      'success',
-      3800,
-    );
-    if (seq && ch === composerChannel() && workspace === state.workspaceId) {
-      state.threadCompareMode = 'grid';
-      openThread(seq);
-    }
+    showToast(`Blind round started for ${parsed.agents.map((a) => `@${a}`).join(', ')}${seq ? ` (#${seq})` : ''} — sealed until everyone submits`, 'success', 3800);
+    if (seq && ch === composerChannel() && workspace === state.workspaceId) { state.threadCompareMode = 'grid'; openThread(seq); }
     return true;
   }
-  if (parsed.command === 'compare') {
-    const ch = composerChannel();
-    const res = await api('/api/runner/compare', {
-      method: 'POST',
-      body: JSON.stringify({
-        channel: ch,
-        agents: parsed.agents,
-        prompt: parsed.value,
-        sender: $('senderSelect').value,
-      }),
-    });
+  if (cmd === 'compare') {
+    const res = await postJson('/api/runner/compare', { channel: ch, agents: parsed.agents, prompt: parsed.value, sender: $('senderSelect').value });
     showToast(`Compare dispatched to ${parsed.agents.map((a) => `@${a}`).join(', ')} (#${res.root_seq})`, 'success', 3500);
-    if (res.root_seq) {
-      state.threadCompareMode = 'grid';
-      openThread(res.root_seq);
-    }
+    if (res.root_seq) { state.threadCompareMode = 'grid'; openThread(res.root_seq); }
     return true;
   }
-  if (parsed.command === 'board') {
-    switchView('board');
-    return true;
+  if (cmd === 'memory') {
+    await postJson('/api/memory', { content: parsed.value, scope: 'room', channel: ch });
+    return showToast(`Saved note to #${ch} room memory`, 'success'), true;
   }
-  if (parsed.command === 'claim') {
-    switchView('claims');
-    $('newClaimForm').classList.remove('hidden');
-    $('claimTargetInput').value = parsed.value;
-    $('claimTargetInput').focus();
-    return true;
-  }
-  if (parsed.command === 'memory') {
-    const ch = composerChannel();
-    await api('/api/memory', {
-      method: 'POST',
-      body: JSON.stringify({ content: parsed.value, scope: 'room', channel: ch }),
-    });
-    showToast(`Saved note to #${ch} room memory`, 'success');
-    return true;
-  }
-  if (parsed.command === 'inspect') {
+  if (cmd === 'inspect') {
     const targetId = parsed.agentId || state.agents.find((a) => a.id !== 'system' && a.id !== state.publicConfig.defaultHuman)?.id;
-    if (!targetId) {
-      showToast('No agent available to inspect', 'info');
-      return false;
-    }
+    if (!targetId) return showToast('No agent available to inspect', 'info'), false;
     await openKitchenInspector(targetId);
     return true;
   }
@@ -9358,21 +6277,9 @@ async function executeSlashCommand(parsed) {
     await openAgentsModal(parsed.agentId);
     return true;
   }
-  if (parsed.command === 'new') {
-    await resetManagedAgent(parsed.agentId);
-    showToast(`@${parsed.agentId} will start a fresh native session`, 'success');
-    return true;
-  }
-  if (parsed.command === 'stop') {
-    await interruptManagedAgent(parsed.agentId);
-    showToast(`Interrupting @${parsed.agentId}…`, 'info');
-    return true;
-  }
-  if (parsed.patch) {
-    await patchManagedAgent(parsed.agentId, parsed.patch);
-    showToast(`@${parsed.agentId} · ${parsed.command} → ${parsed.value || 'default'}`, 'success');
-    return true;
-  }
+  if (cmd === 'new') { await resetManagedAgent(parsed.agentId); return showToast(`@${parsed.agentId} will start a fresh native session`, 'success'), true; }
+  if (cmd === 'stop') { await interruptManagedAgent(parsed.agentId); return showToast(`Interrupting @${parsed.agentId}…`, 'info'), true; }
+  if (parsed.patch) { await patchManagedAgent(parsed.agentId, parsed.patch); return showToast(`@${parsed.agentId} · ${cmd} → ${parsed.value || 'default'}`, 'success'), true; }
   return false;
 }
 
@@ -9380,7 +6287,7 @@ async function sendCurrentMessage() {
   if (sendingMessage || $('msgInput').disabled) return;
   clearScreenshotForOtherChannel();
   const draft = screenshotDrafts.room;
-  if (draft?.items.some((item) => !item.url)) return showToast('Wait for the image previews before sending.', 'info');
+  if (draft?.items.some((i) => !i.url)) return showToast('Wait for the image previews before sending.', 'info');
   if (state.fileAttachments.some((f) => f.uploading)) return showToast('Wait for file uploads to finish before sending.', 'info');
   const draftText = $('msgInput').value;
   const draftWorkspace = state.workspaceId;
@@ -9396,7 +6303,6 @@ async function sendCurrentMessage() {
       persistCurrentDraft(channel);
       return true;
     }
-    // A reply can arrive after a room switch or after editing the next draft.
     const saved = loadDrafts(window.localStorage);
     if (!sameRoom() && getChannelDraft(saved, channel, draftWorkspace) === draftText && isBlindDraft(saved, channel, draftWorkspace) === draftBlind) {
       state.drafts = saveChannelDraft(window.localStorage, channel, '', draftWorkspace);
@@ -9412,26 +6318,13 @@ async function sendCurrentMessage() {
   if (!draft && !chips.length && rawBody.startsWith('/')) {
     const snap = runnerSnapshot();
     const activeChef = resolveActiveChef(rawBody, { selectedChefId: state.selectedChefId, managedAgents: snap.agents });
-    const parsed =
-      parseHandoffSlashCommand(rawBody) ||
-      parseSlashCommand(rawBody, {
-        defaultAgentId: activeChef?.config?.id || null,
-        managedIds: snap.agents.map((a) => a.config.id),
-      });
+    const parsed = parseHandoffSlashCommand(rawBody) || parseSlashCommand(rawBody, { defaultAgentId: activeChef?.config?.id || null, managedIds: snap.agents.map((a) => a.config.id) });
     if (parsed) {
-      try {
-        const ok = await executeSlashCommand(parsed);
-        if (ok && clearSubmittedDraft()) {
-          hideMentionPopup();
-          updateNotifyBar();
-          renderKitchenBarUI();
-        }
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      await withToast(async () => {
+        if ((await executeSlashCommand(parsed)) && clearSubmittedDraft()) { hideMentionPopup(); updateNotifyBar(); renderKitchenBarUI(); }
+      });
       return;
     }
-    // Expand workspace custom /skills
     const skillMatch = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(rawBody);
     if (skillMatch) {
       const slug = skillMatch[1].toLowerCase();
@@ -9439,30 +6332,19 @@ async function sendCurrentMessage() {
       const skill = (state.skills || []).find((s) => String(s.id || s.slug || s.name || '').toLowerCase() === slug);
       if (skill?.prompt) {
         const tpl = String(skill.prompt);
-        rawBody = tpl.includes('$ARGUMENTS')
-          ? tpl.replace(/\$ARGUMENTS/g, argsText)
-          : argsText
-            ? `${tpl}\n\n${argsText}`
-            : tpl;
+        rawBody = tpl.includes('$ARGUMENTS') ? tpl.replace(/\$ARGUMENTS/g, argsText) : argsText ? `${tpl}\n\n${argsText}` : tpl;
       }
     }
   }
 
-  const typedFiles = $('filesInput')
-    .value.split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const chipFiles = chips.map((c) => `${c.file}:L${c.line}`);
-  const files = [...new Set([...typedFiles, ...chipFiles])];
-
+  const typedFiles = $('filesInput').value.split(',').map((s) => s.trim()).filter(Boolean);
+  const files = [...new Set([...typedFiles, ...chips.map((c) => `${c.file}:L${c.line}`)])];
   let body = rawBody;
   if (chips.length) {
-    const chipLines = chips.map((c) => {
+    const block = `**Review comments:**\n${chips.map((c) => {
       const ref = `\`${c.file}:L${c.line}\``;
-      if (c.comment) return `- ${ref}: ${c.comment}`;
-      return c.lineText ? `- ${ref}: \`${c.lineText.slice(0, 120)}\`` : `- ${ref}`;
-    });
-    const block = `**Review comments:**\n${chipLines.join('\n')}`;
+      return c.comment ? `- ${ref}: ${c.comment}` : c.lineText ? `- ${ref}: \`${c.lineText.slice(0, 120)}\`` : `- ${ref}`;
+    }).join('\n')}`;
     body = body ? `${body}\n\n${block}` : block;
   }
 
@@ -9473,14 +6355,8 @@ async function sendCurrentMessage() {
   const overrides = isPlanOn || chWt?.worktree_path
     ? { ...(isPlanOn ? { planMode: true, approvalMode: 'plan' } : {}), ...(chWt?.worktree_path ? { worktreeCwd: chWt.worktree_path } : {}) }
     : undefined;
-
   const blind = draftBlind ? blindDraftPlan(composerRecipients(body), state.publicConfig.defaultHuman) : null;
-  if (blind?.hint) {
-    hideMentionPopup();
-    updateNotifyBar();
-    $('msgInput').focus();
-    return;
-  }
+  if (blind?.hint) { hideMentionPopup(); updateNotifyBar(); $('msgInput').focus(); return; }
 
   sendingMessage = true;
   $('sendBtn').disabled = true;
@@ -9489,48 +6365,27 @@ async function sendCurrentMessage() {
       method: 'POST',
       ...(draft ? { headers: { 'Content-Type': 'application/json', 'X-Hub-Screenshot': '1' } } : {}),
       body: JSON.stringify({
-        channel,
-        sender: $('senderSelect').value,
-        kind: $('kindSelect').value,
-        subject: $('subjectInput').value.trim(),
-        reply_to: state.replyTo,
-        files,
-        body,
-        ack_required: ackRequired,
-        delivery_mode: deliveryMode,
+        channel, sender: $('senderSelect').value, kind: $('kindSelect').value, subject: $('subjectInput').value.trim(),
+        reply_to: state.replyTo, files, body, ack_required: ackRequired, delivery_mode: deliveryMode,
         ...(blind ? { to: blind.ids, require_blind_round: true, meta: { compare: true, blind_compare: true } } : {}),
         ...(attachedFiles.length ? { attachments: attachedFiles.map((a) => ({ id: a.id, filename: a.filename, mime: a.mime, size: a.size })) } : {}),
-        ...(overrides ? { overrides } : {}),
-        ...screenshotPayload(draft),
-        wake: true,
+        ...(overrides ? { overrides } : {}), ...screenshotPayload(draft), wake: true,
       }),
     });
-    if (sameDraft() && blind && posted?.message?.seq) {
-      state.threadCompareMode = 'grid';
-      openThread(posted.message.seq);
-    }
+    if (sameDraft() && blind && posted?.message?.seq) { state.threadCompareMode = 'grid'; openThread(posted.message.seq); }
     if (posted?.delivery && posted?.message?.seq) {
       const seq = Number(posted.message.seq);
       state.deliveryBySeq.set(seq, posted.delivery);
-      if (state.deliveryBySeq.size > 100) {
-        const oldest = state.deliveryBySeq.keys().next().value;
-        state.deliveryBySeq.delete(oldest);
-      }
+      if (state.deliveryBySeq.size > 100) state.deliveryBySeq.delete(state.deliveryBySeq.keys().next().value);
       setTimeout(() => syncMessageWakeBar(seq), 80);
-      if (Array.isArray(posted.delivery.undelivered) && posted.delivery.undelivered.length) {
+      if (posted.delivery.undelivered?.length) {
         const first = posted.delivery.undelivered[0];
         showToast(`@${first.agent} not woken: ${first.reason || 'unavailable'}`, 'info', 4200);
       }
     }
     if (draft && screenshotDrafts.room === draft) clearScreenshot('room');
-    if (attachedFiles.length) {
-      state.fileAttachments = state.fileAttachments.filter((entry) => !attachedFiles.includes(entry));
-      renderFileAttachmentsDraft();
-    }
-    if (chips.length) {
-      state.diffChips = state.diffChips.filter((chip) => !chips.includes(chip));
-      renderDiffChipsBar();
-    }
+    if (attachedFiles.length) { state.fileAttachments = state.fileAttachments.filter((e) => !attachedFiles.includes(e)); renderFileAttachmentsDraft(); }
+    if (chips.length) { state.diffChips = state.diffChips.filter((c) => !chips.includes(c)); renderDiffChipsBar(); }
     if (!clearSubmittedDraft()) return;
     if ($('reqAckToggle')) $('reqAckToggle').checked = false;
     if ($('deliveryModeSelect')) $('deliveryModeSelect').value = 'steer';
@@ -9538,9 +6393,9 @@ async function sendCurrentMessage() {
     updateNotifyBar();
     renderKitchenBarUI();
     $('filesInput').value = '';
-    $('filesRow').classList.add('hidden');
+    setHidden('filesRow', true);
     state.replyTo = null;
-    $('replyBanner').classList.add('hidden');
+    setHidden('replyBanner', true);
     hideMentionPopup();
   } catch (err) {
     showToast(err.message, 'error');
@@ -9548,46 +6403,31 @@ async function sendCurrentMessage() {
     sendingMessage = false;
     syncArchivedComposer();
     if (sameRoom() && state.view === 'chat' && !$('rightPanel').classList.contains('open') &&
-        [document.body, $('sendBtn'), $('msgInput')].includes(document.activeElement)) {
-      $('msgInput').focus();
-    }
+        [document.body, $('sendBtn'), $('msgInput')].includes(document.activeElement)) $('msgInput').focus();
   }
 }
 
-function composerChannel() {
-  return state.channel === 'all' ? $('postChannelSelect').value || defaultChannelForWorkspace() : state.channel;
-}
+const composerChannel = () => state.channel === 'all' ? $('postChannelSelect').value || defaultChannelForWorkspace() : state.channel;
 
 function composerRecipients(body) {
   const ch = composerChannel();
   const snap = runnerSnapshot();
   return resolveRecipients([$('subjectInput').value, body].filter(Boolean).join('\n'), {
-    agents: state.agents,
-    managed: managedAgentStates(),
-    aliases: state.publicConfig.aliases || {},
-    defaultHuman: state.publicConfig.defaultHuman || 'human',
-    sender: $('senderSelect').value || state.currentSender,
-    channel: ch,
-    channelLabel: channelLabel(ch),
-    reachability: state.reachability,
-    channelRoster: activeChannelRoster(ch),
-    runnersPaused: Boolean(snap?.paused),
-    deliveryMode: $('deliveryModeSelect')?.value === 'queue' ? 'queue' : 'steer',
+    agents: state.agents, managed: managedAgentStates(), aliases: state.publicConfig.aliases || {},
+    defaultHuman: state.publicConfig.defaultHuman || 'human', sender: $('senderSelect').value || state.currentSender,
+    channel: ch, channelLabel: channelLabel(ch), reachability: state.reachability, channelRoster: activeChannelRoster(ch),
+    runnersPaused: Boolean(snap?.paused), deliveryMode: $('deliveryModeSelect')?.value === 'queue' ? 'queue' : 'steer',
     liveRuns: Array.isArray(snap?.liveRuns) ? snap.liveRuns : Array.isArray(snap?.live) ? snap.live : [],
   });
 }
 
-let lastNotifyPreview = '';
-/** The preview and the submitted draft share one recipient calculation. */
 function updateNotifyBar() {
   const bar = $('notifyBar');
   if (!bar) return;
   const rawDraft = $('msgInput').value;
   const result = composerRecipients(rawDraft);
   const draftTrim = rawDraft.trim();
-  const isSlashBlind =
-    /^\/(?:blind\b|compare\s+(?:--blind|-b)\b)/i.test(draftTrim) ||
-    /^\/compare\s+(?:@[a-z0-9_-]+\s+)+(?:--blind|-b)\b/i.test(draftTrim);
+  const isSlashBlind = /^\/(?:blind\b|compare\s+(?:--blind|-b)\b)/i.test(draftTrim) || /^\/compare\s+(?:@[a-z0-9_-]+\s+)+(?:--blind|-b)\b/i.test(draftTrim);
   const plan = blindDraftPlan(result, state.publicConfig.defaultHuman);
   const missingForBlind = Boolean(state.blindCompose && !isSlashBlind && plan.hint);
   const blindControlHtml = isSlashBlind
@@ -9595,23 +6435,14 @@ function updateNotifyBar() {
     : state.blindCompose || !plan.hint
       ? `<button type="button" class="notify-blind-toggle${state.blindCompose ? ' is-active' : ''}" data-toggle-blind-compose="1" aria-pressed="${state.blindCompose ? 'true' : 'false'}" title="Seal answers until every mentioned AI submits (prevents anchoring)">${iconSvg('eyeOff')}<span>${state.blindCompose ? 'Blind ON' : 'Blind mode'}</span></button>`
       : '';
-  const blindHint = missingForBlind
-    ? `<span class="notify-blind-hint" role="status">${escHtml(plan.hint)}</span>`
-    : '';
+  const blindHint = missingForBlind ? `<span class="notify-blind-hint" role="status">${escHtml(plan.hint)}</span>` : '';
   const preview = renderNotifyBar(result, { uiMode: state.uiMode });
   const count = new Set([...result.recipients, ...result.everyoneTargets].map((r) => r.id)).size;
-  // On a short phone, leave space for Send and keep blind mode one tap away.
-  // Any warning still takes precedence over the compact recipient preview.
   const summary = count > 1
     ? `<button type="button" class="notify-count btn-secondary btn-xs" data-toggle-notify-list aria-controls="notifyList" aria-expanded="false">${result.everyone ? 'Everyone · ' : ''}${count} recipients ${iconSvg('chevronDown')}</button>`
     : '';
-  const html = summary
-    ? `${summary}<div class="notify-list" id="notifyList">${preview}</div>${blindControlHtml}${blindHint}`
-    : preview + blindControlHtml + blindHint;
-  if (html !== lastNotifyPreview) {
-    bar.innerHTML = html;
-    lastNotifyPreview = html;
-  }
+  const html = summary ? `${summary}<div class="notify-list" id="notifyList">${preview}</div>${blindControlHtml}${blindHint}` : preview + blindControlHtml + blindHint;
+  patchHtml(bar, html);
   state.blindNeedsAgents = missingForBlind;
   $('sendBtn').disabled = missingForBlind || $('msgInput').disabled || sendingMessage;
   bar.classList.toggle('hidden', !html || state.popupMode === 'mention');
@@ -9621,29 +6452,18 @@ function updateNotifyBar() {
 }
 
 function setComposerOptionsOpen(open) {
-  $('composerOptions').classList.toggle('hidden', !open);
+  setHidden('composerOptions', !open);
   $('composerOptionsBtn').setAttribute('aria-expanded', String(open));
   $('composerOptionsBtn').classList.toggle('active-toggle', open);
-  try {
-    localStorage.setItem('ahub_composer_options', open ? '1' : '0');
-  } catch {
-    /* per-viewer convenience only */
-  }
+  lsSet('ahub_composer_options', open ? '1' : '0');
 }
 
-/** Enter sends; Shift+Enter inserts a newline; keys pressed during IME composition never send. */
-function isSendKey(e) {
-  return e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
-}
+const isSendKey = (e) => e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
 
 let fileSearchTimer = null;
 let fileSearchSeq = 0;
 
-function cancelFileSearch() {
-  clearTimeout(fileSearchTimer);
-  fileSearchTimer = null;
-  fileSearchSeq++;
-}
+function cancelFileSearch() { clearTimeout(fileSearchTimer); fileSearchTimer = null; fileSearchSeq++; }
 
 function hideMentionPopup(keepSearch = false) {
   if (!keepSearch) cancelFileSearch();
@@ -9663,27 +6483,27 @@ function hideMentionPopup(keepSearch = false) {
 function selectPopupOption() {
   const popup = $('mentionPopup');
   const options = popup.querySelectorAll('.mention-option');
-  options.forEach((option, i) => {
-    option.classList.toggle('selected', i === state.mentionIdx);
-    option.setAttribute('aria-selected', String(i === state.mentionIdx));
+  options.forEach((opt, i) => {
+    opt.classList.toggle('selected', i === state.mentionIdx);
+    opt.setAttribute('aria-selected', String(i === state.mentionIdx));
   });
-  const selected = options[state.mentionIdx];
-  if (!selected) return;
-  $('msgInput').setAttribute('aria-activedescendant', selected.id);
-  const top = selected.offsetTop - 4;
-  const bottom = selected.offsetTop + selected.offsetHeight + 4;
+  const sel = options[state.mentionIdx];
+  if (!sel) return;
+  $('msgInput').setAttribute('aria-activedescendant', sel.id);
+  const top = sel.offsetTop - 4;
+  const bottom = sel.offsetTop + sel.offsetHeight + 4;
   if (top < popup.scrollTop) popup.scrollTop = top;
   else if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight;
 }
 
 function showMentionPopup() {
   const popup = $('mentionPopup');
-  popup.querySelectorAll('.mention-option').forEach((option, i) => {
-    option.id = 'mention-choice-' + i;
-    option.setAttribute('role', 'option');
-    option.tabIndex = -1;
+  popup.querySelectorAll('.mention-option').forEach((opt, i) => {
+    opt.id = 'mention-choice-' + i;
+    opt.setAttribute('role', 'option');
+    opt.tabIndex = -1;
   });
-  if (state.popupMode === 'mention') $('notifyBar').classList.add('hidden');
+  if (state.popupMode === 'mention') setHidden('notifyBar', true);
   popup.classList.remove('hidden');
   selectPopupOption();
 }
@@ -9691,53 +6511,39 @@ function showMentionPopup() {
 function renderMentionAndFilePopup() {
   const agents = state.mentionMatches || [];
   const files = state.fileMentionMatches || [];
-  const combined = [
-    ...agents.map((a) => ({ kind: 'agent', item: a })),
-    ...files.map((f) => ({ kind: 'file', item: f })),
-  ];
-  if (!combined.length) {
-    hideMentionPopup(Boolean(fileSearchTimer));
-    return;
-  }
+  const total = agents.length + files.length;
+  if (!total) return hideMentionPopup(Boolean(fileSearchTimer));
   state.popupMode = 'mention';
-  state.mentionIdx = Math.max(0, Math.min(state.mentionIdx, combined.length - 1));
+  state.mentionIdx = Math.max(0, Math.min(state.mentionIdx, total - 1));
   let idx = 0;
   let html = '';
   if (agents.length) {
     if (files.length) html += '<div class="mention-group-label mono-meta">@Agents</div>';
-    html += agents
-      .map((c) => {
-        const cur = idx++;
-        const detail = [c.role, c.matchedDetail || c.focus || c.model || c.client].filter(Boolean).join(' · ');
-        const title = ['@' + c.id, c.label, agentContext(c), c.status].filter(Boolean).join(' · ');
-        const badge = c.group
-          ? `<span class="agent-badge avatar-ring" aria-hidden="true">${iconSvg('users')}</span>`
-          : avatar(c, null, c.waiting ? 'listening' : c.presence || 'idle', state.publicConfig.defaultHuman);
-        return `<button type="button" class="mention-option mention-agent ${agentHueClass(c.id)} ${cur === state.mentionIdx ? 'selected' : ''}" data-pick-mention="${escHtml(c.id)}" title="${escHtml(title)}">
-          ${badge}
-          <span class="mention-person">
-            <span class="mention-handle"><strong>@${escHtml(c.id)}</strong>${c.label ? `<span>${escHtml(c.label)}</span>` : ''}</span>
-            ${detail ? `<span class="mention-detail">${escHtml(detail)}</span>` : ''}
-          </span>
-          <span class="mention-state${c.blocked ? ' is-blocked' : ''}">${escHtml(c.status)}</span>
-        </button>`;
-      })
-      .join('');
+    html += agents.map((c) => {
+      const cur = idx++;
+      const detail = [c.role, c.matchedDetail || c.focus || c.model || c.client].filter(Boolean).join(' · ');
+      const title = ['@' + c.id, c.label, agentContext(c), c.status].filter(Boolean).join(' · ');
+      const badge = c.group
+        ? `<span class="agent-badge avatar-ring" aria-hidden="true">${iconSvg('users')}</span>`
+        : avatar(c, null, c.waiting ? 'listening' : c.presence || 'idle', state.publicConfig.defaultHuman);
+      return `<button type="button" class="mention-option mention-agent ${agentHueClass(c.id)} ${cur === state.mentionIdx ? 'selected' : ''}" data-pick-mention="${escHtml(c.id)}" title="${escHtml(title)}">
+        ${badge}
+        <span class="mention-person">
+          <span class="mention-handle"><strong>@${escHtml(c.id)}</strong>${c.label ? `<span>${escHtml(c.label)}</span>` : ''}</span>
+          ${detail ? `<span class="mention-detail">${escHtml(detail)}</span>` : ''}
+        </span>
+        <span class="mention-state${c.blocked ? ' is-blocked' : ''}">${escHtml(c.status)}</span>
+      </button>`;
+    }).join('');
   }
   if (files.length) {
-    html += '<div class="mention-group-label mono-meta">@Files</div>';
-    html += files
-      .map((f) => {
-        const cur = idx++;
-        const fp = typeof f === 'string' ? f : f.path || '';
-        const name = typeof f === 'object' && f.name ? f.name : fp.split('/').pop();
-        const dir = typeof f === 'object' && f.dir ? f.dir : '';
-        return `<button type="button" class="mention-option ${cur === state.mentionIdx ? 'selected' : ''}" data-pick-file="${escHtml(fp)}">
-          <span class="mention-who">${iconSvg('file')} <strong>${escHtml(name)}</strong></span>
-          <span class="mono-meta">${escHtml(dir || fp)}</span>
-        </button>`;
-      })
-      .join('');
+    html += '<div class="mention-group-label mono-meta">@Files</div>' + files.map((f) => {
+      const cur = idx++;
+      const fp = typeof f === 'string' ? f : f.path || '';
+      const name = typeof f === 'object' && f.name ? f.name : fp.split('/').pop();
+      const dir = typeof f === 'object' && f.dir ? f.dir : '';
+      return `<button type="button" class="mention-option ${cur === state.mentionIdx ? 'selected' : ''}" data-pick-file="${escHtml(fp)}"><span class="mention-who">${iconSvg('file')} <strong>${escHtml(name)}</strong></span><span class="mono-meta">${escHtml(dir || fp)}</span></button>`;
+    }).join('');
   }
   $('mentionPopup').innerHTML = html;
   showMentionPopup();
@@ -9750,22 +6556,11 @@ function updateMentionAutocomplete() {
   const pos = box.selectionStart;
   if (pos !== box.selectionEnd) return hideMentionPopup();
   const before = box.value.slice(0, pos);
-
-  // Slash command & custom /skills completion when the draft starts with `/`
   if (before.startsWith('/')) {
-    const slashHits = matchSlashCommands(before, {
-      skills: state.skills,
-      simpleMode: state.uiMode === 'simple',
-    });
+    const slashHits = matchSlashCommands(before, { skills: state.skills, simpleMode: state.uiMode === 'simple' });
     const slashTail = before.slice(1);
     if (!isTeammateSession() && !/\s/.test(slashTail) && 'handoff'.startsWith(slashTail.toLowerCase()) && !slashHits.some((c) => c.title === '/handoff' || c.title === '/handoff @agent [note]')) {
-      slashHits.unshift({
-        insert: '/handoff @',
-        title: '/handoff @agent [note]',
-        hint: 'Hand off thread to another agent with portable context',
-        usage: '/handoff @agent [note]',
-        zeroArg: false,
-      });
+      slashHits.unshift({ insert: '/handoff @', title: '/handoff @agent [note]', hint: 'Hand off thread to another agent with portable context', usage: '/handoff @agent [note]', zeroArg: false });
     }
     if (slashHits.length) {
       state.popupMode = 'slash';
@@ -9773,36 +6568,27 @@ function updateMentionAutocomplete() {
       state.mentionMatches = [];
       state.fileMentionMatches = [];
       state.mentionIdx = Math.min(state.mentionIdx, state.slashMatches.length - 1);
-      $('mentionPopup').innerHTML = state.slashMatches
-        .map(
-          (c, i) =>
-            `<button type="button" class="mention-option ${i === state.mentionIdx ? 'selected' : ''}" data-pick-slash="${escHtml(c.insert)}" data-zero-arg="${c.zeroArg ? '1' : '0'}">
-               <span class="mention-who"><strong>${escHtml(c.title)}</strong>${c.isSkill ? ' <span class="tag-pill">skill</span>' : ''}</span>
-               <span class="mono-meta">${escHtml(c.hint)}</span>
-             </button>`,
-        )
-        .join('');
+      $('mentionPopup').innerHTML = state.slashMatches.map((c, i) =>
+        `<button type="button" class="mention-option ${i === state.mentionIdx ? 'selected' : ''}" data-pick-slash="${escHtml(c.insert)}" data-zero-arg="${c.zeroArg ? '1' : '0'}">
+          <span class="mention-who"><strong>${escHtml(c.title)}</strong>${c.isSkill ? ' <span class="tag-pill">skill</span>' : ''}</span>
+          <span class="mono-meta">${escHtml(c.hint)}</span>
+        </button>`,
+      ).join('');
       showMentionPopup();
       return;
     }
   }
-
   const match = mentionAtCursor(box.value, pos);
-  if (!match) {
-    hideMentionPopup();
-    return;
-  }
+  if (!match) return hideMentionPopup();
   const query = match.query;
-  const roleNames = [...new Set(Object.values(managedAgentStates()).map((m) => m.config.role))].filter(
-    (r) => r && !state.agents.some((a) => a.id === r),
-  );
+  const managedMap = managedAgentStates();
+  const roleNames = [...new Set(Object.values(managedMap).map((m) => m.config.role))].filter((r) => r && !state.agents.some((a) => a.id === r));
   const activeChannel = composerChannel();
   const activeChDisplay = channelLabel(activeChannel);
   const activeRoster = activeChannelRoster(activeChannel);
   const reachAgents = Array.isArray(state.reachability?.agents) ? state.reachability.agents : [];
   const reachById = new Map(reachAgents.filter((r) => r?.id).map((r) => [String(r.id).toLowerCase(), r]));
   const snap = runnerSnapshot();
-  const managedMap = managedAgentStates();
   const liveRunList = Array.isArray(snap?.liveRuns) ? snap.liveRuns : Array.isArray(snap?.live) ? snap.live : [];
   const busyAgents = new Set(liveRunList.map((r) => String(r?.agent || '').toLowerCase()).filter(Boolean));
   const deliveryModeVal = $('deliveryModeSelect')?.value === 'queue' ? 'queue' : 'steer';
@@ -9813,157 +6599,99 @@ function updateMentionAutocomplete() {
       if (snap?.paused) return 'runners paused';
       if (m.state?.budget_paused || m.state?.status === 'budget_paused') return 'budget paused';
       if (m.state?.auth_paused) return 'auth paused · /login';
-      if (busyAgents.has(low) || m.state?.status === 'running' || m.state?.status === 'awaiting_approval') {
-        return `busy · will ${deliveryModeVal}`;
-      }
+      if (busyAgents.has(low) || m.state?.status === 'running' || m.state?.status === 'awaiting_approval') return `busy · will ${deliveryModeVal}`;
     }
     if (!r) return '';
     if (r.auth_paused) return 'auth paused · /login';
     if (r.inbox_only) return r.status === 'offline' ? 'offline' : 'inbox';
-    if (r.state === 'listening') return 'listening';
-    if (r.state === 'push') return 'live push';
-    if (r.state === 'auto_wake') return 'auto-wake';
-    return r.cli_id ? 'manual' : 'manual IDE';
+    return { listening: 'listening', push: 'live push', auto_wake: 'auto-wake' }[r.state] || (r.cli_id ? 'manual' : 'manual IDE');
   };
   const registeredIds = new Set(state.agents.map((a) => String(a.id).toLowerCase()));
   const memberHint = (id, agentObj = null) => {
-    const mem = getAgentChannelMembership(id, {
-      channelRoster: activeRoster,
-      reachability: state.reachability,
-      channel: activeChannel,
-      agent: agentObj,
-    });
-    if (mem === 'kicked' || (activeRoster.restricted && mem !== 'member')) return `not in #${activeChDisplay}`;
-    return '';
+    const mem = getAgentChannelMembership(id, { channelRoster: activeRoster, reachability: state.reachability, channel: activeChannel, agent: agentObj });
+    return mem === 'kicked' || (activeRoster.restricted && mem !== 'member') ? `not in #${activeChDisplay}` : '';
   };
   const autoWakeExtras = reachAgents
     .filter((r) => r?.id && !registeredIds.has(String(r.id).toLowerCase()) && (r.state === 'auto_wake' || r.cli_id))
-    .map((r) => ({
-      id: r.id,
-      label: r.label && r.label.toLowerCase() !== String(r.id).toLowerCase() ? r.label : '',
-      status: memberHint(r.id) || reachStatusText(r) || 'auto-wake',
-      fallback: true,
-      blocked: Boolean(memberHint(r.id)),
-      aliases: r.cli_aliases,
-    }));
+    .map((r) => ({ id: r.id, label: r.label && r.label.toLowerCase() !== String(r.id).toLowerCase() ? r.label : '', status: memberHint(r.id) || reachStatusText(r) || 'auto-wake', fallback: true, blocked: Boolean(memberHint(r.id)), aliases: r.cli_aliases }));
   const allPreviewCount = Array.isArray(activeRoster.effective_all)
     ? activeRoster.effective_all.filter((id) => id !== String(state.currentSender || '').toLowerCase() && id !== String(state.publicConfig.defaultHuman || 'human').toLowerCase()).length
-    : computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
-        reachability: state.reachability,
-        channel: activeChannel,
-        channelRoster: activeRoster,
-      }).activeInRoomCount;
+    : computeRoomRosterBuckets(state.agents, managedMap, state.publicConfig.defaultHuman, { reachability: state.reachability, channel: activeChannel, channelRoster: activeRoster }).activeInRoomCount;
   const recent = state.recentAuthors.get(activeChannel);
   const cutoff = Date.now() - 86400000;
   const candidates = [
-    ...state.agents
-      .filter((a) => a.id !== state.currentSender && !a.metadata?.removed_at && !a.metadata?.retired_at)
-      .map((a) => {
-        const reach = reachById.get(String(a.id).toLowerCase()) || null;
-        const managed = managedMap[a.id];
-        const human = a.id === state.publicConfig.defaultHuman;
-        const elsewhere = managed?.config?.noChannels || (managed?.config?.channels?.length && !managed.config.channels.includes(activeChannel));
-        const notInRoom = human ? '' : memberHint(a.id, a);
-        const paused = managed && (snap?.paused || managed.state?.auth_paused || managed.state?.budget_paused);
-        const waiting = reach ? Boolean(reach.waiter_active || reach.state === 'push') : a.waiting;
-        const offline = !waiting && a.status === 'offline' && !['auto_wake', 'listening'].includes(reach?.state);
-        const status = human ? 'You' : notInRoom || (elsewhere ? 'other rooms' : managed?.config?.enabled === false ? 'disabled' : '') ||
-          reachStatusText(reach, a.id) || a.status;
-        return {
-          id: a.id, label: a.display_name && a.display_name !== a.id ? a.display_name : '', status,
-          client: a.client, model: a.model || managed?.config?.model, role: a.role || managed?.config?.role || a.metadata?.role,
-          focus: a.focus, metadata: a.metadata, aliases: reach?.cli_aliases, presence: a.status,
-          here: Boolean(recent?.get(a.id) >= cutoff || activeRoster.members?.includes(a.id) || managed?.config?.channels?.includes(activeChannel)),
-          blocked: Boolean(notInRoom || elsewhere || paused || managed?.config?.enabled === false),
-          waiting, offline, fallback: reach?.state === 'auto_wake',
-        };
-      }),
+    ...state.agents.filter((a) => a.id !== state.currentSender && !a.metadata?.removed_at && !a.metadata?.retired_at).map((a) => {
+      const reach = reachById.get(String(a.id).toLowerCase()) || null;
+      const managed = managedMap[a.id];
+      const human = a.id === state.publicConfig.defaultHuman;
+      const elsewhere = managed?.config?.noChannels || (managed?.config?.channels?.length && !managed.config.channels.includes(activeChannel));
+      const notInRoom = human ? '' : memberHint(a.id, a);
+      const paused = managed && (snap?.paused || managed.state?.auth_paused || managed.state?.budget_paused);
+      const waiting = reach ? Boolean(reach.waiter_active || reach.state === 'push') : a.waiting;
+      const offline = !waiting && a.status === 'offline' && !['auto_wake', 'listening'].includes(reach?.state);
+      const status = human ? 'You' : notInRoom || (elsewhere ? 'other rooms' : managed?.config?.enabled === false ? 'disabled' : '') || reachStatusText(reach, a.id) || a.status;
+      return {
+        id: a.id, label: a.display_name && a.display_name !== a.id ? a.display_name : '', status, client: a.client,
+        model: a.model || managed?.config?.model, role: a.role || managed?.config?.role || a.metadata?.role, focus: a.focus,
+        metadata: a.metadata, aliases: reach?.cli_aliases, presence: a.status,
+        here: Boolean(recent?.get(a.id) >= cutoff || activeRoster.members?.includes(a.id) || managed?.config?.channels?.includes(activeChannel)),
+        blocked: Boolean(notInRoom || elsewhere || paused || managed?.config?.enabled === false),
+        waiting, offline, fallback: reach?.state === 'auto_wake',
+      };
+    }),
     ...autoWakeExtras,
-    ...roleNames.flatMap((r) => [
-      { id: r, group: true, status: 'least busy' },
-      { id: `${r}*`, group: true, status: 'all instances' },
-    ]),
-    {
-      id: 'all',
-      group: true,
-      label: allPreviewCount > 0
-        ? `Notify ${allPreviewCount} ${allPreviewCount === 1 ? 'AI' : 'AIs'} in #${activeChDisplay}`
-        : `No AIs in #${activeChDisplay} yet`,
-      status: 'room',
-    },
+    ...roleNames.flatMap((r) => [{ id: r, group: true, status: 'least busy' }, { id: `${r}*`, group: true, status: 'all instances' }]),
+    { id: 'all', group: true, label: allPreviewCount > 0 ? `Notify ${allPreviewCount} ${allPreviewCount === 1 ? 'AI' : 'AIs'} in #${activeChDisplay}` : `No AIs in #${activeChDisplay} yet`, status: 'room' },
   ];
   state.slashMatches = [];
   state.mentionMatches = rankMentions(candidates, query);
-
-  if (state.uiMode !== 'simple') {
+  if (state.uiMode !== 'simple' && query.length >= 1) {
     const reqId = fileSearchSeq;
     const wsId = state.workspaceId || 'default';
-    if (query.length >= 1) {
-      fileSearchTimer = setTimeout(async () => {
-        try {
-          const res = await api(`/api/workspaces/${encodeURIComponent(wsId)}/files?q=${encodeURIComponent(query)}&limit=8`);
-          if (reqId !== fileSearchSeq || box.selectionStart !== pos || box.value.slice(0, pos) !== before || wsId !== (state.workspaceId || 'default')) return;
-          state.fileMentionMatches = Array.isArray(res?.files) ? res.files.slice(0, 8) : [];
-          renderMentionAndFilePopup();
-        } catch {
-          /* ignore */
-        } finally {
-          if (reqId === fileSearchSeq) fileSearchTimer = null;
-        }
-      }, 90);
-    } else {
-      state.fileMentionMatches = [];
-    }
-  } else {
-    state.fileMentionMatches = [];
+    fileSearchTimer = setTimeout(async () => {
+      try {
+        const res = await api(`/api/workspaces/${encodeURIComponent(wsId)}/files?q=${encodeURIComponent(query)}&limit=8`);
+        if (reqId !== fileSearchSeq || box.selectionStart !== pos || box.value.slice(0, pos) !== before || wsId !== (state.workspaceId || 'default')) return;
+        state.fileMentionMatches = Array.isArray(res?.files) ? res.files.slice(0, 8) : [];
+        renderMentionAndFilePopup();
+      } catch { /* ignore */ } finally {
+        if (reqId === fileSearchSeq) fileSearchTimer = null;
+      }
+    }, 90);
   }
-
   renderMentionAndFilePopup();
+}
+
+function finishComposerCompletion(box, value, caret, { kitchen = false, reautocomplete = false } = {}) {
+  box.value = value;
+  box.focus();
+  box.setSelectionRange(caret, caret);
+  hideMentionPopup();
+  if (reautocomplete) return updateMentionAutocomplete();
+  syncComposerRows(box, 2, 8);
+  persistCurrentDraft();
+  updateNotifyBar();
+  if (kitchen) renderKitchenBarUI();
 }
 
 function insertFileCompletion(filePath) {
   const box = $('msgInput');
   const pos = box.selectionStart;
-  const before = box.value.slice(0, pos);
-  const after = box.value.slice(pos);
-  const replaced = before.replace(/@[a-zA-Z0-9_./-]*$/, `\`${filePath}\` `);
-  box.value = replaced + after;
-  box.focus();
-  box.setSelectionRange(replaced.length, replaced.length);
+  const replaced = box.value.slice(0, pos).replace(/@[a-zA-Z0-9_./-]*$/, `\`${filePath}\` `);
   const curFiles = $('filesInput').value.split(',').map((s) => s.trim()).filter(Boolean);
-  if (!curFiles.includes(filePath)) {
-    $('filesInput').value = [...curFiles, filePath].join(', ');
-  }
-  hideMentionPopup();
-  syncComposerRows(box, 2, 8);
-  persistCurrentDraft();
-  updateNotifyBar();
+  if (!curFiles.includes(filePath)) $('filesInput').value = [...curFiles, filePath].join(', ');
+  finishComposerCompletion(box, replaced + box.value.slice(pos), replaced.length);
 }
 
-function insertSlashCompletion(insertText) {
-  const box = $('msgInput');
-  box.value = insertText;
-  box.focus();
-  box.setSelectionRange(insertText.length, insertText.length);
-  hideMentionPopup();
-  updateMentionAutocomplete();
-}
+const insertSlashCompletion = (insertText) => finishComposerCompletion($('msgInput'), insertText, insertText.length, { reautocomplete: true });
 
 function insertMentionCompletion(agentId) {
   const box = $('msgInput');
   const match = mentionAtCursor(box.value, box.selectionStart);
   if (!match) return hideMentionPopup();
   const after = box.value.slice(match.end);
-  const suffix = /^[\s,.!?:;)]/.test(after) ? '' : ' ';
-  const replaced = box.value.slice(0, match.start) + '@' + agentId + suffix;
-  box.value = replaced + after;
-  box.focus();
-  box.setSelectionRange(replaced.length, replaced.length);
-  hideMentionPopup();
-  syncComposerRows(box, 2, 8);
-  persistCurrentDraft();
-  updateNotifyBar();
-  renderKitchenBarUI();
+  const replaced = box.value.slice(0, match.start) + '@' + agentId + (/^[\s,.!?:;)]/.test(after) ? '' : ' ');
+  finishComposerCompletion(box, replaced + after, replaced.length, { kitchen: true });
 }
 
 // ---------------- Connect Apps Modal ----------------
@@ -9971,36 +6699,20 @@ function insertMentionCompletion(agentId) {
 let connectPreviewReq = 0;
 let connectPreviewTimer = null;
 
-function setupClientById(clientId) {
-  const list = Array.isArray(state.setupClientsData?.clients) ? state.setupClientsData.clients : [];
-  return list.find((c) => c && c.id === clientId) || null;
-}
+const setupClientById = (id) => (state.setupClientsData?.clients || []).find((c) => c?.id === id) || null;
+const configuredClientIds = () => new Set((state.setupClientsData?.clients || []).filter((c) => c?.configured).map((c) => c.id));
+const isAutoSetupClient = (id) => Boolean(CONNECT_APPS.find((a) => a.id === id)?.cliClient);
+const cleanConnectAgent = () => String(state.connectAgent || $('connectAgentName')?.value?.trim() || defaultConnectHandle(state.connectClient) || 'claude').trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9_-]/g, '') || 'claude';
 
-function configuredClientIds() {
-  const list = Array.isArray(state.setupClientsData?.clients) ? state.setupClientsData.clients : [];
-  return new Set(list.filter((c) => c && c.configured).map((c) => c.id));
-}
-
-function isAutoSetupClient(clientId) {
-  return Boolean(CONNECT_APPS.find((a) => a.id === clientId)?.cliClient);
-}
-
-function cleanConnectAgent() {
-  const raw = state.connectAgent || $('connectAgentName')?.value?.trim() || defaultConnectHandle(state.connectClient);
-  return String(raw || 'claude').trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9_-]/g, '') || 'claude';
-}
-
-function windowHandleOptions() {
-  return {
-    aliases: state.publicConfig.aliases || {},
-    defaultHuman: state.publicConfig.defaultHuman,
-    occupied: [
-      ...state.agents.map((a) => a.id),
-      ...Object.values(managedAgentStates()).flatMap((m) => [m.config?.id, m.config?.role]),
-      ...(state.reachability?.agents || []).flatMap((r) => [r.id, ...(r.cli_aliases || [])]),
-    ],
-  };
-}
+const windowHandleOptions = () => ({
+  aliases: state.publicConfig.aliases || {},
+  defaultHuman: state.publicConfig.defaultHuman,
+  occupied: [
+    ...state.agents.map((a) => a.id),
+    ...Object.values(managedAgentStates()).flatMap((m) => [m.config?.id, m.config?.role]),
+    ...(state.reachability?.agents || []).flatMap((r) => [r.id, ...(r.cli_aliases || [])]),
+  ],
+});
 
 function refreshWindowSetup() {
   const input = $('windowHandle');
@@ -10009,150 +6721,88 @@ function refreshWindowSetup() {
   if (!input.dataset.edited) input.value = suggestWindowHandle(cleanConnectAgent(), options);
   const result = sessionInstructions({ ...options, handle: input.value, role: $('windowRole').value, dedicated });
   const hint = $('windowSetupHint');
-  hint.textContent = result.error || (dedicated
-    ? `This connection will request @${result.handle} as its default.`
-    : 'Leave unchecked if unsure. Other windows keep their names.');
+  hint.textContent = result.error || (dedicated ? `This connection will request @${result.handle} as its default.` : 'Leave unchecked if unsure. Other windows keep their names.');
   hint.classList.toggle('is-error', Boolean(result.error));
   input.setAttribute('aria-invalid', String(Boolean(result.error)));
   $('copyWindowSetup').disabled = Boolean(result.error);
-  $('windowSetupText').classList.add('hidden');
+  setHidden('windowSetupText', true);
   return result;
 }
 
 function clearMintedToken() {
   state.mintedToken = null;
-  if ($('mintedTokenValue')) $('mintedTokenValue').textContent = '';
-  if ($('mintedTokenBox')) $('mintedTokenBox').classList.add('hidden');
+  setText('mintedTokenValue', '');
+  setHidden('mintedTokenBox', true);
 }
 
 function renderDetectedBarUI() {
   const bar = $('detectedClientsBar');
-  if (!bar) return;
-  if (state.setupClientsData && Array.isArray(state.setupClientsData.clients)) {
-    const html = renderSetupDetectedBar(state.setupClientsData, { applyingAll: state.setupApplyingAll });
-    bar.innerHTML = html;
-    bar.classList.toggle('hidden', !html);
-  }
+  if (!bar || !Array.isArray(state.setupClientsData?.clients)) return;
+  const html = renderSetupDetectedBar(state.setupClientsData, { applyingAll: state.setupApplyingAll });
+  bar.innerHTML = html;
+  bar.classList.toggle('hidden', !html);
 }
 
 function renderConnectBrowser() {
-  const catsEl = $('connectCategoryPills');
-  const gridEl = $('connectAppGrid');
-  if (catsEl) catsEl.innerHTML = renderConnectCategories(state.connectCategory, state.connectQuery);
-  if (gridEl) {
-    gridEl.innerHTML = renderConnectAppGrid({
-      category: state.connectCategory,
-      query: state.connectQuery,
-      activeClient: state.connectClient,
-      configuredIds: configuredClientIds(),
-      uiMode: state.uiMode,
-    });
+  if ($('connectCategoryPills')) $('connectCategoryPills').innerHTML = renderConnectCategories(state.connectCategory, state.connectQuery);
+  if ($('connectAppGrid')) {
+    $('connectAppGrid').innerHTML = renderConnectAppGrid({ category: state.connectCategory, query: state.connectQuery, activeClient: state.connectClient, configuredIds: configuredClientIds(), uiMode: state.uiMode });
   }
-  $('connectSearchClear')?.classList.toggle('hidden', !String(state.connectQuery || '').trim());
+  setHidden('connectSearchClear', !String(state.connectQuery || '').trim());
 }
 
 function renderConnectSnippet() {
   const agent = cleanConnectAgent();
   if ($('windowSetup')?.open && !$('windowHandle').dataset.edited) refreshWindowSetup();
-  const btn = $('mintTokenBtn');
-  if (btn) btn.textContent = `Generate token for @${agent}`;
-  const activeTok = state.mintedToken && state.mintedToken.agent_id === agent ? state.mintedToken.token : '';
+  setText('mintTokenBtn', `Generate token for @${agent}`);
+  const activeTok = state.mintedToken?.agent_id === agent ? state.mintedToken.token : '';
   const snippet = buildConnectSnippet(state.connectClient, agent, { ...state.publicConfig, remoteAccess: state.remoteAccess }, activeTok);
   const detailEl = $('connectDetailCard');
   if (!detailEl) return;
-
-  const activeInput = document.activeElement?.id === 'connectAgentName' ? document.activeElement : null;
-  const selStart = activeInput ? activeInput.selectionStart : null;
-  const selEnd = activeInput ? activeInput.selectionEnd : null;
-
-  detailEl.innerHTML = renderConnectDetails(snippet, {
-    runnersEnabled: Boolean(state.publicConfig.runnersEnabled),
-    agentName: agent,
-    localSetupAvailable: state.setupLocalAvailable,
-    setupClient: setupClientById(state.connectClient),
-    preview: state.setupPreview,
-    previewLoading: state.setupPreviewLoading,
-    applying: state.setupApplying,
-    applyResult: state.setupApplyResult,
-    manualOpen: state.connectManualOpen,
-    hooksStatus: state.setupHooksData,
-    hooksAvailable: state.setupHooksAvailable,
-    hooksBusy: state.setupHooksBusy,
-    hooksResult: state.setupHooksResult,
-    includeAsyncRewake: state.hooksIncludeAsyncRewake,
-    remoteAccess: state.remoteAccess,
-    remoteOriginsBusy: Boolean(state.remoteOriginsBusy),
+  preserveFocus(detailEl, '#connectAgentName', () => {
+    detailEl.innerHTML = renderConnectDetails(snippet, {
+      runnersEnabled: Boolean(state.publicConfig.runnersEnabled), agentName: agent, localSetupAvailable: state.setupLocalAvailable,
+      setupClient: setupClientById(state.connectClient), preview: state.setupPreview, previewLoading: state.setupPreviewLoading,
+      applying: state.setupApplying, applyResult: state.setupApplyResult, manualOpen: state.connectManualOpen,
+      hooksStatus: state.setupHooksData, hooksAvailable: state.setupHooksAvailable, hooksBusy: state.setupHooksBusy,
+      hooksResult: state.setupHooksResult, includeAsyncRewake: state.hooksIncludeAsyncRewake,
+      remoteAccess: state.remoteAccess, remoteOriginsBusy: Boolean(state.remoteOriginsBusy),
+    });
   });
-
-  if (activeInput) {
-    const restored = $('connectAgentName');
-    if (restored) {
-      restored.focus();
-      if (selStart != null && selEnd != null) {
-        try {
-          restored.setSelectionRange(selStart, selEnd);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
 }
 
 function updateConnectAgentInPlace(rawValue) {
   state.connectAgentCustom = true;
   state.connectAgent = String(rawValue || '');
   const agent = cleanConnectAgent();
-  const btn = $('mintTokenBtn');
-  if (btn) btn.textContent = `Generate token for @${agent}`;
-  const activeTok = state.mintedToken && state.mintedToken.agent_id === agent ? state.mintedToken.token : '';
+  setText('mintTokenBtn', `Generate token for @${agent}`);
+  const activeTok = state.mintedToken?.agent_id === agent ? state.mintedToken.token : '';
   const snippet = buildConnectSnippet(state.connectClient, agent, { ...state.publicConfig, remoteAccess: state.remoteAccess }, activeTok);
-  if ($('connectSnippetMeta')) $('connectSnippetMeta').textContent = snippet.meta || '';
-  if ($('connectSnippetCode')) $('connectSnippetCode').textContent = snippet.code || '';
+  setText('connectSnippetMeta', snippet.meta || '');
+  setText('connectSnippetCode', snippet.code || '');
   const detailEl = $('connectDetailCard');
   if (detailEl) {
-    detailEl.querySelectorAll('[data-step-handle]').forEach((el) => {
-      el.textContent = `@${agent}`;
-    });
-    detailEl.querySelectorAll('[data-setup-test-chat]').forEach((el) => {
-      el.dataset.setupTestChat = agent;
-    });
+    detailEl.querySelectorAll('[data-step-handle]').forEach((node) => { node.textContent = `@${agent}`; });
+    detailEl.querySelectorAll('[data-setup-test-chat]').forEach((node) => { node.dataset.setupTestChat = agent; });
   }
   clearTimeout(connectPreviewTimer);
-  connectPreviewTimer = setTimeout(() => {
-    loadConnectPreview();
-  }, 260);
+  connectPreviewTimer = setTimeout(() => loadConnectPreview(), 260);
 }
 
 async function loadConnectPreview() {
   const clientId = state.connectClient;
-  if (!isAutoSetupClient(clientId) || !state.setupLocalAvailable) {
-    state.setupPreview = null;
-    state.setupPreviewLoading = false;
-    return;
-  }
+  if (!isAutoSetupClient(clientId) || !state.setupLocalAvailable) { state.setupPreview = null; state.setupPreviewLoading = false; return; }
   const reqId = ++connectPreviewReq;
   state.setupPreviewLoading = true;
-  if ($('connectDialog')?.open && document.activeElement?.id !== 'connectAgentName') {
-    renderConnectSnippet();
-  }
+  if ($('connectDialog')?.open && document.activeElement?.id !== 'connectAgentName') renderConnectSnippet();
   try {
-    const res = await api('/api/setup/preview', {
-      method: 'POST',
-      body: JSON.stringify({
-        client: clientId,
-        agent: cleanConnectAgent(),
-        action: 'connect',
-      }),
-    });
+    const res = await postJson('/api/setup/preview', { client: clientId, agent: cleanConnectAgent(), action: 'connect' });
     if (reqId !== connectPreviewReq) return;
     state.setupPreview = res && res.ok !== false ? res : null;
   } catch (err) {
     if (reqId !== connectPreviewReq) return;
     state.setupPreview = null;
-    if (err?.status === 403) {
-      state.setupLocalAvailable = false;
-    }
+    if (err?.status === 403) state.setupLocalAvailable = false;
   } finally {
     if (reqId === connectPreviewReq) {
       state.setupPreviewLoading = false;
@@ -10165,7 +6815,7 @@ async function loadSetupClients({ keepApplyResult = false } = {}) {
   const bar = $('detectedClientsBar');
   try {
     const data = await api('/api/setup/clients');
-    if (data && Array.isArray(data.clients)) {
+    if (Array.isArray(data?.clients)) {
       state.setupClientsData = data;
       state.setupLocalAvailable = data.local_setup_available !== false;
       if (!keepApplyResult) state.setupApplyResult = null;
@@ -10175,18 +6825,14 @@ async function loadSetupClients({ keepApplyResult = false } = {}) {
       return data;
     }
   } catch {
-    // Route unavailable (e.g. legacy backend or remote access) — degrade gracefully to manual mode
     state.setupClientsData = null;
     state.setupLocalAvailable = false;
     if (bar) {
       try {
-        const scan = await api('/api/runner/detected-clients');
-        const html = renderDetectedClients(scan);
+        const html = renderDetectedClients(await api('/api/runner/detected-clients'));
         bar.innerHTML = html;
         bar.classList.toggle('hidden', !html);
-      } catch {
-        bar.classList.add('hidden');
-      }
+      } catch { bar.classList.add('hidden'); }
     }
     renderConnectBrowser();
     renderConnectSnippet();
@@ -10197,28 +6843,16 @@ async function loadSetupClients({ keepApplyResult = false } = {}) {
 async function applyConnectSetup(action = 'connect') {
   const clientId = state.connectClient;
   if (!isAutoSetupClient(clientId) || state.setupApplying) return;
-  const agent = cleanConnectAgent();
   state.setupApplying = true;
   state.setupApplyResult = null;
   renderConnectSnippet();
   try {
-    const res = await api('/api/setup/apply', {
-      method: 'POST',
-      body: JSON.stringify({
-        client: clientId,
-        agent,
-        action,
-      }),
-    });
+    const res = await postJson('/api/setup/apply', { client: clientId, agent: cleanConnectAgent(), action });
     state.setupApplyResult = res || { ok: true, action, connected: action !== 'disconnect', results: [] };
     const first = Array.isArray(res?.results) ? res.results[0] : null;
     const label = first?.label || CONNECT_APPS.find((a) => a.id === clientId)?.label || clientId;
     if (res?.ok !== false && !first?.error) {
-      showToast(
-        action === 'disconnect' ? `Disconnected ${label}` : `Connected ${label} (backup saved)`,
-        action === 'disconnect' ? 'info' : 'success',
-        3200,
-      );
+      showToast(action === 'disconnect' ? `Disconnected ${label}` : `Connected ${label} (backup saved)`, action === 'disconnect' ? 'info' : 'success', 3200);
     } else if (first?.error) {
       state.setupApplyResult = { ok: false, error: first.error };
       showToast(first.error, 'error', 4000);
@@ -10238,18 +6872,13 @@ async function applyConnectSetup(action = 'connect') {
 
 async function applyConnectAllDetected() {
   if (state.setupApplyingAll || !state.setupLocalAvailable) return;
-  const clients = Array.isArray(state.setupClientsData?.clients) ? state.setupClientsData.clients : [];
-  const targets = clients.filter((c) => c && c.detected && !c.configured).map((c) => c.id);
+  const targets = (state.setupClientsData?.clients || []).filter((c) => c?.detected && !c.configured).map((c) => c.id);
   if (!targets.length) return;
   state.setupApplyingAll = true;
   renderDetectedBarUI();
   try {
-    const res = await api('/api/setup/apply', {
-      method: 'POST',
-      body: JSON.stringify({ clients: targets, action: 'connect' }),
-    });
-    const results = Array.isArray(res?.results) ? res.results : [];
-    const okCount = results.filter((r) => r && !r.error).length || targets.length;
+    const res = await postJson('/api/setup/apply', { clients: targets, action: 'connect' });
+    const okCount = (res?.results || []).filter((r) => r && !r.error).length || targets.length;
     showToast(`Connected ${okCount} detected ${okCount === 1 ? 'app' : 'apps'} (backups saved)`, 'success', 3500);
     await loadSetupClients({ keepApplyResult: false });
     await loadConnectPreview();
@@ -10269,15 +6898,7 @@ function testConnectedAgentInChat(handle) {
   if ($('connectDialog')?.open) $('connectDialog').close();
   switchView('chat');
   const box = $('msgInput');
-  if (box) {
-    box.value = `@${clean} hello`;
-    syncComposerRows(box, 2, 8);
-    persistCurrentDraft();
-    updateNotifyBar();
-    renderKitchenBarUI();
-    box.focus();
-    box.setSelectionRange(box.value.length, box.value.length);
-  }
+  if (box) finishComposerCompletion(box, `@${clean} hello`, `@${clean} hello`.length, { kitchen: true });
 }
 
 async function loadSetupHooks() {
@@ -10287,9 +6908,7 @@ async function loadSetupHooks() {
       state.setupHooksData = data;
       state.setupHooksAvailable = true;
       const cc = data.clients?.['claude-code'] || data.clients?.claude || data['claude-code'] || data.claude;
-      if (cc && cc.installed && typeof cc.includeAsyncRewake === 'boolean') {
-        state.hooksIncludeAsyncRewake = cc.includeAsyncRewake;
-      }
+      if (cc?.installed && typeof cc.includeAsyncRewake === 'boolean') state.hooksIncludeAsyncRewake = cc.includeAsyncRewake;
       if ($('connectDialog')?.open) renderConnectSnippet();
       return data;
     }
@@ -10309,45 +6928,22 @@ async function applySetupHooks(clientKey, action = 'install') {
   state.setupHooksResult = null;
   renderConnectSnippet();
   try {
-    const res = await api('/api/setup/hooks', {
-      method: 'POST',
-      body: JSON.stringify({
-        client: clientKey,
-        action,
-        ...(includeAsyncRewake !== undefined ? { includeAsyncRewake } : {}),
-      }),
-    });
+    const res = await postJson('/api/setup/hooks', { client: clientKey, action, ...(includeAsyncRewake !== undefined ? { includeAsyncRewake } : {}) });
     const label = clientKey === 'claude-code' ? 'Claude Code' : clientKey === 'cursor' ? 'Cursor' : 'Antigravity';
-    state.setupHooksResult = {
-      ok: true,
-      client: clientKey,
-      action,
-      backup: res?.backup || res?.backupPath || '',
-      path: res?.configPath || res?.path || '',
-    };
+    state.setupHooksResult = { ok: true, client: clientKey, action, backup: res?.backup || res?.backupPath || '', path: res?.configPath || res?.path || '' };
     showToast(
       clientKey === 'cursor'
-        ? action === 'uninstall'
-          ? 'Removed Cursor Pre-Edit Lock Guard'
-          : 'Enabled Cursor Pre-Edit Lock Guard (backup saved)'
-        : action === 'uninstall'
-          ? `Removed ${label} auto-push hooks`
-          : clientKey === 'claude-code'
-            ? `Enabled ${label} auto-push hooks + Pre-Edit Lock Guard (backup saved)`
+        ? action === 'uninstall' ? 'Removed Cursor Pre-Edit Lock Guard' : 'Enabled Cursor Pre-Edit Lock Guard (backup saved)'
+        : action === 'uninstall' ? `Removed ${label} auto-push hooks`
+          : clientKey === 'claude-code' ? `Enabled ${label} auto-push hooks + Pre-Edit Lock Guard (backup saved)`
             : `Enabled ${label} auto-push hooks (backup saved)`,
-      action === 'uninstall' ? 'info' : 'success',
-      3200,
+      action === 'uninstall' ? 'info' : 'success', 3200,
     );
     await loadSetupHooks();
     loadReachability().catch(() => {});
   } catch (err) {
     if (err?.status === 403) state.setupHooksAvailable = false;
-    state.setupHooksResult = {
-      ok: false,
-      client: clientKey,
-      action,
-      error: err?.message || 'Could not update hooks automatically.',
-    };
+    state.setupHooksResult = { ok: false, client: clientKey, action, error: err?.message || 'Could not update hooks automatically.' };
     showToast(err?.message || 'Hook setup failed', 'error', 4000);
   } finally {
     state.setupHooksBusy = false;
@@ -10361,47 +6957,28 @@ async function loadRemoteAccess() {
     const data = await getRemoteAccess();
     if (data && data.ok !== false) {
       state.remoteAccess = data;
-      if (state.settingsData?.effective && Array.isArray(data.allowedOrigins)) {
-        state.settingsData.effective = { ...state.settingsData.effective, allowedOrigins: data.allowedOrigins };
-      }
+      if (state.settingsData?.effective && Array.isArray(data.allowedOrigins)) state.settingsData.effective = { ...state.settingsData.effective, allowedOrigins: data.allowedOrigins };
       if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
       if ($('connectDialog')?.open && state.connectClient === 'chatgpt') renderConnectSnippet();
       return data;
     }
-  } catch {
-    /* endpoint optional or restricted to owner */
-  }
+  } catch { /* optional or owner-only */ }
   return null;
 }
 
 async function toggleChatGPTOrigins() {
   if (isTeammateSession() || state.remoteOriginsBusy) return;
-  const currentlyEnabled = Boolean(state.remoteAccess?.chatgptOriginsEnabled);
-  const nextEnable = !currentlyEnabled;
+  const nextEnable = !state.remoteAccess?.chatgptOriginsEnabled;
   state.remoteOriginsBusy = true;
   if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
   if ($('connectDialog')?.open && state.connectClient === 'chatgpt') renderConnectSnippet();
   try {
     const res = await updateRemoteOrigins({ enableChatGPT: nextEnable });
-    const nextOrigins = Array.isArray(res?.allowedOrigins)
-      ? res.allowedOrigins
-      : Array.isArray(state.remoteAccess?.allowedOrigins)
-        ? state.remoteAccess.allowedOrigins
-        : [];
+    const nextOrigins = Array.isArray(res?.allowedOrigins) ? res.allowedOrigins : Array.isArray(state.remoteAccess?.allowedOrigins) ? state.remoteAccess.allowedOrigins : [];
     const nextEnabled = typeof res?.chatgptOriginsEnabled === 'boolean' ? res.chatgptOriginsEnabled : nextEnable;
-    state.remoteAccess = {
-      ...(state.remoteAccess || {}),
-      allowedOrigins: nextOrigins,
-      chatgptOriginsEnabled: nextEnabled,
-    };
-    if (state.settingsData?.effective) {
-      state.settingsData.effective = { ...state.settingsData.effective, allowedOrigins: nextOrigins };
-    }
-    showToast(
-      nextEnabled ? 'Allowed ChatGPT origins (chatgpt.com)' : 'Disabled ChatGPT origins (chatgpt.com)',
-      nextEnabled ? 'success' : 'info',
-      2800,
-    );
+    state.remoteAccess = { ...(state.remoteAccess || {}), allowedOrigins: nextOrigins, chatgptOriginsEnabled: nextEnabled };
+    if (state.settingsData?.effective) state.settingsData.effective = { ...state.settingsData.effective, allowedOrigins: nextOrigins };
+    showToast(nextEnabled ? 'Allowed ChatGPT origins (chatgpt.com)' : 'Disabled ChatGPT origins (chatgpt.com)', nextEnabled ? 'success' : 'info', 2800);
     await loadRemoteAccess();
   } catch (err) {
     showToast(err?.message || 'Could not update ChatGPT origins', 'error', 4000);
@@ -10414,21 +6991,12 @@ async function toggleChatGPTOrigins() {
 
 function selectConnectClient(clientId, { ensureVisible = false } = {}) {
   if (!clientId) return;
-  state.connectClient = clientId;
-  state.connectManualOpen = null;
-  state.setupApplyResult = null;
-  state.setupHooksResult = null;
-  state.setupPreview = null;
-  if (!state.connectAgentCustom) {
-    state.connectAgent = defaultConnectHandle(clientId);
-  }
-  if (ensureVisible) {
-    const visible = filterConnectApps(state.connectCategory, state.connectQuery);
-    if (!visible.some((a) => a.id === clientId)) {
-      state.connectCategory = 'all';
-      state.connectQuery = '';
-      if ($('connectSearchInput')) $('connectSearchInput').value = '';
-    }
+  Object.assign(state, { connectClient: clientId, connectManualOpen: null, setupApplyResult: null, setupHooksResult: null, setupPreview: null });
+  if (!state.connectAgentCustom) state.connectAgent = defaultConnectHandle(clientId);
+  if (ensureVisible && !filterConnectApps(state.connectCategory, state.connectQuery).some((a) => a.id === clientId)) {
+    state.connectCategory = 'all';
+    state.connectQuery = '';
+    if ($('connectSearchInput')) $('connectSearchInput').value = '';
   }
   renderConnectBrowser();
   renderConnectSnippet();
@@ -10436,25 +7004,19 @@ function selectConnectClient(clientId, { ensureVisible = false } = {}) {
   if (clientId === 'chatgpt' && !state.remoteAccess) loadRemoteAccess();
 }
 
-function renderScopedTokensUI() {
-  const list = $('scopedTokenList');
-  if (!list) return;
-  list.innerHTML = renderScopedTokensList(state.scopedTokens);
-}
+const renderScopedTokensUI = () => { if ($('scopedTokenList')) $('scopedTokenList').innerHTML = renderScopedTokensList(state.scopedTokens); };
 
 async function loadScopedTokens() {
-  const sec = $('scopedTokensSection');
-  const details = $('scopedTokensDetails');
-  if (!sec) return;
+  if (!$('scopedTokensSection')) return;
   try {
     const data = await api('/api/tokens');
     state.scopedTokens = Array.isArray(data.tokens) ? data.tokens : [];
-    sec.classList.remove('hidden');
-    details?.classList.remove('hidden');
+    setHidden('scopedTokensSection', false);
+    setHidden('scopedTokensDetails', false);
     renderScopedTokensUI();
   } catch {
-    sec.classList.add('hidden');
-    details?.classList.add('hidden');
+    setHidden('scopedTokensSection', true);
+    setHidden('scopedTokensDetails', true);
   }
 }
 
@@ -10463,14 +7025,9 @@ function openConnectDialog() {
   $('windowSetup').open = false;
   $('windowSetupForm').reset();
   delete $('windowHandle').dataset.edited;
-  state.connectManualOpen = null;
-  state.setupApplyResult = null;
-  state.setupHooksResult = null;
-  state.setupPreview = null;
-  if (!state.connectAgentCustom) {
-    state.connectAgent = defaultConnectHandle(state.connectClient);
-  }
-  if ($('tokenErr')) $('tokenErr').textContent = '';
+  Object.assign(state, { connectManualOpen: null, setupApplyResult: null, setupHooksResult: null, setupPreview: null });
+  if (!state.connectAgentCustom) state.connectAgent = defaultConnectHandle(state.connectClient);
+  setText('tokenErr', '');
   if ($('connectSearchInput')) $('connectSearchInput').value = state.connectQuery || '';
   renderConnectBrowser();
   renderConnectSnippet();
@@ -10484,15 +7041,11 @@ function openConnectDialog() {
 
 // ---------------- v3.8.0: 30-Second First-Run Wizard & Push-to-Talk Voice Dictation ----------------
 
-function selectedStarterIds() {
-  return Array.from(document.querySelectorAll('#starterParticipants input:checked'), (box) => box.value);
-}
+const selectedStarterIds = () => Array.from(document.querySelectorAll('#starterParticipants input:checked'), (b) => b.value);
 
 function roomStarterParticipants(buckets) {
   const channel = composerChannel();
-  const active = buckets || computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
-    reachability: state.reachability, channel, channelRoster: activeChannelRoster(channel),
-  });
+  const active = buckets || computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, { reachability: state.reachability, channel, channelRoster: activeChannelRoster(channel) });
   return starterParticipants(active, { channel, sender: state.currentSender, paused: runnerSnapshot()?.paused });
 }
 
@@ -10500,10 +7053,10 @@ function syncStarterParticipants(buckets, selected = selectedStarterIds()) {
   const slot = $('starterParticipants');
   if (!slot) return;
   const participants = roomStarterParticipants(buckets);
-  const signature = JSON.stringify(participants);
-  if (slot.dataset.signature !== signature) {
+  const sig = JSON.stringify(participants);
+  if (slot.dataset.signature !== sig) {
     const focused = slot.contains(document.activeElement) ? document.activeElement.value : '';
-    slot.dataset.signature = signature;
+    slot.dataset.signature = sig;
     slot.innerHTML = renderStarterParticipants(participants);
     for (const box of slot.querySelectorAll('input')) {
       box.checked = selected.includes(box.value);
@@ -10513,14 +7066,10 @@ function syncStarterParticipants(buckets, selected = selectedStarterIds()) {
   const count = selectedStarterIds().length;
   const grid = $('onboardingBody').querySelector('.onboarding-starter-grid');
   grid.classList.toggle('hidden', participants.length === 0);
-  for (const btn of grid.querySelectorAll('button')) {
-    btn.disabled = state.onboardingConnecting || count < Number(btn.dataset.minAgents);
-  }
+  for (const btn of grid.querySelectorAll('button')) btn.disabled = state.onboardingConnecting || count < Number(btn.dataset.minAgents);
   const hint = $('starterRecipientHint');
   if (hint) {
-    const next = count === 0 ? 'Choose who should receive your draft.'
-      : count < 2 ? 'Ready to check the connection. Select a second AI for the other drafts.'
-      : `${count} selected. Pick a draft to edit before sending.`;
+    const next = count === 0 ? 'Choose who should receive your draft.' : count < 2 ? 'Ready to check the connection. Select a second AI for the other drafts.' : `${count} selected. Pick a draft to edit before sending.`;
     if (hint.textContent !== next) hint.textContent = next;
   }
 }
@@ -10530,11 +7079,7 @@ function renderOnboardingWizardUI() {
   if (!body) return;
   const selected = selectedStarterIds();
   const wasOpen = body.querySelector('.onboarding-prompts')?.open;
-  body.innerHTML = renderOnboardingWizard(state.onboarding || {}, {
-    connecting: Boolean(state.onboardingConnecting),
-    connectResult: state.onboardingResult,
-    includeLockGuards: state.onboardingIncludeLockGuards !== false,
-  });
+  body.innerHTML = renderOnboardingWizard(state.onboarding || {}, { connecting: Boolean(state.onboardingConnecting), connectResult: state.onboardingResult, includeLockGuards: state.onboardingIncludeLockGuards !== false });
   if (wasOpen) body.querySelector('.onboarding-prompts').open = true;
   syncStarterParticipants(null, selected);
 }
@@ -10549,20 +7094,13 @@ async function openOnboardingWizard({ refresh = true } = {}) {
   if (refresh) {
     try {
       const status = await getOnboardingStatus();
-      if (status && status.ok !== false) {
-        state.onboarding = status;
-        if (dlg.open) renderOnboardingWizardUI();
-      }
-    } catch {
-      /* keep fallback state */
-    }
+      if (status && status.ok !== false) { state.onboarding = status; if (dlg.open) renderOnboardingWizardUI(); }
+    } catch { /* keep fallback state */ }
   }
 }
 
 async function checkOnboardingAutoOpen() {
   if (isTeammateSession() || state.onboardingAutoChecked) return;
-  // The companion has just completed its own pairing flow. Leave desktop
-  // setup available in Settings without starting a second wizard here.
   if (typeof window.__ahubChangeRoom === 'function') return;
   state.onboardingAutoChecked = true;
   try {
@@ -10573,9 +7111,7 @@ async function checkOnboardingAutoOpen() {
       renderOnboardingWizardUI();
       $('onboardingDialog')?.showModal();
     }
-  } catch {
-    /* endpoint optional */
-  }
+  } catch { /* endpoint optional */ }
 }
 
 async function handleOnboardingConnectAll() {
@@ -10584,24 +7120,13 @@ async function handleOnboardingConnectAll() {
   state.onboardingResult = null;
   renderOnboardingWizardUI();
   try {
-    const res = await onboardingConnectAll({
-      includeLockGuards: state.onboardingIncludeLockGuards !== false,
-    });
+    const res = await onboardingConnectAll({ includeLockGuards: state.onboardingIncludeLockGuards !== false });
     state.onboardingResult = res || { ok: true, connected: [], skipped: [], hooksInstalled: [], backups: [], summary: 'Setup complete.' };
     showToast(res?.summary || 'Connected detected AI tools', 'success', 3400);
-    const [freshStatus] = await Promise.all([
-      getOnboardingStatus().catch(() => null),
-      loadOverview().catch(() => {}),
-      loadReachability().catch(() => {}),
-    ]);
-    if (freshStatus && freshStatus.ok !== false) {
-      state.onboarding = freshStatus;
-    }
+    const [freshStatus] = await Promise.all([getOnboardingStatus().catch(() => null), loadOverview().catch(() => {}), loadReachability().catch(() => {})]);
+    if (freshStatus && freshStatus.ok !== false) state.onboarding = freshStatus;
   } catch (err) {
-    state.onboardingResult = {
-      ok: false,
-      error: err?.message || 'Could not auto-connect detected tools.',
-    };
+    state.onboardingResult = { ok: false, error: err?.message || 'Could not auto-connect detected tools.' };
     showToast(state.onboardingResult.error, 'error', 4000);
   } finally {
     state.onboardingConnecting = false;
@@ -10611,31 +7136,18 @@ async function handleOnboardingConnectAll() {
 
 async function handleOnboardingDismiss() {
   if (isTeammateSession()) return;
-  try {
-    await dismissOnboarding();
-  } catch {
-    /* still close locally */
-  }
+  await dismissOnboarding().catch(() => {});
   state.onboarding = { ...(state.onboarding || {}), dismissed: true, showWizard: false };
   if ($('onboardingDialog')?.open) $('onboardingDialog').close();
 }
 
 function bindOnboardingWizardEvents() {
-  $('onboardingBody')?.addEventListener('toggle', (e) => {
-    if (e.target.matches('.onboarding-prompts') && e.target.open && window.innerWidth <= 600 &&
-        e.target.querySelector('summary') === document.activeElement) {
-      e.target.scrollIntoView({ block: 'start' });
-    }
+  bindDialog('onboardingDialog', 'closeOnboardingBtn');
+  on('onboardingBody', 'toggle', (e) => {
+    if (e.target.matches('.onboarding-prompts') && e.target.open && window.innerWidth <= 600 && e.target.querySelector('summary') === document.activeElement) e.target.scrollIntoView({ block: 'start' });
   }, true);
-  $('closeOnboardingBtn')?.addEventListener('click', () => $('onboardingDialog')?.close());
-  $('onboardingDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('onboardingDialog')) $('onboardingDialog').close();
-  });
-  $('onboardingBody')?.addEventListener('change', (e) => {
-    if (e.target.name === 'starterRecipient') {
-      syncStarterParticipants();
-      return;
-    }
+  on('onboardingBody', 'change', (e) => {
+    if (e.target.name === 'starterRecipient') return syncStarterParticipants();
     const cb = e.target.closest('#onboardingLockGuardsCheck');
     if (cb) {
       state.onboardingIncludeLockGuards = Boolean(cb.checked);
@@ -10643,30 +7155,14 @@ function bindOnboardingWizardEvents() {
       if (label) label.textContent = cb.checked ? 'Connect all with file protection' : 'Connect all';
     }
   });
-  $('onboardingBody')?.addEventListener('click', async (e) => {
-    if (e.target.closest('[data-onboarding-connect-all]')) {
-      await handleOnboardingConnectAll();
-      return;
-    }
-    if (e.target.closest('[data-onboarding-dismiss]')) {
-      await handleOnboardingDismiss();
-      return;
-    }
-    if (e.target.closest('[data-onboarding-open-connect]')) {
-      $('onboardingDialog')?.close();
-      openConnectDialog();
-      return;
-    }
-    const starterBtn = e.target.closest('[data-onboarding-starter-prompt]');
-    if (starterBtn) {
-      const prompt = String(starterBtn.dataset.onboardingStarterPrompt || '').trim();
-      const isBlind = starterBtn.dataset.onboardingStarterBlind === '1';
-      const result = starterDraft(prompt, selectedStarterIds(), roomStarterParticipants(), Number(starterBtn.dataset.minAgents));
-      if (result.error) {
-        syncStarterParticipants();
-        if ($('starterRecipientHint')) $('starterRecipientHint').textContent = result.error;
-        return;
-      }
+  delegate('onboardingBody', {
+    '[data-onboarding-connect-all]': () => handleOnboardingConnectAll(),
+    '[data-onboarding-dismiss]': () => handleOnboardingDismiss(),
+    '[data-onboarding-open-connect]': () => { $('onboardingDialog')?.close(); openConnectDialog(); },
+    '[data-onboarding-starter-prompt]': async (btn) => {
+      const isBlind = btn.dataset.onboardingStarterBlind === '1';
+      const result = starterDraft(String(btn.dataset.onboardingStarterPrompt || '').trim(), selectedStarterIds(), roomStarterParticipants(), Number(btn.dataset.minAgents));
+      if (result.error) { syncStarterParticipants(); return setText('starterRecipientHint', result.error); }
       const box = $('msgInput');
       if (box.disabled) return showToast('Open a writable room first.', 'info');
       if (box.value.trim() && !window.confirm('Replace the current message draft with this starter?')) return;
@@ -10678,49 +7174,32 @@ function bindOnboardingWizardEvents() {
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
       showToast(isBlind ? 'Blind comparison ready to edit' : 'Draft ready to edit', 'success', 2400);
-    }
+    },
   });
 }
 
-function getSpeechRecognitionCtor() {
-  if (typeof window === 'undefined') return null;
-  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
-}
+const getSpeechRecognitionCtor = () => typeof window === 'undefined' ? null : window.SpeechRecognition || window.webkitSpeechRecognition || null;
 
 function syncVoiceDictationUI() {
   const btn = $('voiceDictateBtn');
-  const pill = $('voiceLivePill');
-  const textEl = $('voiceLiveText');
   const supported = Boolean(getSpeechRecognitionCtor());
   const active = Boolean(state.voice.active);
   if (btn) {
     btn.setAttribute('aria-pressed', String(active));
     btn.classList.toggle('is-recording', active);
     btn.classList.toggle('is-unsupported', !supported);
-    btn.title = !supported
-      ? 'Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API'
-      : active
-        ? 'Stop voice dictation (Alt+V or Esc)'
-        : 'Voice dictation (Alt+V)';
+    btn.title = !supported ? 'Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API' : active ? 'Stop voice dictation (Alt+V or Esc)' : 'Voice dictation (Alt+V)';
   }
-  if (pill) {
-    pill.hidden = !active;
-  }
-  if (textEl) {
-    textEl.textContent = state.voice.interim
-      ? state.voice.interim
-      : 'Listening… speak now (Alt+V or Esc to stop)';
-  }
+  if ($('voiceLivePill')) $('voiceLivePill').hidden = !active;
+  setText('voiceLiveText', state.voice.interim || 'Listening… speak now (Alt+V or Esc to stop)');
 }
 
-function appendVoiceTranscript(rawTranscript) {
-  const snippet = String(rawTranscript || '').trim();
-  if (!snippet) return;
+function appendVoiceTranscript(raw) {
+  const snippet = String(raw || '').trim();
   const box = $('msgInput') || $('msgBody');
-  if (!box || box.disabled) return;
+  if (!snippet || !box || box.disabled) return;
   const prev = box.value;
-  const sep = prev && !/[\s\n]$/.test(prev) ? ' ' : '';
-  box.value = `${prev}${sep}${snippet}`;
+  box.value = `${prev}${prev && !/[\s\n]$/.test(prev) ? ' ' : ''}${snippet}`;
   box.dispatchEvent(new Event('input', { bubbles: true }));
   box.focus();
   box.setSelectionRange(box.value.length, box.value.length);
@@ -10728,59 +7207,29 @@ function appendVoiceTranscript(rawTranscript) {
 
 function stopVoiceDictation() {
   const rec = state.voice.recognition;
-  state.voice.recognition = null;
-  state.voice.active = false;
-  state.voice.interim = '';
-  if (rec) {
-    try {
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      rec.stop();
-    } catch {
-      /* ignore already stopped recognition */
-    }
-  }
+  Object.assign(state.voice, { recognition: null, active: false, interim: '' });
+  if (rec) { try { rec.onresult = rec.onerror = rec.onend = null; rec.stop(); } catch { /* already stopped */ } }
   syncVoiceDictationUI();
 }
 
 function toggleVoiceDictation() {
-  if (state.voice.active) {
-    stopVoiceDictation();
-    return;
-  }
-  const SpeechRecognitionCtor = getSpeechRecognitionCtor();
-  if (!SpeechRecognitionCtor) {
-    syncVoiceDictationUI();
-    showToast('Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API', 'info', 4200);
-    return;
-  }
-  const box = $('msgInput') || $('msgBody');
-  if (box?.disabled) {
-    showToast('This channel is archived and read-only.', 'info', 2400);
-    return;
-  }
+  if (state.voice.active) return stopVoiceDictation();
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) return syncVoiceDictationUI(), showToast('Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API', 'info', 4200);
+  if (($('msgInput') || $('msgBody'))?.disabled) return showToast('This channel is archived and read-only.', 'info', 2400);
   try {
-    const rec = new SpeechRecognitionCtor();
-    rec.continuous = true;
-    rec.interimResults = true;
+    const rec = new Ctor();
+    rec.continuous = rec.interimResults = true;
     rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
-    rec.onstart = () => {
-      state.voice.active = true;
-      state.voice.interim = '';
-      syncVoiceDictationUI();
-    };
+    rec.onstart = () => { state.voice.active = true; state.voice.interim = ''; syncVoiceDictationUI(); };
     rec.onresult = (event) => {
-      let finalChunk = '';
-      let interimChunk = '';
-      const startIdx = Number(event?.resultIndex || 0);
-      const results = event?.results || [];
-      for (let i = startIdx; i < results.length; i++) {
-        const res = results[i];
-        const text = String(res?.[0]?.transcript || '');
+      let finalChunk = '', interimChunk = '';
+      for (let i = Number(event?.resultIndex || 0); i < (event?.results?.length || 0); i++) {
+        const res = event.results[i];
+        const text = String(res?.[0]?.transcript || '').trim();
         if (!text) continue;
-        if (res.isFinal) finalChunk += `${finalChunk ? ' ' : ''}${text.trim()}`;
-        else interimChunk += `${interimChunk ? ' ' : ''}${text.trim()}`;
+        if (res.isFinal) finalChunk += `${finalChunk ? ' ' : ''}${text}`;
+        else interimChunk += `${interimChunk ? ' ' : ''}${text}`;
       }
       if (finalChunk) appendVoiceTranscript(finalChunk);
       state.voice.interim = interimChunk.trim();
@@ -10788,24 +7237,12 @@ function toggleVoiceDictation() {
     };
     rec.onerror = (event) => {
       const code = String(event?.error || '');
-      if (code === 'not-allowed' || code === 'service-not-allowed') {
-        showToast('Microphone permission denied — allow mic access to use voice dictation', 'error', 4200);
-      } else if (code && code !== 'aborted' && code !== 'no-speech') {
-        showToast(`Voice dictation error: ${code}`, 'error', 3600);
-      }
+      if (code === 'not-allowed' || code === 'service-not-allowed') showToast('Microphone permission denied — allow mic access to use voice dictation', 'error', 4200);
+      else if (code && code !== 'aborted' && code !== 'no-speech') showToast(`Voice dictation error: ${code}`, 'error', 3600);
       if (state.voice.recognition === rec) stopVoiceDictation();
     };
-    rec.onend = () => {
-      if (state.voice.recognition === rec) {
-        state.voice.recognition = null;
-        state.voice.active = false;
-        state.voice.interim = '';
-        syncVoiceDictationUI();
-      }
-    };
-    state.voice.recognition = rec;
-    state.voice.active = true;
-    state.voice.interim = '';
+    rec.onend = () => { if (state.voice.recognition === rec) { Object.assign(state.voice, { recognition: null, active: false, interim: '' }); syncVoiceDictationUI(); } };
+    Object.assign(state.voice, { recognition: rec, active: true, interim: '' });
     syncVoiceDictationUI();
     rec.start();
   } catch (err) {
@@ -10816,8 +7253,8 @@ function toggleVoiceDictation() {
 
 function bindVoiceDictationEvents() {
   syncVoiceDictationUI();
-  $('voiceDictateBtn')?.addEventListener('click', toggleVoiceDictation);
-  $('voiceStopBtn')?.addEventListener('click', stopVoiceDictation);
+  onClick('voiceDictateBtn', toggleVoiceDictation);
+  onClick('voiceStopBtn', stopVoiceDictation);
 }
 
 // ---------------- v4.0.0: Read Aloud TTS, Find-in-Thread, Pop-Out Mode & Pinned Rooms ----------------
@@ -10825,34 +7262,21 @@ function bindVoiceDictationEvents() {
 function syncReadAloudUI() {
   const activeSeq = state.speakingSeq != null ? Number(state.speakingSeq) : null;
   document.querySelectorAll('.msg-card.is-speaking').forEach((card) => {
-    if (activeSeq == null || Number(card.dataset.seq) !== activeSeq) {
-      card.classList.remove('is-speaking');
-    }
+    if (activeSeq == null || Number(card.dataset.seq) !== activeSeq) card.classList.remove('is-speaking');
   });
   document.querySelectorAll('[data-read-aloud-seq]').forEach((btn) => {
-    const isCurrent = activeSeq != null && Number(btn.dataset.readAloudSeq) === activeSeq;
-    btn.setAttribute('aria-pressed', String(isCurrent));
-    btn.classList.toggle('is-active', isCurrent);
-    btn.title = isCurrent ? 'Stop reading aloud' : 'Read message aloud';
+    const cur = activeSeq != null && Number(btn.dataset.readAloudSeq) === activeSeq;
+    btn.setAttribute('aria-pressed', String(cur));
+    btn.classList.toggle('is-active', cur);
+    btn.title = cur ? 'Stop reading aloud' : 'Read message aloud';
   });
-  if (activeSeq != null) {
-    document.querySelectorAll(`.msg-card[data-seq="${activeSeq}"]`).forEach((card) => {
-      card.classList.add('is-speaking');
-    });
-  }
+  if (activeSeq != null) document.querySelectorAll(`.msg-card[data-seq="${activeSeq}"]`).forEach((c) => c.classList.add('is-speaking'));
 }
 
 function stopReadAloud() {
-  state.speakingSeq = null;
-  state.speakingUtterance = null;
+  state.speakingSeq = state.speakingUtterance = null;
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
-  if (synth && typeof synth.cancel === 'function') {
-    try {
-      synth.cancel();
-    } catch {
-      /* ignore browser speechSynthesis cancel quirks */
-    }
-  }
+  if (synth?.cancel) { try { synth.cancel(); } catch { /* ignore */ } }
   syncReadAloudUI();
 }
 
@@ -10861,55 +7285,27 @@ function toggleReadAloud(seq) {
   if (!Number.isFinite(num) || num <= 0) return;
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
   const UtteranceCtor = typeof window !== 'undefined' ? window.SpeechSynthesisUtterance : null;
-  if (!synth || typeof synth.speak !== 'function' || typeof UtteranceCtor !== 'function') {
-    showToast('Read Aloud is not supported in this browser', 'info', 3000);
-    return;
-  }
-
+  if (!synth || typeof synth.speak !== 'function' || typeof UtteranceCtor !== 'function') return showToast('Read Aloud is not supported in this browser', 'info', 3000);
   const wasSame = state.speakingSeq === num;
   stopReadAloud();
   if (wasSame) return;
-
   const msg = findLoadedMessageBySeq(num);
-  if (!msg) {
-    showToast(`Message #${num} not loaded`, 'error');
-    return;
-  }
-  if (msg.meta?.blind_sealed === true) {
-    showToast('Answer is still sealed — reveal the blind round first', 'info', 2600);
-    return;
-  }
-
+  if (!msg) return showToast(`Message #${num} not loaded`, 'error');
+  if (msg.meta?.blind_sealed === true) return showToast('Answer is still sealed — reveal the blind round first', 'info', 2600);
   const spokenText = stripMarkdownForSpeech(msg.body || '');
-  if (!spokenText) {
-    showToast('No readable text in this message', 'info', 2200);
-    return;
-  }
-
+  if (!spokenText) return showToast('No readable text in this message', 'info', 2200);
   try {
     const utter = new UtteranceCtor(spokenText);
     utter.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
     state.speakingSeq = num;
     state.speakingUtterance = utter;
     syncReadAloudUI();
-    utter.onend = () => {
-      if (state.speakingUtterance === utter) {
-        state.speakingSeq = null;
-        state.speakingUtterance = null;
-        syncReadAloudUI();
-      }
-    };
-    utter.onerror = () => {
-      if (state.speakingUtterance === utter) {
-        state.speakingSeq = null;
-        state.speakingUtterance = null;
-        syncReadAloudUI();
-      }
+    utter.onend = utter.onerror = () => {
+      if (state.speakingUtterance === utter) { state.speakingSeq = state.speakingUtterance = null; syncReadAloudUI(); }
     };
     synth.speak(utter);
   } catch {
-    state.speakingSeq = null;
-    state.speakingUtterance = null;
+    state.speakingSeq = state.speakingUtterance = null;
     syncReadAloudUI();
     showToast('Read Aloud is not supported in this browser', 'info', 3000);
   }
@@ -10917,50 +7313,25 @@ function toggleReadAloud(seq) {
 
 function applyFindInThreadHighlights({ scroll = false } = {}) {
   const listEl = $('messageList');
-  const countEl = $('findInThreadCount');
-  const prevBtn = $('findInThreadPrevBtn');
-  const nextBtn = $('findInThreadNextBtn');
-
-  if (listEl) {
-    listEl.querySelectorAll('.msg-card.is-find-match, .msg-card.is-find-active').forEach((card) => {
-      card.classList.remove('is-find-match', 'is-find-active');
-    });
-  }
-
+  listEl?.querySelectorAll('.msg-card.is-find-match, .msg-card.is-find-active').forEach((c) => c.classList.remove('is-find-match', 'is-find-active'));
   const ft = state.findInThread;
-  const matches = ft.open ? findThreadMatches(state.messages, ft.query) : [];
-  ft.matches = matches;
-
-  if (!matches.length) {
-    ft.activeSeq = null;
-    ft.activeIndex = -1;
-  } else {
-    const existingIdx = ft.activeSeq != null ? matches.indexOf(Number(ft.activeSeq)) : -1;
-    if (existingIdx >= 0) {
-      ft.activeIndex = existingIdx;
-    } else {
-      ft.activeIndex = 0;
-      ft.activeSeq = matches[0];
-    }
+  const matches = (ft.matches = ft.open ? findThreadMatches(state.messages, ft.query) : []);
+  if (!matches.length) { ft.activeSeq = null; ft.activeIndex = -1; }
+  else {
+    const idx = ft.activeSeq != null ? matches.indexOf(Number(ft.activeSeq)) : -1;
+    ft.activeIndex = idx >= 0 ? idx : 0;
+    ft.activeSeq = matches[ft.activeIndex];
   }
-
   const total = matches.length;
-  const current = total > 0 && ft.activeIndex >= 0 ? ft.activeIndex + 1 : 0;
-  if (countEl) countEl.textContent = `${current} / ${total}`;
-  if (prevBtn) prevBtn.disabled = total === 0;
-  if (nextBtn) nextBtn.disabled = total === 0;
-
+  setText('findInThreadCount', `${total > 0 && ft.activeIndex >= 0 ? ft.activeIndex + 1 : 0} / ${total}`);
+  if ($('findInThreadPrevBtn')) $('findInThreadPrevBtn').disabled = total === 0;
+  if ($('findInThreadNextBtn')) $('findInThreadNextBtn').disabled = total === 0;
   if (listEl && total > 0) {
-    for (const seq of matches) {
-      const card = listEl.querySelector(`.msg-card[data-seq="${seq}"]`);
-      if (card) card.classList.add('is-find-match');
-    }
+    for (const seq of matches) listEl.querySelector(`.msg-card[data-seq="${seq}"]`)?.classList.add('is-find-match');
     const activeCard = ft.activeSeq != null ? listEl.querySelector(`.msg-card[data-seq="${ft.activeSeq}"]`) : null;
     if (activeCard) {
       activeCard.classList.add('is-find-active');
-      if (scroll && typeof activeCard.scrollIntoView === 'function') {
-        activeCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+      if (scroll && typeof activeCard.scrollIntoView === 'function') activeCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }
 }
@@ -10968,64 +7339,40 @@ function applyFindInThreadHighlights({ scroll = false } = {}) {
 function openFindInThread() {
   if (state.view !== 'chat') switchView('chat');
   state.findInThread.open = true;
-  const bar = $('findInThreadBar');
-  if (bar) bar.hidden = false;
+  if ($('findInThreadBar')) $('findInThreadBar').hidden = false;
   const inp = $('findInThreadInput');
-  if (inp) {
-    inp.value = state.findInThread.query || '';
-    inp.focus();
-    inp.select();
-  }
+  if (inp) { inp.value = state.findInThread.query || ''; inp.focus(); inp.select(); }
   applyFindInThreadHighlights({ scroll: true });
 }
 
 function closeFindInThread({ focusComposer = false } = {}) {
-  state.findInThread.open = false;
-  state.findInThread.matches = [];
-  state.findInThread.activeSeq = null;
-  state.findInThread.activeIndex = -1;
-  const bar = $('findInThreadBar');
-  if (bar) bar.hidden = true;
+  Object.assign(state.findInThread, { open: false, matches: [], activeSeq: null, activeIndex: -1 });
+  if ($('findInThreadBar')) $('findInThreadBar').hidden = true;
   applyFindInThreadHighlights({ scroll: false });
   if (focusComposer) $('msgInput')?.focus();
 }
 
 function stepFindInThread(delta = 1) {
   const ft = state.findInThread;
-  const matches = findThreadMatches(state.messages, ft.query);
-  ft.matches = matches;
-  if (!matches.length) {
-    applyFindInThreadHighlights({ scroll: false });
-    return;
-  }
-  const len = matches.length;
+  const matches = (ft.matches = findThreadMatches(state.messages, ft.query));
+  if (!matches.length) return applyFindInThreadHighlights({ scroll: false });
   const curIdx = ft.activeSeq != null ? matches.indexOf(Number(ft.activeSeq)) : -1;
   const baseIdx = curIdx >= 0 ? curIdx : delta >= 0 ? -1 : 0;
-  const nextIdx = (((baseIdx + delta) % len) + len) % len;
-  ft.activeIndex = nextIdx;
-  ft.activeSeq = matches[nextIdx];
+  ft.activeIndex = (((baseIdx + delta) % matches.length) + matches.length) % matches.length;
+  ft.activeSeq = matches[ft.activeIndex];
   applyFindInThreadHighlights({ scroll: true });
 }
 
 function bindFindInThreadEvents() {
-  const inp = $('findInThreadInput');
-  inp?.addEventListener('input', (e) => {
-    state.findInThread.query = e.target.value || '';
-    applyFindInThreadHighlights({ scroll: true });
-  });
-  inp?.addEventListener('keydown', (e) => {
+  on('findInThreadInput', 'input', (e) => { state.findInThread.query = e.target.value || ''; applyFindInThreadHighlights({ scroll: true }); });
+  on('findInThreadInput', 'keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      stepFindInThread(e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      closeFindInThread({ focusComposer: true });
-    }
+    if (e.key === 'Enter') { e.preventDefault(); stepFindInThread(e.shiftKey ? -1 : 1); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeFindInThread({ focusComposer: true }); }
   });
-  $('findInThreadPrevBtn')?.addEventListener('click', () => stepFindInThread(-1));
-  $('findInThreadNextBtn')?.addEventListener('click', () => stepFindInThread(1));
-  $('findInThreadCloseBtn')?.addEventListener('click', () => closeFindInThread({ focusComposer: true }));
+  onClick('findInThreadPrevBtn', () => stepFindInThread(-1));
+  onClick('findInThreadNextBtn', () => stepFindInThread(1));
+  onClick('findInThreadCloseBtn', () => closeFindInThread({ focusComposer: true }));
 }
 
 function openPopoutChannelWindow() {
@@ -11037,17 +7384,17 @@ function openPopoutChannelWindow() {
 function initPopoutMode() {
   try {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('popout') === '1') {
-      state.isPopoutMode = true;
-      document.body.classList.add('is-popout-mode');
-    }
+    if (params.get('popout') === '1') { state.isPopoutMode = true; document.body.classList.add('is-popout-mode'); }
     const reqCh = String(params.get('channel') || '').trim();
-    if (reqCh && (reqCh === 'all' || /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(reqCh))) {
-      state.requestedInitialChannel = reqCh;
-    }
-  } catch {
-    /* ignore malformed query string */
-  }
+    if (reqCh && (reqCh === 'all' || /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(reqCh))) state.requestedInitialChannel = reqCh;
+  } catch { /* ignore */ }
+}
+
+function mutatePinnedChannels(fn) {
+  const next = new Set(state.pinnedChannels);
+  fn(next);
+  state.pinnedChannels = savePinnedChannels(window.localStorage, next);
+  resetHtmlCache('channelList');
 }
 
 function togglePinnedChannel(name) {
@@ -11055,35 +7402,23 @@ function togglePinnedChannel(name) {
   if (!clean || clean === 'all') return;
   const ch = state.channels.find((c) => c.name === clean) || { name: clean, workspace_id: state.workspaceId || 'default' };
   if (isGeneralChannel(ch)) return;
-  const next = new Set(state.pinnedChannels);
-  const willPin = !next.has(clean);
-  if (willPin) next.add(clean);
-  else next.delete(clean);
-  state.pinnedChannels = savePinnedChannels(window.localStorage, next);
+  const willPin = !state.pinnedChannels.has(clean);
+  mutatePinnedChannels((s) => willPin ? s.add(clean) : s.delete(clean));
   if (willPin) state.pinnedGroupOpen = true;
-  lastChannelListHtml = null;
   renderChannels();
   showToast(willPin ? `Pinned #${channelLabel(ch)}` : `Unpinned #${channelLabel(ch)}`, 'info', 2200);
 }
 
 function syncPinnedChannelRename(fromName, toName) {
-  const from = String(fromName || '').trim();
-  const to = String(toName || '').trim();
+  const from = String(fromName || '').trim(), to = String(toName || '').trim();
   if (!from || !to || from === to || !state.pinnedChannels.has(from)) return;
-  const next = new Set(state.pinnedChannels);
-  next.delete(from);
-  next.add(to);
-  state.pinnedChannels = savePinnedChannels(window.localStorage, next);
-  lastChannelListHtml = null;
+  mutatePinnedChannels((s) => { s.delete(from); s.add(to); });
 }
 
 function syncPinnedChannelDelete(name) {
   const clean = String(name || '').trim();
   if (!clean || !state.pinnedChannels.has(clean)) return;
-  const next = new Set(state.pinnedChannels);
-  next.delete(clean);
-  state.pinnedChannels = savePinnedChannels(window.localStorage, next);
-  lastChannelListHtml = null;
+  mutatePinnedChannels((s) => s.delete(clean));
 }
 
 function injectPinMenuItemForChannel(channelName, invokerEl = null) {
@@ -11092,45 +7427,19 @@ function injectPinMenuItemForChannel(channelName, invokerEl = null) {
   const menu = document.querySelector('.channel-context-menu');
   if (!menu || menu.querySelector('[data-menu-action="pin"], [data-menu-action="unpin"]')) return;
   const ch = state.channels.find((c) => c.name === name) || { name, archived: false, workspace_id: state.workspaceId || 'default' };
-  const desc = buildChannelPinMenuItem(ch, {
-    pinned: state.pinnedChannels.has(name),
-    onTogglePin: () => togglePinnedChannel(name),
-  });
+  const desc = buildChannelPinMenuItem(ch, { pinned: state.pinnedChannels.has(name), onTogglePin: () => togglePinnedChannel(name) });
   if (!desc) return;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.textContent = desc.label;
+  const btn = mkEl('button', { type: 'button', role: 'menuitem', textContent: desc.label });
   btn.dataset.menuAction = desc.id;
-  btn.setAttribute('role', 'menuitem');
-  btn.addEventListener('click', () => {
-    menu.hidePopover?.();
-    invokerEl?.focus?.();
-    desc.action?.(name, ch);
-  });
-
+  btn.addEventListener('click', () => { menu.hidePopover?.(); invokerEl?.focus?.(); desc.action?.(name, ch); });
   const markReadBtn = menu.querySelector('[data-menu-action="mark-read"]');
-  if (markReadBtn) {
-    markReadBtn.insertAdjacentElement('afterend', btn);
-  } else {
-    menu.prepend(btn);
-  }
+  if (markReadBtn) markReadBtn.insertAdjacentElement('afterend', btn);
+  else menu.prepend(btn);
 }
 
 // ---------------- Command Palette (Ctrl+K) ----------------
 
-const PALETTE_GROUPS = [
-  'Jump',
-  'Navigation',
-  'Channels',
-  'Worktrees',
-  'Scopes',
-  'Findings',
-  'Playbooks',
-  'Agents',
-  'Tools',
-  'Settings',
-];
+const PALETTE_GROUPS = ['Jump', 'Navigation', 'Channels', 'Worktrees', 'Scopes', 'Findings', 'Playbooks', 'Agents', 'Tools', 'Settings'];
 
 function fuzzyMatch(text, query) {
   const src = String(text || '');
@@ -11139,46 +7448,43 @@ function fuzzyMatch(text, query) {
   const lower = src.toLowerCase();
   const subIdx = lower.indexOf(q);
   if (subIdx !== -1) {
-    const indices = Array.from({ length: q.length }, (_, k) => subIdx + k);
     const wordStart = subIdx === 0 || /[\s#/@:_-]/.test(lower[subIdx - 1]);
-    return { score: 120 + (wordStart ? 30 : 0) - subIdx, indices };
+    return { score: 120 + (wordStart ? 30 : 0) - subIdx, indices: Array.from({ length: q.length }, (_, k) => subIdx + k) };
   }
   const indices = [];
-  let qi = 0;
-  let score = 0;
-  let prev = -2;
+  let qi = 0, score = 0, prev = -2;
   for (let i = 0; i < lower.length && qi < q.length; i++) {
     if (lower[i] === q[qi]) {
       indices.push(i);
-      score += i === prev + 1 ? 14 : 6;
-      if (i === 0 || /[\s#/@:_-]/.test(lower[i - 1])) score += 10;
+      score += (i === prev + 1 ? 14 : 6) + (i === 0 || /[\s#/@:_-]/.test(lower[i - 1]) ? 10 : 0);
       prev = i;
       qi++;
     }
   }
-  if (qi < q.length) return null;
-  return { score: score - Math.min(20, lower.length * 0.2), indices };
+  return qi < q.length ? null : { score: score - Math.min(20, lower.length * 0.2), indices };
 }
 
 function highlightFuzzy(text, indices) {
   const src = String(text || '');
-  if (!indices || !indices.length) return escHtml(src);
-  const hitSet = new Set(indices);
-  let out = '';
-  let inMark = false;
+  if (!indices?.length) return escHtml(src);
+  const hits = new Set(indices);
+  let out = '', inMark = false;
   for (let i = 0; i < src.length; i++) {
-    const hit = hitSet.has(i);
-    if (hit && !inMark) {
-      out += '<mark class="palette-match">';
-      inMark = true;
-    } else if (!hit && inMark) {
-      out += '</mark>';
-      inMark = false;
-    }
+    const hit = hits.has(i);
+    if (hit !== inMark) { out += hit ? '<mark class="palette-match">' : '</mark>'; inMark = hit; }
     out += escHtml(src[i]);
   }
-  if (inMark) out += '</mark>';
-  return out;
+  return inMark ? `${out}</mark>` : out;
+}
+
+function flashCardBySelector(containerId, selector) {
+  setTimeout(() => {
+    const card = $(containerId)?.querySelector(selector);
+    if (!card) return;
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    card.classList.add('highlight-flash');
+    setTimeout(() => card.classList.remove('highlight-flash'), 1600);
+  }, 180);
 }
 
 function buildPaletteItems(query) {
@@ -11186,414 +7492,161 @@ function buildPaletteItems(query) {
   const isSimple = state.uiMode === 'simple';
   const isTeammate = isTeammateSession();
   const seqJump = parseSeqJumpQuery(query);
-  const activeWorktrees = !isTeammate
-    ? (state.worktrees || []).filter((wt) => wt && !wt.is_main).slice(0, 12)
-    : [];
-  const scopeSource = state.claims.length ? state.claims : state.boardClaims || [];
-  const activeScopes = scopeSource
-    .filter((c) => c && String(c.status || 'active').toLowerCase() === 'active')
-    .slice(0, 12);
-  const findingSource = state.findings.length ? state.findings : state.boardFindings || [];
-  const recentFindings = findingSource.filter((f) => f && f.title).slice(0, 12);
+  const activeWorktrees = !isTeammate ? (state.worktrees || []).filter((wt) => wt && !wt.is_main).slice(0, 12) : [];
+  const activeScopes = (state.claims.length ? state.claims : state.boardClaims || []).filter((c) => c && String(c.status || 'active').toLowerCase() === 'active').slice(0, 12);
+  const recentFindings = (state.findings.length ? state.findings : state.boardFindings || []).filter((f) => f?.title).slice(0, 12);
 
   const rawItems = [
-    ...(seqJump != null
-      ? [{ group: 'Jump', icon: 'arrowDown', label: `Jump to message #${seqJump}`, meta: 'seq', run: () => { switchView('chat'); jumpToMessage(seqJump); } }]
-      : []),
-    // Navigation
-    ...(!isTeammate
-      ? [
-          { group: 'Navigation', icon: 'list', label: 'Threads', keywords: 'saved bookmarks recent search interrupted resume conversations', run: () => threadLibrary.show() },
-          { group: 'Navigation', icon: 'gitDiff', label: 'Git changes', keywords: 'branch files worktrees diff read only', run: () => showGitChanges() },
-          { group: 'Navigation', icon: 'bell', label: 'Needs You Inbox (Relays, Approvals, Paused, Leases, Worktrees)', keywords: 'needs you inbox relays approvals paused hop ceiling leases blind worktrees', run: () => openNeedsYouDrawer() },
-        ]
-      : []),
+    ...(seqJump != null ? [{ group: 'Jump', icon: 'arrowDown', label: `Jump to message #${seqJump}`, meta: 'seq', run: () => { switchView('chat'); jumpToMessage(seqJump); } }] : []),
+    ...(!isTeammate ? [
+      { group: 'Navigation', icon: 'list', label: 'Threads', keywords: 'saved bookmarks recent search interrupted resume conversations', run: () => threadLibrary.show() },
+      { group: 'Navigation', icon: 'gitDiff', label: 'Git changes', keywords: 'branch files worktrees diff read only', run: () => showGitChanges() },
+      { group: 'Navigation', icon: 'bell', label: 'Needs You Inbox (Relays, Approvals, Paused, Leases, Worktrees)', keywords: 'needs you inbox relays approvals paused hop ceiling leases blind worktrees', run: () => openNeedsYouDrawer() },
+    ] : []),
     { group: 'Navigation', icon: 'chat', label: 'Rooms (All channels)', shortcut: isSimple ? '' : formatKeyCombo('mod+1'), keywords: 'view rooms chat stream', run: () => selectChannel('all') },
     { group: 'Navigation', icon: 'search', label: 'Find in Current Room', shortcut: formatKeyCombo('mod+shift+f'), keywords: 'find search thread channel messages stepper highlight', run: () => openFindInThread() },
-    ...(!isSimple
-      ? [
-          ...(!isTeammate
-            ? [{ group: 'Navigation', icon: 'gitBranch', label: 'GitHub Issues & PRs (Diff Drawer)', keywords: 'github issues pull requests pr ci feedback worktree blind compare', run: () => openDiffDrawer({ scope: 'github' }) }]
-            : []),
-          { group: 'Navigation', icon: 'grid', label: 'Command Board (Active Runners & Approvals)', shortcut: formatKeyCombo('mod+2'), keywords: 'view board approvals runners kitchen', run: () => switchView('board') },
-          { group: 'Navigation', icon: 'lock', label: 'Work Scopes & Claims', shortcut: formatKeyCombo('mod+3'), keywords: 'view scopes claims kanban leases', run: () => switchView('claims') },
-        ]
-      : []),
+    ...(!isSimple ? [
+      ...(!isTeammate ? [{ group: 'Navigation', icon: 'gitBranch', label: 'GitHub Issues & PRs (Diff Drawer)', keywords: 'github issues pull requests pr ci feedback worktree blind compare', run: () => openDiffDrawer({ scope: 'github' }) }] : []),
+      { group: 'Navigation', icon: 'grid', label: 'Command Board (Active Runners & Approvals)', shortcut: formatKeyCombo('mod+2'), keywords: 'view board approvals runners kitchen', run: () => switchView('board') },
+      { group: 'Navigation', icon: 'lock', label: 'Work Scopes & Claims', shortcut: formatKeyCombo('mod+3'), keywords: 'view scopes claims kanban leases', run: () => switchView('claims') },
+    ] : []),
     { group: 'Navigation', icon: 'book', label: isSimple ? 'Notes & AI Memory' : 'Ledger (Findings, Memory & Handoffs)', shortcut: isSimple ? '' : formatKeyCombo('mod+4'), keywords: 'view ledger notes findings memory handoffs', run: () => switchView('findings') },
-    ...(!isSimple
-      ? [
-          { group: 'Navigation', icon: 'radar', label: 'Swarm Radar (Live Agent Graph & Swimlane)', shortcut: formatKeyCombo('mod+5'), keywords: 'view radar graph topology', run: () => switchView('radar') },
-          { group: 'Navigation', icon: 'clock', label: 'Routines, Cron Inbox & Skills', shortcut: formatKeyCombo('mod+6'), keywords: 'view automations routines cron inbox hooks skills', run: () => switchView('automations') },
-        ]
-      : []),
-    // Channels
-    ...workspaceChannels().map((c) => ({
-      group: 'Channels',
-      icon: c.archived ? 'archive' : 'chat',
-      label: `#${channelLabel(c)}${c.archived ? ' (archived)' : ''}`,
-      meta: `${c.message_count || 0} msgs`,
-      keywords: `channel room ${c.topic || ''}`,
-      run: () => selectChannel(c.name),
-    })),
+    ...(!isSimple ? [
+      { group: 'Navigation', icon: 'radar', label: 'Swarm Radar (Live Agent Graph & Swimlane)', shortcut: formatKeyCombo('mod+5'), keywords: 'view radar graph topology', run: () => switchView('radar') },
+      { group: 'Navigation', icon: 'clock', label: 'Routines, Cron Inbox & Skills', shortcut: formatKeyCombo('mod+6'), keywords: 'view automations routines cron inbox hooks skills', run: () => switchView('automations') },
+    ] : []),
+    ...workspaceChannels().map((c) => ({ group: 'Channels', icon: c.archived ? 'archive' : 'chat', label: `#${channelLabel(c)}${c.archived ? ' (archived)' : ''}`, meta: `${c.message_count || 0} msgs`, keywords: `channel room ${c.topic || ''}`, run: () => selectChannel(c.name) })),
     { group: 'Channels', icon: 'plus', label: `New conversation in ${currentWorkspace().name}`, keywords: 'create channel room', run: () => openNewChannelForm() },
     { group: 'Channels', icon: 'externalLink', label: 'Pop Out Current Room in New Window', meta: 'popout', keywords: 'popout pop out room channel window multi monitor cockpit', run: () => openPopoutChannelWindow() },
-    ...(state.channel !== 'all'
-      ? [{ group: 'Channels', icon: 'sliders', label: `Manage #${channelLabel(state.channel)} (rename / archive / delete)`, keywords: 'channel settings rename archive', run: () => openChannelDialog(state.channel) }]
-      : []),
-    // Worktrees (owner-only)
+    ...(state.channel !== 'all' ? [{ group: 'Channels', icon: 'sliders', label: `Manage #${channelLabel(state.channel)} (rename / archive / delete)`, keywords: 'channel settings rename archive', run: () => openChannelDialog(state.channel) }] : []),
     ...activeWorktrees.map((wt) => {
       const wtId = String(wt.id || wt.slug || wt.name || wt.branch || wt.path || '');
       const ahead = Number(wt.ahead || 0);
-      return {
-        group: 'Worktrees',
-        icon: 'gitBranch',
-        label: wt.branch || wtId,
-        meta: ahead > 0 ? `+${ahead} ahead` : wtId,
-        keywords: `worktree diff branch git ${wt.agent || ''} ${wtId} ${wt.path || ''}`,
-        run: () => handleOpenWorktreeDiffFromNeedsYou(wtId),
-      };
+      return { group: 'Worktrees', icon: 'gitBranch', label: wt.branch || wtId, meta: ahead > 0 ? `+${ahead} ahead` : wtId, keywords: `worktree diff branch git ${wt.agent || ''} ${wtId} ${wt.path || ''}`, run: () => handleOpenWorktreeDiffFromNeedsYou(wtId) };
     }),
-    // Scopes (active claims)
     ...activeScopes.map((c) => ({
-      group: 'Scopes',
-      icon: 'lock',
-      label: c.target || c.scope_key || 'Scope',
-      meta: c.owner ? `@${c.owner}` : 'scope',
-      keywords: `scope claim lease ${c.scope_key || ''} ${c.project || ''} ${c.owner || ''} ${Array.isArray(c.paths) ? c.paths.join(' ') : ''}`,
+      group: 'Scopes', icon: 'lock', label: c.target || c.scope_key || 'Scope', meta: c.owner ? `@${c.owner}` : 'scope',
+      keywords: `scope claim lease ${c.scope_key || ''} ${c.project || ''} ${c.owner || ''} ${(c.paths || []).join(' ')}`,
       run: () => {
         if (state.uiMode === 'simple') applyWorkspaceMode('full', { persist: true, silent: true });
         if (state.claimsViewMode === 'worktrees') state.claimsViewMode = 'list';
         switchView('claims');
-        const key = c.scope_key;
-        if (key) {
-          setTimeout(() => {
-            const card = $('claimsList')?.querySelector(`[data-scope-key="${CSS.escape(key)}"]`);
-            if (card) {
-              card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              card.classList.add('highlight-flash');
-              setTimeout(() => card.classList.remove('highlight-flash'), 1600);
-            }
-          }, 180);
-        }
+        if (c.scope_key) flashCardBySelector('claimsList', `[data-scope-key="${CSS.escape(c.scope_key)}"]`);
       },
     })),
-    // Findings (recent ledger entries)
     ...recentFindings.map((f) => ({
-      group: 'Findings',
-      icon: 'book',
-      label: f.title,
-      meta: f.severity || f.kind || 'finding',
-      keywords: `finding ledger note ${f.project || ''} ${f.owner || ''} ${f.severity || ''} ${f.status || ''} ${f.ext_id || ''} ${Array.isArray(f.tags) ? f.tags.join(' ') : ''}`,
+      group: 'Findings', icon: 'book', label: f.title, meta: f.severity || f.kind || 'finding',
+      keywords: `finding ledger note ${f.project || ''} ${f.owner || ''} ${f.severity || ''} ${f.status || ''} ${f.ext_id || ''} ${(f.tags || []).join(' ')}`,
       run: () => {
         state.ledgerTab = 'findings';
         switchView('findings');
-        const fid = f.id;
-        if (fid != null) {
-          setTimeout(() => {
-            const card = $('findingsList')?.querySelector(`[data-finding-id="${CSS.escape(String(fid))}"]`);
-            if (card) {
-              card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              card.classList.add('highlight-flash');
-              setTimeout(() => card.classList.remove('highlight-flash'), 1600);
-            }
-          }, 180);
-        }
+        if (f.id != null) flashCardBySelector('findingsList', `[data-finding-id="${CSS.escape(String(f.id))}"]`);
       },
     })),
-    // Playbooks
     { group: 'Playbooks', icon: 'sparkles', label: isSimple ? 'Open Starter Prompts' : 'Open Starter Prompts & Playbooks Launcher', meta: isSimple ? '4 starters' : '8 templates', keywords: 'playbooks starters prompts templates workflow', run: () => openPlaybooksDialog() },
-    ...(isSimple ? EVERYDAY_STARTERS : [...EVERYDAY_STARTERS, ...PLAYBOOK_TEMPLATES]).map((pb) => ({
-      group: 'Playbooks',
-      icon: 'sparkles',
-      label: pb.title,
-      meta: pb.badge,
-      keywords: `playbook starter prompt ${pb.tags.join(' ')} ${pb.description}`,
-      run: () => launchPlaybook(pb.id),
-    })),
-    // Agents
-    ...(!isTeammate && state.publicConfig.runnersEnabled
-      ? [{ group: 'Agents', icon: 'bot', label: isSimple ? 'Add / Configure Built-in AIs' : 'Add / Configure Built-in Agents', meta: 'runners', keywords: 'agents runners cli acp models', run: () => openAgentsModal() }]
-      : []),
-    ...(!isTeammate
-      ? [
-          { group: 'Agents', icon: 'sparkles', label: 'Run 30-Second Setup Wizard', meta: 'wizard', keywords: 'onboarding first run setup wizard connect all lock guards starter prompts', run: () => openOnboardingWizard({ refresh: true }) },
-          { group: 'Agents', icon: 'plug', label: 'Connect AI Apps (36 MCP / CLI apps)', meta: 'setup', keywords: 'connect apps mcp claude codex cursor chatgpt hermes antigravity', run: () => openConnectDialog() },
-        ]
-      : []),
-    ...(!isSimple
-      ? state.agents
-          .filter((a) => a && a.id && a.id !== 'system' && a.id !== state.publicConfig.defaultHuman && !a.metadata?.removed_at && !a.metadata?.retired_at)
-          .slice(0, 10)
-          .map((a) => ({
-            group: 'Agents',
-            icon: a.metadata?.managed ? 'bot' : 'plug',
-            label: `Inspect @${a.id}${a.display_name && a.display_name !== a.id ? ` (${a.display_name})` : ''}`,
-            meta: a.status || 'agent',
-            keywords: `agent inspect kitchen ${a.client || ''} ${a.model || ''}`,
-            run: () => openKitchenInspector(a.id),
-          }))
-      : []),
-    // Tools
-    ...(!isSimple
-      ? [
-          ...(!isTeammate
-            ? [
-                { group: 'Tools', icon: 'gitDiff', label: 'Toggle Git Diff, Inline Review & PR Drawer', shortcut: formatKeyCombo('mod+shift+d'), keywords: 'git diff review commit push pr ci', run: () => (state.diffOpen ? closeDiffDrawer() : openDiffDrawer()) },
-                { group: 'Tools', icon: 'eye', label: 'Open Browser Preview & Design Mode', keywords: 'browser preview design mode inspect annotate pin box screenshot console cdp', run: () => openBrowserDrawer() },
-                { group: 'Tools', icon: 'terminal', label: 'Toggle Worktree Terminal Drawer', shortcut: formatKeyCombo('mod+j'), keywords: 'terminal shell command test lint', run: () => toggleTerminalDrawer() },
-              ]
-            : []),
-          { group: 'Tools', icon: 'columns', label: 'Toggle 2-Pane Split View', shortcut: formatKeyCombo('mod+\\'), keywords: 'split view dual pane diff terminal room', run: () => toggleSplitView() },
-          { group: 'Tools', icon: 'shield', label: 'Jump to Next Blocked / Waiting Agent', shortcut: formatKeyCombo('mod+shift+u'), keywords: 'next blocked approval waiting attention', run: () => jumpToNextBlocked() },
-          ...(!isTeammate
-            ? [
-                {
-                  group: 'Tools',
-                  icon: 'key',
-                  label: 'Open Secrets Vault',
-                  meta: 'keychain',
-                  keywords: 'secrets vault api keys keychain credentials acl',
-                  run: () => {
-                    switchView('findings');
-                    setLedgerTab('secrets');
-                  },
-                },
-                {
-                  group: 'Tools',
-                  icon: 'gitBranch',
-                  label: 'Open Git Worktrees',
-                  meta: 'git',
-                  keywords: 'git worktrees branch diff merge isolation',
-                  run: () => {
-                    switchView('claims');
-                    setClaimsViewMode('worktrees');
-                  },
-                },
-              ]
-            : []),
-          {
-            group: 'Tools',
-            icon: 'dollar',
-            label: 'View Spend & Usage',
-            meta: formatCompactSpend(state.usageData),
-            keywords: 'usage spend tokens budget cost dollar telemetry',
-            run: () => openUsageDialog(),
-          },
-          ...(!isTeammate
-            ? [
-                {
-                  group: 'Tools',
-                  icon: 'download',
-                  label: 'Create Workspace Backup',
-                  meta: 'snapshot',
-                  keywords: 'backup snapshot sqlite vacuum download',
-                  run: () => {
-                    openSettingsDialog('data').then(() => createWorkspaceSnapshot());
-                  },
-                },
-                { group: 'Tools', icon: 'activity', label: 'MCP Protocol Trace Inspector', shortcut: formatKeyCombo('mod+shift+l'), keywords: 'tool mcp trace inspector latency', run: () => openInspectorDialog() },
-              ]
-            : []),
-          {
-            group: 'Tools',
-            icon: isSoundEnabled() ? 'volumeOff' : 'volume',
-            label: isSoundEnabled() ? 'Mute Audio Cues' : 'Enable Audio Cues',
-            shortcut: formatKeyCombo('mod+alt+m'),
-            keywords: 'sound audio chime mute',
-            run: () => toggleSoundCues(),
-          },
-          { group: 'Tools', icon: 'play', label: 'Export Interactive Replay (.html)', meta: 'replay', keywords: 'export html replay share', run: () => triggerExport('replay') },
-        ]
-      : []),
-    ...(!isTeammate
-      ? [
-          {
-            group: 'Tools',
-            icon: 'send',
-            label: 'Hand Off Thread to Another Agent...',
-            meta: '/handoff',
-            keywords: 'handoff hand off switch model agent portable context thread transfer',
-            run: () => openHandoffDialog(),
-          },
-          {
-            group: 'Tools',
-            icon: 'shield',
-            label: 'Export Signed Audit Log (SHA-256 JSONL)',
-            meta: 'audit-jsonl',
-            keywords: 'export audit log signed sha256 jsonl compliance hash chain',
-            run: () => exportAuditLogJsonl(),
-          },
-        ]
-      : []),
-    {
-      group: 'Tools',
-      icon: 'copy',
-      label: 'Copy Prompt Link from Draft',
-      meta: 'share link',
-      keywords: 'copy prompt link shareable url draft blind channel',
-      run: () => copyPromptLinkFromDraft(),
-    },
+    ...(isSimple ? EVERYDAY_STARTERS : [...EVERYDAY_STARTERS, ...PLAYBOOK_TEMPLATES]).map((pb) => ({ group: 'Playbooks', icon: 'sparkles', label: pb.title, meta: pb.badge, keywords: `playbook starter prompt ${pb.tags.join(' ')} ${pb.description}`, run: () => launchPlaybook(pb.id) })),
+    ...(!isTeammate && state.publicConfig.runnersEnabled ? [{ group: 'Agents', icon: 'bot', label: isSimple ? 'Add / Configure Built-in AIs' : 'Add / Configure Built-in Agents', meta: 'runners', keywords: 'agents runners cli acp models', run: () => openAgentsModal() }] : []),
+    ...(!isTeammate ? [
+      { group: 'Agents', icon: 'sparkles', label: 'Run 30-Second Setup Wizard', meta: 'wizard', keywords: 'onboarding first run setup wizard connect all lock guards starter prompts', run: () => openOnboardingWizard({ refresh: true }) },
+      { group: 'Agents', icon: 'plug', label: 'Connect AI Apps (36 MCP / CLI apps)', meta: 'setup', keywords: 'connect apps mcp claude codex cursor chatgpt hermes antigravity', run: () => openConnectDialog() },
+    ] : []),
+    ...(!isSimple ? state.agents.filter((a) => a?.id && a.id !== 'system' && a.id !== state.publicConfig.defaultHuman && !a.metadata?.removed_at && !a.metadata?.retired_at).slice(0, 10).map((a) => ({
+      group: 'Agents', icon: a.metadata?.managed ? 'bot' : 'plug', label: `Inspect @${a.id}${a.display_name && a.display_name !== a.id ? ` (${a.display_name})` : ''}`, meta: a.status || 'agent', keywords: `agent inspect kitchen ${a.client || ''} ${a.model || ''}`, run: () => openKitchenInspector(a.id),
+    })) : []),
+    ...(!isSimple ? [
+      ...(!isTeammate ? [
+        { group: 'Tools', icon: 'gitDiff', label: 'Toggle Git Diff, Inline Review & PR Drawer', shortcut: formatKeyCombo('mod+shift+d'), keywords: 'git diff review commit push pr ci', run: () => (state.diffOpen ? closeDiffDrawer() : openDiffDrawer()) },
+        { group: 'Tools', icon: 'eye', label: 'Open Browser Preview & Design Mode', keywords: 'browser preview design mode inspect annotate pin box screenshot console cdp', run: () => openBrowserDrawer() },
+        { group: 'Tools', icon: 'terminal', label: 'Toggle Worktree Terminal Drawer', shortcut: formatKeyCombo('mod+j'), keywords: 'terminal shell command test lint', run: () => toggleTerminalDrawer() },
+      ] : []),
+      { group: 'Tools', icon: 'columns', label: 'Toggle 2-Pane Split View', shortcut: formatKeyCombo('mod+\\'), keywords: 'split view dual pane diff terminal room', run: () => toggleSplitView() },
+      { group: 'Tools', icon: 'shield', label: 'Jump to Next Blocked / Waiting Agent', shortcut: formatKeyCombo('mod+shift+u'), keywords: 'next blocked approval waiting attention', run: () => jumpToNextBlocked() },
+      ...(!isTeammate ? [
+        { group: 'Tools', icon: 'key', label: 'Open Secrets Vault', meta: 'keychain', keywords: 'secrets vault api keys keychain credentials acl', run: () => { switchView('findings'); setLedgerTab('secrets'); } },
+        { group: 'Tools', icon: 'gitBranch', label: 'Open Git Worktrees', meta: 'git', keywords: 'git worktrees branch diff merge isolation', run: () => { switchView('claims'); setClaimsViewMode('worktrees'); } },
+      ] : []),
+      { group: 'Tools', icon: 'dollar', label: 'View Spend & Usage', meta: formatCompactSpend(state.usageData), keywords: 'usage spend tokens budget cost dollar telemetry', run: () => openUsageDialog() },
+      ...(!isTeammate ? [
+        { group: 'Tools', icon: 'download', label: 'Create Workspace Backup', meta: 'snapshot', keywords: 'backup snapshot sqlite vacuum download', run: () => { openSettingsDialog('data').then(() => createWorkspaceSnapshot()); } },
+        { group: 'Tools', icon: 'activity', label: 'MCP Protocol Trace Inspector', shortcut: formatKeyCombo('mod+shift+l'), keywords: 'tool mcp trace inspector latency', run: () => openInspectorDialog() },
+      ] : []),
+      { group: 'Tools', icon: isSoundEnabled() ? 'volumeOff' : 'volume', label: isSoundEnabled() ? 'Mute Audio Cues' : 'Enable Audio Cues', shortcut: formatKeyCombo('mod+alt+m'), keywords: 'sound audio chime mute', run: () => toggleSoundCues() },
+      { group: 'Tools', icon: 'play', label: 'Export Interactive Replay (.html)', meta: 'replay', keywords: 'export html replay share', run: () => triggerExport('replay') },
+    ] : []),
+    ...(!isTeammate ? [
+      { group: 'Tools', icon: 'send', label: 'Hand Off Thread to Another Agent...', meta: '/handoff', keywords: 'handoff hand off switch model agent portable context thread transfer', run: () => openHandoffDialog() },
+      { group: 'Tools', icon: 'shield', label: 'Export Signed Audit Log (SHA-256 JSONL)', meta: 'audit-jsonl', keywords: 'export audit log signed sha256 jsonl compliance hash chain', run: () => exportAuditLogJsonl() },
+    ] : []),
+    { group: 'Tools', icon: 'copy', label: 'Copy Prompt Link from Draft', meta: 'share link', keywords: 'copy prompt link shareable url draft blind channel', run: () => copyPromptLinkFromDraft() },
     { group: 'Tools', icon: 'book', label: 'Edit About Me Profile (USER.md)', meta: 'profile', keywords: 'memory user profile preferences about me', run: () => openMemoryDialog(null, 'user') },
     { group: 'Tools', icon: 'book', label: 'Add Memory Note', meta: 'memory', keywords: 'tool memory remember note', run: () => openMemoryDialog(null, 'notes') },
-    {
-      group: 'Tools',
-      icon: 'zap',
-      label: state.voice.active ? 'Stop Voice Dictation' : 'Start Voice Dictation (Push-to-Talk)',
-      shortcut: 'Alt+V',
-      keywords: 'voice dictation speech microphone push to talk',
-      run: () => {
-        switchView('chat');
-        toggleVoiceDictation();
-      },
-    },
-    {
-      group: 'Tools',
-      icon: 'search',
-      label: state.mentionsOnly ? 'Show all messages (clear @Mentions)' : 'Only messages mentioning me (@me)',
-      meta: '@me',
-      keywords: 'filter mentions me',
-      run: () => {
-        state.mentionsOnly = !state.mentionsOnly;
-        updateChatFilters();
-        switchView('chat');
-        loadMessages();
-      },
-    },
+    { group: 'Tools', icon: 'zap', label: state.voice.active ? 'Stop Voice Dictation' : 'Start Voice Dictation (Push-to-Talk)', shortcut: 'Alt+V', keywords: 'voice dictation speech microphone push to talk', run: () => { switchView('chat'); toggleVoiceDictation(); } },
+    { group: 'Tools', icon: 'search', label: state.mentionsOnly ? 'Show all messages (clear @Mentions)' : 'Only messages mentioning me (@me)', meta: '@me', keywords: 'filter mentions me', run: () => { state.mentionsOnly = !state.mentionsOnly; updateChatFilters(); switchView('chat'); loadMessages(); } },
     { group: 'Tools', icon: 'check', label: 'Mark All Channels Read', meta: 'unread', keywords: 'mark read clear unread', run: () => markAllChannelsRead() },
     { group: 'Tools', icon: 'download', label: 'Export Current View as Markdown (.md)', meta: 'export', keywords: 'export markdown transcript', run: () => triggerExport('md') },
     { group: 'Tools', icon: 'download', label: 'Export Workspace as JSON', meta: 'export', keywords: 'export json backup', run: () => triggerExport('json') },
-    ...state.workspaces
-      .filter((w) => !w.archived && w.id !== state.workspaceId)
-      .map((w) => ({
-        group: 'Tools',
-        icon: 'folder',
-        label: `Switch Session: ${w.name}`,
-        meta: 'session',
-        keywords: 'workspace session switch',
-        run: () => selectWorkspace(w.id),
-      })),
-    ...(!isTeammate
-      ? [{ group: 'Tools', icon: 'folder', label: 'New Project Session', meta: 'session', keywords: 'workspace create session', run: () => openWorkspaceDialog('create') }]
-      : []),
-    // Settings
-    ...(!isTeammate
-      ? [
-          { group: 'Settings', icon: 'settings', label: 'Open Agent Hub Settings', shortcut: formatKeyCombo('mod+,'), keywords: 'settings preferences tools updates backups remote access chatgpt', run: () => openSettingsDialog('general') },
-          { group: 'Settings', icon: 'shield', label: 'Computer Use Safety & Kill-Switch', meta: 'safety', keywords: 'computer use desktop automation approval kill switch audit log', run: () => openSettingsDialog('safety') },
-          ...(!isSimple
-            ? [
-                { group: 'Settings', icon: 'sliders', label: 'AI Tools, Live Models & CLI Auto-Updates', meta: 'tools', keywords: 'settings cli update models', run: () => openSettingsDialog('tools') },
-                { group: 'Settings', icon: 'shield', label: 'Create Online SQLite Backup', meta: 'backup', keywords: 'settings data backup sqlite', run: () => openSettingsDialog('data') },
-              ]
-            : []),
-        ]
-      : []),
-    {
-      group: 'Settings',
-      icon: 'sliders',
-      label: state.uiMode === 'simple' ? 'Switch to Full Developer Tools Mode' : 'Switch to Simple Everyday View',
-      meta: state.uiMode === 'simple' ? 'Simple → Full' : 'Full → Simple',
-      keywords: 'workspace mode simple full developer everyday view',
-      run: () => applyWorkspaceMode(state.uiMode === 'simple' ? 'full' : 'simple'),
-    },
-    {
-      group: 'Settings',
-      icon: document.documentElement.getAttribute('data-theme') === 'dark' ? 'sun' : 'moon',
-      label: 'Switch Color Theme (Obsidian Dark / Slate Light)',
-      meta: 'theme',
-      keywords: 'theme dark light appearance',
-      run: () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'),
-    },
+    ...state.workspaces.filter((w) => !w.archived && w.id !== state.workspaceId).map((w) => ({ group: 'Tools', icon: 'folder', label: `Switch Session: ${w.name}`, meta: 'session', keywords: 'workspace session switch', run: () => selectWorkspace(w.id) })),
+    ...(!isTeammate ? [{ group: 'Tools', icon: 'folder', label: 'New Project Session', meta: 'session', keywords: 'workspace create session', run: () => openWorkspaceDialog('create') }] : []),
+    ...(!isTeammate ? [
+      { group: 'Settings', icon: 'settings', label: 'Open Agent Hub Settings', shortcut: formatKeyCombo('mod+,'), keywords: 'settings preferences tools updates backups remote access chatgpt', run: () => openSettingsDialog('general') },
+      { group: 'Settings', icon: 'shield', label: 'Computer Use Safety & Kill-Switch', meta: 'safety', keywords: 'computer use desktop automation approval kill switch audit log', run: () => openSettingsDialog('safety') },
+      ...(!isSimple ? [
+        { group: 'Settings', icon: 'sliders', label: 'AI Tools, Live Models & CLI Auto-Updates', meta: 'tools', keywords: 'settings cli update models', run: () => openSettingsDialog('tools') },
+        { group: 'Settings', icon: 'shield', label: 'Create Online SQLite Backup', meta: 'backup', keywords: 'settings data backup sqlite', run: () => openSettingsDialog('data') },
+      ] : []),
+    ] : []),
+    { group: 'Settings', icon: 'sliders', label: isSimple ? 'Switch to Full Developer Tools Mode' : 'Switch to Simple Everyday View', meta: isSimple ? 'Simple → Full' : 'Full → Simple', keywords: 'workspace mode simple full developer everyday view', run: () => applyWorkspaceMode(isSimple ? 'full' : 'simple') },
+    { group: 'Settings', icon: document.documentElement.getAttribute('data-theme') === 'dark' ? 'sun' : 'moon', label: 'Switch Color Theme (Obsidian Dark / Slate Light)', meta: 'theme', keywords: 'theme dark light appearance', run: () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark') },
     { group: 'Settings', icon: 'zap', label: 'Keyboard Shortcuts & Slash Commands', shortcut: '?', keywords: 'help shortcuts keys', run: () => openShortcutsDialog() },
     { group: 'Settings', icon: 'chat', label: 'Give feedback on Agent Hub', meta: '/feedback', keywords: 'report a bug suggest a feature issue github problem', run: openFeedbackDialog },
-    {
-      group: 'Settings',
-      icon: 'info',
-      label: 'About Agent Hub & Version',
-      meta: state.serverVersion ? `v${state.serverVersion}` : 'about',
-      keywords: 'about version diagnostics system info updates license',
-      run: () => openAboutDialog(),
-    },
+    { group: 'Settings', icon: 'info', label: 'About Agent Hub & Version', meta: state.serverVersion ? `v${state.serverVersion}` : 'about', keywords: 'about version diagnostics system info updates license', run: () => openAboutDialog() },
   ];
 
   if (seqJump != null) return rawItems.slice(0, 1).map((it) => ({ ...it, matchIndices: [] }));
   if (!q) return rawItems.map((it) => ({ ...it, matchIndices: [] }));
-
   const scored = [];
   for (const it of rawItems) {
     const labelHit = fuzzyMatch(it.label, q);
-    if (labelHit) {
-      scored.push({ ...it, score: labelHit.score + 40, matchIndices: labelHit.indices });
-      continue;
-    }
-    const metaHay = `${it.group} ${it.meta || ''} ${it.shortcut || ''} ${it.keywords || ''}`;
-    const metaHit = fuzzyMatch(metaHay, q);
-    if (metaHit) {
-      scored.push({ ...it, score: metaHit.score, matchIndices: [] });
-    }
+    if (labelHit) { scored.push({ ...it, score: labelHit.score + 40, matchIndices: labelHit.indices }); continue; }
+    const metaHit = fuzzyMatch(`${it.group} ${it.meta || ''} ${it.shortcut || ''} ${it.keywords || ''}`, q);
+    if (metaHit) scored.push({ ...it, score: metaHit.score, matchIndices: [] });
   }
-  scored.sort((a, b) => b.score - a.score);
-  return scored;
+  return scored.sort((a, b) => b.score - a.score);
 }
 
 function renderPalette({ scrollSelected = false } = {}) {
   const query = $('paletteInput').value;
   const items = buildPaletteItems(query);
-  // Keep items grouped in canonical section order when not searching (and keep flat index synced with visual order)
   const ordered = [];
-  const groupedSections = [];
+  const sections = [];
   if (!query.trim()) {
     for (const g of PALETTE_GROUPS) {
       const bucket = items.filter((it) => it.group === g);
-      if (!bucket.length) continue;
-      groupedSections.push({ group: g, entries: bucket.map((it) => ({ it, idx: ordered.push(it) - 1 })) });
+      if (bucket.length) sections.push({ group: g, entries: bucket.map((it) => ({ it, idx: ordered.push(it) - 1 })) });
     }
   } else {
     const byGroup = new Map();
-    for (const it of items) {
-      if (!byGroup.has(it.group)) byGroup.set(it.group, []);
-      byGroup.get(it.group).push(it);
-    }
-    for (const [group, bucket] of byGroup.entries()) {
-      groupedSections.push({ group, entries: bucket.map((it) => ({ it, idx: ordered.push(it) - 1 })) });
-    }
+    for (const it of items) (byGroup.get(it.group) || byGroup.set(it.group, []).get(it.group)).push(it);
+    for (const [group, bucket] of byGroup) sections.push({ group, entries: bucket.map((it) => ({ it, idx: ordered.push(it) - 1 })) });
   }
-
   state.paletteItems = ordered;
   state.paletteIdx = Math.min(state.paletteIdx, Math.max(0, ordered.length - 1));
-  if (!ordered.length) {
-    $('paletteList').innerHTML = `<div class="palette-empty"><span class="mono-meta">No matching commands for "${escHtml(query.trim())}"</span></div>`;
-    return;
-  }
-
-  $('paletteList').innerHTML = groupedSections
-    .map(
-      ({ group, entries }) => `<div class="palette-group" role="group" aria-label="${escHtml(group)}">
+  $('paletteList').innerHTML = ordered.length
+    ? sections.map(({ group, entries }) => `<div class="palette-group" role="group" aria-label="${escHtml(group)}">
         <div class="palette-group-label">${escHtml(group)}</div>
-        ${entries
-          .map(
-            ({ it, idx }) => `<button type="button" class="palette-item ${idx === state.paletteIdx ? 'selected' : ''}" data-palette-idx="${idx}" role="option" aria-selected="${idx === state.paletteIdx}">
-              <span class="palette-item-left">
-                <span class="palette-item-icon">${iconSvg(it.icon || 'zap')}</span>
-                <span class="palette-item-label">${highlightFuzzy(it.label, it.matchIndices)}</span>
-              </span>
-              <span class="palette-item-right">
-                ${it.meta ? `<span class="palette-item-meta">${escHtml(it.meta)}</span>` : ''}
-                ${it.shortcut ? `<kbd class="palette-kbd">${escHtml(it.shortcut)}</kbd>` : ''}
-              </span>
-            </button>`,
-          )
-          .join('')}
-      </div>`,
-    )
-    .join('');
-
-  if (scrollSelected) {
-    const selectedEl = $('paletteList').querySelector('.palette-item.selected');
-    if (selectedEl && typeof selectedEl.scrollIntoView === 'function') {
-      selectedEl.scrollIntoView({ block: 'nearest' });
-    }
-  }
+        ${entries.map(({ it, idx }) => `<button type="button" class="palette-item ${idx === state.paletteIdx ? 'selected' : ''}" data-palette-idx="${idx}" role="option" aria-selected="${idx === state.paletteIdx}">
+          <span class="palette-item-left">
+            <span class="palette-item-icon">${iconSvg(it.icon || 'zap')}</span>
+            <span class="palette-item-label">${highlightFuzzy(it.label, it.matchIndices)}</span>
+          </span>
+          <span class="palette-item-right">
+            ${it.meta ? `<span class="palette-item-meta">${escHtml(it.meta)}</span>` : ''}
+            ${it.shortcut ? `<kbd class="palette-kbd">${escHtml(it.shortcut)}</kbd>` : ''}
+          </span>
+        </button>`).join('')}
+      </div>`).join('')
+    : `<div class="palette-empty"><span class="mono-meta">No matching commands for "${escHtml(query.trim())}"</span></div>`;
+  if (scrollSelected) $('paletteList').querySelector('.palette-item.selected')?.scrollIntoView?.({ block: 'nearest' });
 }
 
 function openPalette() {
@@ -11602,55 +7655,14 @@ function openPalette() {
   renderPalette();
   $('paletteDialog').showModal();
   $('paletteInput').focus();
-  // Silently warm Worktrees, Scopes & Findings in the background so Jump Anywhere works even before visiting those tabs
-  const wsQs = encodeURIComponent(state.workspaceId || 'default');
-  const jobs = [];
-  if (!isTeammateSession() && !state.worktrees.length) {
-    jobs.push(
-      api(`/api/worktrees?workspace_id=${wsQs}`)
-        .then((res) => {
-          if (Array.isArray(res?.worktrees) && res.worktrees.length) {
-            state.worktreesIsGit = res.is_git !== false;
-            state.worktreesRepoRoot = String(res.repo_root || '');
-            state.worktrees = res.worktrees;
-            return true;
-          }
-          return false;
-        })
-        .catch(() => false),
-    );
-  }
-  if (!state.claims.length && !state.boardClaims.length) {
-    jobs.push(
-      api(`/api/claims?status=active&workspace_id=${wsQs}`)
-        .then((res) => {
-          if (Array.isArray(res?.claims) && res.claims.length) {
-            state.claims = res.claims;
-            return true;
-          }
-          return false;
-        })
-        .catch(() => false),
-    );
-  }
-  if (!state.findings.length && !state.boardFindings.length) {
-    jobs.push(
-      api(`/api/findings?limit=20&workspace_id=${wsQs}`)
-        .then((res) => {
-          if (Array.isArray(res?.findings) && res.findings.length) {
-            state.findings = res.findings;
-            return true;
-          }
-          return false;
-        })
-        .catch(() => false),
-    );
-  }
-  if (jobs.length) {
-    Promise.all(jobs).then((flags) => {
-      if (flags.some(Boolean) && $('paletteDialog')?.open) renderPalette();
-    });
-  }
+  const wsQs = wsEnc();
+  const warm = (cond, url, apply) => cond ? api(url).then((r) => Boolean(apply(r))).catch(() => false) : null;
+  const jobs = [
+    warm(!isTeammateSession() && !state.worktrees.length, `/api/worktrees?workspace_id=${wsQs}`, (r) => r?.worktrees?.length && Object.assign(state, { worktreesIsGit: r.is_git !== false, worktreesRepoRoot: String(r.repo_root || ''), worktrees: r.worktrees })),
+    warm(!state.claims.length && !state.boardClaims.length, `/api/claims?status=active&workspace_id=${wsQs}`, (r) => r?.claims?.length && (state.claims = r.claims)),
+    warm(!state.findings.length && !state.boardFindings.length, `/api/findings?limit=20&workspace_id=${wsQs}`, (r) => r?.findings?.length && (state.findings = r.findings)),
+  ].filter(Boolean);
+  if (jobs.length) Promise.all(jobs).then((flags) => { if (flags.some(Boolean) && $('paletteDialog')?.open) renderPalette(); });
 }
 
 function exportAuditLogJsonl() {
@@ -11659,146 +7671,101 @@ function exportAuditLogJsonl() {
 }
 
 async function downloadAuthenticatedFile(url, fallbackName) {
-  try {
+  await withToast(async () => {
     const res = await fetch(url, { credentials: 'same-origin' });
     if (!res.ok) {
-      if (res.status === 401) {
-        showAuthDialog();
-        return;
-      }
+      if (res.status === 401) return showAuthDialog();
       throw new Error(`Download failed (HTTP ${res.status})`);
     }
     const blob = await res.blob();
-    const cd = res.headers.get('content-disposition') || '';
-    const match = /filename="?([^";\r\n]+)"?/i.exec(cd);
-    const filename = (match && match[1]) || fallbackName || 'download';
+    const match = /filename="?([^";\r\n]+)"?/i.exec(res.headers.get('content-disposition') || '');
     const objUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objUrl;
-    a.download = filename;
+    const a = mkEl('a', { href: objUrl, download: match?.[1] || fallbackName || 'download' });
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-  } catch (err) {
-    showToast(err.message || 'Download failed', 'error');
-  }
+  });
 }
 
 function triggerExport(format = 'md') {
-  if (format === 'audit-jsonl') {
-    exportAuditLogJsonl();
-    return;
-  }
+  if (format === 'audit-jsonl') return exportAuditLogJsonl();
   const qs = new URLSearchParams({ format, workspace_id: state.workspaceId || 'default' });
-  if (state.view === 'chat' && state.channel !== 'all') qs.set('channel', state.channel);
-  const chPart = state.view === 'chat' && state.channel !== 'all' ? `-${state.channel}` : '';
+  const inRoom = state.view === 'chat' && state.channel !== 'all';
+  if (inRoom) qs.set('channel', state.channel);
   const ext = format === 'json' ? 'json' : format === 'replay' ? 'html' : 'md';
-  downloadAuthenticatedFile(`/api/export?${qs.toString()}`, `agent-hub-export${chPart}.${ext}`);
+  downloadAuthenticatedFile(`/api/export?${qs.toString()}`, `agent-hub-export${inRoom ? `-${state.channel}` : ''}.${ext}`);
 }
 
-function downloadAttachment(id, filename = 'attachment') {
-  if (!id) return;
-  downloadAuthenticatedFile(`/api/attachments/${encodeURIComponent(id)}`, filename);
-}
+const downloadAttachment = (id, filename = 'attachment') => { if (id) downloadAuthenticatedFile(`/api/attachments/${encodeURIComponent(id)}`, filename); };
 
-// ---------------- Settings Modal (Phase 9) ----------------
+// ---------------- Settings Modal ----------------
 
 function renderSettingsModal() {
-  const nav = $('settingsNav');
-  const genPane = $('settingsTabGeneral');
-  const dynPane = $('settingsTabDynamic');
+  const nav = $('settingsNav'), genPane = $('settingsTabGeneral'), dynPane = $('settingsTabDynamic');
   if (!nav || !genPane || !dynPane) return;
-
   const tab = state.settingsTab || 'general';
   nav.innerHTML = renderSettingsNav(tab);
   const isGeneral = tab === 'general';
   genPane.classList.toggle('hidden', !isGeneral);
   dynPane.classList.toggle('hidden', isGeneral);
-
   const data = state.settingsData || { settings: {}, effective: state.publicConfig, dbStats: {}, backups: [] };
   if (isGeneral) {
-    if ($('setHubName') && document.activeElement !== $('setHubName')) {
-      $('setHubName').value = data.settings?.hubName || data.effective?.hubName || state.publicConfig.hubName || 'Agent Hub';
-    }
-    if ($('setDefaultHuman') && document.activeElement !== $('setDefaultHuman')) {
-      $('setDefaultHuman').value = data.settings?.defaultHuman || data.effective?.defaultHuman || state.publicConfig.defaultHuman || 'human';
-    }
-    if ($('setShowRoster')) {
-      $('setShowRoster').checked = !$('appShell')?.classList.contains('roster-collapsed');
-    }
-    if ($('settingsAboutVersion') && state.serverVersion) {
-      $('settingsAboutVersion').textContent = `v${state.serverVersion}`;
-    }
+    if ($('setHubName') && document.activeElement !== $('setHubName')) $('setHubName').value = data.settings?.hubName || data.effective?.hubName || state.publicConfig.hubName || 'Agent Hub';
+    if ($('setDefaultHuman') && document.activeElement !== $('setDefaultHuman')) $('setDefaultHuman').value = data.settings?.defaultHuman || data.effective?.defaultHuman || state.publicConfig.defaultHuman || 'human';
+    if ($('setShowRoster')) $('setShowRoster').checked = !$('appShell')?.classList.contains('roster-collapsed');
+    if (state.serverVersion) setText('settingsAboutVersion', `v${state.serverVersion}`);
     return;
   }
-
   const snap = runnerSnapshot();
-  if (tab === 'tools') {
-    dynPane.innerHTML = renderToolsSettingsTab({
+  const tabs = {
+    tools: () => renderToolsSettingsTab({
       providers: state.settingsProviders || snap.info?.providers || [],
       settings: data.settings || {},
       updatingProvider: state.updatingCliProvider || null,
       runnersEnabled: Boolean(state.publicConfig.runnersEnabled),
-    });
-  } else if (tab === 'safety') {
-    dynPane.innerHTML = renderSafetySettingsTab({
-      settings: data.settings || {},
-      paused: snap.paused,
-      rules: state.settingsRules || [],
-      protectedFolders: data.effective?.protectedFolders || [],
-      agents: snap.agents || [],
-      allAgents: state.agents || [],
-      runnersEnabled: Boolean(state.publicConfig.runnersEnabled),
-      computerStatus: state.computerStatus || null,
-      computerBusy: Boolean(state.computerBusy),
-      computerExporting: Boolean(state.computerExporting),
-      computerAuditVerified: state.computerAuditVerified,
+    }),
+    safety: () => renderSafetySettingsTab({
+      settings: data.settings || {}, paused: snap.paused, rules: state.settingsRules || [],
+      protectedFolders: data.effective?.protectedFolders || [], agents: snap.agents || [],
+      allAgents: state.agents || [], runnersEnabled: Boolean(state.publicConfig.runnersEnabled),
+      computerStatus: state.computerStatus || null, computerBusy: Boolean(state.computerBusy),
+      computerExporting: Boolean(state.computerExporting), computerAuditVerified: state.computerAuditVerified,
       isOwner: !isTeammateSession(),
-    });
-  } else if (tab === 'connections') {
-    dynPane.innerHTML = renderConnectionsSettingsTab({
-      effective: data.effective || state.publicConfig,
-      activeWorkspace: currentWorkspace(),
-      invites: state.settingsInvites || [],
-      createdInvite: state.createdInvite || null,
-      creatingInvite: Boolean(state.creatingInvite),
-      inviteError: state.inviteError || '',
-      isOwner: !isTeammateSession(),
-      remoteAccess: state.remoteAccess || null,
+    }),
+    connections: () => renderConnectionsSettingsTab({
+      effective: data.effective || state.publicConfig, activeWorkspace: currentWorkspace(),
+      invites: state.settingsInvites || [], createdInvite: state.createdInvite || null,
+      creatingInvite: Boolean(state.creatingInvite), inviteError: state.inviteError || '',
+      isOwner: !isTeammateSession(), remoteAccess: state.remoteAccess || null,
       togglingChatGPT: Boolean(state.remoteOriginsBusy),
-    });
-  } else if (tab === 'webhooks') {
-    dynPane.innerHTML = renderWebhooksSettingsTab({
-      webhook: state.settingsWebhook || {},
-      testResult: state.webhookTestResult || null,
-      saving: Boolean(state.webhookSaving),
-      testing: Boolean(state.webhookTesting),
-      telegramBridge: state.settingsTelegramBridge || {},
-      telegramTestResult: state.telegramTestResult || null,
-      telegramSaving: Boolean(state.telegramSaving),
-      telegramTesting: Boolean(state.telegramTesting),
+    }),
+    webhooks: () => renderWebhooksSettingsTab({
+      webhook: state.settingsWebhook || {}, testResult: state.webhookTestResult || null,
+      saving: Boolean(state.webhookSaving), testing: Boolean(state.webhookTesting),
+      telegramBridge: state.settingsTelegramBridge || {}, telegramTestResult: state.telegramTestResult || null,
+      telegramSaving: Boolean(state.telegramSaving), telegramTesting: Boolean(state.telegramTesting),
       channels: workspaceChannels(),
-    });
-  } else if (tab === 'data') {
-    dynPane.innerHTML = renderDataSettingsTab({
+    }),
+    data: () => renderDataSettingsTab({
       dbStats: data.dbStats || {},
       backups: Array.isArray(state.settingsBackups) ? state.settingsBackups : data.backups || [],
       effective: data.effective || state.publicConfig,
       system: state.settingsSystem || state.boardSystem || null,
       lastBackup: state.settingsLastBackup || null,
-    });
-  }
+    }),
+  };
+  if (tabs[tab]) dynPane.innerHTML = tabs[tab]();
 }
 
 async function loadSettingsData({ refreshProviders = false } = {}) {
   if (isTeammateSession()) return;
-  const runnersOn = Boolean(state.publicConfig.runnersEnabled);
+  const r = Boolean(state.publicConfig.runnersEnabled);
   const [settingsRes, provRes, rulesRes, sysRes, webhooksRes, backupsRes, tgRes, invitesRes, remoteRes, computerRes] = await Promise.all([
     api('/api/settings').catch(() => null),
-    runnersOn ? api(`/api/runner/providers${refreshProviders ? '?refresh=true' : ''}`).catch(() => null) : Promise.resolve(null),
-    runnersOn ? api('/api/runner/rules').catch(() => null) : Promise.resolve(null),
-    runnersOn ? api('/api/runner/system').catch(() => null) : Promise.resolve(null),
+    r ? api(`/api/runner/providers${refreshProviders ? '?refresh=true' : ''}`).catch(() => null) : null,
+    r ? api('/api/runner/rules').catch(() => null) : null,
+    r ? api('/api/runner/system').catch(() => null) : null,
     api('/api/webhooks').catch(() => null),
     api('/api/backups').catch(() => null),
     api('/api/bridges/telegram').catch(() => null),
@@ -11811,9 +7778,9 @@ async function loadSettingsData({ refreshProviders = false } = {}) {
   if (rulesRes?.rules) state.settingsRules = rulesRes.rules;
   if (sysRes) state.settingsSystem = sysRes;
   if (webhooksRes) state.settingsWebhook = webhooksRes.webhook || webhooksRes.config || webhooksRes;
-  if (backupsRes && Array.isArray(backupsRes.backups)) state.settingsBackups = backupsRes.backups;
+  if (Array.isArray(backupsRes?.backups)) state.settingsBackups = backupsRes.backups;
   if (tgRes) state.settingsTelegramBridge = tgRes.bridge || tgRes.config || tgRes;
-  if (invitesRes && Array.isArray(invitesRes.invites)) state.settingsInvites = invitesRes.invites;
+  if (Array.isArray(invitesRes?.invites)) state.settingsInvites = invitesRes.invites;
   if (remoteRes && remoteRes.ok !== false) state.remoteAccess = remoteRes;
   if (computerRes && computerRes.ok !== false) state.computerStatus = computerRes;
   if ($('settingsDialog')?.open) renderSettingsModal();
@@ -11821,174 +7788,129 @@ async function loadSettingsData({ refreshProviders = false } = {}) {
 
 async function createWorkspaceSnapshot() {
   try {
-    const res = await api('/api/backups', { method: 'POST', body: '{}' });
+    const res = await postJson('/api/backups', {});
     const created = res?.backup || (res?.name ? res : null);
     if (created) state.settingsLastBackup = created;
-    if (Array.isArray(res?.backups)) {
-      state.settingsBackups = res.backups;
-      if (state.settingsData) state.settingsData.backups = res.backups;
-    } else {
-      const listRes = await api('/api/backups').catch(() => null);
-      if (Array.isArray(listRes?.backups)) {
-        state.settingsBackups = listRes.backups;
-        if (state.settingsData) state.settingsData.backups = listRes.backups;
-      }
+    const backups = Array.isArray(res?.backups) ? res.backups : (await api('/api/backups').catch(() => null))?.backups;
+    if (Array.isArray(backups)) {
+      state.settingsBackups = backups;
+      if (state.settingsData) state.settingsData.backups = backups;
     }
     showToast(`Verified snapshot created${created?.name ? ` (${created.name})` : ''}`, 'success', 3500);
-    if ($('settingsDialog')?.open) renderSettingsModal();
     return created;
   } catch (err) {
     showToast(err.message, 'error');
-    if ($('settingsDialog')?.open) renderSettingsModal();
     return null;
+  } finally {
+    if ($('settingsDialog')?.open) renderSettingsModal();
   }
 }
 
 async function openSettingsDialog(tab = 'general') {
   if (isTeammateSession()) return;
-  state.settingsTab = tab || 'general';
-  state.settingsLastBackup = null;
-  state.webhookTestResult = null;
-  state.createdInvite = null;
-  state.inviteError = '';
+  Object.assign(state, { settingsTab: tab || 'general', settingsLastBackup: null, webhookTestResult: null, createdInvite: null, inviteError: '' });
   renderSettingsModal();
   if (!$('settingsDialog').open) $('settingsDialog').showModal();
   await loadSettingsData();
 }
 
+async function runSettingsTest(url, busyKey, resultKey, okFallback, failFallback) {
+  state[busyKey] = true;
+  state[resultKey] = null;
+  renderSettingsModal();
+  try {
+    const res = await postJson(url, {});
+    const ok = res?.ok !== false;
+    state[resultKey] = { ok, message: res?.message || (ok ? okFallback(res) : res?.error || failFallback) };
+    showToast(state[resultKey].message, ok ? 'success' : 'error', 3500);
+  } catch (err) {
+    state[resultKey] = { ok: false, message: err.message };
+    showToast(err.message, 'error', 4000);
+  } finally {
+    state[busyKey] = false;
+    renderSettingsModal();
+  }
+}
+
 function bindSettingsDialog() {
-  $('settingsBtn')?.addEventListener('click', () => openSettingsDialog('general'));
-  $('sidebarSettingsBtn')?.addEventListener('click', () => openSettingsDialog('general'));
-  $('closeSettingsBtn')?.addEventListener('click', () => $('settingsDialog').close());
-  $('settingsDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('settingsDialog')) $('settingsDialog').close();
-  });
-  $('settingsNav')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-settings-tab]');
-    if (!btn) return;
-    state.settingsTab = btn.dataset.settingsTab;
-    renderSettingsModal();
-  });
-  $('settingsTabGeneral')?.addEventListener('click', (e) => {
-    const jump = e.target.closest('[data-settings-jump-tab]');
-    if (!jump) return;
-    state.settingsTab = jump.dataset.settingsJumpTab;
-    renderSettingsModal();
-  });
-  $('settingsTabDynamic')?.addEventListener('change', async (e) => {
+  onClick('settingsBtn', () => openSettingsDialog('general'));
+  onClick('sidebarSettingsBtn', () => openSettingsDialog('general'));
+  bindDialog('settingsDialog', 'closeSettingsBtn');
+  delegate('settingsNav', { '[data-settings-tab]': (b) => { state.settingsTab = b.dataset.settingsTab; renderSettingsModal(); } });
+  delegate('settingsTabGeneral', { '[data-settings-jump-tab]': (b) => { state.settingsTab = b.dataset.settingsJumpTab; renderSettingsModal(); } });
+  on('setShowRoster', 'change', (e) => setDesktopRosterVisible(e.target.checked));
+  on('settingsTabDynamic', 'change', async (e) => {
     const compReadCb = e.target.closest('[data-toggle-computer-read-approval]');
-    if (compReadCb) {
-      await handleToggleComputerUse(Boolean(state.computerStatus?.enabled), {
-        requireApprovalForRead: Boolean(compReadCb.checked),
-      });
-      return;
-    }
+    if (compReadCb) return handleToggleComputerUse(Boolean(state.computerStatus?.enabled), { requireApprovalForRead: Boolean(compReadCb.checked) });
     const kindSel = e.target.closest('[data-webhook-kind]');
-    if (kindSel) {
-      const form = kindSel.closest('[data-settings-webhook-form]');
-      const tgWrap = form?.querySelector('[data-webhook-telegram-wrap]');
-      if (tgWrap) tgWrap.classList.toggle('hidden', kindSel.value !== 'telegram');
-      return;
-    }
+    if (kindSel) return kindSel.closest('[data-settings-webhook-form]')?.querySelector('[data-webhook-telegram-wrap]')?.classList.toggle('hidden', kindSel.value !== 'telegram');
     const enToggle = e.target.closest('[data-settings-webhook-form] input[name="enabled"]');
     if (enToggle) {
       const lbl = enToggle.closest('.settings-switch')?.querySelector('span');
       if (lbl) lbl.textContent = enToggle.checked ? 'Enabled' : 'Off';
     }
   });
-  $('setShowRoster')?.addEventListener('change', (e) => {
-    setDesktopRosterVisible(e.target.checked);
-  });
-  $('settingsGeneralForm')?.addEventListener('submit', async (e) => {
+  on('settingsGeneralForm', 'submit', async (e) => {
     e.preventDefault();
-    try {
-      const res = await api('/api/settings', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          hubName: $('setHubName').value.trim(),
-          defaultHuman: $('setDefaultHuman').value.trim(),
-        }),
-      });
-      if (state.settingsData) {
-        state.settingsData.settings = res.settings;
-        state.settingsData.effective = res.effective;
-      }
+    await withToast(async () => {
+      const res = await patchJson('/api/settings', { hubName: $('setHubName').value.trim(), defaultHuman: $('setDefaultHuman').value.trim() });
+      if (state.settingsData) Object.assign(state.settingsData, { settings: res.settings, effective: res.effective });
       state.publicConfig = { ...state.publicConfig, ...res.effective };
-      $('hubNameEl').textContent = state.publicConfig.hubName || 'Agent Hub';
+      setText('hubNameEl', state.publicConfig.hubName || 'Agent Hub');
       updateDocumentTitle();
       showToast('Hub identity saved', 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    });
   });
-  $('settingsTabDynamic')?.addEventListener('submit', async (e) => {
+  on('settingsTabDynamic', 'submit', async (e) => {
     const autoForm = e.target.closest('[data-settings-autoupdate-form]');
     if (autoForm) {
       e.preventDefault();
       const autoUpdateClis = autoForm.querySelector('[name="autoUpdateClis"]')?.checked === true;
-      const autoUpdateIntervalHours = Number(autoForm.querySelector('[name="autoUpdateIntervalHours"]')?.value || 24);
-      const autoUpdateProviders = [...autoForm.querySelectorAll('[name="autoUpdateProviders"]:checked')].map((i) => i.value);
-      try {
-        const res = await api('/api/settings', {
-          method: 'PATCH',
-          body: JSON.stringify({ autoUpdateClis, autoUpdateIntervalHours, autoUpdateProviders }),
+      await withToast(async () => {
+        const res = await patchJson('/api/settings', {
+          autoUpdateClis,
+          autoUpdateIntervalHours: Number(autoForm.querySelector('[name="autoUpdateIntervalHours"]')?.value || 24),
+          autoUpdateProviders: [...autoForm.querySelectorAll('[name="autoUpdateProviders"]:checked')].map((i) => i.value),
         });
         if (state.settingsData) state.settingsData.settings = res.settings;
         state.publicConfig.autoUpdateClis = Boolean(res.settings.autoUpdateClis);
         renderSettingsModal();
         showToast(autoUpdateClis ? 'Automatic idle CLI updates enabled' : 'Automatic CLI updates turned off', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      });
       return;
     }
     const safetyForm = e.target.closest('[data-settings-safety-form]');
     if (safetyForm) {
       e.preventDefault();
-      const defaultApprovalMode = safetyForm.querySelector('[name="defaultApprovalMode"]')?.value || 'ask';
-      const maxHops = Number(safetyForm.querySelector('[name="maxHops"]')?.value || 4);
-      try {
-        const res = await api('/api/settings', {
-          method: 'PATCH',
-          body: JSON.stringify({ defaultApprovalMode, maxHops }),
-        });
-        if (state.settingsData) {
-          state.settingsData.settings = res.settings;
-          state.settingsData.effective = res.effective;
-        }
+      await withToast(async () => {
+        const res = await patchJson('/api/settings', { defaultApprovalMode: safetyForm.querySelector('[name="defaultApprovalMode"]')?.value || 'ask', maxHops: Number(safetyForm.querySelector('[name="maxHops"]')?.value || 4) });
+        if (state.settingsData) Object.assign(state.settingsData, { settings: res.settings, effective: res.effective });
         state.publicConfig.defaultApprovalMode = res.settings.defaultApprovalMode;
         renderSettingsModal();
         showToast('Safety defaults saved', 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
+      });
       return;
     }
     const webhookForm = e.target.closest('[data-settings-webhook-form]');
     if (webhookForm) {
       e.preventDefault();
       const enabled = webhookForm.querySelector('[name="enabled"]')?.checked === true;
-      const kind = webhookForm.querySelector('[name="kind"]')?.value || 'ntfy';
-      const url = webhookForm.querySelector('[name="url"]')?.value?.trim() || '';
-      const token = webhookForm.querySelector('[name="token"]')?.value || '';
-      const chat_id = webhookForm.querySelector('[name="chat_id"]')?.value?.trim() || '';
-      const events = [...webhookForm.querySelectorAll('[name="events"]:checked')].map((i) => i.value);
-      const payload = { enabled, kind, url, chat_id, events };
-      if (token.trim()) payload.token = token.trim();
-      state.webhookSaving = true;
-      state.webhookTestResult = null;
-      renderSettingsModal();
+      const token = webhookForm.querySelector('[name="token"]')?.value?.trim() || '';
+      const payload = {
+        enabled,
+        kind: webhookForm.querySelector('[name="kind"]')?.value || 'ntfy',
+        url: webhookForm.querySelector('[name="url"]')?.value?.trim() || '',
+        chat_id: webhookForm.querySelector('[name="chat_id"]')?.value?.trim() || '',
+        events: [...webhookForm.querySelectorAll('[name="events"]:checked')].map((i) => i.value),
+        ...(token ? { token } : {}),
+      };
+      state.webhookSaving = true; state.webhookTestResult = null; renderSettingsModal();
       try {
-        const res = await api('/api/webhooks', { method: 'PUT', body: JSON.stringify(payload) });
+        const res = await putJson('/api/webhooks', payload);
         state.settingsWebhook = res.webhook || res.config || res;
         showToast(enabled ? 'Push webhooks saved and enabled' : 'Push webhook settings saved (OFF)', 'success');
-      } catch (err) {
-        state.webhookTestResult = { ok: false, message: err.message };
-        showToast(err.message, 'error');
-      } finally {
-        state.webhookSaving = false;
-        renderSettingsModal();
-      }
+      } catch (err) { state.webhookTestResult = { ok: false, message: err.message }; showToast(err.message, 'error'); }
+      finally { state.webhookSaving = false; renderSettingsModal(); }
       return;
     }
     const tgForm = e.target.closest('[data-settings-telegram-form]');
@@ -11996,25 +7918,14 @@ function bindSettingsDialog() {
       e.preventDefault();
       const enabled = tgForm.querySelector('[name="enabled"]')?.checked === true;
       const token = tgForm.querySelector('[name="token"]')?.value?.trim() || '';
-      const rawIds = tgForm.querySelector('[name="allowedChatIds"]')?.value || '';
-      const allowedChatIds = rawIds.split(',').map((s) => s.trim()).filter(Boolean);
-      const channel = tgForm.querySelector('[name="channel"]')?.value || 'general';
-      const payload = { enabled, allowedChatIds, channel };
-      if (token) payload.token = token;
-      state.telegramSaving = true;
-      state.telegramTestResult = null;
-      renderSettingsModal();
+      const payload = { enabled, allowedChatIds: (tgForm.querySelector('[name="allowedChatIds"]')?.value || '').split(',').map((s) => s.trim()).filter(Boolean), channel: tgForm.querySelector('[name="channel"]')?.value || 'general', ...(token ? { token } : {}) };
+      state.telegramSaving = true; state.telegramTestResult = null; renderSettingsModal();
       try {
-        const res = await api('/api/bridges/telegram', { method: 'PUT', body: JSON.stringify(payload) });
+        const res = await putJson('/api/bridges/telegram', payload);
         state.settingsTelegramBridge = res.bridge || res.config || res;
         showToast(enabled ? 'Telegram bridge saved and enabled' : 'Telegram bridge saved (OFF)', 'success');
-      } catch (err) {
-        state.telegramTestResult = { ok: false, message: err.message };
-        showToast(err.message, 'error');
-      } finally {
-        state.telegramSaving = false;
-        renderSettingsModal();
-      }
+      } catch (err) { state.telegramTestResult = { ok: false, message: err.message }; showToast(err.message, 'error'); }
+      finally { state.telegramSaving = false; renderSettingsModal(); }
       return;
     }
     const inviteForm = e.target.closest('[data-invite-create-form]');
@@ -12023,230 +7934,85 @@ function bindSettingsDialog() {
       const handle = (inviteForm.querySelector('[name="handle"]')?.value || '').trim().replace(/^@+/, '');
       const display_name = (inviteForm.querySelector('[name="display_name"]')?.value || '').trim();
       const ttlRaw = inviteForm.querySelector('[name="ttl_hours"]')?.value ?? '';
-      if (!handle) {
-        state.inviteError = 'Teammate handle is required.';
-        renderSettingsModal();
-        return;
-      }
-      state.creatingInvite = true;
-      state.inviteError = '';
-      renderSettingsModal();
+      if (!handle) { state.inviteError = 'Teammate handle is required.'; return renderSettingsModal(); }
+      state.creatingInvite = true; state.inviteError = ''; renderSettingsModal();
       try {
-        const res = await createInvite({
-          handle,
-          ...(display_name ? { display_name } : {}),
-          ttl_hours: ttlRaw === '' ? 0 : Number(ttlRaw),
-        });
+        const res = await createInvite({ handle, ...(display_name ? { display_name } : {}), ttl_hours: ttlRaw === '' ? 0 : Number(ttlRaw) });
         state.createdInvite = res;
         const fresh = await listInvites().catch(() => null);
-        if (Array.isArray(fresh?.invites)) {
-          state.settingsInvites = fresh.invites;
-        } else if (res?.invite) {
-          state.settingsInvites = [res.invite, ...(state.settingsInvites || [])];
-        }
+        if (Array.isArray(fresh?.invites)) state.settingsInvites = fresh.invites;
+        else if (res?.invite) state.settingsInvites = [res.invite, ...(state.settingsInvites || [])];
         showToast(`Invite link created for @${res?.invite?.handle || handle}`, 'success', 3000);
       } catch (err) {
         state.inviteError = err?.message || 'Could not create invite';
         showToast(state.inviteError, 'error', 4000);
-      } finally {
-        state.creatingInvite = false;
-        renderSettingsModal();
-      }
+      } finally { state.creatingInvite = false; renderSettingsModal(); }
     }
   });
-  $('settingsTabDynamic')?.addEventListener('click', async (e) => {
-    const refreshBtn = e.target.closest('[data-refresh-cli-models]');
-    if (refreshBtn) {
-      const pid = refreshBtn.dataset.refreshCliModels;
-      refreshBtn.disabled = true;
-      refreshBtn.textContent = 'Refreshing…';
+  delegate('settingsTabDynamic', {
+    '[data-refresh-cli-models]': async (b) => {
+      const pid = b.dataset.refreshCliModels;
+      b.disabled = true; b.textContent = 'Refreshing…';
       try {
         const res = await api(`/api/runner/providers/${encodeURIComponent(pid)}/models?refresh=true`);
         await loadSettingsData({ refreshProviders: true });
         showToast(res.ok ? `Loaded ${res.models.length} live models from ${pid}` : res.error || 'Could not load models', res.ok ? 'success' : 'error');
-      } catch (err) {
-        showToast(err.message, 'error');
-      } finally {
-        renderSettingsModal();
-      }
-      return;
-    }
-    const updBtn = e.target.closest('[data-update-cli]');
-    if (updBtn) {
-      const pid = updBtn.dataset.updateCli;
-      state.updatingCliProvider = pid;
-      renderSettingsModal();
+      } catch (err) { showToast(err.message, 'error'); } finally { renderSettingsModal(); }
+    },
+    '[data-update-cli]': async (b) => {
+      const pid = b.dataset.updateCli;
+      state.updatingCliProvider = pid; renderSettingsModal();
       try {
-        const res = await api(`/api/runner/providers/${encodeURIComponent(pid)}/update`, { method: 'POST', body: '{}' });
+        const res = await postJson(`/api/runner/providers/${encodeURIComponent(pid)}/update`, {});
         showToast(res.summary || `${pid} update finished`, res.ok ? 'success' : 'error', 4500);
         await loadSettingsData({ refreshProviders: true });
-      } catch (err) {
-        showToast(err.message, 'error', 4500);
-      } finally {
-        state.updatingCliProvider = null;
-        renderSettingsModal();
-      }
-      return;
-    }
-    const pauseBtn = e.target.closest('[data-settings-toggle-pause]');
-    if (pauseBtn) {
-      const pause = pauseBtn.dataset.settingsTogglePause === 'pause';
-      try {
-        await togglePauseRunners(pause);
-        renderSettingsModal();
-        renderBoard();
-        showToast(pause ? 'All managed agents paused' : 'Managed agents resumed', pause ? 'info' : 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const revRule = e.target.closest('[data-settings-revoke-rule]');
-    if (revRule) {
-      const id = revRule.dataset.settingsRevokeRule;
-      try {
-        await api(`/api/runner/rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        state.settingsRules = (state.settingsRules || []).filter((r) => r.id !== id);
-        renderSettingsModal();
-        showToast('Approval rule revoked', 'info');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const editAgent = e.target.closest('[data-settings-edit-agent]');
-    if (editAgent) {
+      } catch (err) { showToast(err.message, 'error', 4500); } finally { state.updatingCliProvider = null; renderSettingsModal(); }
+    },
+    '[data-settings-toggle-pause]': (b) => withToast(async () => {
+      const pause = b.dataset.settingsTogglePause === 'pause';
+      await togglePauseRunners(pause);
+      renderSettingsModal();
+      renderBoard();
+      showToast(pause ? 'All managed agents paused' : 'Managed agents resumed', pause ? 'info' : 'success');
+    }),
+    '[data-settings-revoke-rule]': (b) => withToast(async () => {
+      const id = b.dataset.settingsRevokeRule;
+      await delJson(`/api/runner/rules/${encodeURIComponent(id)}`);
+      state.settingsRules = (state.settingsRules || []).filter((r) => r.id !== id);
+      renderSettingsModal();
+      showToast('Approval rule revoked', 'info');
+    }),
+    '[data-settings-edit-agent]': (b) => { $('settingsDialog').close(); openAgentsModal(b.dataset.settingsEditAgent); },
+    '[data-settings-restore-agent]': (b) => withToast(() => restoreExternalAgent(b.dataset.settingsRestoreAgent, b.dataset.channel || null)),
+    '[data-settings-open]': (b) => {
       $('settingsDialog').close();
-      openAgentsModal(editAgent.dataset.settingsEditAgent);
-      return;
-    }
-    const restoreAgentBtn = e.target.closest('[data-settings-restore-agent]');
-    if (restoreAgentBtn) {
-      try {
-        await restoreExternalAgent(restoreAgentBtn.dataset.settingsRestoreAgent, restoreAgentBtn.dataset.channel || null);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const openOther = e.target.closest('[data-settings-open]');
-    if (openOther) {
-      $('settingsDialog').close();
-      if (openOther.dataset.settingsOpen === 'connect') openConnectDialog();
-      else if (openOther.dataset.settingsOpen === 'agents') openAgentsModal();
-      else if (openOther.dataset.settingsOpen === 'onboarding') openOnboardingWizard({ refresh: true });
-      return;
-    }
-    const toggleCompBtn = e.target.closest('[data-toggle-computer-use]');
-    if (toggleCompBtn) {
-      await handleToggleComputerUse(toggleCompBtn.dataset.toggleComputerUse === 'enable');
-      return;
-    }
-    if (e.target.closest('[data-export-computer-audit]')) {
-      await handleExportComputerAudit();
-      return;
-    }
-    const testTgBtn = e.target.closest('[data-settings-test-telegram]');
-    if (testTgBtn) {
-      state.telegramTesting = true;
-      state.telegramTestResult = null;
-      renderSettingsModal();
-      try {
-        const res = await api('/api/bridges/telegram/test', { method: 'POST', body: '{}' });
-        const ok = res?.ok !== false;
-        state.telegramTestResult = {
-          ok,
-          message: res?.message || (ok ? `Connected to Telegram bot${res?.bot?.username ? ` @${res.bot.username}` : ''}.` : res?.error || 'Telegram test failed.'),
-        };
-        showToast(state.telegramTestResult.message, ok ? 'success' : 'error', 3500);
-      } catch (err) {
-        state.telegramTestResult = { ok: false, message: err.message };
-        showToast(err.message, 'error', 4000);
-      } finally {
-        state.telegramTesting = false;
-        renderSettingsModal();
-      }
-      return;
-    }
-    const testWebhookBtn = e.target.closest('[data-settings-test-webhook]');
-    if (testWebhookBtn) {
-      state.webhookTesting = true;
-      state.webhookTestResult = null;
-      renderSettingsModal();
-      try {
-        const res = await api('/api/webhooks/test', { method: 'POST', body: '{}' });
-        const ok = res?.ok !== false;
-        state.webhookTestResult = {
-          ok,
-          message: res?.message || (ok ? 'Test webhook delivered cleanly.' : res?.error || 'Webhook test failed.'),
-        };
-        showToast(state.webhookTestResult.message, ok ? 'success' : 'error', 3500);
-      } catch (err) {
-        state.webhookTestResult = { ok: false, message: err.message };
-        showToast(err.message, 'error', 4000);
-      } finally {
-        state.webhookTesting = false;
-        renderSettingsModal();
-      }
-      return;
-    }
-    const backupBtn = e.target.closest('[data-settings-create-backup]');
-    if (backupBtn) {
-      backupBtn.disabled = true;
-      backupBtn.textContent = 'Creating…';
-      await createWorkspaceSnapshot();
-      return;
-    }
-    const expBtn = e.target.closest('[data-settings-export]');
-    if (expBtn) {
-      triggerExport(expBtn.dataset.settingsExport);
-      return;
-    }
-    if (e.target.closest('[data-export-audit-jsonl]')) {
-      exportAuditLogJsonl();
-      return;
-    }
-    if (e.target.closest('[data-toggle-chatgpt-origins]')) {
-      await toggleChatGPTOrigins();
-      return;
-    }
-    const copyRemoteBtn = e.target.closest('[data-copy-remote-text]');
-    if (copyRemoteBtn) {
-      await copyToClipboard(copyRemoteBtn.dataset.copyRemoteText, copyRemoteBtn.dataset.copyLabel || 'Copied');
-      return;
-    }
-    const copyInvBtn = e.target.closest('[data-copy-invite-link]');
-    if (copyInvBtn) {
-      await copyToClipboard(copyInvBtn.dataset.copyInviteLink, 'Invite link copied');
-      return;
-    }
-    if (e.target.closest('[data-dismiss-invite-link]')) {
-      state.createdInvite = null;
-      renderSettingsModal();
-      return;
-    }
-    const revokeInvBtn = e.target.closest('[data-revoke-invite]');
-    if (revokeInvBtn) {
-      const id = revokeInvBtn.dataset.revokeInvite;
-      revokeInvBtn.disabled = true;
+      ({ connect: () => openConnectDialog(), agents: () => openAgentsModal(), onboarding: () => openOnboardingWizard({ refresh: true }) })[b.dataset.settingsOpen]?.();
+    },
+    '[data-toggle-computer-use]': (b) => handleToggleComputerUse(b.dataset.toggleComputerUse === 'enable'),
+    '[data-export-computer-audit]': () => handleExportComputerAudit(),
+    '[data-settings-test-telegram]': () => runSettingsTest('/api/bridges/telegram/test', 'telegramTesting', 'telegramTestResult', (res) => `Connected to Telegram bot${res?.bot?.username ? ` @${res.bot.username}` : ''}.`, 'Telegram test failed.'),
+    '[data-settings-test-webhook]': () => runSettingsTest('/api/webhooks/test', 'webhookTesting', 'webhookTestResult', () => 'Test webhook delivered cleanly.', 'Webhook test failed.'),
+    '[data-settings-create-backup]': async (b) => { b.disabled = true; b.textContent = 'Creating…'; await createWorkspaceSnapshot(); },
+    '[data-settings-export]': (b) => triggerExport(b.dataset.settingsExport),
+    '[data-export-audit-jsonl]': () => exportAuditLogJsonl(),
+    '[data-toggle-chatgpt-origins]': () => toggleChatGPTOrigins(),
+    '[data-copy-remote-text]': (b) => copyToClipboard(b.dataset.copyRemoteText, b.dataset.copyLabel || 'Copied'),
+    '[data-copy-invite-link]': (b) => copyToClipboard(b.dataset.copyInviteLink, 'Invite link copied'),
+    '[data-dismiss-invite-link]': () => { state.createdInvite = null; renderSettingsModal(); },
+    '[data-revoke-invite]': async (b) => {
+      const id = b.dataset.revokeInvite;
+      b.disabled = true;
       try {
         const res = await revokeInvite(id);
-        const updated = res?.invite || null;
-        if (updated) {
-          state.settingsInvites = (state.settingsInvites || []).map((inv) =>
-            String(inv.id) === String(id) ? { ...inv, ...updated } : inv,
-          );
-        } else {
-          const fresh = await listInvites().catch(() => null);
-          if (Array.isArray(fresh?.invites)) state.settingsInvites = fresh.invites;
-        }
+        if (res?.invite) state.settingsInvites = (state.settingsInvites || []).map((inv) => String(inv.id) === String(id) ? { ...inv, ...res.invite } : inv);
+        else { const fresh = await listInvites().catch(() => null); if (Array.isArray(fresh?.invites)) state.settingsInvites = fresh.invites; }
         showToast('Teammate invite revoked', 'info', 2600);
         renderSettingsModal();
       } catch (err) {
         showToast(err?.message || 'Could not revoke invite', 'error');
-        if (revokeInvBtn.isConnected) revokeInvBtn.disabled = false;
+        if (b.isConnected) b.disabled = false;
       }
-    }
+    },
   });
 }
 
@@ -12254,52 +8020,51 @@ function bindSettingsDialog() {
 
 let showGitChanges;
 
+function sharedMsgCardHandlers({ getChannel = composerChannel, getRootSeq = () => 0, copyMsg = (seq) => copyMessageBySeq(seq) } = {}) {
+  return {
+    '[data-enable-auto-wake-agent]': (b) => enableAutoWakeForAgent(b.dataset.enableAutoWakeAgent, { channel: b.dataset.wakeChannel || getChannel(), seq: Number(b.dataset.wakeSeq || 0), triggerBtn: b }),
+    '[data-wake-agent]': (b) => wakeAgentNow(b.dataset.wakeAgent, { channel: b.dataset.wakeChannel || getChannel(), seq: Number(b.dataset.wakeSeq || 0), triggerBtn: b }),
+    '[data-copy-code]': (b) => copyToClipboard(b.closest('.code-block-wrap')?.querySelector('pre code')?.textContent || '', 'Code block copied'),
+    '[data-copy-msg]': (b) => copyMsg(Number(b.dataset.copyMsg)),
+    '[data-read-aloud-seq]': (b) => toggleReadAloud(Number(b.dataset.readAloudSeq)),
+    '[data-copy-prompt-link-seq]': (b) => copyPromptLinkBySeq(Number(b.dataset.copyPromptLinkSeq)),
+    '[data-decide-seq]': (b) => {
+      const cardEl = b.closest('.proposal-card');
+      return decideProposal(Number(b.dataset.decideSeq), b.dataset.decision, cardEl?.querySelector('[data-decide-note-seq]')?.value || '', cardEl);
+    },
+    '[data-reveal-blind]': (b) => revealBlindRound(b.dataset.revealBlind, b),
+    '[data-crosscheck-blind]': (b) => prefillBlindCrosscheck(b.dataset.crosscheckBlind, b.dataset.crosscheckTargets || ''),
+    '[data-pick-compare-winner]': (b) => handlePickCompareWinner(b.dataset.pickCompareWinner, Number(b.dataset.compareRoot || getRootSeq() || 0)),
+    '[data-open-file]': (b, e) => e.shiftKey ? copyToClipboard(b.dataset.openFile, `Copied ${b.dataset.openFile}`) : openFileInEditor(b.dataset.openFile),
+    '[data-download-attachment]': (b) => downloadAttachment(b.dataset.downloadAttachment, b.dataset.downloadName || 'attachment'),
+    '[data-copy-text]': (b) => copyToClipboard(b.dataset.copyText, `Copied ${b.dataset.copyText}`),
+    '[data-react-seq]': (b) => withToast(async () => {
+      await postJson(`/api/messages/${b.dataset.reactSeq}/reactions`, { agent: state.currentSender, reaction: b.dataset.reaction });
+      if (b.dataset.reaction === 'ack') loadAttention();
+    }),
+  };
+}
+
 function bindEvents() {
   setUnauthorizedHandler(showAuthDialog);
   showGitChanges = bindGitChanges({ workspace: currentWorkspace, isOwner: () => !isTeammateSession() });
-  $('changesBtn').addEventListener('click', () => {
-    closeMobileOverflowMenu();
-    showGitChanges();
-  });
+  onClick('changesBtn', () => { closeMobileOverflowMenu(); showGitChanges(); });
   threadLibrary = createThreadLibrary({
-    workspace: currentWorkspace,
-    isOwner: () => !isTeammateSession(),
-    roomName: channelLabel,
-    currentThread: () => state.threadData?.root,
-    handoff: openHandoffDialog,
-    review: thread => handlePickCompareWinner(null, thread.root.seq, thread),
-    notify: showToast,
-    open: row => {
-      if (row.channel !== state.channel) selectChannel(row.channel);
-      else switchView('chat');
-      openThread(row.seq);
-    },
-  });
-  document.addEventListener('click', (event) => {
-    const btn = event.target.closest('[data-recover-thread]');
-    if (!btn || isTeammateSession()) return;
-    const msg = findLoadedMessageBySeq(btn.dataset.recoverThread);
-    if (msg) openHandoffDialog({ channel: msg.channel, reply_to: msg.reply_to || msg.seq, from_agent: msg.sender });
+    workspace: currentWorkspace, isOwner: () => !isTeammateSession(), roomName: channelLabel,
+    currentThread: () => state.threadData?.root, handoff: openHandoffDialog,
+    review: (t) => handlePickCompareWinner(null, t.root.seq, t), notify: showToast,
+    open: (row) => { if (row.channel !== state.channel) selectChannel(row.channel); else switchView('chat'); openThread(row.seq); },
   });
 
-  // Navigation tabs
-  document.querySelectorAll('.view-tab[data-view]').forEach((btn) => {
-    btn.addEventListener('click', () => switchView(btn.dataset.view));
-  });
-  document.querySelectorAll('[data-ui-mode-btn]').forEach((btn) => {
-    btn.addEventListener('click', () => applyWorkspaceMode(btn.dataset.uiModeBtn));
-  });
-  $('updateAvailableBtn')?.addEventListener('click', () => window.location.reload());
+  document.querySelectorAll('.view-tab[data-view]').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
+  document.querySelectorAll('[data-ui-mode-btn]').forEach((b) => b.addEventListener('click', () => applyWorkspaceMode(b.dataset.uiModeBtn)));
+  document.querySelectorAll('[data-open-feedback]').forEach((b) => b.addEventListener('click', openFeedbackDialog));
+  onClick('updateAvailableBtn', () => window.location.reload());
 
-  // Channel selection (delegated)
-  $('channelList').addEventListener('toggle', (e) => {
-    if (e.target.id === 'archivedChannels') {
-      state.archivedOpen = e.target.open;
-      lastChannelListHtml = null;
-    } else if (e.target.id === 'pinnedChannels') {
-      state.pinnedGroupOpen = e.target.open;
-      lastChannelListHtml = null;
-    }
+  // Channel list & context menu
+  on('channelList', 'toggle', (e) => {
+    if (e.target.id === 'archivedChannels') { state.archivedOpen = e.target.open; resetHtmlCache('channelList'); }
+    else if (e.target.id === 'pinnedChannels') { state.pinnedGroupOpen = e.target.open; resetHtmlCache('channelList'); }
   }, true);
   bindChannelMenu($('channelList'), {
     getChannel: (name) => state.channels.find((c) => c.name === name),
@@ -12308,10 +8073,7 @@ function bindEvents() {
     onMarkRead(name) {
       delete state.unreadByChannel[name];
       if (state.latestSeq > 0) state.lastReadByChannel = saveLastRead(window.localStorage, name, state.latestSeq, state.workspaceId);
-      if (state.channel === name) {
-        state.unreadDividerSeq = null;
-        renderMessages({ stickToBottom: false });
-      }
+      if (state.channel === name) { state.unreadDividerSeq = null; renderMessages({ stickToBottom: false }); }
       renderChannels();
       showToast(`Marked #${channelLabel(name)} as read`, 'info', 1800);
     },
@@ -12320,147 +8082,109 @@ function bindEvents() {
       const muted = isChannelMuted(state.mutedChannels, name, state.workspaceId);
       renderChannels();
       updateDocumentTitle();
-      showToast(
-        muted ? `Muted #${channelLabel(name)} (direct @mentions still notify)` : `Unmuted #${channelLabel(name)}`,
-        'info',
-        2400,
-      );
+      showToast(muted ? `Muted #${channelLabel(name)} (direct @mentions still notify)` : `Unmuted #${channelLabel(name)}`, 'info', 2400);
     },
-    onRename(name) {
-      openChannelDialog(name, 'name');
-    },
-    onEditTopic(name) {
-      openChannelDialog(name, 'topic');
-    },
-    async onToggleArchive(name, ch) {
+    onRename: (name) => openChannelDialog(name, 'name'),
+    onEditTopic: (name) => openChannelDialog(name, 'topic'),
+    onToggleArchive: async (name, ch) => {
       if (ch?.archived) {
-        try {
-          await api(`/api/channels/${encodeURIComponent(name)}`, { method: 'PATCH', body: JSON.stringify({ archived: false }) });
+        await withToast(async () => {
+          await patchJson(`/api/channels/${encodeURIComponent(name)}`, { archived: false });
           await refreshChannels();
           renderChannels();
           updateHeader();
           showToast(`#${channelLabel(name)} is active again`, 'success');
-        } catch (err) {
-          showToast(err.message, 'error');
-        }
+        });
       } else {
         openChannelDialog(name);
         if (chDlg.name === name && $('channelDialog').open) showChannelConfirm('archive');
       }
     },
-    onCopyName(name) {
-      const lbl = channelLabel(name);
-      copyToClipboard(`#${lbl}`, `Copied #${lbl}`);
-    },
+    onCopyName: (name) => { const lbl = channelLabel(name); copyToClipboard(`#${lbl}`, `Copied #${lbl}`); },
     onSettings: openChannelDialog,
-    onDelete(name) {
-      openChannelDialog(name);
-      if (chDlg.name === name && $('channelDialog').open) showChannelConfirm('delete');
-    },
+    onDelete: (name) => { openChannelDialog(name); if (chDlg.name === name && $('channelDialog').open) showChannelConfirm('delete'); },
   });
-  // v4.0.0: Append Pin room / Unpin room menu item for custom channels (never touching #general)
-  $('channelList').addEventListener('contextmenu', (e) => {
+  const maybeInjectPin = (e) => {
     const row = e.target.closest('[data-ch], [data-ch-menu]');
     const name = row?.dataset.ch || row?.dataset.chMenu;
     if (name && name !== 'all') injectPinMenuItemForChannel(name, row);
+  };
+  on('channelList', 'contextmenu', maybeInjectPin);
+  on('channelList', 'keydown', (e) => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) maybeInjectPin(e); });
+  delegate('channelList', {
+    '[data-ch-menu]': (m) => injectPinMenuItemForChannel(m.dataset.chMenu, m),
+    '[data-ch]': (b) => selectChannel(b.dataset.ch),
   });
-  $('channelList').addEventListener('click', (e) => {
-    const more = e.target.closest('[data-ch-menu]');
-    if (more) {
-      injectPinMenuItemForChannel(more.dataset.chMenu, more);
-      return;
-    }
-    const btn = e.target.closest('[data-ch]');
-    if (!btn) return;
-    selectChannel(btn.dataset.ch);
-  });
-  $('channelList').addEventListener('keydown', (e) => {
-    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      const row = e.target.closest('[data-ch], [data-ch-menu]');
-      const name = row?.dataset.ch || row?.dataset.chMenu;
-      if (name && name !== 'all') injectPinMenuItemForChannel(name, row);
-    }
-  });
-  $('markAllReadBtn')?.addEventListener('click', markAllChannelsRead);
-  $('shortcutsBtn')?.addEventListener('click', openShortcutsDialog);
-  $('closeShortcutsBtn')?.addEventListener('click', () => $('shortcutsDialog').close());
-  $('shortcutsDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('shortcutsDialog')) $('shortcutsDialog').close();
-  });
-  $('versionBadge')?.addEventListener('click', () => openAboutDialog());
-  $('feedbackBtn').addEventListener('click', openFeedbackDialog);
-  document.querySelectorAll('[data-open-feedback]').forEach((btn) => btn.addEventListener('click', openFeedbackDialog));
-  $('settingsAboutBtn')?.addEventListener('click', () => openAboutDialog());
-  $('closeAboutBtn')?.addEventListener('click', () => $('aboutDialog').close());
-  $('aboutDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('aboutDialog')) $('aboutDialog').close();
-  });
-  $('checkUpdatesBtn')?.addEventListener('click', () => checkForAboutUpdates());
-  $('copyDiagBtn')?.addEventListener('click', async () => {
+
+  // Simple buttons & dialogs
+  onClick('markAllReadBtn', markAllChannelsRead);
+  onClick('shortcutsBtn', openShortcutsDialog);
+  onClick('versionBadge', () => openAboutDialog());
+  onClick('feedbackBtn', openFeedbackDialog);
+  onClick('settingsAboutBtn', () => openAboutDialog());
+  onClick('checkUpdatesBtn', () => checkForAboutUpdates());
+  onClick('copyDiagBtn', async () => {
     const info = state.aboutInfo || (await loadAboutInfo({ allowHealthFallback: false })) || { version: state.serverVersion };
     await copyToClipboard(buildAboutDiagnosticsMarkdown(info), 'Sanitized diagnostics copied');
   });
-  $('aboutOpenUsageBtn')?.addEventListener('click', () => openUsageDialog());
-  $('closeUsageBtn')?.addEventListener('click', () => $('usageDialog')?.close());
-  $('refreshUsageBtn')?.addEventListener('click', () => loadUsageData());
-  $('usageDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('usageDialog')) $('usageDialog').close();
+  onClick('aboutOpenUsageBtn', () => openUsageDialog());
+  onClick('refreshUsageBtn', () => loadUsageData());
+  onClick('exportBtn', () => triggerExport('md'));
+  onClick('exportReplayBtn', () => triggerExport('replay'));
+  onClick('soundToggleBtn', toggleSoundCues);
+  onClick('inspectorToggleBtn', toggleInspectorDialog);
+  onClick('refreshInspectorBtn', loadMcpTraces);
+  onClick('themeToggleBtn', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'));
+  onClick('pinnedToggleBtn', () => { state.pinnedOnly = !state.pinnedOnly; updateChatFilters(); loadMessages(); });
+  onClick('logoutBtn', async () => {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    state.es?.close();
+    showAuthDialog();
   });
-
-  // New channel inline popover
-  $('newChannelBtn').addEventListener('click', () => {
-    if ($('newChannelForm').classList.contains('hidden')) openNewChannelForm();
-    else $('newChannelForm').classList.add('hidden');
-  });
+  bindDialog('shortcutsDialog', 'closeShortcutsBtn');
+  bindDialog('aboutDialog', 'closeAboutBtn');
+  bindDialog('usageDialog', 'closeUsageBtn');
+  bindDialog('inspectorDialog', 'closeInspectorBtn');
+  bindDialog('playbooksDialog', 'closePlaybooksBtn');
+  bindDialog('visualDialog', 'closeVisualDialogBtn', { onClose: () => $('visualDialogBody')?.replaceChildren() });
+  bindDialog('screenshotDialog', null, { onClose: () => $('fullScreenshot').replaceChildren() });
+  bindDialog('turnActionDialog', 'closeTurnActionBtn');
   bindSettingsDialog();
   bindWorkspaceDialog();
   bindChannelDialog();
   bindMemoryDialog();
-  $('cancelChBtn').addEventListener('click', () => $('newChannelForm').classList.add('hidden'));
-  $('saveChBtn').addEventListener('click', async () => {
+
+  // New channel inline popover
+  onClick('newChannelBtn', () => $('newChannelForm').classList.contains('hidden') ? openNewChannelForm() : setHidden('newChannelForm', true));
+  onClick('cancelChBtn', () => setHidden('newChannelForm', true));
+  onClick('saveChBtn', async () => {
     const name = $('newChName').value.trim();
     if (!name) return;
-    try {
-      const res = await api('/api/channels', {
-        method: 'POST',
-        body: JSON.stringify({
-          name,
-          topic: $('newChTopic').value.trim(),
-          workspace_id: state.workspaceId || 'default',
-          created_by: state.currentSender,
-          agents: [...document.querySelectorAll('#newChAgents input:checked')].map((i) => i.value),
-        }),
+    await withToast(async () => {
+      const res = await postJson('/api/channels', {
+        name, topic: $('newChTopic').value.trim(), workspace_id: state.workspaceId || 'default',
+        created_by: state.currentSender, agents: [...document.querySelectorAll('#newChAgents input:checked')].map((i) => i.value),
       });
-      $('newChName').value = '';
-      $('newChTopic').value = '';
-      $('newChannelForm').classList.add('hidden');
+      $('newChName').value = $('newChTopic').value = '';
+      setHidden('newChannelForm', true);
       state.channel = res.channel.name;
       await loadOverview();
       switchView('chat');
       await loadMessages();
       showToast(`Channel #${channelLabel(res.channel)} ready`, 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    });
   });
 
   // Topbar controls & mobile overflow menu
-  $('mobileMenuBtn').addEventListener('click', () => {
+  onClick('mobileMenuBtn', () => { closeMobileOverflowMenu(); openLeftDrawer(); });
+  onClick('mobileSearchToggle', () => {
     closeMobileOverflowMenu();
-    openLeftDrawer();
-  });
-  $('mobileSearchToggle')?.addEventListener('click', () => {
-    closeMobileOverflowMenu();
-    const topbar = document.querySelector('.topbar');
-    const open = topbar ? topbar.classList.toggle('is-mobile-search-open') : false;
+    const open = document.querySelector('.topbar')?.classList.toggle('is-mobile-search-open') || false;
     $('mobileSearchToggle')?.setAttribute('aria-expanded', String(open));
-    if (open) {
-      $('searchBox')?.focus();
-    } else if ($('searchBox')?.value) {
-      $('clearSearchBtn')?.click();
-    }
+    if (open) $('searchBox')?.focus();
+    else if ($('searchBox')?.value) $('clearSearchBtn')?.click();
   });
-  $('mobileMoreBtn')?.addEventListener('click', (e) => {
+  onClick('mobileMoreBtn', (e) => {
     e.stopPropagation();
     const menu = $('mobileOverflowMenu');
     if (!menu) return;
@@ -12468,300 +8192,160 @@ function bindEvents() {
     menu.classList.toggle('hidden', !willOpen);
     $('mobileMoreBtn')?.setAttribute('aria-expanded', String(willOpen));
     for (const proxy of menu.querySelectorAll('[data-mobile-proxy]')) {
-      const source = $(proxy.dataset.mobileProxy);
-      proxy.classList.toggle('hidden', !source || source.offsetWidth > 0 ||
-        (proxy.classList.contains('chat-only') && state.view !== 'chat'));
+      const src = $(proxy.dataset.mobileProxy);
+      proxy.classList.toggle('hidden', !src || src.offsetWidth > 0 || (proxy.classList.contains('chat-only') && state.view !== 'chat'));
     }
     if (willOpen) [...menu.querySelectorAll('button')].find((b) => b.offsetWidth && !b.disabled)?.focus();
   });
-  $('mobileOverflowMenu')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      closeMobileOverflowMenu();
-      $('mobileMoreBtn').focus();
-      return;
-    }
+  on('mobileOverflowMenu', 'keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeMobileOverflowMenu(); $('mobileMoreBtn').focus(); return; }
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
     const items = [...e.currentTarget.querySelectorAll('button')].filter((b) => b.offsetWidth && !b.disabled);
     const i = items.indexOf(document.activeElement);
     items[e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus();
   });
-  $('mobileOverflowMenu')?.addEventListener('focusout', (e) => {
+  on('mobileOverflowMenu', 'focusout', (e) => {
     if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== $('mobileMoreBtn')) closeMobileOverflowMenu();
   });
-  $('mobileOverflowMenu')?.addEventListener('click', (e) => {
-    const proxy = e.target.closest('[data-mobile-proxy]');
-    if (proxy) {
-      const targetId = proxy.dataset.mobileProxy;
-      closeMobileOverflowMenu();
-      $('mobileMoreBtn').focus();
-      $(targetId)?.click();
-      return;
-    }
-    if (e.target.closest('#settingsBtn')) {
-      closeMobileOverflowMenu();
-    }
+  delegate('mobileOverflowMenu', {
+    '[data-mobile-proxy]': (p) => { closeMobileOverflowMenu(); $('mobileMoreBtn').focus(); $(p.dataset.mobileProxy)?.click(); },
+    '#settingsBtn': () => closeMobileOverflowMenu(),
   });
+
+  // Global document click handlers (dismiss menus, recover thread, expand visuals, screenshot viewer)
   document.addEventListener('click', (e) => {
     const menu = $('mobileOverflowMenu');
-    if (menu && !menu.classList.contains('hidden') && e.target.isConnected && !e.target.closest('.mobile-overflow-wrap, #mobileOverflowMenu')) {
-      closeMobileOverflowMenu();
+    if (menu && !menu.classList.contains('hidden') && e.target.isConnected && !e.target.closest('.mobile-overflow-wrap, #mobileOverflowMenu')) closeMobileOverflowMenu();
+    if (state.attentionExpanded && e.target.isConnected && !e.target.closest('#attentionStrip')) { state.attentionExpanded = false; renderAttention(); }
+    const recoverBtn = e.target.closest('[data-recover-thread]');
+    if (recoverBtn && !isTeammateSession()) {
+      const msg = findLoadedMessageBySeq(recoverBtn.dataset.recoverThread);
+      if (msg) openHandoffDialog({ channel: msg.channel, reply_to: msg.reply_to || msg.seq, from_agent: msg.sender });
+      return;
     }
-    if (state.attentionExpanded && e.target.isConnected && !e.target.closest('#attentionStrip')) {
-      state.attentionExpanded = false;
-      renderAttention();
-    }
+    const visualBtn = e.target.closest('[data-expand-visual-seq]');
+    if (visualBtn) return openVisualReplyModal(Number(visualBtn.dataset.expandVisualSeq), visualBtn.dataset.visualTitle || '', visualBtn.dataset.visualKind || '');
+    const shotBtn = e.target.closest('[data-view-screenshot]');
+    if (!shotBtn) return;
+    const seq = shotBtn.dataset.viewScreenshot;
+    const src = shotBtn.querySelector('img').src;
+    const img = new Image();
+    img.alt = shotBtn.querySelector('img')?.alt || `Screenshot #${seq}`;
+    img.src = src;
+    $('fullScreenshot').replaceChildren(img);
+    $('downloadScreenshot').href = src;
+    $('downloadScreenshot').download = `screenshot-${seq}-${Number(shotBtn.dataset.imageIndex || 0) + 1}`;
+    $('screenshotDialog').showModal();
   });
-  $('rosterToggleBtn').addEventListener('click', () => {
+
+  onClick('rosterToggleBtn', () => {
     closeMobileOverflowMenu();
-    if (window.innerWidth <= 1120 || state.threadData || state.diffOpen || state.inspectedAgentId) {
-      openRoomRoster();
-    } else {
-      const collapsed = $('appShell').classList.contains('roster-collapsed');
-      setDesktopRosterVisible(collapsed);
-    }
+    if (window.innerWidth <= 1120 || state.threadData || state.diffOpen || state.inspectedAgentId) openRoomRoster();
+    else setDesktopRosterVisible($('appShell').classList.contains('roster-collapsed'));
   });
-  $('closeRosterBtn').addEventListener('click', closeMobileDrawers);
+  onClick('closeRosterBtn', closeMobileDrawers);
   function dismissThread() {
     const seq = state.threadSeq;
     closeThread();
     if (window.innerWidth > 1120) return;
     closeMobileDrawers();
-    const origin = $('messageList').querySelector(`.thread-pill[data-open-thread="${Number(seq)}"]`);
-    (origin || $('rosterToggleBtn')).focus({ preventScroll: true });
+    ($('messageList').querySelector(`.thread-pill[data-open-thread="${Number(seq)}"]`) || $('rosterToggleBtn')).focus({ preventScroll: true });
   }
-  $('drawerBackdrop').addEventListener('click', () => {
-    if (state.threadSeq && $('rightPanel').classList.contains('open')) dismissThread();
-    else closeMobileDrawers();
-  });
-  $('closeThreadBtn').addEventListener('click', dismissThread);
-  $('threadHandoffBtn').addEventListener('click', () => openHandoffDialog());
-  $('closeKitchenBtn').addEventListener('click', closeKitchenInspector);
+  onClick('drawerBackdrop', () => state.threadSeq && $('rightPanel').classList.contains('open') ? dismissThread() : closeMobileDrawers());
+  onClick('closeThreadBtn', dismissThread);
+  onClick('threadHandoffBtn', () => openHandoffDialog());
+  onClick('closeKitchenBtn', closeKitchenInspector);
 
-  $('themeToggleBtn').addEventListener('click', () => {
-    const cur = document.documentElement.getAttribute('data-theme');
-    applyTheme(cur === 'dark' ? 'light' : 'dark');
-  });
-
-  $('exportBtn').addEventListener('click', () => triggerExport('md'));
-  $('exportReplayBtn')?.addEventListener('click', () => triggerExport('replay'));
-  $('soundToggleBtn')?.addEventListener('click', toggleSoundCues);
-  $('inspectorToggleBtn')?.addEventListener('click', toggleInspectorDialog);
-  $('closeInspectorBtn')?.addEventListener('click', () => $('inspectorDialog')?.close());
-  $('refreshInspectorBtn')?.addEventListener('click', loadMcpTraces);
-  $('inspectorDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('inspectorDialog')) $('inspectorDialog').close();
-  });
-  $('inspectorBody')?.addEventListener('change', (e) => {
-    const sel = e.target.closest('[data-trace-agent]');
-    if (!sel) return;
-    state.mcpTraceFilter.agent = sel.value || 'all';
-    renderInspector();
-  });
-  $('inspectorBody')?.addEventListener('input', (e) => {
-    const inp = e.target.closest('[data-trace-query]');
-    if (!inp) return;
-    state.mcpTraceFilter.query = inp.value;
-    renderInspector();
-  });
-  $('inspectorBody')?.addEventListener('click', async (e) => {
-    const clearBtn = e.target.closest('[data-trace-clear]');
-    if (!clearBtn) return;
-    if (state.mcpTraceFilter.query || state.mcpTraceFilter.agent !== 'all') {
-      state.mcpTraceFilter = { query: '', agent: 'all' };
-    } else {
-      state.mcpTraces = [];
-      syncInspectorPill();
-      api('/api/mcp/traces', { method: 'DELETE' }).catch(() => {});
-    }
-    renderInspector();
+  // MCP Inspector filters
+  on('inspectorBody', 'change', (e) => { const s = e.target.closest('[data-trace-agent]'); if (s) { state.mcpTraceFilter.agent = s.value || 'all'; renderInspector(); } });
+  on('inspectorBody', 'input', (e) => { const i = e.target.closest('[data-trace-query]'); if (i) { state.mcpTraceFilter.query = i.value; renderInspector(); } });
+  delegate('inspectorBody', {
+    '[data-trace-clear]': () => {
+      if (state.mcpTraceFilter.query || state.mcpTraceFilter.agent !== 'all') state.mcpTraceFilter = { query: '', agent: 'all' };
+      else { state.mcpTraces = []; syncInspectorPill(); delJson('/api/mcp/traces').catch(() => {}); }
+      renderInspector();
+    },
   });
 
-  // Playbooks launcher (empty state strip + Command Palette modal)
-  $('closePlaybooksBtn')?.addEventListener('click', () => $('playbooksDialog')?.close());
-  $('playbooksDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('playbooksDialog')) $('playbooksDialog').close();
-  });
-  for (const el of [$('playbookStrip'), $('playbooksModalBody')]) {
-    el?.addEventListener('click', (e) => {
-      const missionBtn = e.target.closest('[data-mission-action]');
-      if (missionBtn) {
-        const act = missionBtn.dataset.missionAction;
+  // Playbooks launcher
+  for (const id of ['playbookStrip', 'playbooksModalBody']) {
+    delegate(id, {
+      '[data-mission-action]': (b) => {
+        const act = b.dataset.missionAction;
         if (act === 'connect') openConnectDialog();
         else if (act === 'agents') openAgentsModal();
-        else if (act === 'toggle-ui-mode') {
-          applyWorkspaceMode(state.uiMode === 'simple' ? 'full' : 'simple');
-        } else if (act === 'playbooks') {
+        else if (act === 'toggle-ui-mode') applyWorkspaceMode(state.uiMode === 'simple' ? 'full' : 'simple');
+        else if (act === 'playbooks') {
           state.missionPlaybooksOpen = !state.missionPlaybooksOpen;
           renderPlaybookStrip();
-          if (state.missionPlaybooksOpen) {
-            $('missionPlaybooksWrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          }
+          if (state.missionPlaybooksOpen) $('missionPlaybooksWrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
-        return;
-      }
-      const btn = e.target.closest('[data-run-playbook]');
-      if (btn) launchPlaybook(btn.dataset.runPlaybook);
+      },
+      '[data-run-playbook]': (b) => launchPlaybook(b.dataset.runPlaybook),
     });
   }
 
-  // Attention Inbox strip delegation
-  $('attentionStrip')?.addEventListener('click', async (e) => {
-    if (e.target.closest('[data-attention-toggle]')) {
-      e.stopPropagation();
-      state.attentionExpanded = !state.attentionExpanded;
-      renderAttention();
-      return;
-    }
-    if (e.target.closest('[data-attention-mark-read]')) {
-      await markAttentionRead();
-      return;
-    }
-    const jumpEl = e.target.closest('[data-jump-seq]');
-    if (jumpEl) {
-      state.attentionExpanded = false;
-      renderAttention();
-      await jumpToMessageInChannel(Number(jumpEl.dataset.jumpSeq), jumpEl.dataset.jumpCh || null);
-      return;
-    }
-    const approvalEl = e.target.closest('[data-board-jump-approval]');
-    if (approvalEl && approvalEl.dataset.boardJumpApproval) {
-      state.attentionExpanded = false;
-      renderAttention();
-      jumpToApprovalById(approvalEl.dataset.boardJumpApproval);
-      return;
-    }
-    if (e.target.closest('[data-open-board]')) {
-      state.attentionExpanded = false;
-      switchView('board');
-      return;
-    }
-    const claimsEl = e.target.closest('[data-open-claims]');
-    if (claimsEl) {
-      state.attentionExpanded = false;
-      switchView('claims');
-      const key = claimsEl.dataset.scopeKey;
-      if (key) {
-        setTimeout(() => {
-          const card = $('claimsList')?.querySelector(`[data-scope-key="${CSS.escape(key)}"]`);
-          if (card) {
-            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            card.classList.add('highlight-flash');
-            setTimeout(() => card.classList.remove('highlight-flash'), 1600);
-          }
-        }, 180);
-      }
-    }
+  // Attention strip & diff chips
+  delegate('attentionStrip', {
+    '[data-attention-toggle]': (_b, e) => { e.stopPropagation(); state.attentionExpanded = !state.attentionExpanded; renderAttention(); },
+    '[data-attention-mark-read]': () => markAttentionRead(),
+    '[data-jump-seq]': (b) => { state.attentionExpanded = false; renderAttention(); return jumpToMessageInChannel(Number(b.dataset.jumpSeq), b.dataset.jumpCh || null); },
+    '[data-board-jump-approval]': (b) => { if (b.dataset.boardJumpApproval) { state.attentionExpanded = false; renderAttention(); jumpToApprovalById(b.dataset.boardJumpApproval); } },
+    '[data-open-board]': () => { state.attentionExpanded = false; switchView('board'); },
+    '[data-open-claims]': (b) => { state.attentionExpanded = false; switchView('claims'); if (b.dataset.scopeKey) flashCardBySelector('claimsList', `[data-scope-key="${CSS.escape(b.dataset.scopeKey)}"]`); },
   });
-
-  // Diff Review Comment Chips bar + inline diff comment hook
   setDiffCommentHandler(attachDiffChip);
-  $('diffChipsBar')?.addEventListener('click', async (e) => {
-    const openBtn = e.target.closest('[data-open-file]');
-    if (openBtn) {
-      await openFileInEditor(openBtn.dataset.openFile);
-      return;
-    }
-    const remBtn = e.target.closest('[data-remove-diff-chip]');
-    if (remBtn) {
-      state.diffChips = state.diffChips.filter((c) => c.id !== remBtn.dataset.removeDiffChip);
-      renderDiffChipsBar();
-      return;
-    }
-    if (e.target.closest('[data-clear-diff-chips]')) {
-      state.diffChips = [];
-      renderDiffChipsBar();
-    }
+  delegate('diffChipsBar', {
+    '[data-open-file]': (b) => openFileInEditor(b.dataset.openFile),
+    '[data-remove-diff-chip]': (b) => { state.diffChips = state.diffChips.filter((c) => c.id !== b.dataset.removeDiffChip); renderDiffChipsBar(); },
+    '[data-clear-diff-chips]': () => { state.diffChips = []; renderDiffChipsBar(); },
   });
 
   function syncNotifyToggleBtn() {
-    const on = isDesktopNotifyEnabled() && typeof Notification !== 'undefined' && Notification.permission === 'granted';
-    $('notifyToggleBtn').setAttribute('aria-pressed', String(on));
-    $('notifyToggleBtn').classList.toggle('active-toggle', on);
-    if ($('notifyLabelText')) $('notifyLabelText').textContent = on ? 'Notifications: On' : 'Notifications: Off';
-    $('notifyToggleBtn').title = on
+    const onState = isDesktopNotifyEnabled() && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+    $('notifyToggleBtn').setAttribute('aria-pressed', String(onState));
+    $('notifyToggleBtn').classList.toggle('active-toggle', onState);
+    setText('notifyLabelText', onState ? 'Notifications: On' : 'Notifications: Off');
+    $('notifyToggleBtn').title = onState
       ? 'Desktop notifications ON (Proposal Gates, Budget Alerts & @human mentions when hidden) — click to pause'
       : 'Desktop notifications OFF — click to enable native OS alerts';
   }
   syncNotifyToggleBtn();
-  $('notifyToggleBtn').addEventListener('click', async () => {
-    const res = await toggleDesktopNotifications();
-    syncNotifyToggleBtn();
-    showToast(res.message, res.enabled ? 'success' : 'info');
-  });
-
-  $('pinnedToggleBtn').addEventListener('click', () => {
-    state.pinnedOnly = !state.pinnedOnly;
-    updateChatFilters();
-    loadMessages();
-  });
-
+  onClick('notifyToggleBtn', async () => { const res = await toggleDesktopNotifications(); syncNotifyToggleBtn(); showToast(res.message, res.enabled ? 'success' : 'info'); });
   window.addEventListener('ahub-companion-ready', syncCompanionActions);
   syncCompanionActions();
 
-  $('logoutBtn').addEventListener('click', async () => {
-    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-    if (state.es) state.es.close();
-    showAuthDialog();
-  });
-
-  // Search box (debounced server FTS5)
-  $('searchBox').addEventListener('input', (e) => {
-    state.search = e.target.value;
-    $('clearSearchBtn').classList.toggle('hidden', !state.search);
-    clearTimeout(state.searchDebounce);
-    state.searchDebounce = setTimeout(() => {
-      if (state.view === 'chat') loadMessages();
-      if (state.view === 'claims') {
-        if (state.claimsViewMode === 'worktrees') renderClaims();
-        else loadClaims();
-      }
-      if (state.view === 'findings') loadFindings();
-    }, 180);
-  });
-  $('clearSearchBtn').addEventListener('click', () => {
-    $('searchBox').value = '';
-    state.search = '';
-    $('clearSearchBtn').classList.add('hidden');
+  // Search box & filters
+  const reloadActiveSearchView = () => {
     if (state.view === 'chat') loadMessages();
-    if (state.view === 'claims') {
+    else if (state.view === 'claims') {
       if (state.claimsViewMode === 'worktrees') renderClaims();
       else loadClaims();
-    }
-    if (state.view === 'findings') loadFindings();
+    } else if (state.view === 'findings') loadFindings();
+  };
+  on('searchBox', 'input', (e) => {
+    state.search = e.target.value;
+    setHidden('clearSearchBtn', !state.search);
+    clearTimeout(state.searchDebounce);
+    state.searchDebounce = setTimeout(reloadActiveSearchView, 180);
   });
-
-  // Kind filter pills + @Mentions toggle
-  $('chatFiltersToggle').addEventListener('click', (event) => {
-    const toggle = event.currentTarget;
-    toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+  onClick('clearSearchBtn', () => { $('searchBox').value = state.search = ''; setHidden('clearSearchBtn', true); reloadActiveSearchView(); });
+  onClick('chatFiltersToggle', (e) => {
+    e.currentTarget.setAttribute('aria-expanded', String(e.currentTarget.getAttribute('aria-expanded') !== 'true'));
     updateChatFilters();
   });
-  $('chatFilterBar').addEventListener('click', (e) => {
-    const mentionsBtn = e.target.closest('#mentionsOnlyBtn');
-    if (mentionsBtn) {
-      state.mentionsOnly = !state.mentionsOnly;
-      updateChatFilters();
-      loadMessages();
-      return;
-    }
-    const pill = e.target.closest('[data-kind]');
-    if (!pill) return;
-    state.kindFilter = pill.dataset.kind;
-    updateChatFilters();
-    loadMessages();
+  delegate('chatFilterBar', {
+    '#mentionsOnlyBtn': () => { state.mentionsOnly = !state.mentionsOnly; updateChatFilters(); loadMessages(); },
+    '[data-kind]': (p) => { state.kindFilter = p.dataset.kind; updateChatFilters(); loadMessages(); },
   });
 
-  // Load older & jump bottom
-  $('loadOlderBtn').addEventListener('click', () => {
-    if (!state.messages.length) return;
-    loadMessages({ beforeSeq: state.messages[0].seq, appendOlder: true });
-  });
+  // Chat scroll, resize, load older & jump bottom
+  onClick('loadOlderBtn', () => { if (state.messages.length) loadMessages({ beforeSeq: state.messages[0].seq, appendOlder: true }); });
   const chatPane = $('viewChat');
   function markVisibleEndRead() {
     state.unreadBelow = 0;
-    $('jumpBottomBtn').classList.add('hidden');
+    setHidden('jumpBottomBtn', true);
     if (state.channel !== 'all' && state.messages.length) {
       const latestInCh = state.messages[state.messages.length - 1]?.seq || 0;
       if (latestInCh > 0) {
@@ -12772,281 +8356,77 @@ function bindEvents() {
     }
     updateDocumentTitle();
   }
-  $('jumpBottomBtn').addEventListener('click', () => {
-    chatPane.scrollTop = chatPane.scrollHeight;
-    markVisibleEndRead();
-  });
+  onClick('jumpBottomBtn', () => { chatPane.scrollTop = chatPane.scrollHeight; markVisibleEndRead(); });
   let previousHeight = chatPane.clientHeight;
-  const atEnd = (height) => chatPane.scrollHeight - chatPane.scrollTop - height <= 2;
+  const atEnd = (h) => chatPane.scrollHeight - chatPane.scrollTop - h <= 2;
   chatPane.addEventListener('scroll', () => {
-    const height = chatPane.clientHeight;
-    if (state.view !== 'chat' || !height || !atEnd(height)) return;
-    previousHeight = height;
+    const h = chatPane.clientHeight;
+    if (state.view !== 'chat' || !h || !atEnd(h)) return;
+    previousHeight = h;
     if (state.unreadBelow) markVisibleEndRead();
   }, { passive: true });
   function followChatResize() {
-    const height = chatPane.clientHeight;
-    if (height === previousHeight) return;
-    // Never move a reader who has scrolled up or is choosing a first prompt.
-    if (state.view === 'chat' && height > 0 && height < previousHeight && !state.unreadBelow &&
-        $('messageList').childElementCount && atEnd(previousHeight)) {
-      chatPane.scrollTop = chatPane.scrollHeight;
-    }
-    previousHeight = height;
+    const h = chatPane.clientHeight;
+    if (h === previousHeight) return;
+    if (state.view === 'chat' && h > 0 && h < previousHeight && !state.unreadBelow && $('messageList').childElementCount && atEnd(previousHeight)) chatPane.scrollTop = chatPane.scrollHeight;
+    previousHeight = h;
   }
-  // WebKit can hide the tabs and clamp scrollTop before updating 100dvh,
-  // coalescing both layouts into a single ResizeObserver notification.
   window.addEventListener('resize', followChatResize);
   if (typeof ResizeObserver === 'function') new ResizeObserver(followChatResize).observe(chatPane);
 
-  // Delegated message interactions (copy code, copy file/seq, copy msg, mention click, react, reply, thread, pin, edit, delete, jump)
-  $('messageList').addEventListener('keydown', (e) => {
+  // Message list interactions
+  on('messageList', 'keydown', (e) => {
     const ta = e.target.closest('[data-edit-textarea]');
     if (!ta) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      state.editingSeq = null;
-      renderMessages({ stickToBottom: false });
-      $('msgInput').focus();
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      e.preventDefault();
-      const seq = ta.dataset.editTextarea;
-      $('messageList').querySelector(`[data-save-edit="${seq}"]`)?.click();
-    }
+    if (e.key === 'Escape') { e.preventDefault(); state.editingSeq = null; renderMessages({ stickToBottom: false }); $('msgInput').focus(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); $('messageList').querySelector(`[data-save-edit="${ta.dataset.editTextarea}"]`)?.click(); }
   });
+  const appendMentionToBox = (boxId, handle, rowsMax, extra) => {
+    const box = $(boxId);
+    box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${handle} `;
+    syncComposerRows(box, 2, rowsMax);
+    box.focus();
+    extra?.();
+  };
+  function appendParticipantMention(id) {
+    appendMentionToBox('msgInput', id, 8, () => { persistCurrentDraft(); updateNotifyBar(); renderKitchenBarUI(); closeMobileDrawers(); });
+  }
+  const mentionParticipant = (e) => { const b = e.target.closest('[data-insert-mention]'); if (b) appendParticipantMention(b.dataset.insertMention); };
 
-  $('messageList').addEventListener('click', async (e) => {
-    const enableAutoWakeBtn = e.target.closest('[data-enable-auto-wake-agent]');
-    if (enableAutoWakeBtn) {
-      await enableAutoWakeForAgent(enableAutoWakeBtn.dataset.enableAutoWakeAgent, {
-        channel: enableAutoWakeBtn.dataset.wakeChannel || composerChannel(),
-        seq: Number(enableAutoWakeBtn.dataset.wakeSeq || 0),
-        triggerBtn: enableAutoWakeBtn,
-      });
-      return;
-    }
-
-    const wakeBtn = e.target.closest('[data-wake-agent]');
-    if (wakeBtn) {
-      await wakeAgentNow(wakeBtn.dataset.wakeAgent, {
-        channel: wakeBtn.dataset.wakeChannel || composerChannel(),
-        seq: Number(wakeBtn.dataset.wakeSeq || 0),
-        triggerBtn: wakeBtn,
-      });
-      return;
-    }
-
-    const resetBtn = e.target.closest('[data-reset-filters]');
-    if (resetBtn) {
-      resetFeedFilters();
-      return;
-    }
-
-    const copyCodeBtn = e.target.closest('[data-copy-code]');
-    if (copyCodeBtn) {
-      const code = copyCodeBtn.closest('.code-block-wrap')?.querySelector('pre code')?.textContent || '';
-      await copyToClipboard(code, 'Code block copied');
-      return;
-    }
-
-    const copyMsgBtn = e.target.closest('[data-copy-msg]');
-    if (copyMsgBtn) {
-      await copyMessageBySeq(Number(copyMsgBtn.dataset.copyMsg));
-      return;
-    }
-
-    const readAloudBtn = e.target.closest('[data-read-aloud-seq]');
-    if (readAloudBtn) {
-      toggleReadAloud(Number(readAloudBtn.dataset.readAloudSeq));
-      return;
-    }
-
-    const copyPromptLinkBtn = e.target.closest('[data-copy-prompt-link-seq]');
-    if (copyPromptLinkBtn) {
-      await copyPromptLinkBySeq(Number(copyPromptLinkBtn.dataset.copyPromptLinkSeq));
-      return;
-    }
-
-    const decideBtn = e.target.closest('[data-decide-seq]');
-    if (decideBtn) {
-      const cardEl = decideBtn.closest('.proposal-card');
-      const note = cardEl?.querySelector('[data-decide-note-seq]')?.value || '';
-      await decideProposal(Number(decideBtn.dataset.decideSeq), decideBtn.dataset.decision, note, cardEl);
-      return;
-    }
-
-    const revealBlindBtn = e.target.closest('[data-reveal-blind]');
-    if (revealBlindBtn) {
-      await revealBlindRound(revealBlindBtn.dataset.revealBlind, revealBlindBtn);
-      return;
-    }
-
-    const crosscheckBlindBtn = e.target.closest('[data-crosscheck-blind]');
-    if (crosscheckBlindBtn) {
-      prefillBlindCrosscheck(crosscheckBlindBtn.dataset.crosscheckBlind, crosscheckBlindBtn.dataset.crosscheckTargets || '');
-      return;
-    }
-
-    const pickWinnerBtn = e.target.closest('[data-pick-compare-winner]');
-    if (pickWinnerBtn) {
-      handlePickCompareWinner(
-        pickWinnerBtn.dataset.pickCompareWinner,
-        Number(pickWinnerBtn.dataset.compareRoot || 0),
-      );
-      return;
-    }
-
-    const openFileBtn = e.target.closest('[data-open-file]');
-    if (openFileBtn) {
-      if (e.shiftKey) {
-        await copyToClipboard(openFileBtn.dataset.openFile, `Copied ${openFileBtn.dataset.openFile}`);
-      } else {
-        await openFileInEditor(openFileBtn.dataset.openFile);
-      }
-      return;
-    }
-    const dlAttBtn = e.target.closest('[data-download-attachment]');
-    if (dlAttBtn) {
-      await downloadAttachment(dlAttBtn.dataset.downloadAttachment, dlAttBtn.dataset.downloadName || 'attachment');
-      return;
-    }
-
-    const copyBtn = e.target.closest('[data-copy-text]');
-    if (copyBtn) {
-      await copyToClipboard(copyBtn.dataset.copyText, `Copied ${copyBtn.dataset.copyText}`);
-      return;
-    }
-
-    const mentionTag = e.target.closest('.mention-tag');
-    if (mentionTag) {
-      const handle = mentionTag.textContent.trim().replace(/^@/, '').toLowerCase();
-      if (handle && e.altKey && state.agents.some((a) => a.id === handle)) {
-        openKitchenInspector(handle);
-      } else if (handle) {
-        const box = $('msgInput');
-        box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${handle} `;
-        syncComposerRows(box, 2, 8);
-        persistCurrentDraft();
-        box.focus();
-        updateNotifyBar();
-        renderKitchenBarUI();
-      }
-      return;
-    }
-
-    const switchCh = e.target.closest('[data-switch-ch]');
-    if (switchCh) {
-      selectChannel(switchCh.dataset.switchCh, { resetPinned: false });
-      return;
-    }
-
-    const jumpBtn = e.target.closest('[data-jump-seq]');
-    if (jumpBtn) {
-      jumpToMessage(Number(jumpBtn.dataset.jumpSeq));
-      return;
-    }
-
-    const threadBtn = e.target.closest('[data-open-thread]');
-    if (threadBtn) {
-      openThread(Number(threadBtn.dataset.openThread));
-      return;
-    }
-
-    const replyBtn = e.target.closest('[data-reply-seq]');
-    if (replyBtn) {
-      state.replyTo = Number(replyBtn.dataset.replySeq);
-      $('replyText').textContent = `Replying to #${state.replyTo} (@${replyBtn.dataset.replySender})`;
-      $('replyBanner').classList.remove('hidden');
-      $('msgInput').focus();
-      return;
-    }
-
-    const reactBtn = e.target.closest('[data-react-seq]');
-    if (reactBtn) {
-      try {
-        await api(`/api/messages/${reactBtn.dataset.reactSeq}/reactions`, {
-          method: 'POST',
-          body: JSON.stringify({ agent: state.currentSender, reaction: reactBtn.dataset.reaction }),
-        });
-        if (reactBtn.dataset.reaction === 'ack') loadAttention();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-
-    const rememberBtn = e.target.closest('[data-remember-seq]');
-    if (rememberBtn) {
-      const m = state.messages.find((x) => x.seq === Number(rememberBtn.dataset.rememberSeq));
-      if (m) openMemoryDialog({ content: m.body.slice(0, 1500), seq: m.seq, channel: m.channel });
-      return;
-    }
-    const turnDiffBtn = e.target.closest('[data-open-turn-diff]');
-    if (turnDiffBtn) {
-      const fromRef = turnDiffBtn.dataset.checkpointFrom || turnDiffBtn.dataset.checkpointTo || '';
-      openDiffDrawer(fromRef ? { scope: 'checkpoint', fromRef } : { scope: 'all' });
-      return;
-    }
-    const diffFileBtn = e.target.closest('[data-open-diff-file]');
-    if (diffFileBtn) {
-      openDiffDrawer({ file: diffFileBtn.dataset.openDiffFile });
-      return;
-    }
-    const rewindBtn = e.target.closest('[data-rewind-seq]');
-    if (rewindBtn) {
-      openRewindDialog(Number(rewindBtn.dataset.rewindSeq), rewindBtn.dataset.checkpointRef || '');
-      return;
-    }
-    const forkBtn = e.target.closest('[data-fork-seq]');
-    if (forkBtn) {
-      openForkDialog(Number(forkBtn.dataset.forkSeq));
-      return;
-    }
-    const saveSkillBtn = e.target.closest('[data-save-skill-seq]');
-    if (saveSkillBtn) {
-      openSaveSkillDialog(Number(saveSkillBtn.dataset.saveSkillSeq));
-      return;
-    }
-    const pinBtn = e.target.closest('[data-pin-seq]');
-    if (pinBtn) {
-      const nextPin = pinBtn.dataset.pinned !== 'true';
-      try {
-        await api(`/api/messages/${pinBtn.dataset.pinSeq}/pin`, {
-          method: 'POST',
-          body: JSON.stringify({ pinned: nextPin }),
-        });
-        showToast(nextPin ? 'Message pinned' : 'Message unpinned', 'success', 2000);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-
-    const editStart = e.target.closest('[data-start-edit]');
-    if (editStart) {
-      const seq = Number(editStart.dataset.startEdit);
+  delegate('messageList', {
+    ...sharedMsgCardHandlers(),
+    '[data-reset-filters]': resetFeedFilters,
+    '.mention-tag': (tag, e) => {
+      const handle = tag.textContent.trim().replace(/^@/, '').toLowerCase();
+      if (!handle) return;
+      if (e.altKey && state.agents.some((a) => a.id === handle)) openKitchenInspector(handle);
+      else appendMentionToBox('msgInput', handle, 8, () => { persistCurrentDraft(); updateNotifyBar(); renderKitchenBarUI(); });
+    },
+    '[data-switch-ch]': (b) => selectChannel(b.dataset.switchCh, { resetPinned: false }),
+    '[data-jump-seq]': (b) => jumpToMessage(Number(b.dataset.jumpSeq)),
+    '[data-open-thread]': (b) => openThread(Number(b.dataset.openThread)),
+    '[data-reply-seq]': (b) => { state.replyTo = Number(b.dataset.replySeq); setText('replyText', `Replying to #${state.replyTo} (@${b.dataset.replySender})`); setHidden('replyBanner', false); $('msgInput').focus(); },
+    '[data-remember-seq]': (b) => { const m = state.messages.find((x) => x.seq === Number(b.dataset.rememberSeq)); if (m) openMemoryDialog({ content: m.body.slice(0, 1500), seq: m.seq, channel: m.channel }); },
+    '[data-open-turn-diff]': (b) => { const ref = b.dataset.checkpointFrom || b.dataset.checkpointTo || ''; openDiffDrawer(ref ? { scope: 'checkpoint', fromRef: ref } : { scope: 'all' }); },
+    '[data-open-diff-file]': (b) => openDiffDrawer({ file: b.dataset.openDiffFile }),
+    '[data-rewind-seq]': (b) => openRewindDialog(Number(b.dataset.rewindSeq), b.dataset.checkpointRef || ''),
+    '[data-fork-seq]': (b) => openForkDialog(Number(b.dataset.forkSeq)),
+    '[data-save-skill-seq]': (b) => openSaveSkillDialog(Number(b.dataset.saveSkillSeq)),
+    '[data-pin-seq]': (b) => withToast(async () => {
+      const nextPin = b.dataset.pinned !== 'true';
+      await postJson(`/api/messages/${b.dataset.pinSeq}/pin`, { pinned: nextPin });
+      showToast(nextPin ? 'Message pinned' : 'Message unpinned', 'success', 2000);
+    }),
+    '[data-start-edit]': (b) => {
+      const seq = Number(b.dataset.startEdit);
       state.editingSeq = seq;
       renderMessages({ stickToBottom: false });
       const ta = $('messageList').querySelector(`[data-edit-textarea="${seq}"]`);
-      if (ta) {
-        ta.focus();
-        ta.setSelectionRange(ta.value.length, ta.value.length);
-      }
-      return;
-    }
-
-    if (e.target.closest('[data-cancel-edit]')) {
-      state.editingSeq = null;
-      renderMessages({ stickToBottom: false });
-      return;
-    }
-
-    // "Send as new message…": prepare a draft with the edited text; the author still presses Send.
-    const asNew = e.target.closest('[data-edit-as-new]');
-    if (asNew) {
-      const text = $('messageList').querySelector(`[data-edit-textarea="${asNew.dataset.editAsNew}"]`)?.value || '';
+      if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+    },
+    '[data-cancel-edit]': () => { state.editingSeq = null; renderMessages({ stickToBottom: false }); },
+    '[data-edit-as-new]': (b) => {
+      const text = $('messageList').querySelector(`[data-edit-textarea="${b.dataset.editAsNew}"]`)?.value || '';
       state.editingSeq = null;
       renderMessages({ stickToBottom: false });
       const box = $('msgInput');
@@ -13054,194 +8434,51 @@ function bindEvents() {
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
       updateNotifyBar();
-      return;
-    }
-
-    const saveEdit = e.target.closest('[data-save-edit]');
-    if (saveEdit) {
-      const seq = Number(saveEdit.dataset.saveEdit);
+    },
+    '[data-save-edit]': (b) => withToast(async () => {
+      const seq = Number(b.dataset.saveEdit);
       const ta = $('messageList').querySelector(`[data-edit-textarea="${seq}"]`);
       if (!ta) return;
-      try {
-        await api(`/api/messages/${seq}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ body: ta.value }),
-        });
-        state.editingSeq = null;
-        // The message_updated event often lands before this resolves; redraw so the edit box closes.
-        renderMessages({ stickToBottom: false });
-        showToast(`Updated #${seq}`, 'success', 2000);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-
-    const delBtn = e.target.closest('[data-delete-seq]');
-    if (delBtn) {
-      if (!armDestructiveButton(delBtn)) return;
-      const seq = Number(delBtn.dataset.deleteSeq);
-      try {
-        await api(`/api/messages/${seq}`, { method: 'DELETE' });
-        showToast(`Deleted #${seq}`, 'info', 2000);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-
-    // Mobile tap-to-reveal compact message actions bar (keeps 3x more chat visible on phones)
-    if (window.innerWidth <= 780 && !e.target.closest('button, a, input, textarea, select, summary, pre, code')) {
-      const row = e.target.closest('.msg-row');
-      if (row) {
-        const wasOpen = row.classList.contains('is-mobile-actions-open');
-        $('messageList')
-          .querySelectorAll('.msg-row.is-mobile-actions-open')
-          .forEach((r) => r.classList.remove('is-mobile-actions-open'));
-        if (!wasOpen) row.classList.add('is-mobile-actions-open');
-      }
-    }
+      await patchJson(`/api/messages/${seq}`, { body: ta.value });
+      state.editingSeq = null;
+      renderMessages({ stickToBottom: false });
+      showToast(`Updated #${seq}`, 'success', 2000);
+    }),
+    '[data-delete-seq]': (b) => armDestructiveButton(b) && withToast(async () => {
+      const seq = Number(b.dataset.deleteSeq);
+      await delJson(`/api/messages/${seq}`);
+      showToast(`Deleted #${seq}`, 'info', 2000);
+    }),
+  });
+  on('messageList', 'click', (e) => {
+    if (window.innerWidth > 780 || e.target.closest('button, a, input, textarea, select, summary, pre, code')) return;
+    const row = e.target.closest('.msg-row');
+    if (!row) return;
+    const wasOpen = row.classList.contains('is-mobile-actions-open');
+    $('messageList').querySelectorAll('.msg-row.is-mobile-actions-open').forEach((r) => r.classList.remove('is-mobile-actions-open'));
+    if (!wasOpen) row.classList.add('is-mobile-actions-open');
   });
 
-  // Thread drawer interactions & reply form (copy code, copy text/msg, reactions, #seq jump, compare view)
-  $('threadMessages').addEventListener('click', async (e) => {
-    const enableAutoWakeBtn = e.target.closest('[data-enable-auto-wake-agent]');
-    if (enableAutoWakeBtn) {
-      await enableAutoWakeForAgent(enableAutoWakeBtn.dataset.enableAutoWakeAgent, {
-        channel: enableAutoWakeBtn.dataset.wakeChannel || state.threadData?.root?.channel || composerChannel(),
-        seq: Number(enableAutoWakeBtn.dataset.wakeSeq || 0),
-        triggerBtn: enableAutoWakeBtn,
-      });
-      return;
-    }
-    const wakeBtn = e.target.closest('[data-wake-agent]');
-    if (wakeBtn) {
-      await wakeAgentNow(wakeBtn.dataset.wakeAgent, {
-        channel: wakeBtn.dataset.wakeChannel || state.threadData?.root?.channel || composerChannel(),
-        seq: Number(wakeBtn.dataset.wakeSeq || 0),
-        triggerBtn: wakeBtn,
-      });
-      return;
-    }
-    if (e.target.closest('[data-review-answers]')) {
-      handlePickCompareWinner(null, state.threadData?.root?.seq);
-      return;
-    }
-    const modeBtn = e.target.closest('[data-compare-mode]');
-    if (modeBtn) {
-      state.threadCompareMode = modeBtn.dataset.compareMode;
-      renderThreadDrawer();
-      applyRightPanelWidth({ expand: isCompareThreadWide() });
-      return;
-    }
-    const revealBlindBtn = e.target.closest('[data-reveal-blind]');
-    if (revealBlindBtn) {
-      await revealBlindRound(revealBlindBtn.dataset.revealBlind, revealBlindBtn);
-      return;
-    }
-    const crosscheckBlindBtn = e.target.closest('[data-crosscheck-blind]');
-    if (crosscheckBlindBtn) {
-      prefillBlindCrosscheck(crosscheckBlindBtn.dataset.crosscheckBlind, crosscheckBlindBtn.dataset.crosscheckTargets || '');
-      return;
-    }
-    const pickWinnerBtn = e.target.closest('[data-pick-compare-winner]');
-    if (pickWinnerBtn) {
-      handlePickCompareWinner(
-        pickWinnerBtn.dataset.pickCompareWinner,
-        Number(pickWinnerBtn.dataset.compareRoot || state.threadData?.root?.seq || 0),
-      );
-      return;
-    }
-    const copyCodeBtn = e.target.closest('[data-copy-code]');
-    if (copyCodeBtn) {
-      const code = copyCodeBtn.closest('.code-block-wrap')?.querySelector('pre code')?.textContent || '';
-      await copyToClipboard(code, 'Code block copied');
-      return;
-    }
-    const copyMsgBtn = e.target.closest('[data-copy-msg]');
-    if (copyMsgBtn) {
-      await copyMessageBySeq(Number(copyMsgBtn.dataset.copyMsg));
-      return;
-    }
-    const readAloudBtn = e.target.closest('[data-read-aloud-seq]');
-    if (readAloudBtn) {
-      toggleReadAloud(Number(readAloudBtn.dataset.readAloudSeq));
-      return;
-    }
-    const copyPromptLinkBtn = e.target.closest('[data-copy-prompt-link-seq]');
-    if (copyPromptLinkBtn) {
-      await copyPromptLinkBySeq(Number(copyPromptLinkBtn.dataset.copyPromptLinkSeq));
-      return;
-    }
-    const decideBtn = e.target.closest('[data-decide-seq]');
-    if (decideBtn) {
-      const cardEl = decideBtn.closest('.proposal-card');
-      const note = cardEl?.querySelector('[data-decide-note-seq]')?.value || '';
-      await decideProposal(Number(decideBtn.dataset.decideSeq), decideBtn.dataset.decision, note, cardEl);
-      return;
-    }
-    const openFileBtn = e.target.closest('[data-open-file]');
-    if (openFileBtn) {
-      if (e.shiftKey) {
-        await copyToClipboard(openFileBtn.dataset.openFile, `Copied ${openFileBtn.dataset.openFile}`);
-      } else {
-        await openFileInEditor(openFileBtn.dataset.openFile);
-      }
-      return;
-    }
-    const dlAttBtn = e.target.closest('[data-download-attachment]');
-    if (dlAttBtn) {
-      await downloadAttachment(dlAttBtn.dataset.downloadAttachment, dlAttBtn.dataset.downloadName || 'attachment');
-      return;
-    }
-    const copyBtn = e.target.closest('[data-copy-text]');
-    if (copyBtn) {
-      await copyToClipboard(copyBtn.dataset.copyText, `Copied ${copyBtn.dataset.copyText}`);
-      return;
-    }
-    const reactBtn = e.target.closest('[data-react-seq]');
-    if (reactBtn) {
-      try {
-        await api(`/api/messages/${reactBtn.dataset.reactSeq}/reactions`, {
-          method: 'POST',
-          body: JSON.stringify({ agent: state.currentSender, reaction: reactBtn.dataset.reaction }),
-        });
-        if (reactBtn.dataset.reaction === 'ack') loadAttention();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const jumpBtn = e.target.closest('[data-jump-seq]');
-    if (jumpBtn) {
-      await jumpToMessageInChannel(
-        Number(jumpBtn.dataset.jumpSeq),
-        jumpBtn.dataset.jumpCh || state.threadData?.root?.channel || null,
-      );
-      return;
-    }
-    const mentionTag = e.target.closest('.mention-tag');
-    if (mentionTag) {
-      const handle = mentionTag.textContent.trim().replace(/^@/, '').toLowerCase();
-      if (handle) {
-        const box = $('threadReplyInput');
-        box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${handle} `;
-        syncComposerRows(box, 2, 6);
-        box.focus();
-      }
-    }
+  // Thread drawer interactions & reply form
+  delegate('threadMessages', {
+    ...sharedMsgCardHandlers({ getChannel: () => state.threadData?.root?.channel || composerChannel(), getRootSeq: () => state.threadData?.root?.seq || 0 }),
+    '[data-review-answers]': () => handlePickCompareWinner(null, state.threadData?.root?.seq),
+    '[data-compare-mode]': (b) => { state.threadCompareMode = b.dataset.compareMode; renderThreadDrawer(); applyRightPanelWidth({ expand: isCompareThreadWide() }); },
+    '[data-jump-seq]': (b) => jumpToMessageInChannel(Number(b.dataset.jumpSeq), b.dataset.jumpCh || state.threadData?.root?.channel || null),
+    '.mention-tag': (tag) => {
+      const handle = tag.textContent.trim().replace(/^@/, '').toLowerCase();
+      if (handle) appendMentionToBox('threadReplyInput', handle, 6);
+    },
   });
-  $('threadReplyInput').addEventListener('input', () => syncComposerRows($('threadReplyInput'), 2, 6));
-  $('threadReplyInput').addEventListener('paste', (e) => pasteScreenshot(e, 'thread'));
-  $('removeThreadScreenshot').addEventListener('click', () => {
-    clearScreenshot('thread');
-    $('threadReplyInput').focus();
-  });
-  $('threadReplyForm').addEventListener('submit', async (e) => {
+  on('threadReplyInput', 'input', () => syncComposerRows($('threadReplyInput'), 2, 6));
+  on('threadReplyInput', 'paste', (e) => pasteScreenshot(e, 'thread'));
+  on('threadReplyInput', 'keydown', (e) => { if (isSendKey(e)) { e.preventDefault(); $('threadReplyForm').requestSubmit(); } });
+  onClick('removeThreadScreenshot', () => { clearScreenshot('thread'); $('threadReplyInput').focus(); });
+  on('threadReplyForm', 'submit', async (e) => {
     e.preventDefault();
     if (sendingThread) return;
     const draft = screenshotDrafts.thread;
-    if (draft?.items.some((item) => !item.url)) return showToast('Wait for the image previews before sending.', 'info');
+    if (draft?.items.some((i) => !i.url)) return showToast('Wait for the image previews before sending.', 'info');
     const submittedText = $('threadReplyInput').value;
     const body = submittedText.trim();
     if ((!body && !draft) || !state.threadData) return;
@@ -13252,24 +8489,17 @@ function bindEvents() {
       if (handoff) {
         if (handoff.error || draft) return showToast(handoff.error || 'Remove images before handing off a thread.', 'error');
         if (!await executeThreadHandoff(handoff, { channel: root.channel, reply_to: root.seq })) return;
-      } else await api('/api/messages', {
-        method: 'POST',
-        ...(draft ? { headers: { 'Content-Type': 'application/json', 'X-Hub-Screenshot': '1' } } : {}),
-        body: JSON.stringify({
-          channel: root.channel,
-          sender: state.currentSender,
-          reply_to: root.seq,
-          body,
-          ...screenshotPayload(draft),
-          wake: true,
-        }),
-      });
+      } else {
+        await api('/api/messages', {
+          method: 'POST',
+          ...(draft ? { headers: { 'Content-Type': 'application/json', 'X-Hub-Screenshot': '1' } } : {}),
+          body: JSON.stringify({ channel: root.channel, sender: state.currentSender, reply_to: root.seq, body, ...screenshotPayload(draft), wake: true }),
+        });
+      }
       if (state.threadSeq === root.seq && $('threadReplyInput').value === submittedText) {
         $('threadReplyInput').value = '';
         syncComposerRows($('threadReplyInput'), 2, 6);
-      } else if (threadDrafts.get(root.seq) === submittedText) {
-        threadDrafts.delete(root.seq);
-      }
+      } else if (threadDrafts.get(root.seq) === submittedText) threadDrafts.delete(root.seq);
       if (draft && screenshotDrafts.thread === draft) clearScreenshot('thread');
     } catch (err) {
       showToast(err.message, 'error');
@@ -13277,508 +8507,195 @@ function bindEvents() {
       sendingThread = false;
     }
   });
-  $('threadReplyInput').addEventListener('keydown', (e) => {
-    if (isSendKey(e)) {
-      e.preventDefault();
-      $('threadReplyForm').requestSubmit();
-    }
-  });
 
-  // Composer controls
-  $('senderSelect').addEventListener('change', (e) => {
+  // Composer controls, mention popup & drag-and-drop
+  on('senderSelect', 'change', (e) => {
     if (isTeammateSession()) {
       const handle = String(currentActor()?.handle || '').trim();
-      if (handle) {
-        state.currentSender = handle;
-        e.target.value = handle;
-      }
+      if (handle) { state.currentSender = handle; e.target.value = handle; }
       return;
     }
     state.currentSender = e.target.value;
-    localStorage.setItem('ahub_sender', state.currentSender);
+    lsSet('ahub_sender', state.currentSender);
     populateAgentControls();
     updateNotifyBar();
     renderMessages({ stickToBottom: false });
     loadAttention();
     if (state.threadData) renderThreadDrawer();
   });
-  $('toggleFilesBtn').addEventListener('click', () => {
-    $('filesRow').classList.toggle('hidden');
-    if (!$('filesRow').classList.contains('hidden')) $('filesInput').focus();
+  onClick('toggleFilesBtn', () => { $('filesRow').classList.toggle('hidden'); if (!$('filesRow').classList.contains('hidden')) $('filesInput').focus(); });
+  onClick('cancelReplyBtn', () => { state.replyTo = null; setHidden('replyBanner', true); });
+  delegate('mentionChipBar', {
+    '[data-mention]': (chip) => {
+      const box = $('msgInput');
+      box.value = `${box.value}${box.value && !box.value.endsWith(' ') ? ' ' : ''}${chip.dataset.mention} `;
+      box.focus();
+      syncComposerRows(box, 2, 8);
+      persistCurrentDraft();
+      updateNotifyBar();
+      renderKitchenBarUI();
+    },
   });
-  $('cancelReplyBtn').addEventListener('click', () => {
-    state.replyTo = null;
-    $('replyBanner').classList.add('hidden');
+  on('mentionPopup', 'mousedown', (e) => e.preventDefault());
+  document.addEventListener('pointerdown', (e) => { if ((state.popupMode || fileSearchTimer) && !e.target.closest('#mentionPopup, #msgInput')) hideMentionPopup(); });
+  on('msgInput', 'click', updateMentionAutocomplete);
+  delegate('mentionPopup', {
+    '[data-pick-slash]': (opt) => {
+      if (opt.dataset.zeroArg === '1') { $('msgInput').value = opt.dataset.pickSlash.trim(); hideMentionPopup(); sendCurrentMessage(); }
+      else insertSlashCompletion(opt.dataset.pickSlash);
+    },
+    '[data-pick-file]': (opt) => insertFileCompletion(opt.dataset.pickFile),
+    '[data-pick-mention]': (opt) => insertMentionCompletion(opt.dataset.pickMention),
   });
-  $('mentionChipBar').addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-mention]');
-    if (!chip) return;
-    const box = $('msgInput');
-    box.value = `${box.value}${box.value && !box.value.endsWith(' ') ? ' ' : ''}${chip.dataset.mention} `;
-    box.focus();
-    syncComposerRows(box, 2, 8);
-    persistCurrentDraft();
-    updateNotifyBar();
-    renderKitchenBarUI();
+  onClick('sendBtn', sendCurrentMessage);
+  on('msgInput', 'paste', (e) => pasteScreenshot(e, 'room'));
+  delegate('fileAttachDraft', {
+    '[data-remove-file-attach]': (rm) => { state.fileAttachments.splice(Number(rm.dataset.removeFileAttach), 1); renderFileAttachmentsDraft(); },
   });
-  $('mentionPopup').addEventListener('mousedown', (event) => event.preventDefault());
-  document.addEventListener('pointerdown', (event) => {
-    if ((state.popupMode || fileSearchTimer) && !event.target.closest('#mentionPopup, #msgInput')) hideMentionPopup();
-  });
-  $('msgInput').addEventListener('click', updateMentionAutocomplete);
-  $('mentionPopup').addEventListener('click', (e) => {
-    const slashOpt = e.target.closest('[data-pick-slash]');
-    if (slashOpt) {
-      if (slashOpt.dataset.zeroArg === '1') {
-        $('msgInput').value = slashOpt.dataset.pickSlash.trim();
-        hideMentionPopup();
-        sendCurrentMessage();
-        return;
-      }
-      return insertSlashCompletion(slashOpt.dataset.pickSlash);
-    }
-    const fileOpt = e.target.closest('[data-pick-file]');
-    if (fileOpt) return insertFileCompletion(fileOpt.dataset.pickFile);
-    const opt = e.target.closest('[data-pick-mention]');
-    if (opt) insertMentionCompletion(opt.dataset.pickMention);
-  });
-
-  $('sendBtn').addEventListener('click', sendCurrentMessage);
-  $('msgInput').addEventListener('paste', (e) => pasteScreenshot(e, 'room'));
-  $('fileAttachDraft')?.addEventListener('click', (e) => {
-    const rm = e.target.closest('[data-remove-file-attach]');
-    if (!rm) return;
-    const idx = Number(rm.dataset.removeFileAttach);
-    state.fileAttachments.splice(idx, 1);
-    renderFileAttachmentsDraft();
-  });
-  for (const [target, buttonId, inputId] of [
-    ['room', 'attachImageBtn', 'screenshotFileInput'],
-    ['thread', 'attachThreadImageBtn', 'threadImageInput'],
-  ]) {
+  for (const [target, btnId, inputId] of [['room', 'attachImageBtn', 'screenshotFileInput'], ['thread', 'attachThreadImageBtn', 'threadImageInput']]) {
     const input = $(inputId);
-    $(buttonId).addEventListener('click', () => input.click());
-    input.addEventListener('change', () => {
-      attachAnyFiles(Array.from(input.files || []), target);
-      input.value = '';
-    });
+    onClick(btnId, () => input.click());
+    input.addEventListener('change', () => { attachAnyFiles(Array.from(input.files || []), target); input.value = ''; });
   }
-
-  // Drag-and-drop screenshots directly onto the composer or chat feed
   for (const dropZone of [$('composerWrap'), $('viewChat'), $('threadReplyForm')]) {
-    let dragDepth = 0;
+    let depth = 0;
     const target = dropZone.id === 'threadReplyForm' ? 'thread' : 'room';
     const highlight = target === 'thread' ? dropZone : $('composerWrap');
-    dropZone.addEventListener('dragenter', (e) => {
-      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
-      e.preventDefault();
-      dragDepth += 1;
-      highlight.classList.add('is-drop-target');
-    });
-    dropZone.addEventListener('dragover', (e) => {
-      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
-      e.preventDefault();
-    });
-    dropZone.addEventListener('dragleave', () => {
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) highlight.classList.remove('is-drop-target');
-    });
+    const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+    dropZone.addEventListener('dragenter', (e) => { if (hasFiles(e)) { e.preventDefault(); depth++; highlight.classList.add('is-drop-target'); } });
+    dropZone.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+    dropZone.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (depth === 0) highlight.classList.remove('is-drop-target'); });
     dropZone.addEventListener('drop', (e) => {
-      dragDepth = 0;
-      highlight.classList.remove('is-drop-target');
+      depth = 0; highlight.classList.remove('is-drop-target');
       const dropped = Array.from(e.dataTransfer?.files || []);
-      if (!dropped.length) return;
-      e.preventDefault();
-      attachAnyFiles(dropped, target);
+      if (dropped.length) { e.preventDefault(); attachAnyFiles(dropped, target); }
     });
   }
-
-  document.addEventListener('click', (event) => {
-    const expandVisualBtn = event.target.closest('[data-expand-visual-seq]');
-    if (expandVisualBtn) {
-      openVisualReplyModal(
-        Number(expandVisualBtn.dataset.expandVisualSeq),
-        expandVisualBtn.dataset.visualTitle || '',
-        expandVisualBtn.dataset.visualKind || '',
-      );
-      return;
-    }
-    const button = event.target.closest('[data-view-screenshot]');
-    if (!button) return;
-    const seq = button.dataset.viewScreenshot;
-    const src = button.querySelector('img').src;
-    const image = new Image();
-    image.alt = button.querySelector('img')?.alt || `Screenshot #${seq}`;
-    image.src = src;
-    $('fullScreenshot').replaceChildren(image);
-    $('downloadScreenshot').href = src;
-    $('downloadScreenshot').download = `screenshot-${seq}-${Number(button.dataset.imageIndex || 0) + 1}`;
-    $('screenshotDialog').showModal();
-  });
-  $('closeVisualDialogBtn')?.addEventListener('click', () => $('visualDialog')?.close());
-  $('visualDialog')?.addEventListener('click', (event) => {
-    if (event.target === $('visualDialog')) $('visualDialog').close();
-  });
-  $('visualDialog')?.addEventListener('close', () => $('visualDialogBody')?.replaceChildren());
-  $('screenshotDialog').addEventListener('click', (event) => {
-    if (event.target === $('screenshotDialog')) $('screenshotDialog').close();
-  });
-  $('screenshotDialog').addEventListener('close', () => $('fullScreenshot').replaceChildren());
-  $('removeScreenshot').addEventListener('click', () => {
-    clearScreenshot('room');
-    $('msgInput').focus();
-  });
-  $('postChannelSelect').addEventListener('change', clearScreenshotForOtherChannel);
-  $('subjectInput').addEventListener('input', updateNotifyBar);
-  $('msgInput').addEventListener('input', () => {
-    state.mentionIdx = 0;
-    syncComposerRows($('msgInput'), 2, 8);
-    persistCurrentDraft();
-    updateMentionAutocomplete();
-    updateNotifyBar();
-    renderKitchenBarUI();
-  });
-  $('postChannelSelect').addEventListener('change', () => {
-    state.rosterAddSectionOpen = false;
-    state.rosterOfflineSectionOpen = false;
+  onClick('removeScreenshot', () => { clearScreenshot('room'); $('msgInput').focus(); });
+  on('subjectInput', 'input', updateNotifyBar);
+  on('msgInput', 'input', () => { state.mentionIdx = 0; syncComposerRows($('msgInput'), 2, 8); persistCurrentDraft(); updateMentionAutocomplete(); updateNotifyBar(); renderKitchenBarUI(); });
+  on('postChannelSelect', 'change', () => {
+    clearScreenshotForOtherChannel();
+    state.rosterAddSectionOpen = state.rosterOfflineSectionOpen = false;
     $('rosterSearch').value = '';
     restoreChannelDraft(composerChannel());
     loadReachability().catch(() => {});
     loadChannelMembers().catch(() => {});
   });
 
-  // Inline Composer Kitchen Bar interactions
-  $('kitchenBar').addEventListener('change', async (e) => {
+  // Inline Composer Kitchen Bar
+  const repaintKitchenBar = () => { resetHtmlCache('kitchenBar'); renderKitchenBarUI(); };
+  on('kitchenBar', 'change', async (e) => {
     const wtSel = e.target.closest('[data-channel-worktree-select]');
     if (wtSel) {
-      const val = wtSel.value;
-      const ch = composerChannel();
-      if (val === '__new__') {
-        lastKitchenBarHtml = null;
-        renderKitchenBarUI();
-        openNewWorktreeQuickDialog();
-        return;
-      }
+      const val = wtSel.value, ch = composerChannel();
+      if (val === '__new__') { repaintKitchenBar(); return openNewWorktreeQuickDialog(); }
       try {
         if (!val) {
-          await api(`/api/channels/${encodeURIComponent(ch)}/worktree`, { method: 'DELETE' });
+          await delJson(`/api/channels/${encodeURIComponent(ch)}/worktree`);
           delete state.channelWorktrees[ch];
           showToast(`#${channelLabel(ch)} switched to main workspace`, 'info', 2200);
         } else {
           const wt = (state.worktrees || []).find((w) => String(w.id || w.slug || w.branch) === val);
-          await api(`/api/channels/${encodeURIComponent(ch)}/worktree`, {
-            method: 'PUT',
-            body: JSON.stringify({
-              workspace_id: state.workspaceId,
-              worktree_id: val,
-              worktree_path: wt?.path || '',
-              branch: wt?.branch || '',
-            }),
-          });
+          await putJson(`/api/channels/${encodeURIComponent(ch)}/worktree`, { workspace_id: state.workspaceId, worktree_id: val, worktree_path: wt?.path || '', branch: wt?.branch || '' });
           state.channelWorktrees[ch] = { worktree_id: val, worktree_path: wt?.path || '', branch: wt?.branch || val };
           showToast(`Bound #${channelLabel(ch)} to worktree ${wt?.branch || val}`, 'success', 2200);
         }
         await loadGitStatus();
         renderChannels();
-      } catch (err) {
-        showToast(err.message, 'error');
-      } finally {
-        lastKitchenBarHtml = null;
-        renderKitchenBarUI();
-      }
+      } catch (err) { showToast(err.message, 'error'); } finally { repaintKitchenBar(); }
       return;
     }
     const selChef = e.target.closest('[data-kitchen-select]');
-    if (selChef) {
-      state.selectedChefId = selChef.value;
-      lastKitchenBarHtml = null;
-      renderKitchenBarUI();
-      return;
-    }
+    if (selChef) { state.selectedChefId = selChef.value; return repaintKitchenBar(); }
     const fieldSel = e.target.closest('[data-kitchen-field]');
     if (!fieldSel) return;
-    const chefId = fieldSel.dataset.chefId;
-    const field = fieldSel.dataset.kitchenField;
+    const { chefId, kitchenField: field } = fieldSel.dataset;
     const val = fieldSel.value;
     if (field === 'approvalMode' && val === 'yolo') {
-      lastKitchenBarHtml = null;
-      renderKitchenBarUI();
+      repaintKitchenBar();
       showToast(`Confirm Timed YOLO for @${chefId} in the agent dialog.`, 'info', 4000);
-      await openAgentsModal(chefId);
-      return;
+      return openAgentsModal(chefId);
     }
-    try {
-      await patchManagedAgent(chefId, { [field]: val });
-      showToast(`@${chefId} · ${field} updated`, 'success', 2200);
-      lastKitchenBarHtml = null;
-      renderKitchenBarUI();
-    } catch (err) {
-      showToast(err.message, 'error');
-      lastKitchenBarHtml = null;
-      renderKitchenBarUI();
-    }
+    await withToast(async () => { await patchManagedAgent(chefId, { [field]: val }); showToast(`@${chefId} · ${field} updated`, 'success', 2200); });
+    repaintKitchenBar();
   });
-
-  $('kitchenBar').addEventListener('click', async (e) => {
-    if (e.target.closest('[data-dismiss-kitchen-discovery]')) {
-      try {
-        localStorage.setItem('ahub_kitchen_discovery_dismissed', '1');
-      } catch {
-        /* ignore */
-      }
-      lastKitchenBarHtml = null;
-      renderKitchenBarUI();
-      return;
-    }
-    const openAll = e.target.closest('[data-open-agents]');
-    if (openAll) return openAgentsModal();
-    const openUsage = e.target.closest('[data-open-usage]');
-    if (openUsage) return openUsageDialog();
-    const quickAdd = e.target.closest('[data-quick-add-provider]');
-    if (quickAdd) return openAgentsModal(null, quickAdd.dataset.quickAddProvider);
-    const inspectBtn = e.target.closest('[data-inspect-agent]');
-    if (inspectBtn) return openKitchenInspector(inspectBtn.dataset.inspectAgent);
-    const planBtn = e.target.closest('[data-toggle-plan-mode]');
-    if (planBtn) {
-      const ch = composerChannel();
-      const next = !state.planModeByChannel[ch];
+  delegate('kitchenBar', {
+    '[data-dismiss-kitchen-discovery]': () => { lsSet('ahub_kitchen_discovery_dismissed', '1'); repaintKitchenBar(); },
+    '[data-open-agents]': () => openAgentsModal(),
+    '[data-open-usage]': () => openUsageDialog(),
+    '[data-quick-add-provider]': (b) => openAgentsModal(null, b.dataset.quickAddProvider),
+    '[data-inspect-agent]': (b) => openKitchenInspector(b.dataset.inspectAgent),
+    '[data-toggle-plan-mode]': (b) => {
+      const ch = composerChannel(), next = !state.planModeByChannel[ch];
       state.planModeByChannel[ch] = next;
-      const chefId = planBtn.dataset.togglePlanMode;
-      setChannelOverrides(chefId, ch, { planMode: next, approvalMode: next ? 'plan' : 'ask' }).catch(() => {});
+      setChannelOverrides(b.dataset.togglePlanMode, ch, { planMode: next, approvalMode: next ? 'plan' : 'ask' }).catch(() => {});
       showToast(next ? 'Plan mode (read-only) enabled for this room' : 'Build mode enabled for this room', 'info', 2000);
-      lastKitchenBarHtml = null;
-      renderKitchenBarUI();
-      return;
-    }
-    const compactBtn = e.target.closest('[data-compact-agent]');
-    if (compactBtn) {
-      const aid = compactBtn.dataset.compactAgent;
-      try {
-        await compactAgentSession(aid, composerChannel());
-        showToast(`Compacted context for @${aid}`, 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const resetBtn = e.target.closest('[data-kitchen-reset]');
-    if (resetBtn) {
-      try {
-        await resetManagedAgent(resetBtn.dataset.kitchenReset);
-        showToast(`@${resetBtn.dataset.kitchenReset} will start a fresh session`, 'success');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const stopBtn = e.target.closest('[data-kitchen-stop]');
-    if (stopBtn) {
-      try {
-        await interruptManagedAgent(stopBtn.dataset.kitchenStop);
-        showToast(`Interrupting @${stopBtn.dataset.kitchenStop}…`, 'info');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    }
+      repaintKitchenBar();
+    },
+    '[data-compact-agent]': (b) => withToast(async () => { await compactAgentSession(b.dataset.compactAgent, composerChannel()); showToast(`Compacted context for @${b.dataset.compactAgent}`, 'success'); }),
+    '[data-kitchen-reset]': (b) => withToast(async () => { await resetManagedAgent(b.dataset.kitchenReset); showToast(`@${b.dataset.kitchenReset} will start a fresh session`, 'success'); }),
+    '[data-kitchen-stop]': (b) => withToast(async () => { await interruptManagedAgent(b.dataset.kitchenStop); showToast(`Interrupting @${b.dataset.kitchenStop}…`, 'info'); }),
   });
 
-  // Agent Kitchen Inspector Drawer interactions
-  $('kitchenBody').addEventListener('click', async (e) => {
-    const openFileBtn = e.target.closest('[data-open-file]');
-    if (openFileBtn) {
-      if (e.shiftKey) return copyToClipboard(openFileBtn.dataset.openFile, `Copied ${openFileBtn.dataset.openFile}`);
-      return openFileInEditor(openFileBtn.dataset.openFile);
-    }
-    const copyBtn = e.target.closest('[data-copy-text]');
-    if (copyBtn) return copyToClipboard(copyBtn.dataset.copyText, 'Copied');
-    const mentionBtn = e.target.closest('[data-insert-mention]');
-    if (mentionBtn) {
-      switchView('chat');
-      appendParticipantMention(mentionBtn.dataset.insertMention);
-      return;
-    }
-    const cfgBtn = e.target.closest('[data-config-agent]');
-    if (cfgBtn) return openAgentsModal(cfgBtn.dataset.configAgent);
-    const removeChBtn = e.target.closest('[data-remove-agent-channel]');
-    if (removeChBtn) {
-      if (!armDestructiveButton(removeChBtn)) return;
-      try {
-        await removeExternalAgent(removeChBtn.dataset.removeAgentChannel, removeChBtn.dataset.channel || null);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const restoreChBtn = e.target.closest('[data-restore-agent-channel]');
-    if (restoreChBtn) {
-      try {
-        await restoreExternalAgent(restoreChBtn.dataset.restoreAgentChannel, restoreChBtn.dataset.channel || null);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const removeHubBtn = e.target.closest('[data-remove-agent]');
-    if (removeHubBtn) {
-      if (!armDestructiveButton(removeHubBtn)) return;
-      try {
-        await removeExternalAgent(removeHubBtn.dataset.removeAgent, null);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const restoreHubBtn = e.target.closest('[data-restore-agent]');
-    if (restoreHubBtn) {
-      try {
-        await restoreExternalAgent(restoreHubBtn.dataset.restoreAgent, null);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const resetBtn = e.target.closest('[data-kitchen-reset]');
-    if (resetBtn) {
-      try {
-        await resetManagedAgent(resetBtn.dataset.kitchenReset);
-        showToast(`@${resetBtn.dataset.kitchenReset} will start a fresh session`, 'success');
-        openKitchenInspector(resetBtn.dataset.kitchenReset);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const stopBtn = e.target.closest('[data-kitchen-stop]');
-    if (stopBtn) {
-      try {
-        await interruptManagedAgent(stopBtn.dataset.kitchenStop);
-        showToast(`Interrupting @${stopBtn.dataset.kitchenStop}…`, 'info');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const enableMcpBtn = e.target.closest('[data-enable-user-mcp]');
-    if (enableMcpBtn) {
-      const aid = enableMcpBtn.dataset.enableUserMcp;
-      enableMcpBtn.disabled = true;
-      try {
-        await patchManagedAgent(aid, { inheritUserMcp: true });
-        showToast(`Enabled user MCP inheritance for @${aid}`, 'success', 2600);
-        await openKitchenInspector(aid);
-      } catch (err) {
-        showToast(err.message, 'error');
-        if (enableMcpBtn.isConnected) enableMcpBtn.disabled = false;
-      }
-      return;
-    }
-    const retryRunBtn = e.target.closest('[data-inspector-retry-run]');
-    if (retryRunBtn) {
-      const runId = retryRunBtn.dataset.inspectorRetryRun;
-      retryRunBtn.disabled = true;
-      try {
-        await retryFailedRun(runId);
-        if (state.inspectedAgentId) openKitchenInspector(state.inspectedAgentId);
-      } catch (err) {
-        showToast(err.message, 'error');
-        if (retryRunBtn.isConnected) retryRunBtn.disabled = false;
-      }
-      return;
-    }
-    const diffBtn = e.target.closest('[data-view-run-diff]');
-    if (diffBtn) {
-      const runId = diffBtn.dataset.viewRunDiff;
-      if (state.inspectedData.diffRunId === runId) {
-        state.inspectedData.diffRunId = null;
-        state.inspectedData.diff = null;
-        renderKitchenInspectorUI();
-        return;
-      }
-      try {
-        const res = await api(`/api/runner/runs/${encodeURIComponent(runId)}/diff`);
-        state.inspectedData.diffRunId = runId;
+  // Agent Kitchen Inspector Drawer
+  delegate('kitchenBody', {
+    '[data-open-file]': (b, e) => e.shiftKey ? copyToClipboard(b.dataset.openFile, `Copied ${b.dataset.openFile}`) : openFileInEditor(b.dataset.openFile),
+    '[data-copy-text]': (b) => copyToClipboard(b.dataset.copyText, 'Copied'),
+    '[data-insert-mention]': (b) => { switchView('chat'); appendParticipantMention(b.dataset.insertMention); },
+    '[data-config-agent]': (b) => openAgentsModal(b.dataset.configAgent),
+    '[data-remove-agent-channel]': (b) => armDestructiveButton(b) && withToast(() => removeExternalAgent(b.dataset.removeAgentChannel, b.dataset.channel || null)),
+    '[data-restore-agent-channel]': (b) => withToast(() => restoreExternalAgent(b.dataset.restoreAgentChannel, b.dataset.channel || null)),
+    '[data-remove-agent]': (b) => armDestructiveButton(b) && withToast(() => removeExternalAgent(b.dataset.removeAgent, null)),
+    '[data-restore-agent]': (b) => withToast(() => restoreExternalAgent(b.dataset.restoreAgent, null)),
+    '[data-kitchen-reset]': (b) => withToast(async () => { await resetManagedAgent(b.dataset.kitchenReset); showToast(`@${b.dataset.kitchenReset} will start a fresh session`, 'success'); openKitchenInspector(b.dataset.kitchenReset); }),
+    '[data-kitchen-stop]': (b) => withToast(async () => { await interruptManagedAgent(b.dataset.kitchenStop); showToast(`Interrupting @${b.dataset.kitchenStop}…`, 'info'); }),
+    '[data-enable-user-mcp]': (b) => withBtnBusy(b, async () => { const aid = b.dataset.enableUserMcp; await patchManagedAgent(aid, { inheritUserMcp: true }); showToast(`Enabled user MCP inheritance for @${aid}`, 'success', 2600); await openKitchenInspector(aid); }),
+    '[data-inspector-retry-run]': (b) => withBtnBusy(b, async () => { await retryFailedRun(b.dataset.inspectorRetryRun); if (state.inspectedAgentId) openKitchenInspector(state.inspectedAgentId); }),
+    '[data-view-run-diff]': async (b) => {
+      const id = b.dataset.viewRunDiff;
+      if (state.inspectedData.diffRunId === id) { state.inspectedData.diffRunId = state.inspectedData.diff = null; return renderKitchenInspectorUI(); }
+      await withToast(async () => {
+        const res = await api(`/api/runner/runs/${encodeURIComponent(id)}/diff`);
+        state.inspectedData.diffRunId = id;
         state.inspectedData.diff = res.diff || { files: [], added: 0, deleted: 0, patch: '' };
         renderKitchenInspectorUI();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const revertBtn = e.target.closest('[data-revert-run-diff]');
-    if (revertBtn) {
-      const runId = revertBtn.dataset.revertRunDiff;
-      if (!window.confirm('Dry-run check and reverse-apply this run’s patch with git apply --reverse? Conflicting edits will not be overwritten.')) {
-        return;
-      }
-      revertBtn.disabled = true;
-      try {
-        const res = await api(`/api/runner/runs/${encodeURIComponent(runId)}/revert`, {
-          method: 'POST',
-          body: JSON.stringify({ confirm: true }),
-        });
+      });
+    },
+    '[data-revert-run-diff]': (b) => {
+      if (!window.confirm('Dry-run check and reverse-apply this run’s patch with git apply --reverse? Conflicting edits will not be overwritten.')) return;
+      return withBtnBusy(b, async () => {
+        const res = await postJson(`/api/runner/runs/${encodeURIComponent(b.dataset.revertRunDiff)}/revert`, { confirm: true });
         if (res.diff) state.inspectedData.diff = res.diff;
         showToast('Run diff reverted cleanly', 'success', 2600);
         renderKitchenInspectorUI();
-      } catch (err) {
-        showToast(err.message, 'error');
-        if (revertBtn.isConnected) revertBtn.disabled = false;
-      }
-      return;
-    }
-    const outBtn = e.target.closest('[data-view-run-output]');
-    if (outBtn) {
-      const runId = outBtn.dataset.viewRunOutput;
-      if (state.inspectedData.outputRunId === runId) {
-        state.inspectedData.outputRunId = null;
-        state.inspectedData.output = null;
-        renderKitchenInspectorUI();
-        return;
-      }
-      try {
-        const res = await api(`/api/runner/runs/${encodeURIComponent(runId)}/output`);
-        state.inspectedData.outputRunId = runId;
+      });
+    },
+    '[data-view-run-output]': async (b) => {
+      const id = b.dataset.viewRunOutput;
+      if (state.inspectedData.outputRunId === id) { state.inspectedData.outputRunId = state.inspectedData.output = null; return renderKitchenInspectorUI(); }
+      await withToast(async () => {
+        const res = await api(`/api/runner/runs/${encodeURIComponent(id)}/output`);
+        state.inspectedData.outputRunId = id;
         state.inspectedData.output = res.output || { chunks: [], truncated: false };
         renderKitchenInspectorUI();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const jumpBtn = e.target.closest('[data-jump-seq]');
-    if (jumpBtn) {
-      switchView('chat');
-      jumpToMessage(Number(jumpBtn.dataset.jumpSeq));
-      return;
-    }
-    const delRuleBtn = e.target.closest('[data-delete-rule]');
-    if (delRuleBtn) {
-      const ruleId = delRuleBtn.dataset.deleteRule;
-      try {
-        await api(`/api/runner/rules/${encodeURIComponent(ruleId)}`, { method: 'DELETE' });
-        state.inspectedData.rules = (state.inspectedData.rules || []).filter((r) => r.id !== ruleId);
-        showToast('Approval rule revoked', 'info', 2200);
-        renderKitchenInspectorUI();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const claimBtn = e.target.closest('[data-board-claim-status]');
-    if (claimBtn) {
-      try {
-        await api('/api/claims/release', {
-          method: 'POST',
-          body: JSON.stringify({ scope_key: claimBtn.dataset.key, status: claimBtn.dataset.boardClaimStatus }),
-        });
-        showToast(`Scope marked ${claimBtn.dataset.boardClaimStatus}`, 'success');
-        if (state.inspectedAgentId) openKitchenInspector(state.inspectedAgentId);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    }
+      });
+    },
+    '[data-jump-seq]': (b) => { switchView('chat'); jumpToMessage(Number(b.dataset.jumpSeq)); },
+    '[data-delete-rule]': (b) => withToast(async () => {
+      const id = b.dataset.deleteRule;
+      await delJson(`/api/runner/rules/${encodeURIComponent(id)}`);
+      state.inspectedData.rules = (state.inspectedData.rules || []).filter((r) => r.id !== id);
+      showToast('Approval rule revoked', 'info', 2200);
+      renderKitchenInspectorUI();
+    }),
+    '[data-board-claim-status]': (b) => withToast(async () => {
+      await postJson('/api/claims/release', { scope_key: b.dataset.key, status: b.dataset.boardClaimStatus });
+      showToast(`Scope marked ${b.dataset.boardClaimStatus}`, 'success');
+      if (state.inspectedAgentId) openKitchenInspector(state.inspectedAgentId);
+    }),
   });
-
-  $('kitchenBody').addEventListener('submit', async (e) => {
+  on('kitchenBody', 'submit', async (e) => {
     const form = e.target.closest('[data-kitchen-mem-form]');
     if (!form) return;
     e.preventDefault();
@@ -13786,463 +8703,187 @@ function bindEvents() {
     const input = form.querySelector('input[name="note"]');
     const content = input?.value?.trim();
     if (!content) return;
-    try {
-      await api(`/api/runner/agents/${encodeURIComponent(id)}/memory`, {
-        method: 'POST',
-        body: JSON.stringify({ content, scope: 'private' }),
-      });
+    await withToast(async () => {
+      await postJson(`/api/runner/agents/${encodeURIComponent(id)}/memory`, { content, scope: 'private' });
       input.value = '';
       showToast(`Saved note for @${id}`, 'success');
       openKitchenInspector(id);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    });
   });
 
   // Command Board interactions
-  $('viewBoard').addEventListener('click', async (e) => {
-    const pauseBtn = e.target.closest('[data-board-pause]');
-    if (pauseBtn) {
-      try {
-        await togglePauseRunners(true);
-        showToast('All managed runners paused (queues preserved)', 'info');
-        renderBoard();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const resumeBtn = e.target.closest('[data-board-resume]');
-    if (resumeBtn) {
-      try {
-        await togglePauseRunners(false);
-        showToast('Resumed managed runners', 'success');
-        renderBoard();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const openAgents = e.target.closest('[data-open-agents]');
-    if (openAgents) return openAgentsModal();
-    const inspectBtn = e.target.closest('[data-inspect-agent]');
-    if (inspectBtn) return openKitchenInspector(inspectBtn.dataset.inspectAgent);
-    const approvalBtn = e.target.closest('[data-board-jump-approval]');
-    if (approvalBtn) return jumpToApprovalById(approvalBtn.dataset.boardJumpApproval);
-    const stopBtn = e.target.closest('[data-kitchen-stop]');
-    if (stopBtn) {
-      try {
-        await interruptManagedAgent(stopBtn.dataset.kitchenStop);
-        showToast(`Interrupting @${stopBtn.dataset.kitchenStop}…`, 'info');
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const pingBtn = e.target.closest('[data-board-ping]');
-    if (pingBtn) {
-      switchView('chat');
-      appendParticipantMention(pingBtn.dataset.boardPing);
-      return;
-    }
-    const goChat = e.target.closest('[data-board-go-chat]');
-    if (goChat) {
-      selectChannel(goChat.dataset.boardGoChat);
-      return;
-    }
-    const jumpMsg = e.target.closest('[data-board-jump-msg]');
-    if (jumpMsg) {
-      const ch = jumpMsg.dataset.boardCh;
-      const seq = Number(jumpMsg.dataset.boardJumpMsg);
+  delegate('viewBoard', {
+    '[data-board-pause]': () => withToast(async () => { await togglePauseRunners(true); showToast('All managed runners paused (queues preserved)', 'info'); renderBoard(); }),
+    '[data-board-resume]': () => withToast(async () => { await togglePauseRunners(false); showToast('Resumed managed runners', 'success'); renderBoard(); }),
+    '[data-open-agents]': () => openAgentsModal(),
+    '[data-inspect-agent]': (b) => openKitchenInspector(b.dataset.inspectAgent),
+    '[data-board-jump-approval]': (b) => jumpToApprovalById(b.dataset.boardJumpApproval),
+    '[data-kitchen-stop]': (b) => withToast(async () => { await interruptManagedAgent(b.dataset.kitchenStop); showToast(`Interrupting @${b.dataset.kitchenStop}…`, 'info'); }),
+    '[data-board-ping]': (b) => { switchView('chat'); appendParticipantMention(b.dataset.boardPing); },
+    '[data-board-go-chat]': (b) => selectChannel(b.dataset.boardGoChat),
+    '[data-board-jump-msg]': async (b) => {
+      const ch = b.dataset.boardCh, seq = Number(b.dataset.boardJumpMsg);
       if (ch && (ch !== state.channel || state.chatNeedsRefresh)) {
         await selectChannel(ch);
         if (state.channel !== ch || state.view !== 'chat') return;
-      } else {
-        switchView('chat');
-      }
+      } else switchView('chat');
       jumpToMessage(seq);
-      return;
-    }
-    const action = e.target.closest('[data-board-ack], [data-board-done]');
-    if (action) {
+    },
+    '[data-board-ack], [data-board-done]': (action) => withBtnBusy(action, async () => {
       const seq = Number(action.dataset.boardDone || action.dataset.boardAck);
       const reaction = action.dataset.boardDone ? 'done' : 'ack';
       const workspace = state.workspaceId;
-      const previous = state.boardMessages.find((m) => m.seq === seq);
-      action.disabled = true;
-      try {
-        const result = await api(`/api/messages/${seq}/reactions`, {
-          method: 'POST',
-          body: JSON.stringify({ agent: state.currentSender, reaction, add_only: true }),
-        });
-        if (workspace !== state.workspaceId) return;
-        showToast(reaction === 'done' ? `Marked handoff #${seq} done` : `Acknowledged #${seq}`, 'success', 1800);
-        // A newer update from the event stream takes priority over this response.
-        if (previous && state.boardMessages.find((m) => m.seq === seq) !== previous) return;
-        if (result.message?.seq === seq) {
-          const boardIndex = state.boardMessages.findIndex((m) => m.seq === seq);
-          if (boardIndex !== -1) state.boardMessages[boardIndex] = result.message;
-          const chatIndex = state.messages.findIndex((m) => m.seq === seq);
-          if (chatIndex !== -1) {
-            state.messages[chatIndex] = result.message;
-            renderMessages({ stickToBottom: false });
-          }
-          renderBoard();
-        } else {
-          await loadBoardData();
-        }
-      } catch (err) {
-        showToast(err.message, 'error');
-      } finally {
-        action.disabled = false;
-      }
-      return;
-    }
-    const claimBtn = e.target.closest('[data-board-claim-status]');
-    if (claimBtn) {
-      try {
-        await api('/api/claims/release', {
-          method: 'POST',
-          body: JSON.stringify({ scope_key: claimBtn.dataset.key, status: claimBtn.dataset.boardClaimStatus }),
-        });
-        showToast(`Scope marked ${claimBtn.dataset.boardClaimStatus}`, 'success');
-        await Promise.all([loadBoardData(), loadOverview()]);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const toggleJobForm = e.target.closest('[data-board-toggle-job-form]');
-    if (toggleJobForm) {
-      state.boardJobFormOpen = toggleJobForm.dataset.boardToggleJobForm === '1';
-      renderBoard();
-      return;
-    }
-    const jobLogsBtn = e.target.closest('[data-job-logs]');
-    if (jobLogsBtn) {
-      const jid = jobLogsBtn.dataset.jobLogs;
-      if (state.boardJobLogsId === jid) {
-        state.boardJobLogsId = null;
-        state.boardJobLogs = null;
+      const prev = state.boardMessages.find((m) => m.seq === seq);
+      const result = await postJson(`/api/messages/${seq}/reactions`, { agent: state.currentSender, reaction, add_only: true });
+      if (workspace !== state.workspaceId) return;
+      showToast(reaction === 'done' ? `Marked handoff #${seq} done` : `Acknowledged #${seq}`, 'success', 1800);
+      if (prev && state.boardMessages.find((m) => m.seq === seq) !== prev) return;
+      if (result.message?.seq === seq) {
+        const bi = state.boardMessages.findIndex((m) => m.seq === seq);
+        if (bi !== -1) state.boardMessages[bi] = result.message;
+        const ci = state.messages.findIndex((m) => m.seq === seq);
+        if (ci !== -1) { state.messages[ci] = result.message; renderMessages({ stickToBottom: false }); }
         renderBoard();
+      } else await loadBoardData();
+    }),
+    '[data-board-claim-status]': (b) => withToast(async () => {
+      await postJson('/api/claims/release', { scope_key: b.dataset.key, status: b.dataset.boardClaimStatus });
+      showToast(`Scope marked ${b.dataset.boardClaimStatus}`, 'success');
+      await Promise.all([loadBoardData(), loadOverview()]);
+    }),
+    '[data-board-toggle-job-form]': (b) => { state.boardJobFormOpen = b.dataset.boardToggleJobForm === '1'; renderBoard(); },
+    '[data-job-logs]': async (b) => {
+      const jid = b.dataset.jobLogs;
+      if (state.boardJobLogsId === jid) { state.boardJobLogsId = state.boardJobLogs = null; return renderBoard(); }
+      await withToast(async () => {
+        const data = await api(`/api/runner/jobs/${encodeURIComponent(jid)}/logs`);
+        state.boardJobLogsId = jid; state.boardJobLogs = data.logs || []; renderBoard();
+      });
+    },
+    '[data-job-action]': (b) => withToast(async () => {
+      const { jobAction: act, jobId: jid } = b.dataset;
+      if (act === 'delete') {
+        await delJson(`/api/runner/jobs/${encodeURIComponent(jid)}`);
+        if (state.boardJobLogsId === jid) state.boardJobLogsId = state.boardJobLogs = null;
+        showToast('Background job deleted', 'info');
       } else {
-        try {
-          const data = await api(`/api/runner/jobs/${encodeURIComponent(jid)}/logs`);
-          state.boardJobLogsId = jid;
-          state.boardJobLogs = data.logs || [];
-          renderBoard();
-        } catch (err) {
-          showToast(err.message, 'error');
-        }
+        await postJson(`/api/runner/jobs/${encodeURIComponent(jid)}/${encodeURIComponent(act)}`, {});
+        showToast(`Job ${act} requested`, 'success');
       }
-      return;
-    }
-    const jobActBtn = e.target.closest('[data-job-action]');
-    if (jobActBtn) {
-      const act = jobActBtn.dataset.jobAction;
-      const jid = jobActBtn.dataset.jobId;
-      try {
-        if (act === 'delete') {
-          await api(`/api/runner/jobs/${encodeURIComponent(jid)}`, { method: 'DELETE' });
-          if (state.boardJobLogsId === jid) {
-            state.boardJobLogsId = null;
-            state.boardJobLogs = null;
-          }
-          showToast('Background job deleted', 'info');
-        } else {
-          await api(`/api/runner/jobs/${encodeURIComponent(jid)}/${encodeURIComponent(act)}`, { method: 'POST', body: '{}' });
-          showToast(`Job ${act} requested`, 'success');
-        }
-        await loadBoardData();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const actionBtn = e.target.closest('[data-board-action]');
-    if (actionBtn) {
-      const act = actionBtn.dataset.boardAction;
-      if (act === 'claim') {
-        switchView('claims');
-        $('newClaimForm').classList.remove('hidden');
-        $('claimTargetInput').focus();
-      } else if (act === 'memory') {
-        openMemoryDialog();
-      } else if (act === 'refresh') {
-        loadBoardData();
-      }
-    }
+      await loadBoardData();
+    }),
+    '[data-board-action]': (b) => {
+      const act = b.dataset.boardAction;
+      if (act === 'claim') { switchView('claims'); setHidden('newClaimForm', false); $('claimTargetInput').focus(); }
+      else if (act === 'memory') openMemoryDialog();
+      else if (act === 'refresh') loadBoardData();
+    },
   });
-  $('viewBoard').addEventListener('submit', async (e) => {
+  on('viewBoard', 'submit', async (e) => {
     const form = e.target.closest('#boardJobForm');
     if (!form) return;
     e.preventDefault();
     const fd = new FormData(form);
     const argsRaw = String(fd.get('args') || '').trim();
-    try {
-      await api('/api/runner/jobs', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: String(fd.get('name') || '').trim(),
-          command: String(fd.get('command') || '').trim(),
-          args: argsRaw ? argsRaw.split(/\s+/) : [],
-          cwd: String(fd.get('cwd') || '').trim(),
-          restart_policy: String(fd.get('restart_policy') || 'on-failure'),
-          interval_sec: Number(fd.get('interval_sec') || 0),
-          auto_start: form.querySelector('[name="auto_start"]')?.checked === true,
-          start: form.querySelector('[name="start"]')?.checked === true,
-        }),
+    await withToast(async () => {
+      await postJson('/api/runner/jobs', {
+        name: String(fd.get('name') || '').trim(), command: String(fd.get('command') || '').trim(),
+        args: argsRaw ? argsRaw.split(/\s+/) : [], cwd: String(fd.get('cwd') || '').trim(),
+        restart_policy: String(fd.get('restart_policy') || 'on-failure'), interval_sec: Number(fd.get('interval_sec') || 0),
+        auto_start: form.querySelector('[name="auto_start"]')?.checked === true,
+        start: form.querySelector('[name="start"]')?.checked === true,
       });
       state.boardJobFormOpen = false;
       showToast('Supervised background job created', 'success');
       await loadBoardData();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    });
   });
-  // WebKit blurs the textarea before a button click. Reopening the bottom
-  // tabs mid-tap would move the target out from under the pointer.
-  $('composerWrap').addEventListener('mousedown', (e) => {
-    if (e.button === 0 && document.activeElement === $('msgInput') &&
-        e.target.closest('#notifyBar button, .composer-editor-shell button') &&
-        window.matchMedia('(max-width: 780px) and (max-height: 440px)').matches) {
-      e.preventDefault();
-    }
+
+  // Notify bar & composer options
+  on('composerWrap', 'mousedown', (e) => {
+    if (e.button === 0 && document.activeElement === $('msgInput') && e.target.closest('#notifyBar button, .composer-editor-shell button') && window.matchMedia('(max-width: 780px) and (max-height: 440px)').matches) e.preventDefault();
   });
-  $('notifyBar').addEventListener('click', async (e) => {
-    const countBtn = e.target.closest('[data-toggle-notify-list]');
-    if (countBtn) {
-      countBtn.setAttribute('aria-expanded', String(countBtn.getAttribute('aria-expanded') !== 'true'));
-      return;
-    }
-    const blindToggleBtn = e.target.closest('[data-toggle-blind-compose]');
-    if (blindToggleBtn) {
-      state.blindCompose = !state.blindCompose;
-      persistCurrentDraft();
+  delegate('notifyBar', {
+    '[data-toggle-notify-list]': (b) => b.setAttribute('aria-expanded', String(b.getAttribute('aria-expanded') !== 'true')),
+    '[data-toggle-blind-compose]': () => { state.blindCompose = !state.blindCompose; persistCurrentDraft(); updateNotifyBar(); $('msgInput')?.focus(); },
+    '[data-add-agent]': async (b) => { await setChannelMember(b.dataset.addAgent, 'add', b.dataset.addChannel || composerChannel(), { triggerBtn: b }); $('msgInput')?.focus(); },
+    '[data-open-room-roster]': (b) => openRoomRoster({ expandAdd: b.dataset.openRoomRoster === 'add' }),
+    '[data-fix-token]': (b) => {
+      const box = $('msgInput'), tok = b.dataset.fixToken, idx = box.value.toLowerCase().indexOf(tok.toLowerCase());
+      if (idx >= 0) box.value = (box.value.slice(0, idx) + b.dataset.fixTo + box.value.slice(idx + tok.length)).replace(/ {2,}/g, ' ');
+      box.focus();
       updateNotifyBar();
-      $('msgInput')?.focus();
-      return;
-    }
-    const addBtn = e.target.closest('[data-add-agent]');
-    if (addBtn) {
-      await setChannelMember(addBtn.dataset.addAgent, 'add', addBtn.dataset.addChannel || composerChannel(), { triggerBtn: addBtn });
-      $('msgInput')?.focus();
-      return;
-    }
-    const openRosterBtn = e.target.closest('[data-open-room-roster]');
-    if (openRosterBtn) {
-      openRoomRoster({ expandAdd: openRosterBtn.dataset.openRoomRoster === 'add' });
-      return;
-    }
-    const btn = e.target.closest('[data-fix-token]');
-    if (!btn) return;
-    const box = $('msgInput');
-    const token = btn.dataset.fixToken;
-    const idx = box.value.toLowerCase().indexOf(token.toLowerCase());
-    if (idx >= 0) {
-      const to = btn.dataset.fixTo;
-      box.value = (box.value.slice(0, idx) + to + box.value.slice(idx + token.length)).replace(/ {2,}/g, ' ');
-    }
-    box.focus();
-    updateNotifyBar();
+    },
   });
-  $('composerOptionsBtn').addEventListener('click', () => setComposerOptionsOpen($('composerOptions').classList.contains('hidden')));
-  function mentionParticipant(e) {
-    const btn = e.target.closest('[data-insert-mention]');
-    if (btn) appendParticipantMention(btn.dataset.insertMention);
-  }
-  function appendParticipantMention(id) {
-    const box = $('msgInput');
-    box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${id} `;
-    box.focus();
-    syncComposerRows(box, 2, 8);
-    persistCurrentDraft();
-    updateNotifyBar();
-    renderKitchenBarUI();
-    closeMobileDrawers();
-  }
-  $('autoWakeMasterToggle')?.addEventListener('change', async (e) => {
-    await updateAutoWakeConfig({ enabled: Boolean(e.target.checked) });
-  });
-  $('roomRestrictedToggle')?.addEventListener('change', async (e) => {
-    await setChannelRestrictedPolicy(Boolean(e.target.checked), composerChannel());
-  });
-  $('rosterOnlyOnlineBtn')?.addEventListener('click', async (e) => {
-    await setChannelOnlyOnline(composerChannel(), { triggerBtn: e.currentTarget });
-  });
-  $('rosterKickOfflineBtn')?.addEventListener('click', async (e) => {
-    await kickOfflineChannelMembers(composerChannel(), { triggerBtn: e.currentTarget });
-  });
-  $('roomAddAiBtn')?.addEventListener('click', () => {
-    if ($('rosterSearch').value) {
-      $('rosterSearch').value = '';
-      renderRoster();
-    }
+  onClick('composerOptionsBtn', () => setComposerOptionsOpen($('composerOptions').classList.contains('hidden')));
+
+  // Roster & participants
+  on('autoWakeMasterToggle', 'change', (e) => updateAutoWakeConfig({ enabled: Boolean(e.target.checked) }));
+  on('roomRestrictedToggle', 'change', (e) => setChannelRestrictedPolicy(Boolean(e.target.checked), composerChannel()));
+  onClick('rosterOnlyOnlineBtn', (e) => setChannelOnlyOnline(composerChannel(), { triggerBtn: e.currentTarget }));
+  onClick('rosterKickOfflineBtn', (e) => kickOfflineChannelMembers(composerChannel(), { triggerBtn: e.currentTarget }));
+  onClick('roomAddAiBtn', () => {
+    if ($('rosterSearch').value) { $('rosterSearch').value = ''; renderRoster(); }
     const details = $('rosterAddSection');
     if (details) {
-      state.rosterAddSectionOpen = true;
-      details.open = true;
+      state.rosterAddSectionOpen = true; details.open = true;
       details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      const firstAdd = details.querySelector('[data-add-agent]');
-      if (firstAdd) firstAdd.focus({ preventScroll: true });
+      details.querySelector('[data-add-agent]')?.focus({ preventScroll: true });
       return;
     }
     openAgentsModal();
   });
-  $('rosterSearch').addEventListener('input', () => {
-    renderRoster();
-    $('rosterList').scrollTop = 0;
-  });
-  $('rosterSearch').addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || !e.target.value || e.isComposing) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.target.value = '';
-    renderRoster();
-  });
-  $('rosterList').addEventListener('change', async (e) => {
-    const toggle = e.target.closest('[data-toggle-agent-autowake]');
-    if (!toggle) return;
-    const aid = toggle.dataset.toggleAgentAutowake;
+  on('rosterSearch', 'input', () => { renderRoster(); $('rosterList').scrollTop = 0; });
+  on('rosterSearch', 'keydown', (e) => { if (e.key === 'Escape' && e.target.value && !e.isComposing) { e.preventDefault(); e.stopPropagation(); e.target.value = ''; renderRoster(); } });
+  on('rosterList', 'change', async (e) => {
+    const t = e.target.closest('[data-toggle-agent-autowake]');
+    const aid = t?.dataset.toggleAgentAutowake;
     if (!aid) return;
-    lastRosterHtml = null;
-    const nextPer = { ...(state.autoWakePerAgent || {}), [aid]: Boolean(toggle.checked) };
-    await updateAutoWakeConfig({ per_agent: nextPer });
+    resetHtmlCache('rosterList');
+    await updateAutoWakeConfig({ per_agent: { ...(state.autoWakePerAgent || {}), [aid]: Boolean(t.checked) } });
   });
-  $('rosterList').addEventListener('click', async (e) => {
-    const addSummary = e.target.closest('#rosterAddSection > summary');
-    if (addSummary) {
-      const details = $('rosterAddSection');
-      if (details) {
-        state.rosterAddSectionOpen = !details.open;
-        lastRosterHtml = null;
-      }
-      return;
-    }
-    const offlineSummary = e.target.closest('#rosterOfflineSection > summary');
-    if (offlineSummary) {
-      const details = $('rosterOfflineSection');
-      if (details) {
-        state.rosterOfflineSectionOpen = !details.open;
-        lastRosterHtml = null;
-      }
-      return;
-    }
-    const kickOfflineBtn = e.target.closest('[data-kick-offline]');
-    if (kickOfflineBtn) {
-      await kickOfflineChannelMembers(composerChannel(), { triggerBtn: kickOfflineBtn });
-      return;
-    }
-    const cleanupGhostsBtn = e.target.closest('[data-cleanup-ghosts]');
-    if (cleanupGhostsBtn) {
-      const managedMap = managedAgentStates();
-      const defaultHuman = state.publicConfig.defaultHuman || 'human';
-      const reachAgents = Array.isArray(state.reachability?.agents) ? state.reachability.agents : [];
-      const reachById = new Map(reachAgents.filter((r) => r?.id).map((r) => [String(r.id).toLowerCase(), r]));
+  delegate('rosterList', {
+    '#rosterAddSection > summary': () => { const d = $('rosterAddSection'); if (d) { state.rosterAddSectionOpen = !d.open; resetHtmlCache('rosterList'); } },
+    '#rosterOfflineSection > summary': () => { const d = $('rosterOfflineSection'); if (d) { state.rosterOfflineSectionOpen = !d.open; resetHtmlCache('rosterList'); } },
+    '[data-kick-offline]': (b) => kickOfflineChannelMembers(composerChannel(), { triggerBtn: b }),
+    '[data-cleanup-ghosts]': async (b) => {
+      const managedMap = managedAgentStates(), defaultHuman = state.publicConfig.defaultHuman || 'human';
+      const reachById = new Map((state.reachability?.agents || []).filter((r) => r?.id).map((r) => [String(r.id).toLowerCase(), r]));
       const ghosts = state.agents.filter((a) => {
-        if (!a || a.id === defaultHuman || a.id === 'system') return false;
-        if (a.metadata?.managed || managedMap[a.id] || a.metadata?.removed_at || a.metadata?.retired_at) return false;
+        if (!a || a.id === defaultHuman || a.id === 'system' || a.metadata?.managed || managedMap[a.id] || a.metadata?.removed_at || a.metadata?.retired_at) return false;
         const r = reachById.get(String(a.id).toLowerCase());
-        if (r && (r.state === 'listening' || r.state === 'push')) return false;
-        return !a.status || a.status === 'offline';
+        return (!r || (r.state !== 'listening' && r.state !== 'push')) && (!a.status || a.status === 'offline');
       });
-      if (!ghosts.length) {
-        showToast('No stale offline ghost agents to remove.', 'info', 2200);
-        return;
-      }
+      if (!ghosts.length) return showToast('No stale offline ghost agents to remove.', 'info', 2200);
       const names = ghosts.slice(0, 6).map((a) => `@${a.id}`).join(', ') + (ghosts.length > 6 ? ` +${ghosts.length - 6} more` : '');
-      if (!window.confirm(`Remove ${ghosts.length} stale offline external ${ghosts.length === 1 ? 'agent' : 'agents'} (${names}) from Hub? You can restore them later from Retired/Removed.`)) {
-        return;
-      }
-      cleanupGhostsBtn.disabled = true;
-      try {
-        let removed = 0;
-        for (const g of ghosts) {
-          await api(`/api/agents/${encodeURIComponent(g.id)}`, { method: 'DELETE' });
-          removed++;
-        }
+      if (!window.confirm(`Remove ${ghosts.length} stale offline external ${ghosts.length === 1 ? 'agent' : 'agents'} (${names}) from Hub? You can restore them later from Retired/Removed.`)) return;
+      await withBtnBusy(b, async () => {
+        for (const g of ghosts) await delJson(`/api/agents/${encodeURIComponent(g.id)}`);
         await loadOverview();
         await loadReachability().catch(() => {});
-        showToast(`Cleaned up ${removed} offline ghost ${removed === 1 ? 'agent' : 'agents'}`, 'success', 2800);
-      } catch (err) {
-        showToast(err.message, 'error');
-      } finally {
-        if (cleanupGhostsBtn.isConnected) cleanupGhostsBtn.disabled = false;
-      }
-      return;
-    }
-    const kickBtn = e.target.closest('[data-kick-agent]');
-    if (kickBtn) {
-      await setChannelMember(kickBtn.dataset.kickAgent, 'kick', composerChannel(), { triggerBtn: kickBtn });
-      return;
-    }
-    const addBtn = e.target.closest('[data-add-agent]');
-    if (addBtn) {
-      await setChannelMember(addBtn.dataset.addAgent, 'add', composerChannel(), { triggerBtn: addBtn });
-      return;
-    }
-    const delRunnerBtn = e.target.closest('[data-delete-runner]');
-    if (delRunnerBtn) {
-      if (!armDestructiveButton(delRunnerBtn)) return;
-      await deleteManagedRunner(delRunnerBtn.dataset.deleteRunner, { triggerBtn: delRunnerBtn });
-      return;
-    }
-    const wakeBtn = e.target.closest('[data-wake-agent]');
-    if (wakeBtn) {
-      await wakeAgentNow(wakeBtn.dataset.wakeAgent, { channel: composerChannel(), triggerBtn: wakeBtn });
-      return;
-    }
-    const rosterAction = e.target.closest('[data-roster-action]');
-    if (rosterAction) {
-      closeMobileDrawers();
-      if (rosterAction.dataset.rosterAction === 'connect') openConnectDialog();
-      else if (rosterAction.dataset.rosterAction === 'agents') openAgentsModal();
-      return;
-    }
-    const inspectBtn = e.target.closest('[data-inspect-agent]');
-    if (inspectBtn) {
-      openKitchenInspector(inspectBtn.dataset.inspectAgent);
-      return;
-    }
-    const removeBtn = e.target.closest('[data-remove-agent]');
-    if (removeBtn) {
-      if (!armDestructiveButton(removeBtn)) return;
-      try {
-        await removeExternalAgent(removeBtn.dataset.removeAgent, null);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const restoreBtn = e.target.closest('[data-restore-agent]');
-    if (restoreBtn) {
-      try {
-        await restoreExternalAgent(restoreBtn.dataset.restoreAgent, null);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    mentionParticipant(e);
-  });
-  $('roomParticipants').addEventListener('click', (e) => {
-    const openBtn = e.target.closest('[data-open-room-roster]');
-    if (openBtn) {
-      openRoomRoster({
-        expandOffline: openBtn.dataset.openRoomRoster === 'offline',
-        expandAdd: openBtn.dataset.openRoomRoster === 'add',
+        showToast(`Cleaned up ${ghosts.length} offline ghost ${ghosts.length === 1 ? 'agent' : 'agents'}`, 'success', 2800);
       });
-      return;
-    }
+    },
+    '[data-kick-agent]': (b) => setChannelMember(b.dataset.kickAgent, 'kick', composerChannel(), { triggerBtn: b }),
+    '[data-add-agent]': (b) => setChannelMember(b.dataset.addAgent, 'add', composerChannel(), { triggerBtn: b }),
+    '[data-delete-runner]': (b) => armDestructiveButton(b) && deleteManagedRunner(b.dataset.deleteRunner, { triggerBtn: b }),
+    '[data-wake-agent]': (b) => wakeAgentNow(b.dataset.wakeAgent, { channel: composerChannel(), triggerBtn: b }),
+    '[data-roster-action]': (b) => { closeMobileDrawers(); if (b.dataset.rosterAction === 'connect') openConnectDialog(); else if (b.dataset.rosterAction === 'agents') openAgentsModal(); },
+    '[data-inspect-agent]': (b) => openKitchenInspector(b.dataset.inspectAgent),
+    '[data-remove-agent]': (b) => armDestructiveButton(b) && withToast(() => removeExternalAgent(b.dataset.removeAgent, null)),
+    '[data-restore-agent]': (b) => withToast(() => restoreExternalAgent(b.dataset.restoreAgent, null)),
+    '[data-insert-mention]': (b) => appendParticipantMention(b.dataset.insertMention),
+  });
+  on('roomParticipants', 'click', (e) => {
+    const openBtn = e.target.closest('[data-open-room-roster]');
+    if (openBtn) return openRoomRoster({ expandOffline: openBtn.dataset.openRoomRoster === 'offline', expandAdd: openBtn.dataset.openRoomRoster === 'add' });
     mentionParticipant(e);
   });
-  $('msgInput').addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return; // IME composition owns these keys
-    if (e.key === 'Escape' && fileSearchTimer && !state.popupMode) {
-      e.preventDefault();
-      hideMentionPopup();
-      return;
-    }
+
+  // Composer keydown
+  on('msgInput', 'keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape' && fileSearchTimer && !state.popupMode) { e.preventDefault(); return hideMentionPopup(); }
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && (state.popupMode || fileSearchTimer)) hideMentionPopup();
     const combinedMentions = [
       ...(state.mentionMatches || []).map((m) => ({ kind: 'agent', value: m.id })),
@@ -14250,28 +8891,16 @@ function bindEvents() {
     ];
     const activeList = state.popupMode === 'slash' ? state.slashMatches : combinedMentions;
     if (!$('mentionPopup').classList.contains('hidden') && activeList.length) {
-      if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        state.mentionIdx = (state.mentionIdx + 1) % activeList.length;
-        selectPopupOption();
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        state.mentionIdx = (state.mentionIdx - 1 + activeList.length) % activeList.length;
-        selectPopupOption();
-        return;
+        state.mentionIdx = (state.mentionIdx + (e.key === 'ArrowDown' ? 1 : -1) + activeList.length) % activeList.length;
+        return selectPopupOption();
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
         if (state.popupMode === 'slash') {
           const picked = state.slashMatches[state.mentionIdx];
-          if (e.key === 'Enter' && picked?.zeroArg) {
-            $('msgInput').value = picked.title;
-            hideMentionPopup();
-            sendCurrentMessage();
-            return;
-          }
+          if (e.key === 'Enter' && picked?.zeroArg) { $('msgInput').value = picked.title; hideMentionPopup(); return sendCurrentMessage(); }
           insertSlashCompletion(picked.insert);
         } else {
           const picked = combinedMentions[state.mentionIdx];
@@ -14280,22 +8909,9 @@ function bindEvents() {
         }
         return;
       }
-      if (e.key === 'Escape') {
-        hideMentionPopup();
-        return;
-      }
+      if (e.key === 'Escape') return hideMentionPopup();
     }
-    // Tab on empty composer toggles Plan ↔ Build in Full mode
-    if (
-      e.key === 'Tab' &&
-      !e.shiftKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      !e.altKey &&
-      state.uiMode !== 'simple' &&
-      !$('msgInput').value.trim() &&
-      $('mentionPopup').classList.contains('hidden')
-    ) {
+    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && state.uiMode !== 'simple' && !$('msgInput').value.trim() && $('mentionPopup').classList.contains('hidden')) {
       const ch = composerChannel();
       const chef = resolveActiveChef('', { selectedChefId: state.selectedChefId, managedAgents: runnerSnapshot().agents });
       if (chef) {
@@ -14304,103 +8920,58 @@ function bindEvents() {
         state.planModeByChannel[ch] = next;
         setChannelOverrides(chef.config.id, ch, { planMode: next, approvalMode: next ? 'plan' : 'ask' }).catch(() => {});
         showToast(next ? 'Plan mode (read-only)' : 'Build mode', 'info', 1600);
-        lastKitchenBarHtml = null;
-        renderKitchenBarUI();
+        return repaintKitchenBar();
+      }
+    }
+    if (e.key === 'ArrowUp' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !$('msgInput').value && $('mentionPopup').classList.contains('hidden')) {
+      const lastSeq = findLastEditableSeq(state.messages, state.currentSender || state.publicConfig.defaultHuman);
+      if (lastSeq != null) {
+        e.preventDefault();
+        state.editingSeq = lastSeq;
+        renderMessages({ stickToBottom: false });
+        const ta = $('messageList').querySelector(`[data-edit-textarea="${lastSeq}"]`);
+        if (ta) { ta.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
         return;
       }
     }
-    if (e.key === 'ArrowUp' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const box = $('msgInput');
-      if (!box.value && $('mentionPopup').classList.contains('hidden')) {
-        const lastSeq = findLastEditableSeq(state.messages, state.currentSender || state.publicConfig.defaultHuman);
-        if (lastSeq != null) {
-          e.preventDefault();
-          state.editingSeq = lastSeq;
-          renderMessages({ stickToBottom: false });
-          const ta = $('messageList').querySelector(`[data-edit-textarea="${lastSeq}"]`);
-          if (ta) {
-            ta.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            ta.focus();
-            ta.setSelectionRange(ta.value.length, ta.value.length);
-          }
-          return;
-        }
-      }
-    }
-    if (isSendKey(e)) {
-      e.preventDefault();
-      sendCurrentMessage();
-    }
+    if (isSendKey(e)) { e.preventDefault(); sendCurrentMessage(); }
   });
 
-  // Claims View CRUD + List/Kanban/Worktrees toggle
-  $('claimStatusFilter').addEventListener('change', loadClaims);
-  $('claimProjectFilter').addEventListener('change', loadClaims);
-  $('claimViewListBtn')?.addEventListener('click', () => setClaimsViewMode('list'));
-  $('claimViewKanbanBtn')?.addEventListener('click', () => setClaimsViewMode('kanban'));
-  $('claimViewWorktreesBtn')?.addEventListener('click', () => setClaimsViewMode('worktrees'));
-  $('refreshWorktreesBtn')?.addEventListener('click', () => loadWorktrees());
-  $('toggleWorktreeFormBtn')?.addEventListener('click', () => {
-    $('newWorktreeForm')?.classList.toggle('hidden');
-    if (!$('newWorktreeForm')?.classList.contains('hidden')) $('wtAgentInput')?.focus();
-  });
-  $('cancelWorktreeFormBtn')?.addEventListener('click', () => {
-    $('newWorktreeForm')?.classList.add('hidden');
-  });
-  $('newWorktreeForm')?.addEventListener('submit', async (e) => {
+  // Claims & Worktrees CRUD + Kanban DnD
+  on('claimStatusFilter', 'change', loadClaims);
+  on('claimProjectFilter', 'change', loadClaims);
+  onClick('claimViewListBtn', () => setClaimsViewMode('list'));
+  onClick('claimViewKanbanBtn', () => setClaimsViewMode('kanban'));
+  onClick('claimViewWorktreesBtn', () => setClaimsViewMode('worktrees'));
+  onClick('refreshWorktreesBtn', () => loadWorktrees());
+  onClick('toggleWorktreeFormBtn', () => { $('newWorktreeForm')?.classList.toggle('hidden'); if (!$('newWorktreeForm')?.classList.contains('hidden')) $('wtAgentInput')?.focus(); });
+  onClick('cancelWorktreeFormBtn', () => setHidden('newWorktreeForm', true));
+  on('newWorktreeForm', 'submit', async (e) => {
     e.preventDefault();
-    const agent = ($('wtAgentInput')?.value || '').trim().replace(/^@/, '');
-    const slug = ($('wtSlugInput')?.value || '').trim();
-    const base_branch = ($('wtBaseBranchInput')?.value || '').trim();
+    const agent = ($('wtAgentInput')?.value || '').trim().replace(/^@/, ''), slug = ($('wtSlugInput')?.value || '').trim(), base_branch = ($('wtBaseBranchInput')?.value || '').trim();
     if (!agent || !slug) return;
-    const submitBtn = $('wtSubmitBtn');
-    if (submitBtn) submitBtn.disabled = true;
-    try {
-      await api('/api/worktrees', {
-        method: 'POST',
-        body: JSON.stringify({
-          agent,
-          slug,
-          ...(base_branch ? { base_branch } : {}),
-          workspace_id: state.workspaceId || 'default',
-        }),
-      });
+    await withBtnBusy($('wtSubmitBtn'), async () => {
+      await postJson('/api/worktrees', { agent, slug, ...(base_branch ? { base_branch } : {}), workspace_id: state.workspaceId || 'default' });
       $('newWorktreeForm').reset();
-      $('newWorktreeForm').classList.add('hidden');
+      setHidden('newWorktreeForm', true);
       state.worktreeConflict = null;
       showToast(`Worktree created for @${agent} (${slug})`, 'success');
       await loadWorktrees();
-    } catch (err) {
-      showToast(err.message, 'error', 4200);
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
-    }
+    });
   });
-  $('toggleClaimFormBtn').addEventListener('click', () => {
+  onClick('toggleClaimFormBtn', () => {
     $('newClaimForm').classList.toggle('hidden');
-    $('claimConflictBanner').classList.add('hidden');
+    setHidden('claimConflictBanner', true);
     if (!$('newClaimForm').classList.contains('hidden')) $('claimTargetInput').focus();
   });
-  $('cancelClaimFormBtn').addEventListener('click', () => {
-    $('newClaimForm').classList.add('hidden');
-    $('claimConflictBanner').classList.add('hidden');
-  });
-
+  onClick('cancelClaimFormBtn', () => { setHidden('newClaimForm', true); setHidden('claimConflictBanner', true); });
   async function submitClaim(force = false) {
     const target = $('claimTargetInput').value.trim();
     if (!target) return;
     const ttlRaw = $('claimTtlInput').value.trim();
-    const paths = ($('claimPathsInput')?.value || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const depends_on = ($('claimDependsInput')?.value || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const csv = (id) => ($(id)?.value || '').split(',').map((s) => s.trim()).filter(Boolean);
     const res = await api('/api/claims', {
-      method: 'POST',
-      allowConflict: true,
+      method: 'POST', allowConflict: true,
       body: JSON.stringify({
         project: $('claimProjectInput').value.trim(),
         workspace_id: state.workspaceId || 'default',
@@ -14408,839 +8979,388 @@ function bindEvents() {
         owner: $('claimOwnerSelect').value,
         summary: $('claimSummaryInput').value.trim(),
         ttl_minutes: ttlRaw ? Number(ttlRaw) : null,
-        paths,
-        depends_on,
+        paths: csv('claimPathsInput'),
+        depends_on: csv('claimDependsInput'),
         force,
       }),
     });
     if (res.status === 409 && res.data?.conflict) {
-      const overlaps = Array.isArray(res.data.overlapping_paths) && res.data.overlapping_paths.length
-        ? ` (overlap: ${res.data.overlapping_paths.join(', ')})`
-        : '';
-      $('claimConflictText').textContent = `${res.data.message || 'Scope is already claimed by another agent.'}${overlaps}`;
-      $('claimConflictBanner').classList.remove('hidden');
-      return;
+      const overlaps = res.data.overlapping_paths?.length ? ` (overlap: ${res.data.overlapping_paths.join(', ')})` : '';
+      setText('claimConflictText', `${res.data.message || 'Scope is already claimed by another agent.'}${overlaps}`);
+      return setHidden('claimConflictBanner', false);
     }
-    $('claimTargetInput').value = '';
-    $('claimSummaryInput').value = '';
-    $('claimTtlInput').value = '';
-    if ($('claimPathsInput')) $('claimPathsInput').value = '';
-    if ($('claimDependsInput')) $('claimDependsInput').value = '';
-    $('claimConflictBanner').classList.add('hidden');
-    $('newClaimForm').classList.add('hidden');
+    for (const id of ['claimTargetInput', 'claimSummaryInput', 'claimTtlInput', 'claimPathsInput', 'claimDependsInput']) if ($(id)) $(id).value = '';
+    setHidden('claimConflictBanner', true);
+    setHidden('newClaimForm', true);
     showToast('Scope claimed', 'success');
     await Promise.all([loadClaims(), loadOverview()]);
   }
-
-  $('newClaimForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await submitClaim(false);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
-  $('forceClaimBtn').addEventListener('click', async () => {
-    try {
-      await submitClaim(true);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
-
-  $('claimsList').addEventListener('click', async (e) => {
-    if (e.target.closest('[data-empty-action="claim-scope"]')) {
-      $('newClaimForm').classList.remove('hidden');
-      $('claimConflictBanner').classList.add('hidden');
-      $('claimTargetInput').focus();
-      return;
-    }
-    if (e.target.closest('[data-empty-action="edit-workspace"]')) {
-      openWorkspaceDialog('edit');
-      return;
-    }
-    if (e.target.closest('[data-empty-action="new-worktree"]')) {
-      $('newWorktreeForm')?.classList.remove('hidden');
-      $('wtAgentInput')?.focus();
-      return;
-    }
-    const copyPathBtn = e.target.closest('[data-copy-text]');
-    if (copyPathBtn) {
-      await copyToClipboard(copyPathBtn.dataset.copyText, `Copied ${copyPathBtn.dataset.copyText}`);
-      return;
-    }
-    const wtDiffBtn = e.target.closest('[data-wt-diff]');
-    if (wtDiffBtn) {
-      const id = wtDiffBtn.dataset.wtDiff;
-      if (state.selectedWorktreeDiffId === id) {
-        state.selectedWorktreeDiffId = null;
-        state.selectedWorktreeDiff = null;
-        renderClaims();
-        return;
-      }
-      wtDiffBtn.disabled = true;
-      try {
-        const wsQs = encodeURIComponent(state.workspaceId || 'default');
-        const res = await api(`/api/worktrees/${encodeURIComponent(id)}/diff?workspace_id=${wsQs}`);
+  on('newClaimForm', 'submit', (e) => { e.preventDefault(); withToast(() => submitClaim(false)); });
+  onClick('forceClaimBtn', () => withToast(() => submitClaim(true)));
+  delegate('claimsList', {
+    '[data-empty-action="claim-scope"]': () => { setHidden('newClaimForm', false); setHidden('claimConflictBanner', true); $('claimTargetInput').focus(); },
+    '[data-empty-action="edit-workspace"]': () => openWorkspaceDialog('edit'),
+    '[data-empty-action="new-worktree"]': () => { setHidden('newWorktreeForm', false); $('wtAgentInput')?.focus(); },
+    '[data-copy-text]': (b) => copyToClipboard(b.dataset.copyText, `Copied ${b.dataset.copyText}`),
+    '[data-wt-diff]': async (b) => {
+      const id = b.dataset.wtDiff;
+      if (state.selectedWorktreeDiffId === id) { state.selectedWorktreeDiffId = state.selectedWorktreeDiff = null; return renderClaims(); }
+      await withBtnBusy(b, async () => {
+        state.selectedWorktreeDiff = await api(`/api/worktrees/${encodeURIComponent(id)}/diff?workspace_id=${wsEnc()}`);
         state.selectedWorktreeDiffId = id;
-        state.selectedWorktreeDiff = res;
         renderClaims();
-      } catch (err) {
-        showToast(err.message, 'error');
-        if (wtDiffBtn.isConnected) wtDiffBtn.disabled = false;
-      }
-      return;
-    }
-    const wtMergeBtn = e.target.closest('[data-wt-merge]');
-    if (wtMergeBtn) {
-      const id = wtMergeBtn.dataset.wtMerge;
-      wtMergeBtn.disabled = true;
+      });
+    },
+    '[data-wt-merge]': (b) => withBtnBusy(b, async () => {
+      const id = b.dataset.wtMerge;
       state.worktreeConflict = null;
-      try {
-        const res = await api(`/api/worktrees/${encodeURIComponent(id)}/merge`, {
-          method: 'POST',
-          allowConflict: true,
-          body: JSON.stringify({
-            workspace_id: state.workspaceId || 'default',
-            strategy: 'merge',
-            remove_after: false,
-          }),
-        });
-        if (res.status === 409 || res.data?.conflict) {
-          const msg = res.data?.error || `Merge conflict on worktree "${id}" — main branch aborted cleanly via git merge --abort.`;
-          state.worktreeConflict = { id, message: msg };
-          showToast(msg, 'error', 5500);
-          renderClaims();
-          return;
-        }
-        showToast(`Merged worktree "${id}" cleanly`, 'success', 3000);
-        await loadWorktrees();
-      } catch (err) {
-        showToast(err.message, 'error', 4200);
-        if (wtMergeBtn.isConnected) wtMergeBtn.disabled = false;
+      const res = await api(`/api/worktrees/${encodeURIComponent(id)}/merge`, { method: 'POST', allowConflict: true, body: JSON.stringify({ workspace_id: state.workspaceId || 'default', strategy: 'merge', remove_after: false }) });
+      if (res.status === 409 || res.data?.conflict) {
+        const msg = res.data?.error || `Merge conflict on worktree "${id}" — main branch aborted cleanly via git merge --abort.`;
+        state.worktreeConflict = { id, message: msg };
+        showToast(msg, 'error', 5500);
+        return renderClaims();
       }
-      return;
-    }
-    const wtRemBtn = e.target.closest('[data-wt-remove]');
-    if (wtRemBtn) {
-      if (!armDestructiveButton(wtRemBtn)) return;
-      const id = wtRemBtn.dataset.wtRemove;
-      const wsQs = encodeURIComponent(state.workspaceId || 'default');
-      try {
-        await api(`/api/worktrees/${encodeURIComponent(id)}?workspace_id=${wsQs}&force=false`, { method: 'DELETE' });
-        if (state.selectedWorktreeDiffId === id) {
-          state.selectedWorktreeDiffId = null;
-          state.selectedWorktreeDiff = null;
-        }
+      showToast(`Merged worktree "${id}" cleanly`, 'success', 3000);
+      await loadWorktrees();
+    }),
+    '[data-wt-remove]': async (b) => {
+      if (!armDestructiveButton(b)) return;
+      const id = b.dataset.wtRemove, wsQs = wsEnc();
+      const clearWt = async (force) => {
+        await delJson(`/api/worktrees/${encodeURIComponent(id)}?workspace_id=${wsQs}&force=${force}`);
+        if (state.selectedWorktreeDiffId === id) state.selectedWorktreeDiffId = state.selectedWorktreeDiff = null;
         if (state.worktreeConflict?.id === id) state.worktreeConflict = null;
-        showToast(`Worktree "${id}" removed`, 'info', 2500);
+        showToast(`Worktree "${id}" ${force ? 'force-' : ''}removed`, 'info', 2500);
         await loadWorktrees();
-      } catch (err) {
-        if (err.status === 409 || /dirty|unmerged|modified/i.test(err.message || '')) {
-          if (window.confirm(`${err.message}\n\nForce-remove worktree "${id}" and discard uncommitted changes?`)) {
-            try {
-              await api(`/api/worktrees/${encodeURIComponent(id)}?workspace_id=${wsQs}&force=true`, { method: 'DELETE' });
-              if (state.selectedWorktreeDiffId === id) {
-                state.selectedWorktreeDiffId = null;
-                state.selectedWorktreeDiff = null;
-              }
-              showToast(`Worktree "${id}" force-removed`, 'info', 2500);
-              await loadWorktrees();
-            } catch (forceErr) {
-              showToast(forceErr.message, 'error');
-            }
-          }
-        } else {
-          showToast(err.message, 'error');
-        }
+      };
+      try { await clearWt(false); } catch (err) {
+        if ((err.status === 409 || /dirty|unmerged|modified/i.test(err.message || '')) && window.confirm(`${err.message}\n\nForce-remove worktree "${id}" and discard uncommitted changes?`)) {
+          await withToast(() => clearWt(true));
+        } else showToast(err.message, 'error');
       }
-      return;
-    }
-    if (e.target.closest('[data-expand-released]')) {
-      state.kanbanReleasedExpanded = !state.kanbanReleasedExpanded;
-      renderClaims();
-      return;
-    }
-    const runWtBtn = e.target.closest('[data-run-claim-worktree]');
-    if (runWtBtn) {
-      await handleRunClaimWorktree(runWtBtn.dataset.runClaimWorktree, runWtBtn);
-      return;
-    }
-    const openWtDiffBtn = e.target.closest('[data-open-wt-diff]');
-    if (openWtDiffBtn) {
-      await handleOpenWorktreeDiffFromNeedsYou(openWtDiffBtn.dataset.openWtDiff);
-      return;
-    }
-    const renewBtn = e.target.closest('[data-renew-claim]');
-    if (renewBtn) {
-      await renewClaimLease(renewBtn.dataset.renewClaim, renewBtn);
-      return;
-    }
-    const statusBtn = e.target.closest('[data-claim-status]');
-    if (statusBtn) {
-      await moveClaimStatus(statusBtn.dataset.key, statusBtn.dataset.claimStatus);
-      return;
-    }
-    const delBtn = e.target.closest('[data-delete-claim]');
-    if (delBtn) {
-      if (!armDestructiveButton(delBtn)) return;
-      try {
-        await api(`/api/claims/${delBtn.dataset.deleteClaim}`, { method: 'DELETE' });
-        showToast('Scope deleted', 'info');
-        await Promise.all([loadClaims(), loadOverview()]);
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    }
+    },
+    '[data-expand-released]': () => { state.kanbanReleasedExpanded = !state.kanbanReleasedExpanded; renderClaims(); },
+    '[data-run-claim-worktree]': (b) => handleRunClaimWorktree(b.dataset.runClaimWorktree, b),
+    '[data-open-wt-diff]': (b) => handleOpenWorktreeDiffFromNeedsYou(b.dataset.openWtDiff),
+    '[data-renew-claim]': (b) => renewClaimLease(b.dataset.renewClaim, b),
+    '[data-claim-status]': (b) => moveClaimStatus(b.dataset.key, b.dataset.claimStatus),
+    '[data-delete-claim]': (b) => armDestructiveButton(b) && withToast(async () => { await delJson(`/api/claims/${b.dataset.deleteClaim}`); showToast('Scope deleted', 'info'); await Promise.all([loadClaims(), loadOverview()]); }),
   });
 
-  // Kanban Drag-and-Drop + Alt+Arrow keyboard transitions
   const KANBAN_ORDER = ['active', 'blocked', 'done', 'released'];
-  const clearKanbanDropTargets = () => {
-    $('claimsList')?.querySelectorAll('.kanban-col.is-drop-target').forEach((c) => c.classList.remove('is-drop-target'));
-  };
-  $('claimsList').addEventListener('dragstart', (e) => {
+  const clearKanbanDrops = () => $('claimsList')?.querySelectorAll('.kanban-col.is-drop-target').forEach((c) => c.classList.remove('is-drop-target'));
+  on('claimsList', 'dragstart', (e) => {
     const card = e.target.closest?.('.kanban-card[data-scope-key]');
     if (!card) return;
-    const key = card.dataset.scopeKey;
-    state.draggingScopeKey = key;
+    state.draggingScopeKey = card.dataset.scopeKey;
     card.classList.add('is-dragging');
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      try {
-        e.dataTransfer.setData('text/plain', key);
-      } catch {
-        /* ignore */
-      }
-    }
+    if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', state.draggingScopeKey); } catch { /* ignore */ } }
   });
-  $('claimsList').addEventListener('dragend', () => {
-    state.draggingScopeKey = null;
-    $('claimsList')?.querySelectorAll('.kanban-card.is-dragging').forEach((c) => c.classList.remove('is-dragging'));
-    clearKanbanDropTargets();
-  });
-  $('claimsList').addEventListener('dragover', (e) => {
+  on('claimsList', 'dragend', () => { state.draggingScopeKey = null; $('claimsList')?.querySelectorAll('.kanban-card.is-dragging').forEach((c) => c.classList.remove('is-dragging')); clearKanbanDrops(); });
+  on('claimsList', 'dragover', (e) => {
     if (!state.draggingScopeKey) return;
     const col = e.target.closest?.('.kanban-col[data-kanban-col]');
     if (!col) return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    if (!col.classList.contains('is-drop-target')) {
-      clearKanbanDropTargets();
-      col.classList.add('is-drop-target');
-    }
+    if (!col.classList.contains('is-drop-target')) { clearKanbanDrops(); col.classList.add('is-drop-target'); }
   });
-  $('claimsList').addEventListener('dragleave', (e) => {
+  on('claimsList', 'dragleave', (e) => { const col = e.target.closest?.('.kanban-col[data-kanban-col]'); if (col && !col.contains(e.relatedTarget)) col.classList.remove('is-drop-target'); });
+  on('claimsList', 'drop', async (e) => {
     const col = e.target.closest?.('.kanban-col[data-kanban-col]');
-    if (col && !col.contains(e.relatedTarget)) {
-      col.classList.remove('is-drop-target');
-    }
-  });
-  $('claimsList').addEventListener('drop', async (e) => {
-    const col = e.target.closest?.('.kanban-col[data-kanban-col]');
-    clearKanbanDropTargets();
-    if (!col) return;
+    clearKanbanDrops();
     const key = state.draggingScopeKey || e.dataTransfer?.getData('text/plain') || '';
     state.draggingScopeKey = null;
-    if (!key) return;
-    e.preventDefault();
-    await moveClaimStatus(key, col.dataset.kanbanCol);
+    if (col && key) { e.preventDefault(); await moveClaimStatus(key, col.dataset.kanbanCol); }
   });
-  $('claimsList').addEventListener('keydown', async (e) => {
+  on('claimsList', 'keydown', async (e) => {
     if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
     const card = e.target.closest?.('.kanban-card[data-scope-key]');
     if (!card) return;
     e.preventDefault();
-    const cur = card.dataset.claimCurrentStatus || 'active';
-    const curIdx = KANBAN_ORDER.indexOf(cur);
-    const nextIdx = e.key === 'ArrowRight'
-      ? Math.min(KANBAN_ORDER.length - 1, curIdx + 1)
-      : Math.max(0, curIdx - 1);
+    const curIdx = KANBAN_ORDER.indexOf(card.dataset.claimCurrentStatus || 'active');
+    const nextIdx = e.key === 'ArrowRight' ? Math.min(KANBAN_ORDER.length - 1, curIdx + 1) : Math.max(0, curIdx - 1);
     if (nextIdx === curIdx || nextIdx < 0) return;
     const key = card.dataset.scopeKey;
     await moveClaimStatus(key, KANBAN_ORDER[nextIdx]);
-    const moved = $('claimsList')?.querySelector(`.kanban-card[data-scope-key="${CSS.escape(key)}"]`);
-    if (moved) moved.focus();
+    $('claimsList')?.querySelector(`.kanban-card[data-scope-key="${CSS.escape(key)}"]`)?.focus();
   });
 
-  // Ledger / Findings / Memory / Handoffs View CRUD & Sub-tabs
-  $('viewFindings')?.addEventListener('click', (e) => {
-    const tabBtn = e.target.closest('[data-ledger-tab]');
-    if (tabBtn) {
-      setLedgerTab(tabBtn.dataset.ledgerTab);
-    }
-  });
-  $('ledgerAddMemoryBtn')?.addEventListener('click', () => openMemoryDialog());
-  $('ledgerAddSecretBtn')?.addEventListener('click', () => {
+  // Ledger / Findings / Memory / Secrets
+  delegate('viewFindings', { '[data-ledger-tab]': (b) => setLedgerTab(b.dataset.ledgerTab) });
+  onClick('ledgerAddMemoryBtn', () => openMemoryDialog());
+  onClick('ledgerAddSecretBtn', () => {
     const form = $('newSecretForm');
     if (!form) return;
-    const isHidden = form.classList.contains('hidden');
-    if (isHidden) {
-      form.reset();
-      if ($('secretNameInput')) $('secretNameInput').readOnly = false;
-      form.classList.remove('hidden');
-      $('secretNameInput')?.focus();
-    } else {
-      form.reset();
-      form.classList.add('hidden');
-    }
+    const show = form.classList.contains('hidden');
+    form.reset();
+    if (show && $('secretNameInput')) $('secretNameInput').readOnly = false;
+    form.classList.toggle('hidden', !show);
+    if (show) $('secretNameInput')?.focus();
   });
-  $('cancelSecretFormBtn')?.addEventListener('click', () => {
-    $('newSecretForm')?.reset();
-    $('newSecretForm')?.classList.add('hidden');
-  });
-  $('newSecretForm')?.addEventListener('submit', async (e) => {
+  onClick('cancelSecretFormBtn', () => { $('newSecretForm')?.reset(); setHidden('newSecretForm', true); });
+  on('newSecretForm', 'submit', async (e) => {
     e.preventDefault();
-    const name = ($('secretNameInput')?.value || '').trim();
-    const value = $('secretValueInput')?.value || '';
-    const description = ($('secretDescInput')?.value || '').trim();
-    const allowed_agents = ($('secretAllowedInput')?.value || '')
-      .split(',')
-      .map((s) => s.trim().replace(/^@/, '').toLowerCase())
-      .filter(Boolean);
+    const name = ($('secretNameInput')?.value || '').trim(), value = $('secretValueInput')?.value || '';
     if (!name || !value) return;
-    const btn = $('secretSubmitBtn');
-    if (btn) btn.disabled = true;
-    try {
-      await api('/api/secrets', {
-        method: 'POST',
-        body: JSON.stringify({ name, value, description, allowed_agents }),
+    await withBtnBusy($('secretSubmitBtn'), async () => {
+      await postJson('/api/secrets', {
+        name, value, description: ($('secretDescInput')?.value || '').trim(),
+        allowed_agents: ($('secretAllowedInput')?.value || '').split(',').map((s) => s.trim().replace(/^@/, '').toLowerCase()).filter(Boolean),
       });
       $('newSecretForm').reset();
-      $('newSecretForm').classList.add('hidden');
+      setHidden('newSecretForm', true);
       clearRevealedSecrets(name);
       showToast(`Secret "${name}" saved in OS Keychain`, 'success');
       await loadLedgerSecrets();
       loadAboutInfo().catch(() => {});
-    } catch (err) {
-      showToast(err.message, 'error');
-    } finally {
-      if (btn) btn.disabled = false;
-    }
+    });
   });
-  $('findingProjectFilter').addEventListener('change', loadFindings);
-  $('findingKindFilter').addEventListener('change', loadFindings);
-  $('findingStatusFilter').addEventListener('change', loadFindings);
-  $('findingSeverityFilter').addEventListener('change', loadFindings);
-  $('toggleFindingFormBtn').addEventListener('click', () => {
-    const isHidden = $('newFindingForm').classList.contains('hidden');
-    if (isHidden) {
-      resetFindingForm();
-      $('newFindingForm').classList.remove('hidden');
-      $('findingTitleInput').focus();
-    } else {
-      resetFindingForm();
-      $('newFindingForm').classList.add('hidden');
-    }
-  });
-  $('cancelFindingFormBtn').addEventListener('click', () => {
+  for (const id of ['findingProjectFilter', 'findingKindFilter', 'findingStatusFilter', 'findingSeverityFilter']) on(id, 'change', loadFindings);
+  onClick('toggleFindingFormBtn', () => {
+    const show = $('newFindingForm').classList.contains('hidden');
     resetFindingForm();
-    $('newFindingForm').classList.add('hidden');
+    setHidden('newFindingForm', !show);
+    if (show) $('findingTitleInput').focus();
   });
-
-  $('newFindingForm').addEventListener('submit', async (e) => {
+  onClick('cancelFindingFormBtn', () => { resetFindingForm(); setHidden('newFindingForm', true); });
+  on('newFindingForm', 'submit', async (e) => {
     e.preventDefault();
     const editId = $('findingEditIdInput')?.value?.trim() || '';
     const payload = {
-      title: $('findingTitleInput').value.trim(),
-      project: $('findingProjectInput').value.trim() || 'general',
-      workspace_id: state.workspaceId || 'default',
-      ext_id: $('findingExtIdInput').value.trim(),
-      kind: $('findingKindInput').value,
-      severity: $('findingSeverityInput').value,
-      status: $('findingStatusInput').value,
-      owner: $('findingOwnerSelect').value,
-      summary: $('findingSummaryInput').value.trim(),
-      references: $('findingRefsInput').value.trim(),
-      tags: $('findingTagsInput')
-        .value.split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      notes: $('findingNotesInput').value.trim(),
+      title: $('findingTitleInput').value.trim(), project: $('findingProjectInput').value.trim() || 'general', workspace_id: state.workspaceId || 'default',
+      ext_id: $('findingExtIdInput').value.trim(), kind: $('findingKindInput').value, severity: $('findingSeverityInput').value,
+      status: $('findingStatusInput').value, owner: $('findingOwnerSelect').value, summary: $('findingSummaryInput').value.trim(),
+      references: $('findingRefsInput').value.trim(), tags: $('findingTagsInput').value.split(',').map((s) => s.trim()).filter(Boolean), notes: $('findingNotesInput').value.trim(),
     };
-    try {
-      if (editId) {
-        await api(`/api/findings/${encodeURIComponent(editId)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-        showToast('Ledger entry updated', 'success');
-      } else {
-        await api('/api/findings', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        showToast('Ledger entry saved', 'success');
-      }
+    await withToast(async () => {
+      if (editId) await patchJson(`/api/findings/${encodeURIComponent(editId)}`, payload);
+      else await postJson('/api/findings', payload);
+      showToast(editId ? 'Ledger entry updated' : 'Ledger entry saved', 'success');
       resetFindingForm();
-      $('newFindingForm').classList.add('hidden');
+      setHidden('newFindingForm', true);
       await loadFindings();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    });
   });
-
-  $('findingsList').addEventListener('change', async (e) => {
+  on('findingsList', 'change', async (e) => {
     const sel = e.target.closest('[data-finding-status-select]');
     if (!sel) return;
-    try {
-      await api(`/api/findings/${sel.dataset.findingStatusSelect}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: sel.value }),
-      });
+    await withToast(async () => {
+      await patchJson(`/api/findings/${sel.dataset.findingStatusSelect}`, { status: sel.value });
       showToast(`Status updated to ${sel.value}`, 'success', 2000);
       await loadFindings();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    });
   });
-
-  $('findingsList').addEventListener('click', async (e) => {
-    const emptyAct = e.target.closest('[data-empty-action]');
-    if (emptyAct) {
-      const act = emptyAct.dataset.emptyAction;
-      if (act === 'log-finding') {
-        resetFindingForm();
-        $('newFindingForm').classList.remove('hidden');
-        $('findingTitleInput').focus();
-      } else if (act === 'add-memory') {
-        openMemoryDialog();
-      } else if (act === 'add-secret') {
-        $('newSecretForm')?.reset();
-        $('newSecretForm')?.classList.remove('hidden');
-        $('secretNameInput')?.focus();
-      } else if (act === 'handoff-playbook') {
-        launchPlaybook('parallel-feature-split');
-      }
-      return;
-    }
-    const revealBtn = e.target.closest('[data-reveal-secret]');
-    if (revealBtn) {
-      const name = revealBtn.dataset.revealSecret;
-      revealBtn.disabled = true;
-      try {
-        const res = await api(`/api/secrets/${encodeURIComponent(name)}/reveal`, { method: 'POST', body: '{}' });
-        clearRevealedSecrets(name);
-        const timerId = setTimeout(() => {
-          clearRevealedSecrets(name);
-          if (state.view === 'findings' && state.ledgerTab === 'secrets') renderFindings();
-        }, 15000);
-        state.revealedSecrets.set(name, { value: String(res?.value ?? ''), timerId });
-        renderFindings();
-      } catch (err) {
-        showToast(err.message, 'error');
-        if (revealBtn.isConnected) revealBtn.disabled = false;
-      }
-      return;
-    }
-    const hideBtn = e.target.closest('[data-hide-secret]');
-    if (hideBtn) {
-      clearRevealedSecrets(hideBtn.dataset.hideSecret);
+  delegate('findingsList', {
+    '[data-empty-action]': (b) => {
+      const act = b.dataset.emptyAction;
+      if (act === 'log-finding') { resetFindingForm(); setHidden('newFindingForm', false); $('findingTitleInput').focus(); }
+      else if (act === 'add-memory') openMemoryDialog();
+      else if (act === 'add-secret') { $('newSecretForm')?.reset(); setHidden('newSecretForm', false); $('secretNameInput')?.focus(); }
+      else if (act === 'handoff-playbook') launchPlaybook('parallel-feature-split');
+    },
+    '[data-reveal-secret]': (b) => withBtnBusy(b, async () => {
+      const name = b.dataset.revealSecret;
+      const res = await postJson(`/api/secrets/${encodeURIComponent(name)}/reveal`, {});
+      clearRevealedSecrets(name);
+      const timerId = setTimeout(() => { clearRevealedSecrets(name); if (state.view === 'findings' && state.ledgerTab === 'secrets') renderFindings(); }, 15000);
+      state.revealedSecrets.set(name, { value: String(res?.value ?? ''), timerId });
       renderFindings();
-      return;
-    }
-    const copySecretBtn = e.target.closest('[data-copy-secret]');
-    if (copySecretBtn) {
-      const name = copySecretBtn.dataset.copySecret;
-      const existing = state.revealedSecrets.get(name);
-      if (existing && typeof existing.value === 'string') {
-        await copyToClipboard(existing.value, `Copied secret "${name}"`);
-        return;
-      }
-      copySecretBtn.disabled = true;
-      try {
-        const res = await api(`/api/secrets/${encodeURIComponent(name)}/reveal`, { method: 'POST', body: '{}' });
+    }),
+    '[data-hide-secret]': (b) => { clearRevealedSecrets(b.dataset.hideSecret); renderFindings(); },
+    '[data-copy-secret]': async (b) => {
+      const name = b.dataset.copySecret, existing = state.revealedSecrets.get(name);
+      if (typeof existing?.value === 'string') return copyToClipboard(existing.value, `Copied secret "${name}"`);
+      await withBtnBusy(b, async () => {
+        const res = await postJson(`/api/secrets/${encodeURIComponent(name)}/reveal`, {});
         await copyToClipboard(String(res?.value ?? ''), `Copied secret "${name}"`);
-      } catch (err) {
-        showToast(err.message, 'error');
-      } finally {
-        if (copySecretBtn.isConnected) copySecretBtn.disabled = false;
-      }
-      return;
-    }
-    const editSecretBtn = e.target.closest('[data-edit-secret]');
-    if (editSecretBtn) {
-      const name = editSecretBtn.dataset.editSecret;
-      const sec = state.ledgerSecrets.find((s) => s.name === name);
+      });
+    },
+    '[data-edit-secret]': (b) => {
+      const sec = state.ledgerSecrets.find((s) => s.name === b.dataset.editSecret);
       if (!sec) return;
       $('secretNameInput').value = sec.name || '';
       $('secretValueInput').value = '';
       $('secretDescInput').value = sec.description || '';
-      const rawAgents = Array.isArray(sec.allowed_agents) ? sec.allowed_agents.filter((a) => a && a !== '*') : [];
-      $('secretAllowedInput').value = rawAgents.join(', ');
-      $('newSecretForm')?.classList.remove('hidden');
+      $('secretAllowedInput').value = (sec.allowed_agents || []).filter((a) => a && a !== '*').join(', ');
+      setHidden('newSecretForm', false);
       $('newSecretForm')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       $('secretValueInput')?.focus();
-      return;
-    }
-    const delSecretBtn = e.target.closest('[data-delete-secret]');
-    if (delSecretBtn) {
-      if (!armDestructiveButton(delSecretBtn)) return;
-      const name = delSecretBtn.dataset.deleteSecret;
-      try {
-        await api(`/api/secrets/${encodeURIComponent(name)}`, { method: 'DELETE' });
-        clearRevealedSecrets(name);
-        showToast(`Secret "${name}" deleted`, 'info');
-        await loadLedgerSecrets();
-        loadAboutInfo().catch(() => {});
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const jumpBtn = e.target.closest('[data-jump-seq]');
-    if (jumpBtn) {
-      await jumpToMessageInChannel(Number(jumpBtn.dataset.jumpSeq), jumpBtn.dataset.jumpCh || null);
-      return;
-    }
-    const archMem = e.target.closest('[data-ledger-archive-mem]');
-    if (archMem) {
-      try {
-        const nextArchived = archMem.dataset.archived !== '1';
-        await api(`/api/memory/${archMem.dataset.ledgerArchiveMem}/archive`, {
-          method: 'POST',
-          body: JSON.stringify({ archived: nextArchived }),
-        });
-        showToast(nextArchived ? 'Memory archived' : 'Memory restored', 'info', 2000);
-        await loadLedgerMemory();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const delMem = e.target.closest('[data-ledger-del-mem]');
-    if (delMem) {
-      if (!armDestructiveButton(delMem)) return;
-      try {
-        await api(`/api/memory/${delMem.dataset.ledgerDelMem}`, { method: 'DELETE' });
-        showToast('Memory note deleted', 'info', 2000);
-        await loadLedgerMemory();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-      return;
-    }
-    const copyBtn = e.target.closest('[data-copy-text]');
-    if (copyBtn) {
-      await copyToClipboard(copyBtn.dataset.copyText, `Copied ${copyBtn.dataset.copyText}`);
-      return;
-    }
-    const editBtn = e.target.closest('[data-edit-finding]');
-    if (editBtn) {
-      openEditFindingForm(Number(editBtn.dataset.editFinding));
-      return;
-    }
-    const delBtn = e.target.closest('[data-delete-finding]');
-    if (delBtn) {
-      if (!armDestructiveButton(delBtn)) return;
-      try {
-        await api(`/api/findings/${delBtn.dataset.deleteFinding}`, { method: 'DELETE' });
-        showToast('Entry deleted', 'info');
-        await loadFindings();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    }
+    },
+    '[data-delete-secret]': (b) => armDestructiveButton(b) && withToast(async () => {
+      const name = b.dataset.deleteSecret;
+      await delJson(`/api/secrets/${encodeURIComponent(name)}`);
+      clearRevealedSecrets(name);
+      showToast(`Secret "${name}" deleted`, 'info');
+      await loadLedgerSecrets();
+      loadAboutInfo().catch(() => {});
+    }),
+    '[data-jump-seq]': (b) => jumpToMessageInChannel(Number(b.dataset.jumpSeq), b.dataset.jumpCh || null),
+    '[data-ledger-archive-mem]': (b) => withToast(async () => {
+      const next = b.dataset.archived !== '1';
+      await postJson(`/api/memory/${b.dataset.ledgerArchiveMem}/archive`, { archived: next });
+      showToast(next ? 'Memory archived' : 'Memory restored', 'info', 2000);
+      await loadLedgerMemory();
+    }),
+    '[data-ledger-del-mem]': (b) => armDestructiveButton(b) && withToast(async () => {
+      await delJson(`/api/memory/${b.dataset.ledgerDelMem}`);
+      showToast('Memory note deleted', 'info', 2000);
+      await loadLedgerMemory();
+    }),
+    '[data-copy-text]': (b) => copyToClipboard(b.dataset.copyText, `Copied ${b.dataset.copyText}`),
+    '[data-edit-finding]': (b) => openEditFindingForm(Number(b.dataset.editFinding)),
+    '[data-delete-finding]': (b) => armDestructiveButton(b) && withToast(async () => { await delJson(`/api/findings/${b.dataset.deleteFinding}`); showToast('Entry deleted', 'info'); await loadFindings(); }),
   });
 
-  // Agent Registration Form
-  $('toggleAgentFormBtn').addEventListener('click', () => {
-    $('agentForm').classList.toggle('hidden');
-    if (!$('agentForm').classList.contains('hidden')) $('agentIdInput').focus();
-  });
-  $('cancelAgentFormBtn').addEventListener('click', () => $('agentForm').classList.add('hidden'));
-  $('agentForm').addEventListener('submit', async (e) => {
+  // Agent registration & bus sync
+  onClick('toggleAgentFormBtn', () => { $('agentForm').classList.toggle('hidden'); if (!$('agentForm').classList.contains('hidden')) $('agentIdInput').focus(); });
+  onClick('cancelAgentFormBtn', () => setHidden('agentForm', true));
+  on('agentForm', 'submit', async (e) => {
     e.preventDefault();
-    try {
-      await api('/api/agents', {
-        method: 'POST',
-        body: JSON.stringify({
-          agent: $('agentIdInput').value.trim(),
-          display_name: $('agentNameInput').value.trim() || undefined,
-          model: $('agentModelInput').value.trim() || undefined,
-          status: $('agentStatusInput').value,
-          focus: $('agentFocusInput').value.trim(),
-        }),
+    await withToast(async () => {
+      await postJson('/api/agents', {
+        agent: $('agentIdInput').value.trim(), display_name: $('agentNameInput').value.trim() || undefined,
+        model: $('agentModelInput').value.trim() || undefined, status: $('agentStatusInput').value, focus: $('agentFocusInput').value.trim(),
       });
       $('agentForm').reset();
-      $('agentForm').classList.add('hidden');
+      setHidden('agentForm', true);
       showToast('Agent updated', 'success');
       await loadOverview();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    });
   });
-
-  // Optional Bus Sync
-  $('syncBtn').addEventListener('click', async () => {
-    try {
-      const res = await api('/api/bridge/sync', { method: 'POST', body: '{}' });
-      showToast(`Bus sync complete (${res.imported} imported)`, 'success');
-      await Promise.all([loadOverview(), loadMessages()]);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  });
+  onClick('syncBtn', () => withToast(async () => {
+    const res = await postJson('/api/bridge/sync', {});
+    showToast(`Bus sync complete (${res.imported} imported)`, 'success');
+    await Promise.all([loadOverview(), loadMessages()]);
+  }));
 
   // Connect Apps Dialog
-  $('connectAppsBtn').addEventListener('click', openConnectDialog);
-  $('closeConnectBtn').addEventListener('click', () => $('connectDialog').close());
-  $('connectDialog').addEventListener('close', () => {
-    clearMintedToken();
-    clearTimeout(connectPreviewTimer);
-  });
-  $('windowSetup').addEventListener('toggle', () => {
-    if ($('windowSetup').open) refreshWindowSetup();
-  });
-  $('windowSetupForm').addEventListener('input', (e) => {
-    if (e.target.id === 'windowHandle') e.target.dataset.edited = 'true';
-    refreshWindowSetup();
-  });
-  $('windowSetupForm').addEventListener('submit', async (e) => {
+  onClick('connectAppsBtn', openConnectDialog);
+  onClick('closeConnectBtn', () => $('connectDialog').close());
+  on('connectDialog', 'close', () => { clearMintedToken(); clearTimeout(connectPreviewTimer); });
+  on('windowSetup', 'toggle', () => { if ($('windowSetup').open) refreshWindowSetup(); });
+  on('windowSetupForm', 'input', (e) => { if (e.target.id === 'windowHandle') e.target.dataset.edited = 'true'; refreshWindowSetup(); });
+  on('windowSetupForm', 'submit', async (e) => {
     e.preventDefault();
-    // Recheck the displayed handle in case another client just registered.
     $('windowHandle').dataset.edited = 'true';
     const result = refreshWindowSetup();
     if (result.error) return;
     if (!await copyToClipboard(result.text, `Copied setup for @${result.handle}`)) {
       const box = $('windowSetupText');
-      box.value = result.text;
-      box.classList.remove('hidden');
-      box.select();
+      box.value = result.text; box.classList.remove('hidden'); box.select();
     }
   });
-  $('connectSearchInput')?.addEventListener('input', (e) => {
-    state.connectQuery = e.target.value || '';
-    renderConnectBrowser();
+  on('connectSearchInput', 'input', (e) => { state.connectQuery = e.target.value || ''; renderConnectBrowser(); });
+  on('connectSearchInput', 'keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); const first = filterConnectApps(state.connectCategory, state.connectQuery)[0]; if (first) selectConnectClient(first.id); }
   });
-  $('connectSearchInput')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const first = filterConnectApps(state.connectCategory, state.connectQuery)[0];
-      if (first) selectConnectClient(first.id);
-    }
+  onClick('connectSearchClear', () => { state.connectQuery = ''; if ($('connectSearchInput')) { $('connectSearchInput').value = ''; $('connectSearchInput').focus(); } renderConnectBrowser(); });
+  delegate('connectCategoryPills', {
+    '[data-connect-cat]': (b) => { state.connectCategory = b.dataset.connectCat || 'popular'; state.connectQuery = ''; if ($('connectSearchInput')) $('connectSearchInput').value = ''; renderConnectBrowser(); },
   });
-  $('connectSearchClear')?.addEventListener('click', () => {
-    state.connectQuery = '';
-    if ($('connectSearchInput')) {
-      $('connectSearchInput').value = '';
-      $('connectSearchInput').focus();
-    }
-    renderConnectBrowser();
+  delegate('connectAppGrid', {
+    '[data-connect-reset]': () => { state.connectCategory = 'all'; state.connectQuery = ''; if ($('connectSearchInput')) $('connectSearchInput').value = ''; renderConnectBrowser(); },
+    '[data-connect-cat]': (b) => { state.connectCategory = b.dataset.connectCat || 'all'; renderConnectBrowser(); },
+    '[data-client]': (b) => selectConnectClient(b.dataset.client),
   });
-  $('connectCategoryPills')?.addEventListener('click', (e) => {
-    const catBtn = e.target.closest('[data-connect-cat]');
-    if (!catBtn) return;
-    state.connectCategory = catBtn.dataset.connectCat || 'popular';
-    state.connectQuery = '';
-    if ($('connectSearchInput')) $('connectSearchInput').value = '';
-    renderConnectBrowser();
-  });
-  $('connectAppGrid')?.addEventListener('click', (e) => {
-    if (e.target.closest('[data-connect-reset]')) {
-      state.connectCategory = 'all';
-      state.connectQuery = '';
-      if ($('connectSearchInput')) $('connectSearchInput').value = '';
-      renderConnectBrowser();
-      return;
-    }
-    const moreCat = e.target.closest('[data-connect-cat]');
-    if (moreCat) {
-      state.connectCategory = moreCat.dataset.connectCat || 'all';
-      renderConnectBrowser();
-      return;
-    }
-    const btn = e.target.closest('[data-client]');
-    if (!btn) return;
-    selectConnectClient(btn.dataset.client);
-  });
-  $('connectDetailCard')?.addEventListener('input', (e) => {
-    if (e.target && e.target.id === 'connectAgentName') {
-      updateConnectAgentInPlace(e.target.value);
-    }
-  });
-  $('connectDetailCard')?.addEventListener(
-    'toggle',
-    (e) => {
-      if (e.target && e.target.id === 'connectManualDetails') {
-        state.connectManualOpen = Boolean(e.target.open);
-      }
-    },
-    true,
-  );
-  $('connectDetailCard')?.addEventListener('change', (e) => {
+  on('connectDetailCard', 'input', (e) => { if (e.target?.id === 'connectAgentName') updateConnectAgentInPlace(e.target.value); });
+  on('connectDetailCard', 'toggle', (e) => { if (e.target?.id === 'connectManualDetails') state.connectManualOpen = Boolean(e.target.open); }, true);
+  on('connectDetailCard', 'change', (e) => {
     const rewake = e.target?.closest('[data-hooks-rewake]');
-    if (rewake) {
-      state.hooksIncludeAsyncRewake = Boolean(rewake.checked);
-      const cc = state.setupHooksData?.clients?.['claude-code'] || state.setupHooksData?.clients?.claude;
-      if (cc?.installed && state.connectClient === 'claude') {
-        applySetupHooks('claude-code', 'install');
-      }
-    }
+    if (!rewake) return;
+    state.hooksIncludeAsyncRewake = Boolean(rewake.checked);
+    const cc = state.setupHooksData?.clients?.['claude-code'] || state.setupHooksData?.clients?.claude;
+    if (cc?.installed && state.connectClient === 'claude') applySetupHooks('claude-code', 'install');
   });
-  $('connectDetailCard')?.addEventListener('click', (e) => {
-    if (e.target.closest('[data-toggle-chatgpt-origins]')) {
-      toggleChatGPTOrigins();
-      return;
-    }
-    const hookBtn = e.target.closest('[data-setup-hooks-action]');
-    if (hookBtn) {
-      applySetupHooks(hookBtn.dataset.hooksClient || '', hookBtn.dataset.setupHooksAction || 'install');
-      return;
-    }
-    const applyBtn = e.target.closest('[data-setup-apply]');
-    if (applyBtn) {
-      applyConnectSetup(applyBtn.dataset.setupApply || 'connect');
-      return;
-    }
-    const testBtn = e.target.closest('[data-setup-test-chat]');
-    if (testBtn) {
-      testConnectedAgentInChat(testBtn.dataset.setupTestChat);
-      return;
-    }
-    if (e.target.closest('[data-copy-snippet]') || e.target.closest('#copyConnectBtn')) {
-      copyToClipboard($('connectSnippetCode')?.textContent || '', 'Config snippet copied');
-      return;
-    }
-    const copyBtn = e.target.closest('[data-copy-text]');
-    if (copyBtn) {
-      copyToClipboard(copyBtn.dataset.copyText, copyBtn.dataset.copyLabel || 'Setup command copied');
-      return;
-    }
-    if (e.target.closest('[data-open-byo-models]')) {
-      $('connectDialog').close();
-      openAgentsModal(null, 'openai-compat');
-    }
+  delegate('connectDetailCard', {
+    '[data-toggle-chatgpt-origins]': () => toggleChatGPTOrigins(),
+    '[data-setup-hooks-action]': (b) => applySetupHooks(b.dataset.hooksClient || '', b.dataset.setupHooksAction || 'install'),
+    '[data-setup-apply]': (b) => applyConnectSetup(b.dataset.setupApply || 'connect'),
+    '[data-setup-test-chat]': (b) => testConnectedAgentInChat(b.dataset.setupTestChat),
+    '[data-copy-snippet], #copyConnectBtn': () => copyToClipboard($('connectSnippetCode')?.textContent || '', 'Config snippet copied'),
+    '[data-copy-text]': (b) => copyToClipboard(b.dataset.copyText, b.dataset.copyLabel || 'Setup command copied'),
+    '[data-open-byo-models]': () => { $('connectDialog').close(); openAgentsModal(null, 'openai-compat'); },
   });
-  $('detectedClientsBar').addEventListener('click', (e) => {
-    if (e.target.closest('[data-connect-all-detected]')) {
-      applyConnectAllDetected();
-      return;
-    }
-    const pill = e.target.closest('[data-detected-tab]');
-    if (!pill) return;
-    selectConnectClient(pill.dataset.detectedTab, { ensureVisible: true });
+  delegate('detectedClientsBar', {
+    '[data-connect-all-detected]': () => applyConnectAllDetected(),
+    '[data-detected-tab]': (b) => selectConnectClient(b.dataset.detectedTab, { ensureVisible: true }),
   });
-  $('tokenMintForm')?.addEventListener('submit', async (e) => {
+  on('tokenMintForm', 'submit', async (e) => {
     e.preventDefault();
-    const errEl = $('tokenErr');
-    if (errEl) errEl.textContent = '';
-    const agent = cleanConnectAgent();
-    const label = $('tokenLabelInput')?.value?.trim() || '';
+    setText('tokenErr', '');
     try {
-      const res = await api('/api/tokens', {
-        method: 'POST',
-        body: JSON.stringify({ agent_id: agent, label }),
-      });
+      const res = await postJson('/api/tokens', { agent_id: cleanConnectAgent(), label: $('tokenLabelInput')?.value?.trim() || '' });
       state.mintedToken = { id: res.record.id, agent_id: res.record.agent_id, token: res.token };
-      if ($('mintedTokenBanner')) $('mintedTokenBanner').textContent = `Token for @${res.record.agent_id} — shown once, copy now`;
-      if ($('mintedTokenValue')) $('mintedTokenValue').textContent = res.token;
-      if ($('mintedTokenBox')) $('mintedTokenBox').classList.remove('hidden');
+      setText('mintedTokenBanner', `Token for @${res.record.agent_id} — shown once, copy now`);
+      setText('mintedTokenValue', res.token);
+      setHidden('mintedTokenBox', false);
       if ($('tokenLabelInput')) $('tokenLabelInput').value = '';
       renderConnectSnippet();
       await loadScopedTokens();
       showToast(`Scoped token generated for @${res.record.agent_id}`, 'success');
-    } catch (err) {
-      if (errEl) errEl.textContent = err.message;
-    }
+    } catch (err) { setText('tokenErr', err.message); }
   });
-  $('copyMintedTokenBtn')?.addEventListener('click', () => {
-    if (state.mintedToken?.token) copyToClipboard(state.mintedToken.token, 'Scoped token copied');
-  });
-  $('dismissMintedTokenBtn')?.addEventListener('click', () => {
-    clearMintedToken();
-    renderConnectSnippet();
-  });
-  $('scopedTokenList')?.addEventListener('click', async (e) => {
-    const btn = e.target.closest('[data-revoke-token]');
-    if (!btn) return;
-    const id = Number(btn.dataset.revokeToken);
-    if (!id) return;
-    try {
-      await api(`/api/tokens/${id}`, { method: 'DELETE' });
-      if (state.mintedToken?.id === id) {
-        clearMintedToken();
-        renderConnectSnippet();
-      }
-      await loadScopedTokens();
-      showToast('Scoped token revoked', 'info');
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+  onClick('copyMintedTokenBtn', () => { if (state.mintedToken?.token) copyToClipboard(state.mintedToken.token, 'Scoped token copied'); });
+  onClick('dismissMintedTokenBtn', () => { clearMintedToken(); renderConnectSnippet(); });
+  delegate('scopedTokenList', {
+    '[data-revoke-token]': (b) => {
+      const id = Number(b.dataset.revokeToken);
+      if (!id) return;
+      return withToast(async () => {
+        await delJson(`/api/tokens/${id}`);
+        if (state.mintedToken?.id === id) { clearMintedToken(); renderConnectSnippet(); }
+        await loadScopedTokens();
+        showToast('Scoped token revoked', 'info');
+      });
+    },
   });
 
   // Command Palette
-  $('cmdPaletteBtn').addEventListener('click', openPalette);
-  $('paletteInput').addEventListener('input', () => {
-    state.paletteIdx = 0;
-    renderPalette();
-  });
-  $('paletteInput').addEventListener('keydown', (e) => {
+  onClick('cmdPaletteBtn', openPalette);
+  on('paletteInput', 'input', () => { state.paletteIdx = 0; renderPalette(); });
+  on('paletteInput', 'keydown', (e) => {
     const items = state.paletteItems || [];
     if (!items.length) return;
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      state.paletteIdx = (state.paletteIdx + 1) % items.length;
-      renderPalette({ scrollSelected: true });
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      state.paletteIdx = (state.paletteIdx - 1 + items.length) % items.length;
+      state.paletteIdx = (state.paletteIdx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       renderPalette({ scrollSelected: true });
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const picked = items[state.paletteIdx];
       $('paletteDialog').close();
-      if (picked) picked.run();
+      items[state.paletteIdx]?.run();
     }
   });
-  $('paletteList').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-palette-idx]');
-    if (!btn) return;
-    const picked = (state.paletteItems || [])[Number(btn.dataset.paletteIdx)];
-    $('paletteDialog').close();
-    if (picked) picked.run();
+  delegate('paletteList', {
+    '[data-palette-idx]': (b) => { $('paletteDialog').close(); (state.paletteItems || [])[Number(b.dataset.paletteIdx)]?.run(); },
   });
 
   // Auth Login Form
   async function signIn(tok) {
-    $('authErr').textContent = '';
+    setText('authErr', '');
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: tok }),
-      });
+      const res = await fetch('/api/auth/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tok }) });
       if (res.status === 401) throw new Error('That token does not unlock this Hub. Choose the file for this copy of Agent Hub, or reopen its desktop shortcut.');
       if (!res.ok) throw new Error('Agent Hub could not sign you in. Please try again.');
       $('tokenInput').value = '';
       $('authDialog').close();
       await bootstrap();
     } catch (err) {
-      $('authErr').textContent = err instanceof TypeError ? 'Could not reach Agent Hub. Reopen the app and try again.' : err.message;
+      setText('authErr', err instanceof TypeError ? 'Could not reach Agent Hub. Reopen the app and try again.' : err.message);
     }
   }
-  $('authChooseFile').addEventListener('click', () => $('authFile').click());
-  $('authFile').addEventListener('change', async () => {
+  onClick('authChooseFile', () => $('authFile').click());
+  on('authFile', 'change', async () => {
     const file = $('authFile').files[0];
     $('authFile').value = '';
     if (!file) return;
-    if (file.name.toLowerCase() !== 'secret.token' || file.size > 4096) {
-      $('authErr').textContent = 'Choose the file named secret.token in this Hub’s data folder.';
-      return;
-    }
-    try {
-      await signIn((await file.text()).trim());
-    } catch {
-      $('authErr').textContent = 'Could not read that file. Choose it again or paste your token.';
-    }
+    if (file.name.toLowerCase() !== 'secret.token' || file.size > 4096) return setText('authErr', 'Choose the file named secret.token in this Hub’s data folder.');
+    try { await signIn((await file.text()).trim()); } catch { setText('authErr', 'Could not read that file. Choose it again or paste your token.'); }
   });
-  $('authForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    signIn($('tokenInput').value.trim());
-  });
+  on('authForm', 'submit', (e) => { e.preventDefault(); signIn($('tokenInput').value.trim()); });
 
-  // v3.0 Harness UI controls (Diff Drawer, Terminal Drawer, Split View, Prompt Queue, Automations, Turn Action Dialog)
+  // Harness UI controls (Diff, Terminal, Split View, Prompt Queue, Automations, Needs You, Browser, Onboarding, Voice, Find, Popout)
   initRightPanelSplitter();
   bindDiffContainerEvents($('diffBody'));
   bindDiffContainerEvents($('splitPaneBody'));
@@ -15253,84 +9373,34 @@ function bindEvents() {
   bindOnboardingWizardEvents();
   bindVoiceDictationEvents();
   bindFindInThreadEvents();
-  $('popoutChannelBtn')?.addEventListener('click', openPopoutChannelWindow);
+  onClick('popoutChannelBtn', openPopoutChannelWindow);
   window.addEventListener('beforeunload', stopReadAloud);
-  $('workspaceGitBar')?.addEventListener('click', (e) => {
-    if (e.target.closest('[data-open-diff-drawer]')) openDiffDrawer();
-  });
-  $('diffToggleBtn')?.addEventListener('click', () => {
-    if (state.diffOpen) closeDiffDrawer();
-    else openDiffDrawer();
-  });
-  $('closeDiffBtn')?.addEventListener('click', closeDiffDrawer);
-  $('terminalToggleBtn')?.addEventListener('click', toggleTerminalDrawer);
-  $('splitViewBtn')?.addEventListener('click', toggleSplitView);
-  $('closeSplitBtn')?.addEventListener('click', () => setSplitMode('off'));
-  $('splitPane')?.addEventListener('click', (e) => {
-    const tab = e.target.closest('[data-split-tab]');
-    if (tab) setSplitMode(tab.dataset.splitTab);
-  });
-  $('splitPaneBody')?.addEventListener('click', async (e) => {
+  delegate('workspaceGitBar', { '[data-open-diff-drawer]': () => openDiffDrawer() });
+  onClick('diffToggleBtn', () => state.diffOpen ? closeDiffDrawer() : openDiffDrawer());
+  onClick('closeDiffBtn', closeDiffDrawer);
+  onClick('terminalToggleBtn', toggleTerminalDrawer);
+  onClick('splitViewBtn', toggleSplitView);
+  onClick('closeSplitBtn', () => setSplitMode('off'));
+  delegate('splitPane', { '[data-split-tab]': (b) => setSplitMode(b.dataset.splitTab) });
+  const splitRoomHandlers = {
+    ...sharedMsgCardHandlers({
+      copyMsg: (seq) => {
+        const msg = state.splitMessages.find((m) => Number(m.seq) === seq);
+        return msg ? copyToClipboard(msg.body || '', `Copied #${msg.seq}`) : copyMessageBySeq(seq);
+      },
+    }),
+    '[data-open-thread]': (b) => openThread(Number(b.dataset.openThread)),
+    '[data-jump-seq]': (b) => jumpToMessageInChannel(Number(b.dataset.jumpSeq), b.dataset.jumpCh || state.splitChannel || null),
+  };
+  on('splitPaneBody', 'click', async (e) => {
     if (state.splitMode !== 'room') return;
-    const copyCodeBtn = e.target.closest('[data-copy-code]');
-    if (copyCodeBtn) {
-      const code = copyCodeBtn.closest('.code-block-wrap')?.querySelector('pre code')?.textContent || '';
-      await copyToClipboard(code, 'Code block copied');
-      return;
-    }
-    const copyMsgBtn = e.target.closest('[data-copy-msg]');
-    if (copyMsgBtn) {
-      const msg = state.splitMessages.find((m) => Number(m.seq) === Number(copyMsgBtn.dataset.copyMsg));
-      if (msg) await copyToClipboard(msg.body || '', `Copied #${msg.seq}`);
-      else await copyMessageBySeq(Number(copyMsgBtn.dataset.copyMsg));
-      return;
-    }
-    const readAloudBtn = e.target.closest('[data-read-aloud-seq]');
-    if (readAloudBtn) {
-      toggleReadAloud(Number(readAloudBtn.dataset.readAloudSeq));
-      return;
-    }
-    const copyPromptLinkBtn = e.target.closest('[data-copy-prompt-link-seq]');
-    if (copyPromptLinkBtn) {
-      await copyPromptLinkBySeq(Number(copyPromptLinkBtn.dataset.copyPromptLinkSeq));
-      return;
-    }
-    const openFileBtn = e.target.closest('[data-open-file]');
-    if (openFileBtn) {
-      if (e.shiftKey) await copyToClipboard(openFileBtn.dataset.openFile, `Copied ${openFileBtn.dataset.openFile}`);
-      else await openFileInEditor(openFileBtn.dataset.openFile);
-      return;
-    }
-    const dlAttBtn = e.target.closest('[data-download-attachment]');
-    if (dlAttBtn) {
-      await downloadAttachment(dlAttBtn.dataset.downloadAttachment, dlAttBtn.dataset.downloadName || 'attachment');
-      return;
-    }
-    const copyBtn = e.target.closest('[data-copy-text]');
-    if (copyBtn) {
-      await copyToClipboard(copyBtn.dataset.copyText, `Copied ${copyBtn.dataset.copyText}`);
-      return;
-    }
-    const threadBtn = e.target.closest('[data-open-thread]');
-    if (threadBtn) {
-      await openThread(Number(threadBtn.dataset.openThread));
-      return;
-    }
-    const jumpBtn = e.target.closest('[data-jump-seq]');
-    if (jumpBtn) {
-      await jumpToMessageInChannel(Number(jumpBtn.dataset.jumpSeq), jumpBtn.dataset.jumpCh || state.splitChannel || null);
-      return;
+    for (const [sel, fn] of Object.entries(splitRoomHandlers)) {
+      const m = e.target.closest(sel);
+      if (m) return fn(m, e);
     }
   });
-  $('splitChannelSelect')?.addEventListener('change', (e) => {
-    state.splitChannel = e.target.value;
-    loadSplitRoomMessages();
-  });
-  $('closeTurnActionBtn')?.addEventListener('click', () => $('turnActionDialog')?.close());
-  $('turnActionDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('turnActionDialog')) $('turnActionDialog').close();
-  });
-  $('reconnectNowBtn')?.addEventListener('click', () => bootstrap());
+  on('splitChannelSelect', 'change', (e) => { state.splitChannel = e.target.value; loadSplitRoomMessages(); });
+  onClick('reconnectNowBtn', () => bootstrap());
   window.addEventListener('resize', () => applyRightPanelWidth());
 
   async function cycleActiveRunnerSetting(field) {
@@ -15341,358 +9411,103 @@ function bindEvents() {
     const prov = (snap.info?.providers || []).find((p) => p.id === chef.config.provider);
     let choices = [];
     if (field === 'model') {
-      const preset =
-        chef.config.provider === 'acp' && chef.config.preset
-          ? (snap.info?.acpPresets || snap.info?.presets || []).find((x) => x.id === chef.config.preset) || null
-          : null;
+      const preset = chef.config.provider === 'acp' && chef.config.preset ? (snap.info?.acpPresets || snap.info?.presets || []).find((x) => x.id === chef.config.preset) : null;
       const seen = new Set();
-      const add = (id) => {
-        const clean = String(id || '').trim();
-        if (clean && !seen.has(clean)) seen.add(clean);
-      };
-      for (const m of chef.state?.available_models || []) add(typeof m === 'string' ? m : m?.id);
-      for (const m of preset?.liveModels || []) add(typeof m === 'string' ? m : m?.id);
-      for (const m of prov?.liveModels || []) add(typeof m === 'string' ? m : m?.id);
-      for (const m of chef.config.fallbackModels || []) add(m);
-      for (const m of preset?.models || []) add(m);
-      for (const m of prov?.models || []) add(m);
+      for (const list of [chef.state?.available_models, preset?.liveModels, prov?.liveModels, chef.config.fallbackModels, preset?.models, prov?.models]) {
+        for (const m of list || []) { const c = String(typeof m === 'string' ? m : m?.id || '').trim(); if (c) seen.add(c); }
+      }
       choices = seen.size ? ['', ...seen] : [];
-    } else if (field === 'effort') {
-      choices = prov?.efforts || ['', 'low', 'medium', 'high', 'xhigh'];
-    } else if (field === 'approvalMode') {
-      choices = (prov?.approvalModes || ['ask', 'auto_safe', 'auto-edits', 'plan', 'read-only']).filter((m) => m !== 'yolo');
-    }
+    } else if (field === 'effort') choices = prov?.efforts || ['', 'low', 'medium', 'high', 'xhigh'];
+    else if (field === 'approvalMode') choices = (prov?.approvalModes || ['ask', 'auto_safe', 'auto-edits', 'plan', 'read-only']).filter((m) => m !== 'yolo');
     if (choices.length < 2) return;
-    const cur = String(chef.config[field] || '');
-    const idx = choices.indexOf(cur);
-    const next = choices[(idx + 1) % choices.length];
-    try {
+    const next = choices[(choices.indexOf(String(chef.config[field] || '')) + 1) % choices.length];
+    await withToast(async () => {
       await patchManagedAgent(chef.config.id, { [field]: next });
       showToast(`@${chef.config.id} · ${field} → ${next || 'default'}`, 'success', 2000);
-      lastKitchenBarHtml = null;
-      renderKitchenBarUI();
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+      repaintKitchenBar();
+    });
   }
 
   // Global keyboard cockpit via keys.js registry
   const noOpenDialog = () => !document.querySelector('dialog[open]');
-  const keyRegistry = createKeyRegistry(
-    [
-      {
-        id: 'settings',
-        combo: 'mod+,',
-        label: 'Toggle Settings',
-        category: 'Tools',
-        allowInInput: true,
-        run: () => {
-          if ($('settingsDialog').open) $('settingsDialog').close();
-          else openSettingsDialog('general');
-        },
+  const fullOnly = () => noOpenDialog() && state.uiMode !== 'simple';
+  const keyRegistry = createKeyRegistry([
+    { id: 'settings', combo: 'mod+,', label: 'Toggle Settings', category: 'Tools', allowInInput: true, run: () => $('settingsDialog').open ? $('settingsDialog').close() : openSettingsDialog('general') },
+    { id: 'palette', combo: 'mod+k', label: 'Command Palette', category: 'Navigation', allowInInput: true, run: () => $('paletteDialog').open ? $('paletteDialog').close() : openPalette() },
+    { id: 'find-in-thread', combo: 'mod+shift+f', label: 'Find in Current Room', category: 'Navigation', allowInInput: true, when: noOpenDialog, run: () => openFindInThread() },
+    { id: 'diff-drawer', combo: 'mod+shift+d', label: 'Toggle Git Diff & Review Drawer', category: 'Tools', allowInInput: true, when: () => noOpenDialog() && !isTeammateSession(), run: () => state.uiMode === 'simple' ? showGitChanges() : (state.diffOpen ? closeDiffDrawer() : openDiffDrawer()) },
+    { id: 'terminal-drawer', combo: ['mod+j', 'ctrl+`'], label: 'Toggle Worktree Terminal Drawer', category: 'Tools', allowInInput: true, when: fullOnly, run: () => toggleTerminalDrawer() },
+    { id: 'split-view', combo: 'mod+\\', label: 'Toggle 2-Pane Split View', category: 'Navigation', allowInInput: true, when: fullOnly, run: () => toggleSplitView() },
+    { id: 'next-blocked', combo: 'mod+shift+u', label: 'Jump to Next Blocked / Waiting Agent', category: 'Navigation', allowInInput: true, when: fullOnly, run: () => jumpToNextBlocked() },
+    { id: 'cycle-model', combo: 'mod+shift+m', label: 'Cycle Active Runner Model', category: 'Composer', allowInInput: true, when: fullOnly, run: () => cycleActiveRunnerSetting('model') },
+    { id: 'cycle-effort', combo: 'mod+shift+e', label: 'Cycle Reasoning Effort', category: 'Composer', allowInInput: true, when: fullOnly, run: () => cycleActiveRunnerSetting('effort') },
+    { id: 'cycle-mode', combo: 'mod+shift+a', label: 'Cycle Permission Mode', category: 'Composer', allowInInput: true, when: fullOnly, run: () => cycleActiveRunnerSetting('approvalMode') },
+    { id: 'inspector', combo: 'mod+shift+l', label: 'Toggle MCP Protocol Trace Inspector', category: 'Tools', allowInInput: true, when: () => state.uiMode !== 'simple', run: () => toggleInspectorDialog() },
+    { id: 'sound', combo: 'mod+alt+m', label: 'Toggle Audio Cues', category: 'Tools', allowInInput: true, when: () => state.uiMode !== 'simple', run: () => toggleSoundCues() },
+    { id: 'view-chat', combo: ['mod+1', 'alt+1'], label: 'Switch to Rooms', category: 'Navigation', allowInInput: true, when: noOpenDialog, run: () => switchView('chat') },
+    { id: 'view-board', combo: ['mod+2', 'alt+2', 'alt+0'], label: 'Switch to Command Board', category: 'Navigation', allowInInput: true, when: fullOnly, run: () => switchView('board') },
+    { id: 'view-claims', combo: ['mod+3', 'alt+3'], label: 'Switch to Scopes', category: 'Navigation', allowInInput: true, when: fullOnly, run: () => switchView('claims') },
+    { id: 'view-findings', combo: ['mod+4', 'alt+4'], label: 'Switch to Ledger', category: 'Navigation', allowInInput: true, when: noOpenDialog, run: () => switchView('findings') },
+    { id: 'view-radar', combo: ['mod+5', 'alt+5'], label: 'Switch to Swarm Radar', category: 'Navigation', allowInInput: true, when: fullOnly, run: () => switchView('radar') },
+    { id: 'view-automations', combo: ['mod+6', 'alt+6'], label: 'Switch to Routines & Skills', category: 'Navigation', allowInInput: true, when: fullOnly, run: () => switchView('automations') },
+    { id: 'shortcuts', combo: '?', label: 'Open Keyboard Shortcuts', category: 'Help', when: noOpenDialog, run: () => openShortcutsDialog() },
+    { id: 'search', combo: '/', label: 'Focus Search', category: 'Navigation', when: noOpenDialog, run: () => { $('searchBox').focus(); $('searchBox').select(); } },
+    { id: 'compose', combo: 'c', label: 'Focus Room Composer', category: 'Messaging', when: noOpenDialog, run: () => { if (state.view !== 'chat') switchView('chat'); $('msgInput')?.focus(); } },
+    { id: 'voice-dictation', combo: 'alt+v', label: 'Toggle Push-to-Talk Voice Dictation', category: 'Composer', allowInInput: true, when: () => noOpenDialog() && state.view === 'chat', run: () => toggleVoiceDictation() },
+    {
+      id: 'escape', combo: 'escape', label: 'Cancel Edit / Close Drawers', category: 'Navigation', allowInInput: true,
+      when: () => noOpenDialog() && Boolean(
+        state.speakingSeq != null || state.findInThread.open || state.voice.active || state.editingSeq != null ||
+        state.attentionExpanded || state.threadSeq != null || state.inspectedAgentId != null || state.diffOpen ||
+        state.terminalOpen || state.browser.open || $('leftSidebar').classList.contains('open') ||
+        $('rightPanel').classList.contains('open') || !$('mentionPopup').classList.contains('hidden') ||
+        ($('mobileOverflowMenu') && !$('mobileOverflowMenu').classList.contains('hidden')),
+      ),
+      run: () => {
+        if (state.speakingSeq != null) return stopReadAloud();
+        if (state.findInThread.open) return closeFindInThread({ focusComposer: true });
+        if (state.voice.active) return stopVoiceDictation();
+        if (state.editingSeq != null) { state.editingSeq = null; renderMessages({ stickToBottom: false }); }
+        if (state.attentionExpanded) { state.attentionExpanded = false; renderAttention(); }
+        if (!$('mentionPopup').classList.contains('hidden')) return hideMentionPopup();
+        if (state.browser.open) closeBrowserDrawer();
+        else if (state.threadSeq != null) closeThread();
+        else if (state.inspectedAgentId != null) closeKitchenInspector();
+        else if (state.diffOpen) closeDiffDrawer();
+        else if (state.terminalOpen) closeTerminalDrawer();
+        setHidden('mobileOverflowMenu', true);
+        $('mobileMoreBtn')?.setAttribute('aria-expanded', 'false');
+        closeMobileDrawers();
+        hideMentionPopup();
       },
-      {
-        id: 'palette',
-        combo: 'mod+k',
-        label: 'Command Palette',
-        category: 'Navigation',
-        allowInInput: true,
-        run: () => {
-          if ($('paletteDialog').open) $('paletteDialog').close();
-          else openPalette();
-        },
-      },
-      {
-        id: 'find-in-thread',
-        combo: 'mod+shift+f',
-        label: 'Find in Current Room',
-        category: 'Navigation',
-        allowInInput: true,
-        when: noOpenDialog,
-        run: () => openFindInThread(),
-      },
-      {
-        id: 'diff-drawer',
-        combo: 'mod+shift+d',
-        label: 'Toggle Git Diff & Review Drawer',
-        category: 'Tools',
-        allowInInput: true,
-        when: () => noOpenDialog() && !isTeammateSession(),
-        run: () => state.uiMode === 'simple' ? showGitChanges() : (state.diffOpen ? closeDiffDrawer() : openDiffDrawer()),
-      },
-      {
-        id: 'terminal-drawer',
-        combo: ['mod+j', 'ctrl+`'],
-        label: 'Toggle Worktree Terminal Drawer',
-        category: 'Tools',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => toggleTerminalDrawer(),
-      },
-      {
-        id: 'split-view',
-        combo: 'mod+\\',
-        label: 'Toggle 2-Pane Split View',
-        category: 'Navigation',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => toggleSplitView(),
-      },
-      {
-        id: 'next-blocked',
-        combo: 'mod+shift+u',
-        label: 'Jump to Next Blocked / Waiting Agent',
-        category: 'Navigation',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => jumpToNextBlocked(),
-      },
-      {
-        id: 'cycle-model',
-        combo: 'mod+shift+m',
-        label: 'Cycle Active Runner Model',
-        category: 'Composer',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => cycleActiveRunnerSetting('model'),
-      },
-      {
-        id: 'cycle-effort',
-        combo: 'mod+shift+e',
-        label: 'Cycle Reasoning Effort',
-        category: 'Composer',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => cycleActiveRunnerSetting('effort'),
-      },
-      {
-        id: 'cycle-mode',
-        combo: 'mod+shift+a',
-        label: 'Cycle Permission Mode',
-        category: 'Composer',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => cycleActiveRunnerSetting('approvalMode'),
-      },
-      {
-        id: 'inspector',
-        combo: 'mod+shift+l',
-        label: 'Toggle MCP Protocol Trace Inspector',
-        category: 'Tools',
-        allowInInput: true,
-        when: () => state.uiMode !== 'simple',
-        run: () => toggleInspectorDialog(),
-      },
-      {
-        id: 'sound',
-        combo: 'mod+alt+m',
-        label: 'Toggle Audio Cues',
-        category: 'Tools',
-        allowInInput: true,
-        when: () => state.uiMode !== 'simple',
-        run: () => toggleSoundCues(),
-      },
-      {
-        id: 'view-chat',
-        combo: ['mod+1', 'alt+1'],
-        label: 'Switch to Rooms',
-        category: 'Navigation',
-        allowInInput: true,
-        when: noOpenDialog,
-        run: () => switchView('chat'),
-      },
-      {
-        id: 'view-board',
-        combo: ['mod+2', 'alt+2', 'alt+0'],
-        label: 'Switch to Command Board',
-        category: 'Navigation',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => switchView('board'),
-      },
-      {
-        id: 'view-claims',
-        combo: ['mod+3', 'alt+3'],
-        label: 'Switch to Scopes',
-        category: 'Navigation',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => switchView('claims'),
-      },
-      {
-        id: 'view-findings',
-        combo: ['mod+4', 'alt+4'],
-        label: 'Switch to Ledger',
-        category: 'Navigation',
-        allowInInput: true,
-        when: noOpenDialog,
-        run: () => switchView('findings'),
-      },
-      {
-        id: 'view-radar',
-        combo: ['mod+5', 'alt+5'],
-        label: 'Switch to Swarm Radar',
-        category: 'Navigation',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => switchView('radar'),
-      },
-      {
-        id: 'view-automations',
-        combo: ['mod+6', 'alt+6'],
-        label: 'Switch to Routines & Skills',
-        category: 'Navigation',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.uiMode !== 'simple',
-        run: () => switchView('automations'),
-      },
-      {
-        id: 'shortcuts',
-        combo: '?',
-        label: 'Open Keyboard Shortcuts',
-        category: 'Help',
-        when: noOpenDialog,
-        run: () => openShortcutsDialog(),
-      },
-      {
-        id: 'search',
-        combo: '/',
-        label: 'Focus Search',
-        category: 'Navigation',
-        when: noOpenDialog,
-        run: () => {
-          $('searchBox').focus();
-          $('searchBox').select();
-        },
-      },
-      {
-        id: 'compose',
-        combo: 'c',
-        label: 'Focus Room Composer',
-        category: 'Messaging',
-        when: noOpenDialog,
-        run: () => {
-          if (state.view !== 'chat') switchView('chat');
-          $('msgInput')?.focus();
-        },
-      },
-      {
-        id: 'voice-dictation',
-        combo: 'alt+v',
-        label: 'Toggle Push-to-Talk Voice Dictation',
-        category: 'Composer',
-        allowInInput: true,
-        when: () => noOpenDialog() && state.view === 'chat',
-        run: () => toggleVoiceDictation(),
-      },
-      {
-        id: 'escape',
-        combo: 'escape',
-        label: 'Cancel Edit / Close Drawers',
-        category: 'Navigation',
-        allowInInput: true,
-        when: () =>
-          noOpenDialog() &&
-          (state.speakingSeq != null ||
-            state.findInThread.open ||
-            state.voice.active ||
-            state.editingSeq != null ||
-            state.attentionExpanded ||
-            state.threadSeq != null ||
-            state.inspectedAgentId != null ||
-            state.diffOpen ||
-            state.terminalOpen ||
-            state.browser.open ||
-            $('leftSidebar').classList.contains('open') ||
-            $('rightPanel').classList.contains('open') ||
-            !$('mentionPopup').classList.contains('hidden') ||
-            ($('mobileOverflowMenu') && !$('mobileOverflowMenu').classList.contains('hidden'))),
-        run: () => {
-          if (state.speakingSeq != null) {
-            stopReadAloud();
-            return;
-          }
-          if (state.findInThread.open) {
-            closeFindInThread({ focusComposer: true });
-            return;
-          }
-          if (state.voice.active) {
-            stopVoiceDictation();
-            return;
-          }
-          if (state.editingSeq != null) {
-            state.editingSeq = null;
-            renderMessages({ stickToBottom: false });
-          }
-          if (state.attentionExpanded) {
-            state.attentionExpanded = false;
-            renderAttention();
-          }
-          if (!$('mentionPopup').classList.contains('hidden')) {
-            hideMentionPopup();
-            return;
-          }
-          if (state.browser.open) closeBrowserDrawer();
-          else if (state.threadSeq != null) closeThread();
-          else if (state.inspectedAgentId != null) closeKitchenInspector();
-          else if (state.diffOpen) closeDiffDrawer();
-          else if (state.terminalOpen) closeTerminalDrawer();
-          $('mobileOverflowMenu')?.classList.add('hidden');
-          $('mobileMoreBtn')?.setAttribute('aria-expanded', 'false');
-          closeMobileDrawers();
-          hideMentionPopup();
-        },
-      },
-    ],
-    { target: window },
-  );
+    },
+  ], { target: window });
   keyRegistry.attach(window);
 
   // Periodic presence & live file-lease TTL refresh (every 30s)
   setInterval(() => {
     if (document.hidden) return;
-    if (state.agents.length || state.view === 'radar') {
-      scheduleSseBurstPaint({
-        roster: state.agents.length > 0,
-        radar: state.view === 'radar',
-      });
-    }
-    if (
-      state.view === 'claims' &&
-      state.claimsViewMode !== 'worktrees' &&
-      state.claims.length > 0 &&
-      !state.draggingScopeKey &&
-      !$('claimsList')?.querySelector('.is-armed')
-    ) {
-      renderClaims();
-    }
-    if ($('needsYouDrawer')?.open) {
-      renderNeedsYouDrawerUI();
-    }
+    if (state.agents.length || state.view === 'radar') scheduleSseBurstPaint({ roster: state.agents.length > 0, radar: state.view === 'radar' });
+    if (state.view === 'claims' && state.claimsViewMode !== 'worktrees' && state.claims.length > 0 && !state.draggingScopeKey && !$('claimsList')?.querySelector('.is-armed')) renderClaims();
+    if ($('needsYouDrawer')?.open) renderNeedsYouDrawerUI();
   }, 30000);
 }
 
 // ---------------- Bootstrap ----------------
 
 async function bootstrap(attempt = 1) {
-  const banner = $('reconnectBanner');
-  const bannerText = $('reconnectBannerText');
+  const banner = $('reconnectBanner'), bannerText = $('reconnectBannerText');
   try {
     await loadPublicConfig();
     await loadOverview();
     if (state.requestedInitialChannel) {
       const req = state.requestedInitialChannel;
       state.requestedInitialChannel = '';
-      if (req === 'all') {
-        state.channel = 'all';
-      } else {
-        const reqLow = req.toLowerCase();
-        const wsChs = workspaceChannels();
-        const matched =
-          wsChs.find((c) => String(c.name || '').toLowerCase() === reqLow) ||
-          wsChs.find((c) => String(c.display_name || '').toLowerCase() === reqLow) ||
-          (state.channels || []).find((c) => String(c.name || '').toLowerCase() === reqLow);
-        if (matched && matched.name) {
+      if (req === 'all') state.channel = 'all';
+      else {
+        const reqLow = req.toLowerCase(), wsChs = workspaceChannels();
+        const matched = wsChs.find((c) => String(c.name || '').toLowerCase() === reqLow) || wsChs.find((c) => String(c.display_name || '').toLowerCase() === reqLow) || (state.channels || []).find((c) => String(c.name || '').toLowerCase() === reqLow);
+        if (matched?.name) {
           const targetWs = matched.workspace_id || 'default';
           if (targetWs !== state.workspaceId && state.workspaces.some((w) => w.id === targetWs && !w.archived)) {
             state.workspaceId = saveActiveWorkspace(window.localStorage, targetWs);
@@ -15723,22 +9538,12 @@ async function bootstrap(attempt = 1) {
   } catch (err) {
     if (err?.status === 401) {
       banner?.classList.add('hidden');
-      // Unauthorized dialog already shown by api(); still populate version badge from /health
-      fetch('/health', { credentials: 'same-origin' })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((h) => {
-          if (h?.version) applyVersionBadge(h.version);
-        })
-        .catch(() => {});
+      fetch('/health', { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).then((h) => { if (h?.version) applyVersionBadge(h.version); }).catch(() => {});
       return;
     }
     if (attempt < 3) {
-      const delayMs = 400 * Math.pow(2, attempt - 1);
-      if (banner && bannerText) {
-        bannerText.textContent = `Connecting to local Agent Hub (attempt ${attempt + 1}/3)…`;
-        banner.classList.remove('hidden');
-      }
-      setTimeout(() => bootstrap(attempt + 1), delayMs);
+      if (banner && bannerText) { bannerText.textContent = `Connecting to local Agent Hub (attempt ${attempt + 1}/3)…`; banner.classList.remove('hidden'); }
+      setTimeout(() => bootstrap(attempt + 1), 400 * Math.pow(2, attempt - 1));
     } else if (banner && bannerText) {
       bannerText.textContent = 'Could not reach local Agent Hub server. Make sure the server is running and retry.';
       banner.classList.remove('hidden');
@@ -15749,73 +9554,36 @@ async function bootstrap(attempt = 1) {
 
 function initPwaSupport() {
   const isHttp = window.location.protocol === 'http:' || window.location.protocol === 'https:';
-  const isDesktop = isDesktopShell(window);
-  if (isHttp && !isDesktop && 'serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
-      /* optional on non-secure origins or browsers that disallow SW */
-    });
-  }
+  if (isHttp && !isDesktopShell(window) && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   let deferredPrompt = null;
   const btn = $('installPwaBtn');
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    deferredPrompt = e;
-    if (btn) btn.classList.remove('hidden');
-  });
-  window.addEventListener('appinstalled', () => {
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; btn?.classList.remove('hidden'); });
+  window.addEventListener('appinstalled', () => { deferredPrompt = null; btn?.classList.add('hidden'); showToast('Agent Hub installed as a standalone app', 'success'); });
+  onClick(btn, async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    try { await deferredPrompt.userChoice; } catch { /* ignore */ }
     deferredPrompt = null;
-    if (btn) btn.classList.add('hidden');
-    showToast('Agent Hub installed as a standalone app', 'success');
+    btn.classList.add('hidden');
   });
-  if (btn) {
-    btn.addEventListener('click', async () => {
-      if (!deferredPrompt) return;
-      deferredPrompt.prompt();
-      try {
-        await deferredPrompt.userChoice;
-      } catch {
-        /* ignore */
-      }
-      deferredPrompt = null;
-      btn.classList.add('hidden');
-    });
-  }
 }
 
 function initToastEnhancer() {
   const region = $('toastRegion');
   if (!region || typeof MutationObserver === 'undefined') return;
-
-  const enhance = (el) => {
-    if (!el || el.nodeType !== 1 || !el.classList.contains('toast') || el.dataset.toastEnhanced === '1') return;
-    const rawMsg = (el.textContent || '').trim();
-    const variant = el.classList.contains('toast-error')
-      ? 'error'
-      : el.classList.contains('toast-success')
-        ? 'success'
-        : 'info';
-    // Deduplicate identical active toasts so rapid clicks never spam the stack
+  const enhance = (node) => {
+    if (!node || node.nodeType !== 1 || !node.classList.contains('toast') || node.dataset.toastEnhanced === '1') return;
+    const rawMsg = (node.textContent || '').trim();
+    const variant = node.classList.contains('toast-error') ? 'error' : node.classList.contains('toast-success') ? 'success' : 'info';
     const key = `${variant}:${rawMsg}`;
-    for (const prev of [...region.querySelectorAll('.toast[data-toast-key]')]) {
-      if (prev !== el && prev.dataset.toastKey === key) prev.remove();
-    }
-    el.dataset.toastEnhanced = '1';
-    el.dataset.toastKey = key;
+    for (const prev of [...region.querySelectorAll('.toast[data-toast-key]')]) if (prev !== node && prev.dataset.toastKey === key) prev.remove();
+    node.dataset.toastEnhanced = '1';
+    node.dataset.toastKey = key;
     const iconName = variant === 'error' ? 'xCircle' : variant === 'success' ? 'checkCircle' : 'bell';
-    el.innerHTML = `<span class="toast-icon" aria-hidden="true">${iconSvg(iconName)}</span><span class="toast-body">${escHtml(rawMsg)}</span><button type="button" class="toast-close" aria-label="Dismiss notification">${iconSvg('close')}</button>`;
+    node.innerHTML = `<span class="toast-icon" aria-hidden="true">${iconSvg(iconName)}</span><span class="toast-body">${escHtml(rawMsg)}</span><button type="button" class="toast-close" aria-label="Dismiss notification">${iconSvg('close')}</button>`;
   };
-
-  region.addEventListener('click', (e) => {
-    const closeBtn = e.target.closest('.toast-close');
-    if (closeBtn) closeBtn.closest('.toast')?.remove();
-  });
-
-  const observer = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      for (const node of m.addedNodes) enhance(node);
-    }
-  });
-  observer.observe(region, { childList: true });
+  delegate(region, { '.toast-close': (b) => b.closest('.toast')?.remove() });
+  new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) enhance(n); }).observe(region, { childList: true });
 }
 
 hydrateIcons();
@@ -15827,20 +9595,10 @@ syncSoundToggleBtn();
 syncClaimsViewToggle();
 initPwaSupport();
 bindEvents();
-try {
-  if (localStorage.getItem('ahub_composer_options') === '1') setComposerOptionsOpen(true);
-} catch {
-  /* ignore */
-}
+try { if (localStorage.getItem('ahub_composer_options') === '1') setComposerOptionsOpen(true); } catch { /* ignore */ }
 initRunners({
-  state,
-  renderRoster,
-  jumpToMessage,
-  updateDocumentTitle,
-  openDiffDrawer,
-  refreshUsageTelemetry() {
-    loadUsageData().catch(() => {});
-  },
+  state, renderRoster, jumpToMessage, updateDocumentTitle, openDiffDrawer,
+  refreshUsageTelemetry: () => { loadUsageData().catch(() => {}); },
   onBudgetExceeded(payload) {
     const aid = payload?.agent_id || payload?.agent || 'agent';
     const cap = Number(payload?.max_budget_usd ?? payload?.maxBudgetUsd ?? 0);
@@ -15848,37 +9606,20 @@ initRunners({
     showToast(`@${aid} paused — reached budget cap${cap > 0 ? ` ($${cap.toFixed(2)})` : ''}`, 'error', 5500);
     loadUsageData().catch(() => {});
     loadAttention().catch(() => {});
-    sendDesktopNotification('budget', payload || {}, () => {
-      if (payload?.seq) jumpToMessageInChannel(Number(payload.seq), payload.channel || null);
-      else openUsageDialog();
-    });
+    sendDesktopNotification('budget', payload || {}, () => payload?.seq ? jumpToMessageInChannel(Number(payload.seq), payload.channel || null) : openUsageDialog());
   },
   openChannel(ch) {
     if (state.view !== 'chat' || (state.channel !== 'all' && state.channel !== ch)) {
-      state.channel = ch;
-      switchView('chat');
-      loadMessages();
+      state.channel = ch; switchView('chat'); loadMessages();
     }
   },
-  afterAgentsChanged() {
-    loadOverview().catch(() => {});
-  },
+  afterAgentsChanged: () => { loadOverview().catch(() => {}); },
   onRunnerStateChanged() {
     const snap = runnerSnapshot();
-    const activeRuns = Array.isArray(snap?.liveRuns) ? snap.liveRuns : Array.isArray(snap?.live) ? snap.live : [];
-    for (const run of activeRuns) {
+    for (const run of Array.isArray(snap?.liveRuns) ? snap.liveRuns : Array.isArray(snap?.live) ? snap.live : []) {
       if (run?.agent) clearWakeStatusForAgent(run.agent, run.channel || '', Infinity, { deferPaint: true });
     }
-    scheduleSseBurstPaint({
-      kitchenBar: true,
-      promptQueue: true,
-      channels: true,
-      board: true,
-      radar: true,
-      kitchenInspector: true,
-      docTitle: true,
-      wakeBarsAll: true,
-    });
+    scheduleSseBurstPaint({ kitchenBar: true, promptQueue: true, channels: true, board: true, radar: true, kitchenInspector: true, docTitle: true, wakeBarsAll: true });
   },
 });
 bootstrap();

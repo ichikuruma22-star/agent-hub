@@ -2,17 +2,15 @@ import { api, copyToClipboard } from './api.js';
 import { getBlindRound, getCompareTargets } from './ux.js';
 import { escHtml } from './markdown.js';
 
-const $ = id => document.getElementById(id);
+const $ = (id) => document.getElementById(id);
 
 // Only compare visible, submitted answers. A selection is local to this dialog.
 export function reviewAnswers({ root, replies }) {
   if (!root || root.deleted_at || getBlindRound(root)?.status === 'sealed') return [];
-  const targets = getCompareTargets(root);
-  const answers = new Map();
-  for (const reply of replies) {
-    if (!targets.includes(reply.sender) || reply.channel !== root.channel || reply.reply_to !== root.seq ||
-        reply.deleted_at || reply.meta?.blind_sealed || !reply.body?.trim()) continue;
-    answers.set(reply.sender, reply);
+  const targets = getCompareTargets(root), answers = new Map();
+  for (const r of replies) {
+    if (targets.includes(r.sender) && r.channel === root.channel && r.reply_to === root.seq &&
+        !r.deleted_at && !r.meta?.blind_sealed && r.body?.trim()) answers.set(r.sender, r);
   }
   return [...answers.values()];
 }
@@ -27,42 +25,27 @@ export function shuffledAnswers(answers, random = Math.random) {
 }
 
 export function sameReview(first, current) {
-  if (first.root?.id !== current.root?.id || first.root?.channel !== current.root?.channel ||
-      first.root?.body !== current.root?.body || first.root?.subject !== current.root?.subject) return false;
-  const a = reviewAnswers(first);
-  const b = reviewAnswers(current);
-  return a.length === b.length && a.every((item, n) =>
-    item.seq === b[n].seq && item.sender === b[n].sender && item.body === b[n].body);
+  if (['id', 'channel', 'body', 'subject'].some((k) => first.root?.[k] !== current.root?.[k])) return false;
+  const [a, b] = [reviewAnswers(first), reviewAnswers(current)];
+  return a.length === b.length && a.every((it, n) => it.seq === b[n].seq && it.sender === b[n].sender && it.body === b[n].body);
 }
 
 export function reviewCard(answer, index, pick, agents = []) {
-  const selected = index === pick;
-  const author = pick < 0 ? null : agents.find((a) => a.id === answer.sender);
+  const selected = index === pick, author = pick < 0 ? null : agents.find((a) => a.id === answer.sender);
   const name = author?.display_name && author.display_name !== answer.sender ? author.display_name : '';
-  const heading = pick < 0 ? 'Answer ' + String.fromCharCode(65 + index)
-    : [name, '@' + answer.sender, author?.role].filter(Boolean).join(' · ');
-  return `<article class="answer-option${selected ? ' is-choice' : ''}">
-    <div><strong>${escHtml(heading)}</strong>
-      <button type="button" class="btn-secondary btn-xs" data-choose="${index}" aria-pressed="${selected}">
-        ${selected ? 'Selected' : 'Choose'}
-      </button>
-    </div>
-    <pre tabindex="0">${escHtml(answer.body)}</pre>
-  </article>`;
+  const heading = pick < 0 ? `Answer ${String.fromCharCode(65 + index)}` : [name, `@${answer.sender}`, author?.role].filter(Boolean).join(' · ');
+  return `<article class="answer-option${selected ? ' is-choice' : ''}"><div><strong>${escHtml(heading)}</strong>` +
+    `<button type="button" class="btn-secondary btn-xs" data-choose="${index}" aria-pressed="${selected}">${selected ? 'Selected' : 'Choose'}</button>` +
+    `</div><pre tabindex="0">${escHtml(answer.body)}</pre></article>`;
 }
 
 export function openAnswerReview({ thread, winner, sender, current, notify, room, agents = [] }) {
-  const dialog = $('compareReviewDialog');
-  const list = $('compareReviewList');
-  const status = $('compareReviewNote');
-  const actions = $('compareActions');
-  const answers = shuffledAnswers(reviewAnswers(thread));
-  const { root } = thread;
-  let pick = answers.findIndex(answer => answer.sender === winner);
+  const [dialog, list, status, actions] = ['compareReviewDialog', 'compareReviewList', 'compareReviewNote', 'compareActions'].map($);
+  const answers = shuffledAnswers(reviewAnswers(thread)), { root } = thread;
+  let pick = answers.findIndex((a) => a.sender === winner);
   if (dialog.open || !answers.length || (winner && pick < 0)) return;
   const drafts = new Map();
-  const question = root.body.replace(/^(?:@[\w.-]+[ \t]*)+\r?\n\r?\n/, '');
-  $('compareQuestion').textContent = question;
+  $('compareQuestion').textContent = root.body.replace(/^(?:@[\w.-]+[ \t]*)+\r?\n\r?\n/, '');
 
   function render() {
     list.innerHTML = answers.map((a, i) => reviewCard(a, i, pick, agents)).join('');
@@ -72,31 +55,28 @@ export function openAnswerReview({ thread, winner, sender, current, notify, room
     actions.replaceChildren();
     if (pick < 0) return;
     const target = answers[pick].sender;
-    actions.innerHTML = `<label for="reviewInstruction">Reply in #${escHtml(room)} as @${escHtml(sender)}</label>
-      <textarea id="reviewInstruction" class="field-textarea" rows="2" maxlength="4000"></textarea>
-      <div class="form-actions">
-        <button type="button" class="btn-secondary btn-sm" data-copy-choice>Copy answer</button>
-        <button type="button" class="btn-primary btn-sm" data-post-choice>Post to room</button>
-      </div>`;
+    actions.innerHTML = `<label for="reviewInstruction">Reply in #${escHtml(room)} as @${escHtml(sender)}</label>` +
+      `<textarea id="reviewInstruction" class="field-textarea" rows="2" maxlength="4000"></textarea>` +
+      `<div class="form-actions"><button type="button" class="btn-secondary btn-sm" data-copy-choice>Copy answer</button>` +
+      `<button type="button" class="btn-primary btn-sm" data-post-choice>Post to room</button></div>`;
     const input = $('reviewInstruction');
-    input.value = drafts.get(target) ?? ('@' + target + ' Please go ahead with this approach.');
+    input.value = drafts.get(target) ?? `@${target} Please go ahead with this approach.`;
     input.oninput = () => drafts.set(target, input.value);
     actions.querySelector('[data-copy-choice]').onclick = async () => {
-      if (!await copyToClipboard(answers[pick].body, 'Answer copied')) {
-        const range = document.createRange();
-        range.selectNodeContents(list.querySelector('.is-choice pre'));
-        window.getSelection().removeAllRanges();
-        window.getSelection().addRange(range);
-        status.textContent = 'Clipboard unavailable. Copy the selected answer manually.';
-      }
+      if (await copyToClipboard(answers[pick].body, 'Answer copied')) return;
+      const range = document.createRange(), sel = window.getSelection();
+      range.selectNodeContents(list.querySelector('.is-choice pre'));
+      sel.removeAllRanges();
+      sel.addRange(range);
+      status.textContent = 'Clipboard unavailable. Copy the selected answer manually.';
     };
     actions.querySelector('[data-post-choice]').onclick = async () => {
       const body = input.value.trim();
       if (!body) return input.focus();
       const controls = [...dialog.querySelectorAll('[data-choose], [data-post-choice], textarea')];
-      controls.forEach(el => { el.disabled = true; });
+      controls.forEach((el) => { el.disabled = true; });
       try {
-        const latest = thread.comparison_revision ? null : await api('/api/messages/' + root.seq + '/thread');
+        const latest = thread.comparison_revision ? null : await api(`/api/messages/${root.seq}/thread`);
         if (!dialog.open || !input.isConnected) return;
         if (!current() || (latest && !sameReview(thread, latest))) {
           status.textContent = 'This comparison changed. Reopen the thread to review the current replies.';
@@ -107,19 +87,17 @@ export function openAnswerReview({ thread, winner, sender, current, notify, room
           comparison_revision: thread.comparison_revision,
         }) });
         if (input.isConnected) dialog.close();
-        notify('Decision posted to #' + room, 'success');
+        notify(`Decision posted to #${room}`, 'success');
       } catch (error) {
         if (input.isConnected) status.textContent = error.message || 'Could not post the decision.';
-      } finally {
-        controls.forEach(el => { el.disabled = false; });
-      }
+      } finally { controls.forEach((el) => { el.disabled = false; }); }
     };
   }
 
-  list.onclick = event => {
-    const button = event.target.closest('[data-choose]');
-    if (!button || button.disabled || pick === Number(button.dataset.choose)) return;
-    pick = Number(button.dataset.choose);
+  list.onclick = (e) => {
+    const btn = e.target.closest('[data-choose]');
+    if (!btn || btn.disabled || pick === Number(btn.dataset.choose)) return;
+    pick = Number(btn.dataset.choose);
     render();
     list.querySelector('.is-choice button').focus({ preventScroll: true });
   };
@@ -128,8 +106,7 @@ export function openAnswerReview({ thread, winner, sender, current, notify, room
     list.onclick = null;
     actions.replaceChildren();
     list.replaceChildren();
-    status.textContent = '';
-    $('compareQuestion').textContent = '';
+    status.textContent = $('compareQuestion').textContent = '';
   };
   render();
   dialog.showModal();

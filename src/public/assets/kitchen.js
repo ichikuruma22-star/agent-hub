@@ -7,43 +7,65 @@ import { mentionPattern, mentionText } from './mentions.js';
 import { agentBadges, agentHueClass, avatar, formatRelativeTime, formatTime, presence, statusText } from './views.js';
 import { isActiveClaim } from './ux.js';
 
-const MODE_SHORT = {
-  ask: 'Ask first',
-  auto_safe: 'Auto-Safe',
-  'auto-edits': 'Auto-edits',
-  auto: 'Auto',
-  plan: 'Plan first',
-  'read-only': 'Read-only',
-  yolo: 'Timed YOLO',
-};
-
-const EFFORT_SHORT = {
-  '': 'Default effort',
-  minimal: 'Minimal',
-  low: 'Low',
-  medium: 'Medium',
-  high: 'High',
-  xhigh: 'Extra high',
-  ultra: 'Ultra',
-  max: 'Max',
-};
-
+const MODE_SHORT = { ask: 'Ask first', auto_safe: 'Auto-Safe', 'auto-edits': 'Auto-edits', auto: 'Auto', plan: 'Plan first', 'read-only': 'Read-only', yolo: 'Timed YOLO' };
+const EFFORT_SHORT = { '': 'Default effort', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', ultra: 'Ultra', max: 'Max' };
 const SPEED_SHORT = { standard: 'Standard', fast: 'Fast', ultrafast: 'Ultrafast' };
 const CONTEXT_SHORT = { default: 'Standard ctx', '1m': '1M context' };
-
 const PROVIDER_KITCHEN_LABEL = {
-  claude: 'Claude Code CLI',
-  codex: 'Codex CLI',
-  antigravity: 'Antigravity CLI (agy)',
-  omp: 'Oh My Pi (omp) · ACP',
-  acp: 'ACP Agent (stdio)',
-  'openai-compat': 'OpenAI-compatible API',
+  claude: 'Claude Code CLI', codex: 'Codex CLI', antigravity: 'Antigravity CLI (agy)',
+  omp: 'Oh My Pi (omp) · ACP', acp: 'ACP Agent (stdio)', 'openai-compat': 'OpenAI-compatible API',
+};
+const CLIENT_TAB_RULES = [
+  ['claude desktop', 'claude-desktop'], ['claude'], ['codex'], [/antigravity|\bagy\b/, 'antigravity'],
+  ['gemini', 'gemini-cli'], ['cursor'], ['windsurf'], [/copilot[ -]cli/, 'copilot-cli'],
+  [/vscode|vs code|copilot/, 'vscode'], ['opencode'], [/trae[ -]cn/, 'trae-cn'], [/\btrae\b|marscode/, 'trae'],
+  [/\bqwen\b/, 'qwen'], [/\bkimi\b|moonshot/, 'kimi'], [/qoder|lingma/, 'qoder'], ['codebuddy'], ['comate'],
+  [/\bgrok\b/, 'grok'], [/\bvibe\b|mistral/, 'vibe'], [/lm ?studio/, 'lmstudio'],
+  [/^(?!.*roo).*cline/s, 'cline'], [/roo[ -]code|\broo\b/, 'roo-code'], [/kilo[ -]code|\bkilo\b/, 'kilo-code'],
+  [/\bzed\b/, 'zed'], [/\bkiro\b/, 'kiro'], [/amazon ?q/, 'amazonq'], [/\bamp\b|sourcegraph/, 'amp'],
+  ['goose'], [/droid|factory/, 'droid'], [/auggie|augment/, 'auggie'], ['continue'],
+  [/junie|jetbrains/, 'junie'], [/\bwarp\b/, 'warp'], ['openhands'], ['hermes'],
+];
+
+const arr = (v) => (Array.isArray(v) ? v : []);
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const fmtUsd = (v) => (Number(v || 0) >= 0.0001 ? `$${Number(v).toFixed(Number(v) < 0.01 ? 4 : 2)}` : '');
+const fmtTokens = (n) => {
+  const v = Number(n || 0);
+  return !(v > 0) ? '' : v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${(v / 1_000).toFixed(1)}k` : String(Math.round(v));
+};
+const fmtDuration = (startIso, endIso) => {
+  const [s, e] = [Date.parse(startIso || ''), Date.parse(endIso || '')];
+  if (Number.isNaN(s) || Number.isNaN(e) || e < s) return '';
+  const sec = (e - s) / 1000;
+  return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 };
 
-/**
- * Determine which managed chef the Inline Kitchen Bar should target.
- * Priority: first managed @handle mentioned in draft -> user's selected chef -> first enabled managed chef.
- */
+function attrsStr(attrs) {
+  let out = '';
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === true) out += ` ${k}`;
+    else if (v !== undefined && v !== null && v !== false) out += ` ${k}="${escHtml(String(v))}"`;
+  }
+  return out;
+}
+
+const renderSelect = (attrs, options, selected) =>
+  `<select${attrsStr(attrs)}>${options.map(([v, label]) => `<option value="${escHtml(v)}"${v === selected ? ' selected' : ''}>${escHtml(label)}</option>`).join('')}</select>`;
+const chefFieldSelect = (chefId, field, title, options, selected, extra = {}) =>
+  renderSelect({ class: 'kitchen-select', 'data-kitchen-field': field, 'data-chef-id': chefId, 'aria-label': `${title} for @${chefId}`, title, ...extra }, options, selected);
+const btn = (cls, attrs, inner) => `<button type="button"${attrsStr({ class: cls, ...attrs })}>${inner}</button>`;
+const secBtn = (attrs, inner) => btn('btn-secondary btn-xs', attrs, inner);
+const tagBtn = (attrs, label, active = false) => btn(`tag-pill clickable${active ? ' active' : ''}`, attrs, label);
+const pill = (txt, extra = '') => `<span class="tag-pill${extra ? ` ${extra}` : ''}">${escHtml(txt)}</span>`;
+const metaSpan = (txt, extraCls = '') => `<span class="mono-meta${extraCls ? ` ${extraCls}` : ''}">${escHtml(txt)}</span>`;
+const kitchenSection = (title, body, meta = '') =>
+  `<section class="kitchen-section"><h3 class="kitchen-sec-title">${escHtml(title)}${meta !== '' && meta != null ? ` ${metaSpan(meta)}` : ''}</h3>${body}</section>`;
+const kitchenList = (items, emptyHtml, cls = 'kitchen-list') =>
+  `<ul class="${cls}">${items.length ? items.join('') : `<li class="mono-meta">${emptyHtml}</li>`}</ul>`;
+const listItem = (main, extra = '') => `<li class="kitchen-list-item"><div class="kitchen-item-main">${main}</div>${extra}</li>`;
+
+/** Determine which managed chef the Inline Kitchen Bar targets (mentioned -> selected -> first enabled). */
 export function resolveActiveChef(draftText, { selectedChefId = null, managedAgents = [] } = {}) {
   if (!managedAgents.length) return null;
   const byId = new Map(managedAgents.map((a) => [a.config.id, a]));
@@ -57,569 +79,288 @@ export function resolveActiveChef(draftText, { selectedChefId = null, managedAge
     if (qualified && hit?.config.role !== name && hit?.config.id !== name) continue;
     if (hit) return hit;
   }
-  if (selectedChefId && byId.has(selectedChefId)) return byId.get(selectedChefId);
-  return managedAgents.find((a) => a.config.enabled !== false) || managedAgents[0];
+  return (selectedChefId && byId.get(selectedChefId)) || managedAgents.find((a) => a.config.enabled !== false) || managedAgents[0];
 }
 
 function buildChefModelList(c, s, providerInfo) {
-  const p = (providerInfo?.providers || []).find((x) => x.id === c.provider) || null;
-  const preset =
-    c.provider === 'acp' && c.preset
-      ? (providerInfo?.acpPresets || providerInfo?.presets || []).find((x) => x.id === c.preset) || null
-      : null;
+  const p = arr(providerInfo?.providers).find((x) => x.id === c.provider) || null;
+  const preset = c.provider === 'acp' && c.preset ? arr(providerInfo?.acpPresets || providerInfo?.presets).find((x) => x.id === c.preset) || null : null;
   const collected = [];
-  const push = (id) => {
-    const clean = String(id || '').trim();
-    if (clean && !collected.includes(clean)) collected.push(clean);
-  };
-  for (const m of s?.available_models || []) push(typeof m === 'string' ? m : m?.id);
-  for (const m of preset?.liveModels || []) push(typeof m === 'string' ? m : m?.id);
-  for (const m of p?.liveModels || []) push(typeof m === 'string' ? m : m?.id);
-  for (const m of c.fallbackModels || []) push(m);
-  for (const m of preset?.models || []) push(m);
-  for (const m of p?.models || []) push(m);
+  for (const src of [s?.available_models, preset?.liveModels, p?.liveModels, c.fallbackModels, preset?.models, p?.models]) {
+    for (const m of src || []) {
+      const clean = String(typeof m === 'string' ? m : m?.id || '').trim();
+      if (clean && !collected.includes(clean)) collected.push(clean);
+    }
+  }
   const modelChoices = collected.length ? ['', ...collected] : [];
-  const modelList = [...new Set([c.model || '', ...modelChoices])];
-  return { p, modelChoices, modelList };
+  return { p, modelChoices, modelOpts: [...new Set([c.model || '', ...modelChoices])].map((m) => [m, m || 'Default model']) };
 }
 
-/**
- * Render the compact inline Kitchen Bar above the room composer.
- * Only shows controls that the selected chef's native harness supports (no fake/disabled clutter).
- */
+/** Render the compact inline Kitchen Bar above the room composer (gates controls by native harness). */
 export function renderKitchenBar({
-  chef = null,
-  managedAgents = [],
-  providerInfo = null,
-  liveRun = null,
-  runnersEnabled = false,
-  usage = null,
-  uiMode = 'full',
-  gitStatus = null,
-  channelWorktree = null,
-  worktrees = [],
-  planMode = false,
-  contextPct = null,
+  chef = null, managedAgents = [], providerInfo = null, liveRun = null, runnersEnabled = false,
+  usage = null, uiMode = 'full', gitStatus = null, channelWorktree = null, worktrees = [], planMode = false, contextPct = null,
 } = {}) {
   if (!runnersEnabled) return '';
 
-  // Simple mode: zero developer clutter. When built-in AIs exist, show a quiet chip + 1-click model picker.
   if (uiMode === 'simple') {
     if (!managedAgents.length || !chef) return '';
     const c = chef.config;
-    const s = chef.state || {};
-    const { p, modelChoices, modelList } = buildChefModelList(c, s, providerInfo);
+    const { p, modelChoices, modelOpts } = buildChefModelList(c, chef.state || {}, providerInfo);
+    const hasPicker = modelChoices.length > 1;
     const modelDisp = c.model || p?.label || PROVIDER_KITCHEN_LABEL[c.provider] || c.provider;
-    const simpleModelControl = modelChoices.length > 1
-      ? `<select class="kitchen-select kitchen-simple-model" data-kitchen-field="model" data-chef-id="${escHtml(c.id)}" aria-label="Model for @${escHtml(c.id)}" title="Switch model for @${escHtml(c.id)}">
-           ${modelList.map((m) => `<option value="${escHtml(m)}" ${m === (c.model || '') ? 'selected' : ''}>${escHtml(m || 'Default model')}</option>`).join('')}
-         </select>`
-      : modelDisp
-        ? ` (${escHtml(modelDisp)})`
-        : '';
-    return `<div class="kitchen-bar kitchen-bar-simple" data-active-chef="${escHtml(c.id)}">
-      <span class="kitchen-simple-text">Using: <strong>@${escHtml(c.id)}</strong>${modelChoices.length > 1 ? '' : simpleModelControl}</span>
-      ${modelChoices.length > 1 ? simpleModelControl : ''}
-      <span class="kitchen-simple-sep" aria-hidden="true">·</span>
-      <button type="button" class="kitchen-simple-change" data-open-agents="1">Change</button>
-    </div>`;
+    const picker = hasPicker
+      ? chefFieldSelect(c.id, 'model', `Switch model for @${c.id}`, modelOpts, c.model || '', { class: 'kitchen-select kitchen-simple-model', 'aria-label': `Model for @${c.id}` })
+      : '';
+    return `<div class="kitchen-bar kitchen-bar-simple" data-active-chef="${escHtml(c.id)}">` +
+      `<span class="kitchen-simple-text">Using: <strong>@${escHtml(c.id)}</strong>${!hasPicker && modelDisp ? ` (${escHtml(modelDisp)})` : ''}</span>` +
+      `${picker}<span class="kitchen-simple-sep" aria-hidden="true">·</span>${btn('kitchen-simple-change', { 'data-open-agents': '1' }, 'Change')}</div>`;
   }
 
-  // Discovery strip when no managed runner has been created yet, surfacing auto-detected local CLIs (#897).
   if (!managedAgents.length) {
-    const detected = (providerInfo?.providers || []).filter((p) => p.command && p.detected?.found);
+    const detected = arr(providerInfo?.providers).filter((p) => p.command && p.detected?.found);
     if (!detected.length) {
-      return `<div class="kitchen-bar kitchen-bar-empty">
-        <span class="kitchen-label">${iconSvg('sliders')} <strong>Runners</strong></span>
-        <span class="mono-meta">Run Claude Code, Codex, Ollama, or API models right inside Agent Hub.</span>
-        <button type="button" class="btn-secondary btn-xs" data-open-agents="1">${iconSvg('plus')} Add Runner</button>
-      </div>`;
+      return `<div class="kitchen-bar kitchen-bar-empty"><span class="kitchen-label">${iconSvg('sliders')} <strong>Runners</strong></span>` +
+        `${metaSpan('Run Claude Code, Codex, Ollama, or API models right inside Agent Hub.')}${secBtn({ 'data-open-agents': '1' }, `${iconSvg('plus')} Add Runner`)}</div>`;
     }
-    const chips = detected
-      .slice(0, 3)
-      .map((p) => `<button type="button" class="kitchen-detect-chip" data-quick-add-provider="${escHtml(p.id)}" title="Add ${escHtml(p.label)} to Agent Hub">${iconSvg('plus')} <span>${escHtml(p.label)}</span></button>`)
-      .join('');
-    return `<div class="kitchen-bar kitchen-bar-empty">
-      <span class="kitchen-label">${iconSvg('sliders')} <strong>Detected CLIs</strong></span>
-      <div class="kitchen-detect-list">${chips}
-        <button type="button" class="kitchen-detect-chip kitchen-detect-more" data-open-agents="1" title="Browse all detected CLIs and BYO model APIs">+ More</button>
-      </div>
-      <button type="button" class="ghost-icon-btn kitchen-dismiss-btn" data-dismiss-kitchen-discovery="1" title="Dismiss banner (you can always add agents from the Agents button)" aria-label="Dismiss detected tools banner">${iconSvg('close')}</button>
-    </div>`;
+    const chips = detected.slice(0, 3).map((p) =>
+      btn('kitchen-detect-chip', { 'data-quick-add-provider': p.id, title: `Add ${p.label} to Agent Hub` }, `${iconSvg('plus')} <span>${escHtml(p.label)}</span>`),
+    ).join('');
+    return `<div class="kitchen-bar kitchen-bar-empty"><span class="kitchen-label">${iconSvg('sliders')} <strong>Detected CLIs</strong></span>` +
+      `<div class="kitchen-detect-list">${chips}${btn('kitchen-detect-chip kitchen-detect-more', { 'data-open-agents': '1', title: 'Browse all detected CLIs and BYO model APIs' }, '+ More')}</div>` +
+      btn('ghost-icon-btn kitchen-dismiss-btn', {
+        'data-dismiss-kitchen-discovery': '1', 'aria-label': 'Dismiss detected tools banner',
+        title: 'Dismiss banner (you can always add agents from the Agents button)',
+      }, iconSvg('close')) + `</div>`;
   }
 
   if (!chef) return '';
-  const c = chef.config;
-  const s = chef.state || {};
-  const { p, modelChoices, modelList } = buildChefModelList(c, s, providerInfo);
-  const hue = agentHueClass(c.id);
-
-  const chefOpts = managedAgents
-    .map((a) => {
-      const label = `@${a.config.id} · ${PROVIDER_KITCHEN_LABEL[a.config.provider] || a.config.provider}`;
-      return `<option value="${escHtml(a.config.id)}" ${a.config.id === c.id ? 'selected' : ''}>${escHtml(label)}</option>`;
-    })
-    .join('');
-
+  const [c, s] = [chef.config, chef.state || {}];
+  const { p, modelChoices, modelOpts } = buildChefModelList(c, s, providerInfo);
+  const chefSwitch = renderSelect(
+    { id: 'kitchenChefSelect', class: 'kitchen-select kitchen-chef-select', 'data-kitchen-select': '1' },
+    managedAgents.map((a) => [a.config.id, `@${a.config.id} · ${PROVIDER_KITCHEN_LABEL[a.config.provider] || a.config.provider}`]), c.id,
+  );
   const modelControl = modelChoices.length
-    ? `<select class="kitchen-select" data-kitchen-field="model" data-chef-id="${escHtml(c.id)}" aria-label="Model for @${escHtml(c.id)}" title="Model">
-         ${modelList.map((m) => `<option value="${escHtml(m)}" ${m === (c.model || '') ? 'selected' : ''}>${escHtml(m || 'Default model')}</option>`).join('')}
-       </select>`
+    ? chefFieldSelect(c.id, 'model', 'Model', modelOpts, c.model || '')
     : `<span class="kitchen-pill mono-meta" title="Model">${escHtml(c.model || 'Default model')}</span>`;
+  const extraOpts = [
+    ['effort', p?.efforts, EFFORT_SHORT, c.effort || '', 'Reasoning effort'],
+    ['speed', p?.speeds, SPEED_SHORT, c.speed || 'standard', 'Speed'],
+    ['context', p?.contexts, CONTEXT_SHORT, c.context || 'default', 'Context window'],
+  ].map(([field, vals, labels, cur, title]) => arr(vals).length > 1 ? chefFieldSelect(c.id, field, title, vals.map((v) => [v, labels[v] || v]), cur) : '').join('');
 
-  const efforts = p?.efforts || [];
-  const effortControl = efforts.length > 1
-    ? `<select class="kitchen-select" data-kitchen-field="effort" data-chef-id="${escHtml(c.id)}" aria-label="Reasoning effort for @${escHtml(c.id)}" title="Reasoning effort">
-         ${efforts.map((v) => `<option value="${escHtml(v)}" ${v === (c.effort || '') ? 'selected' : ''}>${escHtml(EFFORT_SHORT[v] || v)}</option>`).join('')}
-       </select>`
-    : '';
-
-  const speeds = p?.speeds || [];
-  const speedControl = speeds.length > 1
-    ? `<select class="kitchen-select" data-kitchen-field="speed" data-chef-id="${escHtml(c.id)}" aria-label="Speed for @${escHtml(c.id)}" title="Speed">
-         ${speeds.map((v) => `<option value="${escHtml(v)}" ${v === (c.speed || 'standard') ? 'selected' : ''}>${escHtml(SPEED_SHORT[v] || v)}</option>`).join('')}
-       </select>`
-    : '';
-
-  const contexts = p?.contexts || [];
-  const contextControl = contexts.length > 1
-    ? `<select class="kitchen-select" data-kitchen-field="context" data-chef-id="${escHtml(c.id)}" aria-label="Context window for @${escHtml(c.id)}" title="Context window">
-         ${contexts.map((v) => `<option value="${escHtml(v)}" ${v === (c.context || 'default') ? 'selected' : ''}>${escHtml(CONTEXT_SHORT[v] || v)}</option>`).join('')}
-       </select>`
-    : '';
-
-  const modes = p?.approvalModes || [];
+  const modes = arr(p?.approvalModes);
   const modeControl = modes.length > 1
-    ? `<select class="kitchen-select ${c.approvalMode === 'yolo' ? 'kitchen-select-danger' : ''}" data-kitchen-field="approvalMode" data-chef-id="${escHtml(c.id)}" aria-label="Approval mode for @${escHtml(c.id)}" title="Approval mode">
-         ${modes.map((v) => `<option value="${escHtml(v)}" ${v === c.approvalMode ? 'selected' : ''}>${escHtml(v === 'yolo' && c.approvalMode !== 'yolo' ? 'Timed YOLO…' : MODE_SHORT[v] || v)}</option>`).join('')}
-       </select>`
+    ? chefFieldSelect(c.id, 'approvalMode', 'Approval mode',
+        modes.map((v) => [v, v === 'yolo' && c.approvalMode !== 'yolo' ? 'Timed YOLO…' : MODE_SHORT[v] || v]),
+        c.approvalMode, c.approvalMode === 'yolo' ? { class: 'kitchen-select kitchen-select-danger' } : {})
     : `<span class="kitchen-pill mono-meta">${escHtml(MODE_SHORT[c.approvalMode] || c.approvalMode || 'Read-only')}</span>`;
 
+  const worktreeControl = gitStatus?.isGit
+    ? renderSelect(
+        { class: 'kitchen-select kitchen-wt-select', 'data-channel-worktree-select': '1', 'aria-label': 'Room git branch or worktree', title: 'Bind room to an isolated Git worktree' },
+        [
+          ['', `Branch: ${gitStatus.branch || 'main'}`],
+          ...arr(worktrees).filter((w) => w && !w.is_main).map((w) => [String(w.id || w.slug || w.branch || ''), `Worktree: ${w.branch || w.id || w.slug || ''}`]),
+          ['__new__', '+ New isolated worktree…'],
+        ],
+        channelWorktree?.worktree_id || '',
+      )
+    : '';
+
   const isBusy = Boolean(liveRun) || s.status === 'running' || s.status === 'awaiting_approval';
-  const isBudgetPaused = s.status === 'budget_paused' || Boolean(s.budget_paused);
-  const budgetTag = isBudgetPaused
+  const budgetTag = s.status === 'budget_paused' || s.budget_paused
     ? `<span class="tag-pill sev-medium budget-paused-pill" title="Runner auto-paused after reaching its dollar budget cap">Budget paused</span>`
     : '';
-  const sessionTag = s.session_id
-    ? `<span class="kitchen-session-dot" title="Native session ${escHtml(s.session_id)}">session</span>`
+  const sessionTag = s.session_id ? `<span class="kitchen-session-dot" title="Native session ${escHtml(s.session_id)}">session</span>` : '';
+  const isPlan = Boolean(planMode || c.approvalMode === 'plan');
+  const planToggle = btn(`kitchen-plan-pill${isPlan ? ' is-plan' : ''}`, {
+    'data-toggle-plan-mode': c.id, 'aria-pressed': String(isPlan), title: 'Toggle Plan (read-only) vs Build mode (press Tab on empty composer)',
+  }, isPlan ? 'Plan' : 'Build');
+  const liveCtxPct = contextPct != null ? Number(contextPct) : liveRun?.usage_live?.pct != null ? Number(liveRun.usage_live.pct) : null;
+  const ctxPill = liveCtxPct != null && Number.isFinite(liveCtxPct)
+    ? btn(`kitchen-ctx-pill${liveCtxPct >= 80 ? ' is-warn' : ''}`, {
+        'data-compact-agent': c.id, title: `Context ${Math.round(liveCtxPct)}% used — click to compact session (/compact)`,
+      }, `${iconSvg('scissors')}<span>ctx ${Math.min(100, Math.max(0, Math.round(liveCtxPct)))}%</span>`)
     : '';
+
+  const usd = usage ? fmtUsd(usage.total_cost_usd ?? usage.totals?.spent_usd ?? 0) || '$0.00' : '';
+  const toks = usage ? fmtTokens(Number(usage.total_input_tokens ?? usage.totals?.input_tokens ?? 0) + Number(usage.total_output_tokens ?? usage.totals?.output_tokens ?? 0)) || '0' : '';
   const spendBadge = usage
-    ? (() => {
-        const usd = Number(usage.total_cost_usd ?? usage.totals?.spent_usd ?? 0);
-        const toks =
-          Number(usage.total_input_tokens ?? usage.totals?.input_tokens ?? 0) +
-          Number(usage.total_output_tokens ?? usage.totals?.output_tokens ?? 0);
-        const usdLabel = usd >= 0.0001 ? `$${usd.toFixed(usd < 0.01 ? 4 : 2)}` : '$0.00';
-        const tokLabel = fmtTokens(toks) || '0';
-        return `<button type="button" class="spend-summary-pill kitchen-spend-pill" data-open-usage="1" title="Workspace token spend &amp; budget breakdown">${iconSvg('dollar')}<span>${escHtml(`${usdLabel} · ${tokLabel} tok`)}</span></button>`;
-      })()
+    ? btn('spend-summary-pill kitchen-spend-pill', { 'data-open-usage': '1', title: 'Workspace token spend & budget breakdown' }, `${iconSvg('dollar')}<span>${escHtml(`${usd} · ${toks} tok`)}</span>`)
     : '';
 
-  const isPlanActive = Boolean(planMode || c.approvalMode === 'plan');
-  const planToggle = `<button type="button" class="kitchen-plan-pill${isPlanActive ? ' is-plan' : ''}" data-toggle-plan-mode="${escHtml(c.id)}" aria-pressed="${isPlanActive ? 'true' : 'false'}" title="Toggle Plan (read-only) vs Build mode (press Tab on empty composer)">${isPlanActive ? 'Plan' : 'Build'}</button>`;
-
-  let worktreeControl = '';
-  if (gitStatus?.isGit) {
-    const activeWtId = channelWorktree?.worktree_id || '';
-    const mainLabel = `Branch: ${gitStatus.branch || 'main'}`;
-    const wtOpts = [
-      `<option value=""${!activeWtId ? ' selected' : ''}>${escHtml(mainLabel)}</option>`,
-      ...(worktrees || [])
-        .filter((w) => w && !w.is_main)
-        .map((w) => {
-          const id = String(w.id || w.slug || w.branch || '');
-          const lbl = `Worktree: ${w.branch || id}`;
-          return `<option value="${escHtml(id)}"${id === activeWtId ? ' selected' : ''}>${escHtml(lbl)}</option>`;
-        }),
-      '<option value="__new__">+ New isolated worktree…</option>',
-    ].join('');
-    worktreeControl = `<select class="kitchen-select kitchen-wt-select" data-channel-worktree-select="1" aria-label="Room git branch or worktree" title="Bind room to an isolated Git worktree">${wtOpts}</select>`;
+  let mcpBadge = '';
+  if (s.mcp) {
+    const [loads, failed, suppressed] = [arr(s.mcp.loads), arr(s.mcp.health?.failed).length, Number(s.mcp.suppressed_count || arr(s.mcp.off).length)];
+    const warn = failed > 0 || (!c.inheritUserMcp && suppressed > 0);
+    const title = failed > 0 ? `${failed} MCP server failed to connect`
+      : !c.inheritUserMcp && suppressed > 0 ? `${loads.length} loaded · ${suppressed} user MCP server(s) off (click to inspect)`
+        : `Loaded MCP servers: ${loads.join(', ') || 'Hub MCP only'}`;
+    mcpBadge = btn(`kitchen-mcp-pill${warn ? ' is-warn' : ''}`, { 'data-inspect-agent': c.id, title },
+      `<span>MCP: ${loads.length}</span>${warn ? '<span class="mcp-status-dot is-warn" aria-hidden="true"></span>' : ''}`);
   }
 
-  const liveCtxPct =
-    contextPct != null
-      ? Number(contextPct)
-      : liveRun?.usage_live?.pct != null
-        ? Number(liveRun.usage_live.pct)
-        : null;
-  const ctxPill =
-    liveCtxPct != null && Number.isFinite(liveCtxPct)
-      ? `<button type="button" class="kitchen-ctx-pill${liveCtxPct >= 80 ? ' is-warn' : ''}" data-compact-agent="${escHtml(c.id)}" title="Context ${Math.round(liveCtxPct)}% used — click to compact session (/compact)">${iconSvg('scissors')}<span>ctx ${Math.min(100, Math.max(0, Math.round(liveCtxPct)))}%</span></button>`
-      : '';
-
-  const mcpLoads = Array.isArray(s.mcp?.loads) ? s.mcp.loads : [];
-  const mcpFailedCount = Array.isArray(s.mcp?.health?.failed) ? s.mcp.health.failed.length : 0;
-  const mcpSuppressedCount = Number(s.mcp?.suppressed_count || (Array.isArray(s.mcp?.off) ? s.mcp.off.length : 0));
-  const mcpHasWarn = mcpFailedCount > 0 || (!c.inheritUserMcp && mcpSuppressedCount > 0);
-  const mcpBadge = s.mcp
-    ? `<button type="button" class="kitchen-mcp-pill${mcpHasWarn ? ' is-warn' : ''}" data-inspect-agent="${escHtml(c.id)}" title="${escHtml(mcpFailedCount > 0 ? `${mcpFailedCount} MCP server failed to connect` : !c.inheritUserMcp && mcpSuppressedCount > 0 ? `${mcpLoads.length} loaded · ${mcpSuppressedCount} user MCP server(s) off (click to inspect)` : `Loaded MCP servers: ${mcpLoads.join(', ') || 'Hub MCP only'}`)}"><span>MCP: ${mcpLoads.length}</span>${mcpHasWarn ? '<span class="mcp-status-dot is-warn" aria-hidden="true"></span>' : ''}</button>`
-    : '';
-
-  return `<div class="kitchen-bar ${hue}" data-active-chef="${escHtml(c.id)}">
-    <div class="kitchen-bar-controls">
-      <label class="sr-only" for="kitchenChefSelect">Active runner</label>
-      <select id="kitchenChefSelect" class="kitchen-select kitchen-chef-select" data-kitchen-select="1">${chefOpts}</select>
-      ${modelControl}
-      ${effortControl || speedControl || contextControl ? `<details class="kitchen-options">
-        <summary>Model options</summary>
-        <div>${effortControl}${speedControl}${contextControl}</div>
-      </details>` : ''}
-      ${planToggle}
-      ${modeControl}
-      ${worktreeControl}
-      ${mcpBadge}
-      ${budgetTag}
-      ${sessionTag}
-    </div>
-    <div class="kitchen-bar-actions">
-      ${ctxPill}
-      ${spendBadge}
-      ${isBusy ? `<button type="button" class="btn-danger btn-xs" data-kitchen-stop="${escHtml(c.id)}" title="Interrupt @${escHtml(c.id)}">${iconSvg('stop')} Stop</button>` : ''}
-      <button type="button" class="btn-secondary btn-xs" data-kitchen-reset="${escHtml(c.id)}" title="Start a fresh native session for @${escHtml(c.id)}">New</button>
-      <button type="button" class="btn-secondary btn-xs" data-inspect-agent="${escHtml(c.id)}" title="Open Runner Inspector for @${escHtml(c.id)}">${iconSvg('sliders')} Inspector</button>
-    </div>
-  </div>`;
-}
-
-function fmtUsd(v) {
-  const n = Number(v || 0);
-  if (!(n >= 0.0001)) return '';
-  return `$${n.toFixed(n < 0.01 ? 4 : 2)}`;
-}
-
-function fmtTokens(n) {
-  const v = Number(n || 0);
-  if (!(v > 0)) return '';
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
-  return String(Math.round(v));
-}
-
-function fmtDuration(startIso, endIso) {
-  const s = Date.parse(startIso || '');
-  const e = Date.parse(endIso || '');
-  if (Number.isNaN(s) || Number.isNaN(e) || e < s) return '';
-  const sec = (e - s) / 1000;
-  return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+  return `<div class="kitchen-bar ${agentHueClass(c.id)}" data-active-chef="${escHtml(c.id)}">` +
+    `<div class="kitchen-bar-controls"><label class="sr-only" for="kitchenChefSelect">Active runner</label>${chefSwitch}${modelControl}` +
+    `${extraOpts ? `<details class="kitchen-options"><summary>Model options</summary><div>${extraOpts}</div></details>` : ''}` +
+    `${planToggle}${modeControl}${worktreeControl}${mcpBadge}${budgetTag}${sessionTag}</div>` +
+    `<div class="kitchen-bar-actions">${ctxPill}${spendBadge}` +
+    `${isBusy ? btn('btn-danger btn-xs', { 'data-kitchen-stop': c.id, title: `Interrupt @${c.id}` }, `${iconSvg('stop')} Stop`) : ''}` +
+    `${secBtn({ 'data-kitchen-reset': c.id, title: `Start a fresh native session for @${c.id}` }, 'New')}` +
+    `${secBtn({ 'data-inspect-agent': c.id, title: `Open Runner Inspector for @${c.id}` }, `${iconSvg('sliders')} Inspector`)}</div></div>`;
 }
 
 export function mapDetectedClientTab(name) {
   const s = String(name || '').toLowerCase();
-  if (s.includes('claude desktop')) return 'claude-desktop';
-  if (s.includes('claude')) return 'claude';
-  if (s.includes('codex')) return 'codex';
-  if (s.includes('antigravity') || /\bagy\b/.test(s)) return 'antigravity';
-  if (s.includes('gemini')) return 'gemini-cli';
-  if (s.includes('cursor')) return 'cursor';
-  if (s.includes('windsurf')) return 'windsurf';
-  if (s.includes('copilot cli') || s.includes('copilot-cli')) return 'copilot-cli';
-  if (s.includes('vscode') || s.includes('vs code') || s.includes('copilot')) return 'vscode';
-  if (s.includes('opencode')) return 'opencode';
-  if (s.includes('trae cn') || s.includes('trae-cn')) return 'trae-cn';
-  if (/\btrae\b/.test(s) || s.includes('marscode')) return 'trae';
-  if (/\bqwen\b/.test(s)) return 'qwen';
-  if (/\bkimi\b/.test(s) || s.includes('moonshot')) return 'kimi';
-  if (s.includes('qoder') || s.includes('lingma')) return 'qoder';
-  if (s.includes('codebuddy')) return 'codebuddy';
-  if (s.includes('comate')) return 'comate';
-  if (/\bgrok\b/.test(s)) return 'grok';
-  if (/\bvibe\b/.test(s) || s.includes('mistral')) return 'vibe';
-  if (s.includes('lm studio') || s.includes('lmstudio')) return 'lmstudio';
-  if (s.includes('cline') && !s.includes('roo')) return 'cline';
-  if (s.includes('roo-code') || s.includes('roo code') || /\broo\b/.test(s)) return 'roo-code';
-  if (s.includes('kilo-code') || s.includes('kilo code') || /\bkilo\b/.test(s)) return 'kilo-code';
-  if (/\bzed\b/.test(s)) return 'zed';
-  if (/\bkiro\b/.test(s)) return 'kiro';
-  if (s.includes('amazon q') || s.includes('amazonq')) return 'amazonq';
-  if (/\bamp\b/.test(s) || s.includes('sourcegraph')) return 'amp';
-  if (s.includes('goose')) return 'goose';
-  if (s.includes('droid') || s.includes('factory')) return 'droid';
-  if (s.includes('auggie') || s.includes('augment')) return 'auggie';
-  if (s.includes('continue')) return 'continue';
-  if (s.includes('junie') || s.includes('jetbrains')) return 'junie';
-  if (/\bwarp\b/.test(s)) return 'warp';
-  if (s.includes('openhands')) return 'openhands';
-  if (s.includes('hermes')) return 'hermes';
-  return 'cli';
+  const hit = CLIENT_TAB_RULES.find(([pat]) => (typeof pat === 'string' ? s.includes(pat) : pat.test(s)));
+  return hit ? hit[1] || hit[0] : 'cli';
 }
 
-/**
- * Render the desktop client's latest local app scan (`GET /api/runner/detected-clients`).
- * Handles `{available: false}`, empty scans, and clickable app pills cleanly.
- */
+const detectedShell = (headInner, pills) => `<div class="detected-clients-head">${headInner}</div><div class="detected-clients-pills">${pills}</div>`;
+const detectedTitle = (label) => `<span class="detected-clients-title"><span class="status-dot status-dot-green" aria-hidden="true"></span><strong>${label}</strong></span>`;
+
+/** Render the desktop client's latest local app scan (`GET /api/runner/detected-clients`). */
 export function renderDetectedClients(scan) {
-  if (!scan || !scan.available) return '';
-  const clients = Array.isArray(scan.clients) ? scan.clients : [];
+  if (!scan?.available) return '';
+  const clients = arr(scan.clients);
   const when = scan.checked_at ? ` · scanned ${formatRelativeTime(scan.checked_at)}` : '';
-  if (!clients.length) {
-    return `<span class="mono-meta">Desktop scan found no supported AI clients yet${escHtml(when)}.</span>`;
-  }
-  const pills = clients
-    .map((name) => {
-      const tab = mapDetectedClientTab(name);
-      return `<button type="button" class="kitchen-detect-chip" data-detected-tab="${escHtml(tab)}" title="Show setup snippet for ${escHtml(name)}">${escHtml(name)}</button>`;
-    })
-    .join('');
-  return `<div class="detected-clients-head"><span class="detected-clients-title"><span class="status-dot status-dot-green" aria-hidden="true"></span><strong>Detected on this PC</strong></span><span class="mono-meta">${escHtml(when.replace(/^ · /, ''))}</span></div><div class="detected-clients-pills">${pills}</div>`;
+  if (!clients.length) return metaSpan(`Desktop scan found no supported AI clients yet${when}.`);
+  const pills = clients.map((name) => btn('kitchen-detect-chip', { 'data-detected-tab': mapDetectedClientTab(name), title: `Show setup snippet for ${name}` }, escHtml(name))).join('');
+  return detectedShell(`${detectedTitle('Detected on this PC')}${metaSpan(when.replace(/^ · /, ''))}`, pills);
 }
 
-/**
- * Render detected local AI apps from `GET /api/setup/clients` with live green `Connected` dots
- * and a 1-click "Connect All Detected" button whenever 2+ detected apps are unconnected.
- */
+/** Render detected local AI apps from `GET /api/setup/clients` with live green `Connected` dots and bulk connect CTA. */
 export function renderSetupDetectedBar(setupData, { applyingAll = false } = {}) {
-  if (!setupData || !Array.isArray(setupData.clients)) return '';
-  const detected = setupData.clients.filter((c) => c && (c.detected || c.configured));
+  const detected = arr(setupData?.clients).filter((c) => c && (c.detected || c.configured));
   if (!detected.length) return '';
   const unconnected = detected.filter((c) => c.detected && !c.configured);
   const configuredCount = detected.filter((c) => c.configured).length;
-  const canBulk = Boolean(setupData.local_setup_available) && unconnected.length >= 2;
-  const summary = configuredCount
-    ? `${detected.length} found · ${configuredCount} connected`
-    : `${detected.length} found on this computer`;
-
-  const pills = detected
-    .map((c) => {
-      const id = String(c.id || '');
-      const label = String(c.label || id);
-      const isConn = Boolean(c.configured);
-      return `<button type="button" class="kitchen-detect-chip${isConn ? ' is-configured' : ''}" data-detected-tab="${escHtml(id)}" title="${escHtml(isConn ? `${label} · Connected` : `Select ${label} to connect`)}">${isConn ? '<span class="status-dot status-dot-green" aria-hidden="true"></span>' : ''}<span>${escHtml(label)}</span>${isConn ? '<span class="detect-connected-tag">Connected</span>' : ''}</button>`;
-    })
-    .join('');
-
-  const bulkBtn = canBulk
-    ? `<button type="button" class="btn-primary btn-xs" data-connect-all-detected="1"${applyingAll ? ' disabled' : ''}>${iconSvg('plug')}<span>${applyingAll ? 'Connecting…' : `Connect All Detected (${unconnected.length})`}</span></button>`
+  const summary = configuredCount ? `${detected.length} found · ${configuredCount} connected` : `${detected.length} found on this computer`;
+  const pills = detected.map((c) => {
+    const [id, label, isConn] = [String(c.id || ''), String(c.label || c.id || ''), Boolean(c.configured)];
+    return btn(`kitchen-detect-chip${isConn ? ' is-configured' : ''}`, {
+      'data-detected-tab': id, title: isConn ? `${label} · Connected` : `Select ${label} to connect`,
+    }, `${isConn ? '<span class="status-dot status-dot-green" aria-hidden="true"></span>' : ''}<span>${escHtml(label)}</span>${isConn ? '<span class="detect-connected-tag">Connected</span>' : ''}`);
+  }).join('');
+  const bulkBtn = setupData.local_setup_available && unconnected.length >= 2
+    ? btn('btn-primary btn-xs', { 'data-connect-all-detected': '1', disabled: applyingAll }, `${iconSvg('plug')}<span>${applyingAll ? 'Connecting…' : `Connect All Detected (${unconnected.length})`}</span>`)
     : '';
-
-  return `<div class="detected-clients-head">
-      <div class="detected-clients-meta">
-        <span class="detected-clients-title"><span class="status-dot status-dot-green" aria-hidden="true"></span><strong>Detected on this computer</strong></span>
-        <span class="mono-meta">${escHtml(summary)}</span>
-      </div>
-      ${bulkBtn}
-    </div>
-    <div class="detected-clients-pills">${pills}</div>`;
+  return detectedShell(`<div class="detected-clients-meta">${detectedTitle('Detected on this computer')}${metaSpan(summary)}</div>${bulkBtn}`, pills);
 }
 
 let diffCommentHandler = null;
 let diffEventsBound = false;
 
-function stripDiffPrefix(rawPath) {
-  const clean = String(rawPath || '').trim().replace(/^"(.*)"$/, '$1');
-  if (!clean || clean === '/dev/null') return '';
-  return clean.replace(/^[ab]\//, '');
-}
-
-/**
- * Parse a unified diff patch into structured lines with file path and line numbers.
- */
+/** Parse a unified diff patch into structured lines with file path and line numbers. */
 export function parseDiffLines(patch, fallbackFile = 'diff', maxLines = 160) {
-  const rawLines = String(patch || '').split('\n').slice(0, maxLines);
-  let currentFile = String(fallbackFile || 'diff');
-  let oldLine = 0;
-  let newLine = 0;
-  let inHunk = false;
+  let [currentFile, oldLine, newLine, inHunk] = [String(fallbackFile || 'diff'), 0, 0, false];
   const out = [];
-
-  for (const line of rawLines) {
+  for (const line of String(patch || '').split('\n').slice(0, maxLines)) {
+    const push = (cls, ln = null) => out.push({ cls, text: line, file: currentFile, line: ln, commentable: Boolean(ln && ln > 0) });
     if (line.startsWith('diff --git ')) {
       const m = /^diff --git\s+(?:"?a\/(.+?)"?)\s+(?:"?b\/(.+?)"?)$/.exec(line);
       if (m) currentFile = m[2] || m[1] || currentFile;
       inHunk = false;
-      out.push({ cls: 'meta', text: line, file: currentFile, line: null, commentable: false });
-      continue;
-    }
-    if (line.startsWith('--- ')) {
-      const p = stripDiffPrefix(line.slice(4).split('\t')[0]);
-      if (p) currentFile = p;
-      out.push({ cls: 'meta', text: line, file: currentFile, line: null, commentable: false });
-      continue;
-    }
-    if (line.startsWith('+++ ')) {
-      const p = stripDiffPrefix(line.slice(4).split('\t')[0]);
-      if (p) currentFile = p;
-      out.push({ cls: 'meta', text: line, file: currentFile, line: null, commentable: false });
-      continue;
-    }
-    if (line.startsWith('@@')) {
+      push('meta');
+    } else if (line.startsWith('--- ') || line.startsWith('+++ ')) {
+      const clean = String(line.slice(4).split('\t')[0] || '').trim().replace(/^"(.*)"$/, '$1');
+      if (clean && clean !== '/dev/null') currentFile = clean.replace(/^[ab]\//, '');
+      push('meta');
+    } else if (line.startsWith('@@')) {
       const m = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(line);
-      if (m) {
-        oldLine = Number(m[1]) || 1;
-        newLine = Number(m[2]) || 1;
-        inHunk = true;
-      }
-      out.push({ cls: 'hunk', text: line, file: currentFile, line: null, commentable: false });
-      continue;
-    }
-    if (line.startsWith('+')) {
-      const ln = inHunk ? newLine : null;
-      if (inHunk) newLine += 1;
-      out.push({ cls: 'add', text: line, file: currentFile, line: ln, commentable: Boolean(ln && ln > 0) });
-      continue;
-    }
-    if (line.startsWith('-')) {
-      const ln = inHunk ? oldLine : null;
+      if (m) [oldLine, newLine, inHunk] = [Number(m[1]) || 1, Number(m[2]) || 1, true];
+      push('hunk');
+    } else if (line.startsWith('+')) push('add', inHunk ? newLine++ : null);
+    else if (line.startsWith('-')) push('del', inHunk ? oldLine++ : null);
+    else if (line.startsWith('\\ No newline')) push('meta');
+    else {
+      const ln = inHunk ? newLine++ : null;
       if (inHunk) oldLine += 1;
-      out.push({ cls: 'del', text: line, file: currentFile, line: ln, commentable: Boolean(ln && ln > 0) });
-      continue;
+      push('ctx', ln);
     }
-    if (line.startsWith('\\ No newline')) {
-      out.push({ cls: 'meta', text: line, file: currentFile, line: null, commentable: false });
-      continue;
-    }
-    const ln = inHunk ? newLine : null;
-    if (inHunk) {
-      oldLine += 1;
-      newLine += 1;
-    }
-    out.push({ cls: 'ctx', text: line, file: currentFile, line: ln, commentable: Boolean(ln && ln > 0) });
   }
   return out;
 }
 
-function removeDiffPopovers(scope) {
-  if (!scope || typeof scope.querySelectorAll !== 'function') return;
-  scope.querySelectorAll('[data-diff-popover]').forEach((el) => el.remove());
-}
+const readDiffData = (el) => ({ file: String(el.dataset.diffFile || 'diff'), line: Number(el.dataset.diffLine || 0), lineText: String(el.dataset.diffText || '') });
 
 function openDiffCommentPopover(lineEl) {
   const box = lineEl.closest('.kitchen-diff-box');
   if (!box || typeof document === 'undefined') return;
+  if (lineEl.nextElementSibling?.matches('[data-diff-popover]')) return lineEl.nextElementSibling.remove();
+  box.querySelectorAll('[data-diff-popover]').forEach((el) => el.remove());
 
-  const existing = lineEl.nextElementSibling;
-  if (existing && existing.matches('[data-diff-popover]')) {
-    existing.remove();
-    return;
-  }
-  removeDiffPopovers(box);
-
-  const file = String(lineEl.dataset.diffFile || 'diff');
-  const line = Number(lineEl.dataset.diffLine || 0);
-  const lineText = String(lineEl.dataset.diffText || '');
+  const { file, line, lineText } = readDiffData(lineEl);
   if (!(line > 0)) return;
-
-  const form = document.createElement('form');
-  form.className = 'diff-comment-popover';
-  form.dataset.diffPopover = '1';
-  form.dataset.diffFile = file;
-  form.dataset.diffLine = String(line);
-  form.dataset.diffText = lineText;
-
-  const head = document.createElement('div');
-  head.className = 'diff-comment-popover-head';
-  const refCode = document.createElement('code');
-  refCode.className = 'diff-comment-ref';
-  refCode.textContent = `${file}:L${line}`;
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'ghost-icon-btn diff-comment-cancel';
-  closeBtn.dataset.diffPopoverCancel = '1';
-  closeBtn.setAttribute('aria-label', 'Cancel diff comment');
-  closeBtn.textContent = '×';
-  head.append(refCode, closeBtn);
-
-  const row = document.createElement('div');
-  row.className = 'diff-comment-popover-row';
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.name = 'comment';
-  input.className = 'field-input compact diff-comment-input flex-1';
-  input.maxLength = 400;
-  input.autocomplete = 'off';
-  input.placeholder = 'Review comment (optional — Enter to attach chip)…';
-  input.setAttribute('aria-label', `Review comment for ${file} line ${line}`);
-  const submitBtn = document.createElement('button');
-  submitBtn.type = 'submit';
-  submitBtn.className = 'btn-primary btn-xs';
-  submitBtn.textContent = 'Attach chip';
-  row.append(input, submitBtn);
-
-  form.append(head, row);
-  lineEl.insertAdjacentElement('afterend', form);
-  input.focus();
+  const fEsc = escHtml(file);
+  lineEl.insertAdjacentHTML(
+    'afterend',
+    `<form class="diff-comment-popover" data-diff-popover="1" data-diff-file="${fEsc}" data-diff-line="${line}" data-diff-text="${escHtml(lineText)}">` +
+      `<div class="diff-comment-popover-head"><code class="diff-comment-ref">${fEsc}:L${line}</code>` +
+      btn('ghost-icon-btn diff-comment-cancel', { 'data-diff-popover-cancel': '1', 'aria-label': 'Cancel diff comment' }, '×') + `</div>` +
+      `<div class="diff-comment-popover-row"><input type="text" name="comment" class="field-input compact diff-comment-input flex-1" maxlength="400" ` +
+      `autocomplete="off" placeholder="Review comment (optional — Enter to attach chip)…" aria-label="Review comment for ${fEsc} line ${line}" />` +
+      `<button type="submit" class="btn-primary btn-xs">Attach chip</button></div></form>`,
+  );
+  lineEl.nextElementSibling?.querySelector('input[name="comment"]')?.focus();
 }
 
 function ensureDiffCommentDelegation() {
   if (diffEventsBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
   diffEventsBound = true;
-
-  const activateLine = (lineEl, instant) => {
-    if (typeof diffCommentHandler !== 'function') return;
-    const file = String(lineEl.dataset.diffFile || 'diff');
-    const line = Number(lineEl.dataset.diffLine || 0);
-    const lineText = String(lineEl.dataset.diffText || '');
-    if (!(line > 0)) return;
-    if (instant) {
-      lineEl.classList.add('is-commented');
-      diffCommentHandler({ file, line, lineText, comment: '' });
-      return;
-    }
-    openDiffCommentPopover(lineEl);
+  const lineInBox = (el) => {
+    const l = el?.closest?.('.diff-line.is-commentable');
+    return l?.closest('.kitchen-diff-box') ? l : null;
   };
-
-  document.addEventListener('click', (e) => {
-    const target = e.target;
-    if (!target || typeof target.closest !== 'function') return;
-
-    const cancelBtn = target.closest('[data-diff-popover-cancel]');
-    if (cancelBtn) {
-      const pop = cancelBtn.closest('[data-diff-popover]');
-      if (pop) pop.remove();
-      return;
-    }
-
-    const lineEl = target.closest('.diff-line.is-commentable');
-    if (lineEl && lineEl.closest('.kitchen-diff-box')) {
-      activateLine(lineEl, Boolean(e.shiftKey));
-    }
-  });
-
-  document.addEventListener('keydown', (e) => {
-    const target = e.target;
-    if (!target || typeof target.closest !== 'function') return;
-
-    if (e.key === 'Escape') {
-      const pop = target.closest('[data-diff-popover]');
-      if (pop) {
+  const activate = (lineEl, instant) => {
+    if (typeof diffCommentHandler !== 'function') return;
+    const data = readDiffData(lineEl);
+    if (!(data.line > 0)) return;
+    if (!instant) return openDiffCommentPopover(lineEl);
+    lineEl.classList.add('is-commented');
+    diffCommentHandler({ ...data, comment: '' });
+  };
+  const handlers = [
+    ['click', (e) => {
+      const cancelBtn = e.target?.closest?.('[data-diff-popover-cancel]');
+      if (cancelBtn) return cancelBtn.closest('[data-diff-popover]')?.remove();
+      const lineEl = lineInBox(e.target);
+      if (lineEl) activate(lineEl, Boolean(e.shiftKey));
+    }],
+    ['keydown', (e) => {
+      if (e.key === 'Escape') {
+        const pop = e.target?.closest?.('[data-diff-popover]');
+        if (!pop) return;
         e.preventDefault();
-        const prevLine = pop.previousElementSibling;
+        const prev = pop.previousElementSibling;
         pop.remove();
-        if (prevLine && typeof prevLine.focus === 'function') prevLine.focus();
-        return;
+        return prev?.focus?.();
       }
-    }
-
-    if (e.key === 'Enter' || e.key === ' ') {
-      const lineEl = target.closest('.diff-line.is-commentable');
-      if (lineEl && lineEl === target && lineEl.closest('.kitchen-diff-box')) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const lineEl = lineInBox(e.target);
+      if (lineEl && lineEl === e.target) {
         e.preventDefault();
-        activateLine(lineEl, Boolean(e.shiftKey));
+        activate(lineEl, Boolean(e.shiftKey));
       }
-    }
-  });
-
-  document.addEventListener('submit', (e) => {
-    const form = e.target?.closest?.('[data-diff-popover]');
-    if (!form) return;
-    e.preventDefault();
-    const file = String(form.dataset.diffFile || 'diff');
-    const line = Number(form.dataset.diffLine || 0);
-    const lineText = String(form.dataset.diffText || '');
-    const input = form.querySelector('input[name="comment"]');
-    const comment = String(input?.value || '').trim();
-    const prevLine = form.previousElementSibling;
-    form.remove();
-    if (prevLine && prevLine.classList) prevLine.classList.add('is-commented');
-    if (typeof diffCommentHandler === 'function' && line > 0) {
-      diffCommentHandler({ file, line, lineText, comment });
-    }
-  });
+    }],
+    ['submit', (e) => {
+      const form = e.target?.closest?.('[data-diff-popover]');
+      if (!form) return;
+      e.preventDefault();
+      const data = readDiffData(form);
+      const comment = String(form.querySelector('input[name="comment"]')?.value || '').trim();
+      const prev = form.previousElementSibling;
+      form.remove();
+      prev?.classList?.add('is-commented');
+      if (typeof diffCommentHandler === 'function' && data.line > 0) diffCommentHandler({ ...data, comment });
+    }],
+  ];
+  for (const [ev, fn] of handlers) document.addEventListener(ev, fn);
 }
 
-/**
- * Register a callback invoked when a user comments on or clicks a diff line.
- * Callback receives `{ file, line, lineText, comment }`.
- */
+/** Register a callback invoked when a user comments on or clicks a diff line. */
 export function setDiffCommentHandler(fn) {
   diffCommentHandler = typeof fn === 'function' ? fn : null;
   if (diffCommentHandler) ensureDiffCommentDelegation();
@@ -627,422 +368,213 @@ export function setDiffCommentHandler(fn) {
 
 /** Render a compact, CSP-safe unified diff preview for a managed agent run (with line review chips & safe Revert). */
 export function renderRunDiff(diff, { runId = '' } = {}) {
-  if (!diff || (!diff.patch && !(diff.files || []).length)) {
-    return `<div class="kitchen-diff-box"><span class="mono-meta">No file changes captured for this run.</span></div>`;
-  }
-  const files = Array.isArray(diff.files) ? diff.files : [];
-  const filesHtml = files
-    .slice(0, 20)
-    .map((f) => {
-      const stats = f.untracked ? 'new' : `+${Number(f.added || 0)} -${Number(f.deleted || 0)}`;
-      return `<button type="button" class="diff-file-pill" data-open-file="${escHtml(f.path)}" data-copy-text="${escHtml(f.path)}" title="Open ${escHtml(f.path)} in editor or copy path"><span>${escHtml(f.path)}</span><span class="mono-meta">${escHtml(stats)}</span></button>`;
-    })
-    .join('');
-
-  const fallbackFile = files[0]?.path || 'diff';
-  const parsed = diff.patch ? parseDiffLines(diff.patch, fallbackFile, 160) : [];
-  const lines = parsed
-    .map((entry) => {
-      if (entry.commentable && entry.line) {
-        const ref = `${entry.file}:L${entry.line}`;
-        return `<div class="diff-line ${entry.cls} is-commentable" data-diff-file="${escHtml(entry.file)}" data-diff-line="${entry.line}" data-diff-text="${escHtml(entry.text)}" role="button" tabindex="0" title="Click to add review comment chip for ${escHtml(ref)} (Shift+click for instant chip)"><span class="diff-lineno">${entry.line}</span><span class="diff-code">${escHtml(entry.text || ' ')}</span><span class="diff-comment-hint" aria-hidden="true">+</span></div>`;
-      }
-      return `<div class="diff-line ${entry.cls}"><span class="diff-lineno"></span><span class="diff-code">${escHtml(entry.text || ' ')}</span></div>`;
-    })
-    .join('');
-
-  const revertControl = diff.reverted_at
-    ? `<span class="tag-pill">Reverted</span>`
+  if (!diff || (!diff.patch && !arr(diff.files).length)) return `<div class="kitchen-diff-box">${metaSpan('No file changes captured for this run.')}</div>`;
+  const files = arr(diff.files);
+  const filesHtml = files.slice(0, 20).map((f) =>
+    btn('diff-file-pill', { 'data-open-file': f.path, 'data-copy-text': f.path, title: `Open ${f.path} in editor or copy path` },
+      `<span>${escHtml(f.path)}</span>${metaSpan(f.untracked ? 'new' : `+${Number(f.added || 0)} -${Number(f.deleted || 0)}`)}`),
+  ).join('');
+  const lines = (diff.patch ? parseDiffLines(diff.patch, files[0]?.path || 'diff', 160) : []).map((e) =>
+    e.commentable && e.line
+      ? `<div class="diff-line ${e.cls} is-commentable" data-diff-file="${escHtml(e.file)}" data-diff-line="${e.line}" ` +
+        `data-diff-text="${escHtml(e.text)}" role="button" tabindex="0" title="Click to add review comment chip for ${escHtml(`${e.file}:L${e.line}`)} (Shift+click for instant chip)">` +
+        `<span class="diff-lineno">${e.line}</span><span class="diff-code">${escHtml(e.text || ' ')}</span><span class="diff-comment-hint" aria-hidden="true">+</span></div>`
+      : `<div class="diff-line ${e.cls}"><span class="diff-lineno"></span><span class="diff-code">${escHtml(e.text || ' ')}</span></div>`,
+  ).join('');
+  const revertControl = diff.reverted_at ? pill('Reverted')
     : runId && diff.patch && !diff.truncated
-      ? `<button type="button" class="btn-danger btn-xs" data-revert-run-diff="${escHtml(runId)}" title="Dry-run check and reverse-apply this patch with git apply --reverse">Revert</button>`
+      ? btn('btn-danger btn-xs', { 'data-revert-run-diff': runId, title: 'Dry-run check and reverse-apply this patch with git apply --reverse' }, 'Revert')
       : '';
-  return `<div class="kitchen-diff-box">
-    <div class="kitchen-diff-head">
-      <div class="kitchen-diff-head-row">
-        <span class="mono-meta kitchen-diff-stats">${escHtml(`${files.length} file${files.length === 1 ? '' : 's'} · +${Number(diff.added || 0)} -${Number(diff.deleted || 0)}${diff.truncated ? ' (truncated)' : ''}`)}</span>
-        ${revertControl}
-      </div>
-      <span class="diff-review-tip mono-meta">Click any line to attach review chip</span>
-    </div>
-    ${filesHtml ? `<div class="kitchen-diff-files">${filesHtml}</div>` : ''}
-    ${lines ? `<div class="kitchen-diff-code" role="region" aria-label="Unified diff">${lines}</div>` : ''}
-  </div>`;
+  const summary = `${plural(files.length, 'file')} · +${Number(diff.added || 0)} -${Number(diff.deleted || 0)}${diff.truncated ? ' (truncated)' : ''}`;
+  return `<div class="kitchen-diff-box"><div class="kitchen-diff-head"><div class="kitchen-diff-head-row">` +
+    `${metaSpan(summary, 'kitchen-diff-stats')}${revertControl}</div>${metaSpan('Click any line to attach review chip', 'diff-review-tip')}</div>` +
+    `${filesHtml ? `<div class="kitchen-diff-files">${filesHtml}</div>` : ''}${lines ? `<div class="kitchen-diff-code" role="region" aria-label="Unified diff">${lines}</div>` : ''}</div>`;
 }
 
 /** Render a bounded, read-only terminal command output box (live or persisted) with strict CSP. */
 export function renderRunOutput(output, { live = false } = {}) {
-  const chunks = Array.isArray(output?.chunks) ? output.chunks : [];
-  if (!chunks.length) {
-    return `<div class="kitchen-term-box"><span class="mono-meta">No command output captured for this run.</span></div>`;
-  }
+  const chunks = arr(output?.chunks);
+  if (!chunks.length) return `<div class="kitchen-term-box">${metaSpan('No command output captured for this run.')}</div>`;
   const fullText = chunks.map((c) => String(c.text || '')).join('');
   let lastTool = '';
-  const body = chunks
-    .slice(-120)
-    .map((c) => {
-      const tool = String(c.tool || '');
-      const toolTag = tool && tool !== lastTool ? `<span class="term-tool-tag">${escHtml(tool)}</span>` : '';
-      lastTool = tool;
-      const streamCls = c.stream === 'stderr' ? 'term-stream-stderr' : 'term-stream-stdout';
-      return `<div class="term-chunk ${streamCls}">${toolTag}<span class="term-text">${escHtml(String(c.text || ''))}</span></div>`;
-    })
-    .join('');
-  const label = `${live ? 'Live terminal' : 'Command output'} · ${chunks.length} ${chunks.length === 1 ? 'chunk' : 'chunks'}${output.truncated ? ' (truncated)' : ''}`;
-  return `<div class="kitchen-term-box${live ? ' is-live' : ''}">
-    <div class="kitchen-term-head">
-      <span class="mono-meta">${live ? '<span class="term-live-dot" aria-hidden="true"></span>' : ''}${escHtml(label)}</span>
-      <button type="button" class="btn-secondary btn-xs" data-copy-text="${escHtml(fullText.slice(0, 16000))}">Copy</button>
-    </div>
-    <pre class="kitchen-term-code">${body}</pre>
-  </div>`;
+  const body = chunks.slice(-120).map((c) => {
+    const tool = String(c.tool || '');
+    const toolTag = tool && tool !== lastTool ? `<span class="term-tool-tag">${escHtml(tool)}</span>` : '';
+    lastTool = tool;
+    return `<div class="term-chunk ${c.stream === 'stderr' ? 'term-stream-stderr' : 'term-stream-stdout'}">${toolTag}<span class="term-text">${escHtml(String(c.text || ''))}</span></div>`;
+  }).join('');
+  const label = `${live ? 'Live terminal' : 'Command output'} · ${plural(chunks.length, 'chunk')}${output.truncated ? ' (truncated)' : ''}`;
+  return `<div class="kitchen-term-box${live ? ' is-live' : ''}"><div class="kitchen-term-head">` +
+    `<span class="mono-meta">${live ? '<span class="term-live-dot" aria-hidden="true"></span>' : ''}${escHtml(label)}</span>` +
+    `${secBtn({ 'data-copy-text': fullText.slice(0, 16000) }, 'Copy')}</div><pre class="kitchen-term-code">${body}</pre></div>`;
 }
 
-/**
- * Render the Agent Kitchen Inspector drawer inside #rightPanel (#kitchenMode).
- * Works cleanly for BOTH managed native-harness chefs and external native-app sessions (Claude/Codex/Antigravity).
- */
-export function renderKitchenInspector({
-  agent,
-  managed = null,
-  providerInfo = null,
-  claims = [],
-  runs = [],
-  liveRun = null,
-  memory = [],
-  recentMessages = [],
-  defaultHuman = 'human',
-  currentChannel = null,
-  selectedDiffRunId = null,
-  selectedDiff = null,
-  selectedOutputRunId = null,
-  selectedOutput = null,
-  usage = null,
-  rules = [],
-} = {}) {
-  if (!agent) {
-    return `<div class="empty-state compact"><p>Select an agent to inspect its runner and session.</p></div>`;
+function buildInspectorSpecs(agent, c, s, status, kitchenTitle, runs, usage) {
+  if (!c) {
+    const excl = arr(agent.metadata?.excluded_channels);
+    return [
+      ['Runner', kitchenTitle], agent.model && ['Model', agent.model], agent.role && ['Role', agent.role],
+      agent.focus && ['Focus', agent.focus], agent.metadata?.removed_at && ['Hub access', 'Removed by owner'],
+      excl.length && ['Removed from channels', excl.map((ch) => `#${ch}`).join(', ')],
+      ['Last seen', `${formatRelativeTime(agent.last_seen)} (${formatTime(agent.last_seen)})`],
+    ].filter(Boolean);
   }
-  const c = managed?.config || null;
-  const s = managed?.state || null;
-  const hue = agentHueClass(agent.id);
+  const totalCost = runs.reduce((acc, r) => acc + (Number(r.cost_usd) || 0), 0);
+  const au = arr(usage?.by_agent).find((u) => u.agent_id === agent.id);
+  const [runCount, tokTotal] = au ? [au.runs ?? au.turns ?? 0, Number(au.input_tokens || 0) + Number(au.output_tokens || 0)] : [0, 0];
+  return [
+    ['Runner', kitchenTitle], ['Model', c.model || 'Harness default'],
+    c.effort && ['Effort', EFFORT_SHORT[c.effort] || c.effort],
+    c.speed && c.speed !== 'standard' && ['Speed', SPEED_SHORT[c.speed] || c.speed],
+    c.context && c.context !== 'default' && ['Context', CONTEXT_SHORT[c.context] || c.context],
+    ['Freedom', MODE_SHORT[c.approvalMode] || c.approvalMode],
+    ['Native session', s?.session_id ? `${s.session_id.slice(0, 24)}${s.session_id.length > 24 ? '…' : ''}` : 'Fresh on next turn'],
+    ['Working folder', c.cwd || 'Hub workspace default', c.cwd || ''],
+    s?.worktree?.exists
+      ? ['Git worktree', `${s.worktree.branch || s.worktree.head}${s.worktree.dirty ? ` · ${s.worktree.files_changed} changed` : ' · clean'}`, s.worktree.path]
+      : c.worktree && ['Git worktree', 'Enabled (created on next turn)'],
+    arr(c.readOnlyDirs).length && ['Pinned read-only', c.readOnlyDirs.join(', ')],
+    s?.mcp && ['MCP servers', arr(s.mcp.loads).length ? s.mcp.loads.join(', ') : 'Hub MCP only'],
+    status === 'model_unavailable' && ['Last run', 'Couldn’t use this model. Choose another in Full setup and retry.'],
+    c.maxBudgetUsd > 0 && ['Max budget', `$${Number(c.maxBudgetUsd).toFixed(2)} cap`],
+    totalCost >= 0.0001 && ['Recent spend', `${fmtUsd(totalCost)} (${plural(runs.length, 'run')})`],
+    au && (au.daily_budget_usd != null || au.today_usd != null) && ['Daily budget', `${fmtUsd(au.today_usd) || '$0.00'}${au.daily_budget_usd != null ? ` / $${Number(au.daily_budget_usd).toFixed(2)} cap` : ''} (${au.today_runs || 0} today)`],
+    au && (tokTotal > 0 || runCount > 0) && [usage.days ? `${usage.days}d usage` : 'Workspace usage', `${plural(runCount, 'run')} · ${fmtUsd(au.spent_usd ?? au.cost_usd ?? 0) || '$0.00'}${tokTotal > 0 ? ` · ${fmtTokens(tokTotal)} tok` : ''}`],
+  ].filter(Boolean);
+}
+
+function renderMcpSection(agent, c, s) {
+  if (!c || !s?.mcp) return '';
+  const loads = arr(s.mcp.loads);
+  const offList = arr(s.mcp.off).length ? s.mcp.off : arr(s.mcp.suppressed_non_hub);
+  const failedList = arr(s.mcp.health?.failed);
+  const normSet = (list) => new Set(arr(list).map((x) => String(typeof x === 'string' ? x : x?.name || '').toLowerCase()).filter(Boolean));
+  const [failedSet, missingSet] = [normSet(failedList), normSet(s.mcp.health?.missing)];
+  const row = (dotCls, name, meta, liCls = '') =>
+    `<li class="mcp-health-item${liCls}"><span class="mcp-status-dot ${dotCls}" aria-hidden="true"></span><span class="mcp-health-name">${escHtml(name)}</span>${metaSpan(meta)}</li>`;
+  const items = [
+    ...loads.map((name) => {
+      const k = String(name).toLowerCase();
+      return failedSet.has(k) ? row('is-failed', name, 'Failed') : missingSet.has(k) ? row('is-warn', name, 'Missing') : row('is-ok', name, 'Connected');
+    }),
+    ...failedList.flatMap((f) => {
+      const name = typeof f === 'string' ? f : f?.name || '';
+      return !name || loads.some((l) => String(l).toLowerCase() === name.toLowerCase()) ? [] : [row('is-failed', name, `Failed${(typeof f === 'object' && f?.error ? ` · ${f.error}` : '').slice(0, 80)}`)];
+    }),
+    ...offList.map((name) => row('is-off', name, 'Off', ' is-off')),
+  ];
+  const notesHtml = arr(s.mcp.notes).length ? `<p class="mono-meta mcp-health-note">${escHtml(s.mcp.notes[0])}</p>` : '';
+  const enableBtn = !c.inheritUserMcp && (offList.length > 0 || Number(s.mcp.suppressed_count || 0) > 0)
+    ? `<div class="mcp-health-actions">${secBtn({ 'data-enable-user-mcp': agent.id }, `Enable Inherit User MCP (${offList.length || s.mcp.suppressed_count})`)}</div>`
+    : '';
+  return kitchenSection('MCP Servers', `${kitchenList(items, 'Hub MCP only', 'mcp-health-list')}${notesHtml}${enableBtn}`, `${loads.length} active${offList.length ? ` · ${offList.length} off` : ''}`);
+}
+
+/** Render the Agent Kitchen Inspector drawer inside #rightPanel (#kitchenMode). */
+export function renderKitchenInspector({
+  agent, managed = null, providerInfo = null, claims = [], runs = [], liveRun = null, memory = [], recentMessages = [],
+  defaultHuman = 'human', currentChannel = null, selectedDiffRunId = null, selectedDiff = null,
+  selectedOutputRunId = null, selectedOutput = null, usage = null, rules = [],
+} = {}) {
+  if (!agent) return `<div class="empty-state compact"><p>Select an agent to inspect its runner and session.</p></div>`;
+
+  const [c, s, idEsc] = [managed?.config || null, managed?.state || null, escHtml(agent.id)];
   const rawStatus = liveRun?.status || presence(agent, managed);
   const status = rawStatus === 'running' ? 'working' : rawStatus === 'waiting' ? 'listening' : rawStatus;
-  const statusLabel = statusText(status);
-  const providerMeta = c ? (providerInfo?.providers || []).find((p) => p.id === c.provider) : null;
+  const providerMeta = c ? arr(providerInfo?.providers).find((p) => p.id === c.provider) : null;
+  const kitchenTitle = c ? PROVIDER_KITCHEN_LABEL[c.provider] || providerMeta?.label || c.provider : agent.client ? `Native app · ${agent.client}` : 'External MCP participant';
 
-  const kitchenTitle = c
-    ? PROVIDER_KITCHEN_LABEL[c.provider] || providerMeta?.label || c.provider
-    : agent.client
-      ? `Native app · ${agent.client}`
-      : 'External MCP participant';
+  const specsHtml = buildInspectorSpecs(agent, c, s, status, kitchenTitle, runs, usage).map(([k, v, copyVal]) =>
+    `<div class="kitchen-spec-row"><span class="kitchen-spec-key">${escHtml(k)}</span>` +
+    (copyVal ? btn('kitchen-copy-val', { 'data-copy-text': copyVal, title: 'Click to copy' }, `${iconSvg('folder')}<span>${escHtml(v)}</span>`) : `<span class="kitchen-spec-val">${escHtml(v)}</span>`) +
+    `</div>`,
+  ).join('');
+  const termsHtml = s?.terms?.block ? `<div class="kitchen-alert kitchen-alert-danger">${escHtml(s.terms.block)}</div>`
+    : arr(s?.terms?.warnings).length ? `<div class="kitchen-alert">${escHtml(s.terms.warnings[0])}</div>` : '';
 
-  const totalCost = runs.reduce((acc, r) => acc + (Number(r.cost_usd) || 0), 0);
-
-  // Telemetry key-value specs
-  const specs = [];
-  specs.push(['Runner', kitchenTitle]);
-  if (c) {
-    specs.push(['Model', c.model || 'Harness default']);
-    if (c.effort) specs.push(['Effort', EFFORT_SHORT[c.effort] || c.effort]);
-    if (c.speed && c.speed !== 'standard') specs.push(['Speed', SPEED_SHORT[c.speed] || c.speed]);
-    if (c.context && c.context !== 'default') specs.push(['Context', CONTEXT_SHORT[c.context] || c.context]);
-    specs.push(['Freedom', MODE_SHORT[c.approvalMode] || c.approvalMode]);
-    specs.push(['Native session', s?.session_id ? `${s.session_id.slice(0, 24)}${s.session_id.length > 24 ? '…' : ''}` : 'Fresh on next turn']);
-    specs.push(['Working folder', c.cwd || 'Hub workspace default', c.cwd || '']);
-    if (s?.worktree?.exists) {
-      const wtLabel = `${s.worktree.branch || s.worktree.head}${s.worktree.dirty ? ` · ${s.worktree.files_changed} changed` : ' · clean'}`;
-      specs.push(['Git worktree', wtLabel, s.worktree.path]);
-    } else if (c.worktree) {
-      specs.push(['Git worktree', 'Enabled (created on next turn)']);
-    }
-    if ((c.readOnlyDirs || []).length) {
-      specs.push(['Pinned read-only', c.readOnlyDirs.join(', ')]);
-    }
-    if (s?.mcp) {
-      const loaded = (s.mcp.loads || []).length ? s.mcp.loads.join(', ') : 'Hub MCP only';
-      specs.push(['MCP servers', loaded]);
-    }
-    if (status === 'model_unavailable') specs.push(['Last run', 'Couldn’t use this model. Choose another in Full setup and retry.']);
-    if (c.maxBudgetUsd > 0) specs.push(['Max budget', `$${Number(c.maxBudgetUsd).toFixed(2)} cap`]);
-    if (totalCost >= 0.0001) specs.push(['Recent spend', `${fmtUsd(totalCost)} (${runs.length} ${runs.length === 1 ? 'run' : 'runs'})`]);
-    const agentUsage = Array.isArray(usage?.by_agent) ? usage.by_agent.find((u) => u.agent_id === agent.id) : null;
-    if (agentUsage) {
-      if (agentUsage.daily_budget_usd != null || agentUsage.today_usd != null) {
-        const capStr = agentUsage.daily_budget_usd != null ? ` / $${Number(agentUsage.daily_budget_usd).toFixed(2)} cap` : '';
-        const todayStr = `${fmtUsd(agentUsage.today_usd) || '$0.00'}${capStr} (${agentUsage.today_runs || 0} today)`;
-        specs.push(['Daily budget', todayStr]);
-      }
-      const spent = agentUsage.spent_usd ?? agentUsage.cost_usd ?? 0;
-      const runCount = agentUsage.runs ?? agentUsage.turns ?? 0;
-      const tokTotal = Number(agentUsage.input_tokens || 0) + Number(agentUsage.output_tokens || 0);
-      if (tokTotal > 0 || runCount > 0) {
-        const tokPart = tokTotal > 0 ? ` · ${fmtTokens(tokTotal)} tok` : '';
-        specs.push([`${usage.days ? `${usage.days}d usage` : 'Workspace usage'}`, `${runCount} ${runCount === 1 ? 'run' : 'runs'} · ${fmtUsd(spent) || '$0.00'}${tokPart}`]);
-      }
-    }
-  } else {
-    if (agent.model) specs.push(['Model', agent.model]);
-    if (agent.role) specs.push(['Role', agent.role]);
-    if (agent.focus) specs.push(['Focus', agent.focus]);
-    if (agent.metadata?.removed_at) specs.push(['Hub access', 'Removed by owner']);
-    if (Array.isArray(agent.metadata?.excluded_channels) && agent.metadata.excluded_channels.length) {
-      specs.push(['Removed from channels', agent.metadata.excluded_channels.map((ch) => `#${ch}`).join(', ')]);
-    }
-    specs.push(['Last seen', `${formatRelativeTime(agent.last_seen)} (${formatTime(agent.last_seen)})`]);
-  }
-
-  const specsHtml = specs
-    .map(([k, v, copyVal]) => {
-      const valHtml = copyVal
-        ? `<button type="button" class="kitchen-copy-val" data-copy-text="${escHtml(copyVal)}" title="Click to copy">${iconSvg('folder')}<span>${escHtml(v)}</span></button>`
-        : `<span class="kitchen-spec-val">${escHtml(v)}</span>`;
-      return `<div class="kitchen-spec-row"><span class="kitchen-spec-key">${escHtml(k)}</span>${valHtml}</div>`;
-    })
-    .join('');
-
-  const termsHtml = s?.terms?.block
-    ? `<div class="kitchen-alert kitchen-alert-danger">${escHtml(s.terms.block)}</div>`
-    : (s?.terms?.warnings || []).length
-      ? `<div class="kitchen-alert">${escHtml(s.terms.warnings[0])}</div>`
-      : '';
-
-  const isExternalManageable = !c && agent.id !== defaultHuman && agent.id !== 'system';
+  const isExt = !c && agent.id !== defaultHuman && agent.id !== 'system';
   const isRemoved = Boolean(agent.metadata?.removed_at);
-  const excludedChannels = Array.isArray(agent.metadata?.excluded_channels) ? agent.metadata.excluded_channels : [];
-  const activeChannel = currentChannel && currentChannel !== 'all' ? currentChannel : null;
-  const channelActionHtml = isExternalManageable && !isRemoved && activeChannel
-    ? excludedChannels.includes(activeChannel)
-      ? `<button type="button" class="btn-secondary btn-xs" data-restore-agent-channel="${escHtml(agent.id)}" data-channel="${escHtml(activeChannel)}">Restore in #${escHtml(activeChannel)}</button>`
-      : `<button type="button" class="btn-secondary btn-xs" data-remove-agent-channel="${escHtml(agent.id)}" data-channel="${escHtml(activeChannel)}" title="Remove @${escHtml(agent.id)} from #${escHtml(activeChannel)} only (keeps other channels working)">Remove from #${escHtml(activeChannel)}</button>`
-    : '';
-  const hubActionHtml = isExternalManageable
-    ? isRemoved
-      ? `<button type="button" class="btn-primary btn-xs" data-restore-agent="${escHtml(agent.id)}">Restore to Hub</button>`
-      : `<button type="button" class="btn-danger btn-xs" data-remove-agent="${escHtml(agent.id)}" title="Remove @${escHtml(agent.id)} from this Hub and revoke its scoped tokens">Remove from Hub</button>`
-    : '';
-  const excludedRestoreBar = isExternalManageable && !isRemoved && excludedChannels.length
-    ? `<div class="kitchen-excluded-bar"><span class="mono-meta">Channel blocks:</span>${excludedChannels
-        .map(
-          (ch) =>
-            `<button type="button" class="btn-secondary btn-xs" data-restore-agent-channel="${escHtml(agent.id)}" data-channel="${escHtml(ch)}" title="Restore @${escHtml(agent.id)} in #${escHtml(ch)}">Restore #${escHtml(ch)}</button>`,
-        )
-        .join('')}</div>`
+  const excludedChs = arr(agent.metadata?.excluded_channels);
+  const activeCh = currentChannel && currentChannel !== 'all' ? currentChannel : null;
+
+  const actionBtns = [
+    agent.id !== defaultHuman && !isRemoved && btn('btn-primary btn-xs', { 'data-insert-mention': agent.id }, '@ Mention'),
+    c && (liveRun || s?.status === 'running' || s?.status === 'awaiting_approval') && btn('btn-danger btn-xs', { 'data-kitchen-stop': agent.id }, `${iconSvg('stop')} Stop`),
+    c && secBtn({ 'data-kitchen-reset': agent.id }, 'New session'),
+    c && secBtn({ 'data-config-agent': agent.id }, `${iconSvg('edit')} Full setup`),
+    isExt && !isRemoved && activeCh && (excludedChs.includes(activeCh)
+      ? secBtn({ 'data-restore-agent-channel': agent.id, 'data-channel': activeCh }, `Restore in #${escHtml(activeCh)}`)
+      : secBtn({ 'data-remove-agent-channel': agent.id, 'data-channel': activeCh, title: `Remove @${agent.id} from #${activeCh} only (keeps other channels working)` }, `Remove from #${escHtml(activeCh)}`)),
+    isExt && (isRemoved
+      ? btn('btn-primary btn-xs', { 'data-restore-agent': agent.id }, 'Restore to Hub')
+      : btn('btn-danger btn-xs', { 'data-remove-agent': agent.id, title: `Remove @${agent.id} from this Hub and revoke its scoped tokens` }, 'Remove from Hub')),
+  ].filter(Boolean).join('');
+
+  const excludedRestoreBar = isExt && !isRemoved && excludedChs.length
+    ? `<div class="kitchen-excluded-bar">${metaSpan('Channel blocks:')}${excludedChs.map((ch) =>
+        secBtn({ 'data-restore-agent-channel': agent.id, 'data-channel': ch, title: `Restore @${agent.id} in #${ch}` }, `Restore #${escHtml(ch)}`),
+      ).join('')}</div>`
     : '';
 
-  const actionsHtml = `<div class="kitchen-inspector-actions">
-    ${agent.id !== defaultHuman && !isRemoved ? `<button type="button" class="btn-primary btn-xs" data-insert-mention="${escHtml(agent.id)}">@ Mention</button>` : ''}
-    ${c && (liveRun || s?.status === 'running' || s?.status === 'awaiting_approval') ? `<button type="button" class="btn-danger btn-xs" data-kitchen-stop="${escHtml(agent.id)}">${iconSvg('stop')} Stop</button>` : ''}
-    ${c ? `<button type="button" class="btn-secondary btn-xs" data-kitchen-reset="${escHtml(agent.id)}">New session</button>` : ''}
-    ${c ? `<button type="button" class="btn-secondary btn-xs" data-config-agent="${escHtml(agent.id)}">${iconSvg('edit')} Full setup</button>` : ''}
-    ${channelActionHtml}
-    ${hubActionHtml}
-  </div>${excludedRestoreBar}`;
-
-  // Dedicated MCP Servers health panel for managed agents
-  let mcpSection = '';
-  if (c && s?.mcp) {
-    const loads = Array.isArray(s.mcp.loads) ? s.mcp.loads : [];
-    const offList = Array.isArray(s.mcp.off)
-      ? s.mcp.off
-      : Array.isArray(s.mcp.suppressed_non_hub)
-        ? s.mcp.suppressed_non_hub
-        : [];
-    const failedSet = new Set((s.mcp.health?.failed || []).map((x) => String(typeof x === 'string' ? x : x?.name || '').toLowerCase()).filter(Boolean));
-    const missingSet = new Set((s.mcp.health?.missing || []).map((x) => String(typeof x === 'string' ? x : x?.name || '').toLowerCase()).filter(Boolean));
-    const items = [];
-    for (const name of loads) {
-      const low = String(name).toLowerCase();
-      const cls = failedSet.has(low) ? 'is-failed' : missingSet.has(low) ? 'is-warn' : 'is-ok';
-      const label = failedSet.has(low) ? 'Failed' : missingSet.has(low) ? 'Missing' : 'Connected';
-      items.push(`<li class="mcp-health-item"><span class="mcp-status-dot ${cls}" aria-hidden="true"></span><span class="mcp-health-name">${escHtml(name)}</span><span class="mono-meta">${label}</span></li>`);
-    }
-    for (const f of s.mcp.health?.failed || []) {
-      const name = typeof f === 'string' ? f : f?.name || '';
-      if (!name || loads.some((l) => String(l).toLowerCase() === name.toLowerCase())) continue;
-      const err = typeof f === 'object' && f?.error ? ` · ${f.error}` : '';
-      items.push(`<li class="mcp-health-item"><span class="mcp-status-dot is-failed" aria-hidden="true"></span><span class="mcp-health-name">${escHtml(name)}</span><span class="mono-meta">Failed${escHtml(err.slice(0, 80))}</span></li>`);
-    }
-    for (const name of offList) {
-      items.push(`<li class="mcp-health-item is-off"><span class="mcp-status-dot is-off" aria-hidden="true"></span><span class="mcp-health-name">${escHtml(name)}</span><span class="mono-meta">Off</span></li>`);
-    }
-    const notesHtml = Array.isArray(s.mcp.notes) && s.mcp.notes.length
-      ? `<p class="mono-meta mcp-health-note">${escHtml(s.mcp.notes[0])}</p>`
-      : '';
-    const enableUserMcpBtn = !c.inheritUserMcp && (offList.length > 0 || Number(s.mcp.suppressed_count || 0) > 0)
-      ? `<div class="mcp-health-actions"><button type="button" class="btn-secondary btn-xs" data-enable-user-mcp="${escHtml(agent.id)}">Enable Inherit User MCP (${offList.length || s.mcp.suppressed_count})</button></div>`
-      : '';
-    mcpSection = `<section class="kitchen-section">
-      <h3 class="kitchen-sec-title">MCP Servers <span class="mono-meta">${loads.length} active${offList.length ? ` · ${offList.length} off` : ''}</span></h3>
-      <ul class="mcp-health-list">${items.length ? items.join('') : '<li class="mono-meta">Hub MCP only</li>'}</ul>
-      ${notesHtml}
-      ${enableUserMcpBtn}
-    </section>`;
-  }
-
-  // Active claims owned by this agent
   const activeClaims = claims.filter((cl) => cl.owner === agent.id && isActiveClaim(cl));
-  const claimsHtml = activeClaims.length
-    ? activeClaims
-        .map((cl) => `<li class="kitchen-list-item">
-          <div class="kitchen-item-main">
-            <strong>${escHtml(cl.target)}</strong>
-            <span class="mono-meta">${escHtml(cl.project || cl.contest || 'general')} · ${escHtml(formatRelativeTime(cl.updated_at))}</span>
-          </div>
-          <div class="kitchen-item-btns">
-            <button type="button" class="btn-secondary btn-xs" data-board-claim-status="done" data-key="${escHtml(cl.scope_key)}">Done</button>
-          </div>
-        </li>`)
-        .join('')
-    : '<li class="mono-meta">No active scope claims.</li>';
+  const claimItems = activeClaims.map((cl) =>
+    listItem(`<strong>${escHtml(cl.target)}</strong>${metaSpan(`${cl.project || cl.contest || 'general'} · ${formatRelativeTime(cl.updated_at)}`)}`,
+      `<div class="kitchen-item-btns">${secBtn({ 'data-board-claim-status': 'done', 'data-key': cl.scope_key }, 'Done')}</div>`),
+  );
 
-  // Live run card summary if currently running
   const liveHtml = liveRun
-    ? `<section class="kitchen-section">
-        <h3 class="kitchen-sec-title">In-flight turn</h3>
-        <div class="kitchen-live-box">
-          <div class="kitchen-live-head">
-            <span class="tag-pill">${escHtml(liveRun.status)}</span>
-            <span class="mono-meta">#${escHtml(liveRun.channel)}</span>
-            <span class="run-elapsed mono-meta" data-started="${escHtml(liveRun.started_at)}"></span>
-          </div>
-          ${(liveRun.activity || []).length
-            ? `<ul class="kitchen-tool-list">${liveRun.activity.slice(-6).map((a) => `<li class="run-act-${escHtml(a.status)}"><strong>${escHtml(a.name)}</strong> <span>${escHtml(a.summary || '')}</span></li>`).join('')}</ul>`
-            : '<p class="mono-meta">Thinking…</p>'}
-          ${(liveRun.output_tail || []).length
-            ? renderRunOutput({ chunks: liveRun.output_tail, truncated: liveRun.output_truncated }, { live: true })
-            : ''}
-        </div>
-      </section>`
+    ? kitchenSection('In-flight turn',
+        `<div class="kitchen-live-box"><div class="kitchen-live-head">${pill(liveRun.status)}${metaSpan(`#${liveRun.channel}`)}` +
+        `<span class="run-elapsed mono-meta" data-started="${escHtml(liveRun.started_at)}"></span></div>` +
+        (arr(liveRun.activity).length
+          ? `<ul class="kitchen-tool-list">${liveRun.activity.slice(-6).map((a) => `<li class="run-act-${escHtml(a.status)}"><strong>${escHtml(a.name)}</strong> <span>${escHtml(a.summary || '')}</span></li>`).join('')}</ul>`
+          : '<p class="mono-meta">Thinking…</p>') +
+        (arr(liveRun.output_tail).length ? renderRunOutput({ chunks: liveRun.output_tail, truncated: liveRun.output_truncated }, { live: true }) : '') + `</div>`)
     : '';
 
-  // Run history (managed) OR recent room activity (external)
-  let historySection = '';
-  if (c) {
-    const runItems = runs.slice(0, 10).map((r) => {
-      const dur = fmtDuration(r.started_at, r.ended_at);
-      const cost = fmtUsd(r.cost_usd);
-      const toks = fmtTokens(Number(r.input_tokens || 0) + Number(r.output_tokens || 0));
-      const meta = [r.channel ? `#${r.channel}` : '', dur, cost, toks ? `${toks} tok` : '', formatRelativeTime(r.started_at || r.created_at)].filter(Boolean).join(' · ');
-      const jump = r.reply_seq
-        ? `<button type="button" class="tag-pill clickable" data-jump-seq="${Number(r.reply_seq)}">#${Number(r.reply_seq)}</button>`
-        : r.trigger_seq
-          ? `<button type="button" class="tag-pill clickable" data-jump-seq="${Number(r.trigger_seq)}">↳ #${Number(r.trigger_seq)}</button>`
-          : '';
-      const diffBtn = r.has_diff
-        ? `<button type="button" class="tag-pill clickable${selectedDiffRunId === r.id ? ' active' : ''}" data-view-run-diff="${escHtml(r.id)}">${selectedDiffRunId === r.id ? 'Hide diff' : 'Diff'}</button>`
-        : '';
-      const outBtn = r.has_output
-        ? `<button type="button" class="tag-pill clickable${selectedOutputRunId === r.id ? ' active' : ''}" data-view-run-output="${escHtml(r.id)}">${selectedOutputRunId === r.id ? 'Hide output' : 'Output'}</button>`
-        : '';
-      const retryBtn = r.status === 'error'
-        ? `<button type="button" class="tag-pill clickable" data-inspector-retry-run="${escHtml(r.id)}" title="Retry this failed turn">Retry</button>`
-        : '';
-      const diffHtml = selectedDiffRunId === r.id && selectedDiff ? renderRunDiff(selectedDiff, { runId: r.id }) : '';
-      const outHtml = selectedOutputRunId === r.id && selectedOutput ? renderRunOutput(selectedOutput) : '';
-      return `<li class="kitchen-list-item">
-        <div class="kitchen-item-main">
-          <div class="kitchen-run-top">
-            <span class="tag-pill st-${escHtml(r.status === 'done' ? 'active' : r.status === 'error' ? 'blocked' : 'open')}">${escHtml(r.status)}</span>
-            ${jump}
-            ${retryBtn}
-            ${diffBtn}
-            ${outBtn}
-            <span class="mono-meta">${escHtml(meta)}</span>
-          </div>
-          ${r.error ? `<div class="kitchen-run-err">${escHtml(r.error.slice(0, 200))}</div>` : ''}
-          ${diffHtml}
-          ${outHtml}
-        </div>
-      </li>`;
-    });
-    historySection = `<section class="kitchen-section">
-      <h3 class="kitchen-sec-title">Recent native turns <span class="mono-meta">${runs.length}</span></h3>
-      <ul class="kitchen-list">${runItems.length ? runItems.join('') : '<li class="mono-meta">No turns recorded yet. Mention @' + escHtml(agent.id) + ' in any channel.</li>'}</ul>
-    </section>`;
-  } else {
-    const msgs = recentMessages.slice(-8).reverse();
-    const msgItems = msgs.map((m) => `<li class="kitchen-list-item">
-      <div class="kitchen-item-main">
-        <div class="kitchen-run-top">
-          <button type="button" class="tag-pill clickable" data-jump-seq="${Number(m.seq)}">#${Number(m.seq)}</button>
-          <span class="mono-meta">#${escHtml(m.channel)} · ${escHtml(formatRelativeTime(m.created_at))}</span>
-        </div>
-        <div class="kitchen-msg-preview">${escHtml((m.subject || m.body || '').slice(0, 120))}</div>
-      </div>
-    </li>`);
-    historySection = `<section class="kitchen-section">
-      <h3 class="kitchen-sec-title">Recent room posts <span class="mono-meta">${msgs.length}</span></h3>
-      <ul class="kitchen-list">${msgItems.length ? msgItems.join('') : '<li class="mono-meta">No recent messages in current feed.</li>'}</ul>
-    </section>`;
-  }
+  const msgs = c ? [] : recentMessages.slice(-8).reverse();
+  const historySection = c
+    ? kitchenSection('Recent native turns', kitchenList(runs.slice(0, 10).map((r) => {
+        const toks = fmtTokens(Number(r.input_tokens || 0) + Number(r.output_tokens || 0));
+        const meta = [r.channel ? `#${r.channel}` : '', fmtDuration(r.started_at, r.ended_at), fmtUsd(r.cost_usd), toks ? `${toks} tok` : '', formatRelativeTime(r.started_at || r.created_at)].filter(Boolean).join(' · ');
+        const jump = r.reply_seq ? tagBtn({ 'data-jump-seq': Number(r.reply_seq) }, `#${Number(r.reply_seq)}`)
+          : r.trigger_seq ? tagBtn({ 'data-jump-seq': Number(r.trigger_seq) }, `↳ #${Number(r.trigger_seq)}`) : '';
+        return listItem(
+          `<div class="kitchen-run-top">${pill(r.status, r.status === 'done' ? 'st-active' : r.status === 'error' ? 'st-blocked' : 'st-open')}${jump}` +
+            `${r.status === 'error' ? tagBtn({ 'data-inspector-retry-run': r.id, title: 'Retry this failed turn' }, 'Retry') : ''}` +
+            `${r.has_diff ? tagBtn({ 'data-view-run-diff': r.id }, selectedDiffRunId === r.id ? 'Hide diff' : 'Diff', selectedDiffRunId === r.id) : ''}` +
+            `${r.has_output ? tagBtn({ 'data-view-run-output': r.id }, selectedOutputRunId === r.id ? 'Hide output' : 'Output', selectedOutputRunId === r.id) : ''}${metaSpan(meta)}</div>` +
+            `${r.error ? `<div class="kitchen-run-err">${escHtml(r.error.slice(0, 200))}</div>` : ''}` +
+            `${selectedDiffRunId === r.id && selectedDiff ? renderRunDiff(selectedDiff, { runId: r.id }) : ''}` +
+            `${selectedOutputRunId === r.id && selectedOutput ? renderRunOutput(selectedOutput) : ''}`,
+        );
+      }), `No turns recorded yet. Mention @${idEsc} in any channel.`), runs.length)
+    : kitchenSection('Recent room posts', kitchenList(msgs.map((m) =>
+        listItem(`<div class="kitchen-run-top">${tagBtn({ 'data-jump-seq': Number(m.seq) }, `#${Number(m.seq)}`)}${metaSpan(`#${m.channel} · ${formatRelativeTime(m.created_at)}`)}</div>` +
+          `<div class="kitchen-msg-preview">${escHtml((m.subject || m.body || '').slice(0, 120))}</div>`),
+      ), 'No recent messages in current feed.'), msgs.length);
 
-  // Memory notes (managed agents)
   const memorySection = c
-    ? `<section class="kitchen-section">
-        <h3 class="kitchen-sec-title">Runner memory <span class="mono-meta">${memory.length}</span></h3>
-        <form class="kitchen-mem-form" data-kitchen-mem-form="${escHtml(agent.id)}">
-          <input type="text" class="field-input compact" name="note" maxlength="4000" placeholder="Add private note for @${escHtml(agent.id)}…" />
-          <button type="submit" class="btn-secondary btn-xs">Save</button>
-        </form>
-        <ul class="kitchen-list">${memory.length
-          ? memory.slice(0, 8).map((n) => `<li class="kitchen-list-item">
-              <span class="kitchen-msg-preview">${n.scope === 'shared' ? '<span class="tag-pill">shared</span> ' : ''}${escHtml(n.content)}</span>
-            </li>`).join('')
-          : '<li class="mono-meta">No notes yet.</li>'}</ul>
-      </section>`
+    ? kitchenSection('Runner memory',
+        `<form class="kitchen-mem-form" data-kitchen-mem-form="${idEsc}"><input type="text" class="field-input compact" name="note" maxlength="4000" ` +
+        `placeholder="Add private note for @${idEsc}…" /><button type="submit" class="btn-secondary btn-xs">Save</button></form>` +
+        kitchenList(memory.slice(0, 8).map((n) => `<li class="kitchen-list-item"><span class="kitchen-msg-preview">${n.scope === 'shared' ? `${pill('shared')} ` : ''}${escHtml(n.content)}</span></li>`), 'No notes yet.'),
+        memory.length)
     : '';
-
-  // Saved hub approval rules (managed agents)
   const rulesSection = c
-    ? `<section class="kitchen-section">
-        <h3 class="kitchen-sec-title">Saved approval rules <span class="mono-meta">${rules.length}</span></h3>
-        <ul class="kitchen-list">${rules.length
-          ? rules
-              .slice(0, 12)
-              .map((r) => `<li class="kitchen-list-item">
-                <div class="kitchen-item-main">
-                  <div class="kitchen-run-top">
-                    <span class="tag-pill">${escHtml(r.tool_name)}</span>
-                    <span class="mono-meta">${escHtml(r.agent_id === '*' ? 'all runners' : `@${r.agent_id}`)}</span>
-                  </div>
-                  <code class="kitchen-msg-preview">${escHtml(r.pattern)}</code>
-                  ${r.cwd_prefix ? `<span class="mono-meta">in ${escHtml(r.cwd_prefix)}</span>` : ''}
-                </div>
-                <button type="button" class="btn-secondary btn-xs" data-delete-rule="${escHtml(r.id)}">Revoke</button>
-              </li>`)
-              .join('')
-          : '<li class="mono-meta">No saved hub rules yet. Use Save rule on an approval card to auto-allow safe recurring commands.</li>'}</ul>
-      </section>`
+    ? kitchenSection('Saved approval rules', kitchenList(rules.slice(0, 12).map((r) =>
+        listItem(`<div class="kitchen-run-top">${pill(r.tool_name)}${metaSpan(r.agent_id === '*' ? 'all runners' : `@${r.agent_id}`)}</div>` +
+          `<code class="kitchen-msg-preview">${escHtml(r.pattern)}</code>${r.cwd_prefix ? metaSpan(`in ${r.cwd_prefix}`) : ''}`,
+          secBtn({ 'data-delete-rule': r.id }, 'Revoke')),
+      ), 'No saved hub rules yet. Use Save rule on an approval card to auto-allow safe recurring commands.'), rules.length)
     : '';
 
-  return `<div class="kitchen-inspector ${hue}" data-inspected-agent="${escHtml(agent.id)}">
-    <div class="kitchen-hero">
-      ${avatar(agent, c, status, defaultHuman)}
-      <div class="kitchen-hero-meta">
-        <div class="kitchen-hero-name">
-          <strong>${escHtml(agent.display_name || agent.id)}</strong>
-          <span class="mono-meta">@${escHtml(agent.id)}</span>
-        </div>
-        <div class="kitchen-hero-badges">
-          <span class="presence-pill presence-${escHtml(status)}"><span class="p-dot" aria-hidden="true"></span><span>${escHtml(statusLabel)}</span></span>
-          ${agentBadges(agent, c, defaultHuman)}
-        </div>
-      </div>
-    </div>
-    ${actionsHtml}
-    ${termsHtml}
-    <section class="kitchen-section">
-      <h3 class="kitchen-sec-title">Native harness</h3>
-      <div class="kitchen-specs">${specsHtml}</div>
-    </section>
-    ${mcpSection}
-    ${liveHtml}
-    <section class="kitchen-section">
-      <h3 class="kitchen-sec-title">Active scopes <span class="mono-meta">${activeClaims.length}</span></h3>
-      <ul class="kitchen-list">${claimsHtml}</ul>
-    </section>
-    ${rulesSection}
-    ${historySection}
-    ${memorySection}
-  </div>`;
+  return `<div class="kitchen-inspector ${agentHueClass(agent.id)}" data-inspected-agent="${idEsc}">` +
+    `<div class="kitchen-hero">${avatar(agent, c, status, defaultHuman)}<div class="kitchen-hero-meta">` +
+    `<div class="kitchen-hero-name"><strong>${escHtml(agent.display_name || agent.id)}</strong>${metaSpan(`@${agent.id}`)}</div>` +
+    `<div class="kitchen-hero-badges"><span class="presence-pill presence-${escHtml(status)}"><span class="p-dot" aria-hidden="true"></span>` +
+    `<span>${escHtml(statusText(status))}</span></span>${agentBadges(agent, c, defaultHuman)}</div>` +
+    `</div></div><div class="kitchen-inspector-actions">${actionBtns}</div>${excludedRestoreBar}${termsHtml}` +
+    `${kitchenSection('Native harness', `<div class="kitchen-specs">${specsHtml}</div>`)}${renderMcpSection(agent, c, s)}${liveHtml}` +
+    `${kitchenSection('Active scopes', kitchenList(claimItems, 'No active scope claims.'), activeClaims.length)}${rulesSection}${historySection}${memorySection}</div>`;
 }
