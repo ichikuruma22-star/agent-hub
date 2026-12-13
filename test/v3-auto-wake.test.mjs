@@ -752,6 +752,25 @@ test('A named external inbox, a live waiter and a separate CLI have distinct rec
   assert.equal(ctx.createdSessions[0].opts.config.role, 'atlas-qa');
 });
 
+test('Auto-wake bounds the scheduled delay after combining grace and cooldown', async (t) => {
+  const ctx = await startWakeTestHub({ detectedClis: ['codex'], autoWakeGraceMs: 1200, autoWakeCooldownMs: 5000 });
+  t.after(() => ctx.cleanup());
+  const engine = ctx.hub.autoWake;
+  const delays = [];
+  engine.broadcastEvent = (name, data) => {
+    if (name === 'auto_wake_status' && data.phase === 'grace') delays.push(data.grace_ms);
+  };
+  const post = () => ctx.req('POST', '/api/messages', { channel: 'general', body: '@codex Check the draft' });
+  await post();
+  // Simulate a clock moving backwards between two messages.
+  engine.lastWakeAt.set('codex', Date.now() + 60_000);
+  await post();
+  engine.cooldownMs = 45_000;
+  await post();
+  assert.deepEqual(delays, [1200, 5000, 30_000]);
+  assert.equal(engine.pendingTimers.size, 1);
+});
+
 test('A read in one room does not cancel or merge a pending wake in another room', async (t) => {
   const ctx = await startWakeTestHub({ detectedClis: ['codex'], autoWakeGraceMs: 600 });
   t.after(() => ctx.cleanup());

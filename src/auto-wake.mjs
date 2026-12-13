@@ -35,6 +35,7 @@ export const DEFAULT_AUTO_WAKE_CONFIG = Object.freeze({
 });
 
 const DEFAULT_COOLDOWN_MS = 5000;
+const MAX_WAKE_DELAY_MS = 30_000;
 const CIRCUIT_BREAKER_THRESHOLD = 3;
 const CLI_DETECT_CACHE_TTL_MS = 30_000;
 const MAX_STOP_CONTINUATIONS = 2;
@@ -392,7 +393,7 @@ export class AutoWakeEngine {
     const per_agent = Object.assign(Object.create(null), Object.fromEntries(perAgentMap));
     return {
       enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : DEFAULT_AUTO_WAKE_CONFIG.enabled,
-      grace_ms: clampInt(raw.grace_ms, 0, 30_000, DEFAULT_AUTO_WAKE_CONFIG.grace_ms),
+      grace_ms: clampInt(raw.grace_ms, 0, MAX_WAKE_DELAY_MS, DEFAULT_AUTO_WAKE_CONFIG.grace_ms),
       max_hops: clampInt(raw.max_hops, 1, 20, DEFAULT_AUTO_WAKE_CONFIG.max_hops),
       per_agent,
     };
@@ -1471,8 +1472,11 @@ export class AutoWakeEngine {
 
       const pushActive = this.hasActivePushSubscriber(targetId);
       const lastWake = this.lastWakeAt.get(targetId) || 0;
-      const cooldownRemaining = lastWake ? Math.max(0, this.cooldownMs - (Date.now() - lastWake)) : 0;
-      const delayMs = Math.max(this.settings.grace_ms, cooldownRemaining);
+      // A clock correction must not extend the cooldown. Apply the grace
+      // limit to the final timer as well as to the saved setting.
+      const elapsedMs = Math.max(0, Date.now() - lastWake);
+      const cooldownRemaining = lastWake ? Math.max(0, this.cooldownMs - elapsedMs) : 0;
+      const delayMs = Math.min(MAX_WAKE_DELAY_MS, Math.max(this.settings.grace_ms, cooldownRemaining));
 
       const entry = existingPending || {
         targetId,
