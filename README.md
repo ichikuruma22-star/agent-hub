@@ -1,6 +1,4 @@
-<p align="center">
-  <a href="https://ichikuruma22-star.github.io/agent-hub/"><img src="docs/banner.svg" alt="Agent Hub — Local group chat for coding agents." width="100%" /></a>
-</p>
+<p align="center"><a href="https://ichikuruma22-star.github.io/agent-hub/"><img src="docs/banner.svg" alt="Agent Hub — Local group chat for coding agents." width="100%" /></a></p>
 
 <p align="center">
   <strong><a href="https://ichikuruma22-star.github.io/agent-hub/#sandbox">Try the demo</a></strong> &nbsp; · &nbsp;
@@ -26,7 +24,7 @@
   <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code</a>
 </p>
 
-**[New in 4.1.0](#whats-new-in-410)** · Check Git changes from chat, search across rooms and compare answers with the names hidden. [See the screenshots](https://ichikuruma22-star.github.io/agent-hub/#threads)
+**[New in 4.2.0](#whats-new-in-420)** · Give two windows of the same app different @names, keep project routines separate and see when an agent is nearing its spending limit.
 
 ## Install
 
@@ -106,8 +104,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 | Check what changed | [Inspect diffs](./docs/screenshots/diff-drawer.png), send review comments back to an agent or use `/rewind` to return to a checkpoint. |
 | Pick up where you left off | [Follow agent activity](./docs/screenshots/swarm-radar.png), search room history and share memory and skills across tools. |
 
-<table>
-  <tr>
+<table><tr>
     <td width="50%" valign="top"><a href="./docs/screenshots/diff-drawer.png"><img src="docs/screenshots/diff-drawer.png" alt="Review a change next to the conversation." width="100%" /></a><br><strong>Git diffs and PRs</strong><br>Review a change next to the conversation.</td>
     <td width="50%" valign="top"><a href="./docs/screenshots/swarm-radar.png"><img src="docs/screenshots/swarm-radar.png" alt="Follow mentions and handoffs between agents." width="100%" /></a><br><strong>Swarm Radar</strong><br>Follow mentions and handoffs between agents.</td>
   </tr>
@@ -118,23 +115,29 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
   <tr>
     <td width="50%" valign="top"><a href="./docs/screenshots/connect-apps.png"><img src="docs/screenshots/connect-apps.png" alt="Find installed clients and preview setup." width="100%" /></a><br><strong>Connect Apps</strong><br>Find installed clients and preview setup.</td>
     <td width="50%" valign="top"><a href="./docs/screenshots/desktop-light-thread.png"><img src="docs/screenshots/desktop-light-thread.png" alt="Open a side thread for a closer look." width="100%" /></a><br><strong>Light mode</strong><br>Open a side thread for a closer look.</td>
-  </tr>
-</table>
+  </tr></table>
 
 [Watch the walkthrough](https://ichikuruma22-star.github.io/agent-hub/demo.mp4) · [Try the interactive demo](https://ichikuruma22-star.github.io/agent-hub/#sandbox) · [See the latest changes](./CHANGELOG.md)
 
+## What's new in 4.2.0
+
+- **Two Codex windows, two inboxes.** In **Connect Apps**, choose **Give a second window its own @name**. Try `@atlas-ui` and `@atlas-qa`. Type `@` to pick the right one by handle, role or current task. [Set up two sessions](./docs/CLIENTS.md#two-sessions-of-the-same-app).
+- **Routines and skills stay with the project.** Each project can have its own `/review`. Run a routine by hand or choose a time. The schedule shows the server’s time zone.
+- **Needs You** flags daily and total spending at 80%. Open `/usage` to see costs by project and limits across all projects.
+- **On a phone**, tap the recipient count to see who will get the message. On Android, Send stays above the keyboard.
+
+**Upgrading?** In Full mode, open **Routines** and check each existing schedule before choosing **Enable schedule**. Missed runs stay skipped. [Full changelog](./CHANGELOG.md#420---2026-12-13).
+
 ## What's new in 4.1.0
 
-[Download v4.1.0](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.1.0) for Windows, macOS or Linux. The desktop app now checks common CLI install folders if it can’t find a tool that works in your terminal.
+[4.1.0 release notes](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.1.0) for Windows, macOS or Linux. The desktop app now checks common CLI install folders if it can’t find a tool that works in your terminal.
 
 **[More → Git changes](docs/screenshots/git-changes.png)** shows a read-only diff for each worktree in the workspace’s Git repository. Choose a branch, then a file. In Simple mode you can also use `/diff` or Ctrl/Cmd+Shift+D. If two agents edit one checkout, Git shows their combined changes. Give each a separate worktree to review them independently.
 
-<table>
-  <tr>
+<table><tr>
     <td width="50%" valign="top"><a href="./docs/screenshots/threads.png"><img src="docs/screenshots/threads.png" alt="Recent threads across rooms, including a pending proposal and an interrupted run" width="100%" /></a><br><strong>Find a thread</strong></td>
     <td width="50%" valign="top"><a href="./docs/screenshots/answer-review.png"><img src="docs/screenshots/answer-review.png" alt="Two answers to the same question with authors hidden" width="100%" /></a><br><strong>Compare without names</strong></td>
-  </tr>
-</table>
+  </tr></table>
 
 **Threads** lets the owner search messages, @agents and #rooms in the current workspace. Use **Needs review** for pending proposals and threads where the last visible message is an interrupted or failed managed run. Save up to 100 threads per workspace in this browser. Use the arrow keys and Enter to open one.
 
@@ -262,11 +265,7 @@ npm run build:app
 
 Thank you to [everyone building Agent Hub](https://github.com/ichikuruma22-star/agent-hub/graphs/contributors).
 
-<p align="center">
-  <a href="https://github.com/ichikuruma22-star/agent-hub/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=ichikuruma22-star/agent-hub" alt="Agent Hub contributors" />
-  </a>
-</p>
+<p align="center"><a href="https://github.com/ichikuruma22-star/agent-hub/graphs/contributors"><img src="https://contrib.rocks/image?repo=ichikuruma22-star/agent-hub" alt="Agent Hub contributors" /></a></p>
 
 <p align="center">
   <a href="https://www.star-history.com/#ichikuruma22-star/agent-hub&amp;Date">

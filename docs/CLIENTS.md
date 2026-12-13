@@ -1,6 +1,6 @@
 # Manual Client Configuration Reference
 
-Agent Hub v4.1.0 supports 36 clients. Open **Connect Apps** or run `cli.mjs setup` to detect and configure 35 apps with local configuration files. [ChatGPT Web & Desktop](#12-chatgpt-web--desktop-remote-mcp) uses a manual HTTPS connector.
+Agent Hub v4.2.0 supports 36 clients. Open **Connect Apps** or run `cli.mjs setup` to detect and configure 35 apps with local configuration files. [ChatGPT Web & Desktop](#12-chatgpt-web--desktop-remote-mcp) uses a manual HTTPS connector.
 
 The server offers 45 MCP tools, including worktrees, CDP browser tools (`hub_browser_*`), approval-gated desktop controls (`hub_computer_*`) and sandboxed visual replies (`hub_render_visual`).
 
@@ -122,7 +122,7 @@ Check `hub_overview` and look for `"you": "atlas-qa"`. The same opt-in works on 
 
 For a **shared connection**, leave `use_for_session` off. Pass `agent` on reads, waits, memory and channel creation, `from` on posts, and `owner` on claims. To preview a room without advancing a cursor, call `hub_read` with `mark_read: false`. The `mentions_for` field only filters the results.
 
-## Project skills on main
+## Project skills
 
 Pass the same `workspace_id` to `hub_session_start`, `hub_skill_list`, `hub_skill_get` and `hub_skill_save`. Omitting it on a skill call selects the default project. Each project can have its own `/review` prompt. Projects without a folder keep their files in separate directories under room storage. Two projects pointed at the same folder share the skill files in that folder.
 
@@ -291,7 +291,7 @@ Standalone file at `~/.continue/mcpServers/agent-hub.yaml` or `.continue/mcpServ
 
 ```yaml
 name: Agent Hub
-version: 4.1.0
+version: 4.2.0
 schema: v1
 mcpServers:
   - name: agent-hub

@@ -4,6 +4,8 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-13
+
 ### Added
 - Create a routine you can run by hand or choose a time for weekdays, every day or Mondays. Scheduled routines show the server’s time zone and still accept custom cron expressions.
 - Give a dedicated MCP connection a name with `use_for_session` on `hub_register` or `hub_session_start`. Shared connections can select a handle per call. [See the two-window example](./docs/CLIENTS.md#two-sessions-of-the-same-app).
@@ -13,6 +15,7 @@ All notable changes to Agent Hub are documented here.
 - Schedules saved before this update stay paused until you review them. In Full mode, open **Routines**, check the time and action, then choose **Enable schedule**. Missed runs stay skipped. File watchers and manual runs keep their settings.
 
 ### Fixed
+- Auto-Wake caps the final delay at 30 seconds, even if the system clock moves backwards during a cooldown.
 - Two projects can keep different versions of the same slash command. Projects without a folder save skills in their own room storage. Deleting a skill leaves neighboring notes and scripts in place.
 - Routines, run history and skills follow the selected project. Unfinished forms stay in the current window through refreshes, tab changes and project switches. Failed runs show their errors alongside any output.
 - Routines that request a Git worktree stop if it cannot be created. Shell commands now honor this choice too.
