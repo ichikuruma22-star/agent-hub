@@ -208,6 +208,71 @@ test('Thread library scopes bookmarks by workspace and escapes room contents', a
   assert.match(html, /aria-pressed="true"/);
 });
 
+test('Thread search keeps results still and only opens a fresh match for the current Enter key', async (t) => {
+  const { createThreadLibrary } = await import('../src/public/assets/thread-library.js');
+  const requests = [];
+  const opened = [];
+  const nodes = new Map();
+  const elem = (id) => {
+    if (!nodes.has(id)) nodes.set(id, {
+      value: '', html: '',
+      addEventListener(name, fn) { this[name] = fn; },
+      setAttribute() {}, querySelectorAll: () => [],
+      querySelector(selector) {
+        return selector === '[data-open]' && this.html ? { click: () => opened.push(this.html) } : null;
+      },
+      showModal() { this.open = true; },
+      focus() { document.activeElement = this; },
+      replaceChildren() { this.html = ''; },
+      insertAdjacentHTML(_, html) { this.html += html; },
+    });
+    return nodes.get(id);
+  };
+  const dialog = elem('threadsDialog');
+  const search = elem('threadsSearch');
+  const list = elem('threadResults');
+  const replace = (key, value) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
+    globalThis[key] = value;
+  };
+  replace('document', { getElementById: elem });
+  replace('window', { localStorage: { getItem: () => null }, addEventListener() {} });
+  replace('fetch', (url, { signal }) => new Promise(resolve => requests.push({ url, signal, resolve })));
+  const deliver = async (idx, title) => {
+    const row = { seq: idx + 1, id: String(idx), title, sender: 'human', replies: 0, updated: '2026-12-01T12:00:00Z' };
+    requests[idx].resolve(Response.json({ threads: [row] }));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const enter = () => dialog.keydown({ target: search, key: 'Enter', preventDefault() {} });
+  const library = createThreadLibrary({ workspace: () => ({ id: 'one' }), roomName: () => 'general', isOwner: () => true });
+  library.show();
+  await deliver(0, 'Previous');
+  search.value = 'old';
+  search.input({});
+  assert.match(list.html, /Previous/);
+  assert.equal(list.inert, true);
+  enter();
+  assert.match(requests[1].url, /q=old/);
+  search.value = 'latest';
+  search.input({});
+  enter();
+  assert.equal(requests[1].signal.aborted, true);
+  await deliver(1, 'Outdated');
+  assert.equal(opened.length, 0);
+  assert.equal(list.inert, true);
+  await deliver(2, 'Newest');
+  assert.equal(list.inert, false);
+  assert.equal(opened.length, 1);
+  assert.match(opened[0], /Newest/);
+  search.input({});
+  enter();
+  search.blur();
+  await deliver(3, 'After blur');
+  assert.equal(opened.length, 1);
+  dialog.close();
+});
+
 test('Answer review masks authors, ignores sealed and deleted replies and detects stale choices', async () => {
   const { reviewAnswers, shuffledAnswers, sameReview, reviewCard } = await import('../src/public/assets/answer-review.js');
   const agents = ['codex', 'claude'];

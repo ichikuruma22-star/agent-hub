@@ -81,14 +81,19 @@ export function createThreadLibrary({ workspace, isOwner, roomName, open, handof
     button.title = saved ? 'Remove from saved' : 'Save this thread on this browser';
   }
 
+  function reflectSaved(item, saved) {
+    const button = list.querySelector(`[data-save="${item.seq}"]`);
+    if (!button) return;
+    button.setAttribute('aria-pressed', String(saved));
+    button.title = saved ? 'Remove from saved' : 'Save on this browser';
+  }
+
   function changeSaved(item) {
     try {
       const saved = toggleSavedThread(window.localStorage, workspace().id, item.id);
       syncSaveButton();
       if (dialog.open) {
-        const button = list.querySelector(`[data-save="${item.seq}"]`);
-        button.setAttribute('aria-pressed', String(saved));
-        button.title = saved ? 'Remove from saved' : 'Save on this browser';
+        reflectSaved(item, saved);
         note.textContent = saved ? 'Saved on this browser.' : 'Removed from saved.';
         if (!saved && filter === 'saved') refresh();
       } else notify(saved ? 'Saved to Threads on this browser' : 'Removed from saved', 'success');
@@ -101,29 +106,50 @@ export function createThreadLibrary({ workspace, isOwner, roomName, open, handof
 
   function cancel() {
     clearTimeout(timer);
-    request?.abort();
+    timer = null;
+    request?.controller.abort();
+    request = null;
   }
 
-  async function refresh(append = false) {
-    cancel();
-    if (!dialog.open || workspace().id !== scope || !isOwner()) return;
-    const controller = new AbortController();
-    request = controller;
-    if (!append) {
-      entries.clear();
-      list.replaceChildren();
-      list.scrollTop = 0;
-      cursor = null;
+  function busy(value) {
+    list.setAttribute('aria-busy', String(value));
+    list.inert = value;
+    if (value) {
+      more.hidden = true;
+      note.textContent = 'Finding threads…';
     }
-    more.hidden = true;
-    note.textContent = 'Finding threads…';
+  }
+
+  function current() {
+    return dialog.open && workspace().id === scope && isOwner();
+  }
+
+  function selectFirst(intent) {
+    if (!intent || !current() || document.activeElement !== search) return;
+    const first = list.querySelector('[data-open]');
+    if (intent === 'open') first?.click();
+    else first?.focus();
+  }
+
+  async function refresh(append = false, intent = null) {
+    cancel();
+    if (!current()) return;
+    const pending = { controller: new AbortController(), intent };
+    request = pending;
+    // Keep the previous layout steady, but never allow actions on stale search results.
+    busy(true);
     const params = new URLSearchParams({ workspace_id: scope, q: search.value.trim(), filter });
     if (append && cursor) params.set('before', cursor);
     if (filter === 'saved') for (const id of savedIds()) params.append('id', id);
     try {
-      const data = await api('/api/threads?' + params, { signal: controller.signal });
-      if (controller.signal.aborted || !dialog.open || scope !== workspace().id || !isOwner()) return;
+      const data = await api('/api/threads?' + params, { signal: pending.controller.signal });
+      if (request !== pending || !current()) return;
       const saved = savedIds();
+      if (!append) {
+        entries.clear();
+        list.replaceChildren();
+        list.scrollTop = 0;
+      }
       const html = data.threads.filter(t => !entries.has(t.seq)).map(t => {
         entries.set(t.seq, t);
         return threadRow(t, saved.has(t.id), roomName(t.channel));
@@ -141,11 +167,21 @@ export function createThreadLibrary({ workspace, isOwner, roomName, open, handof
         filter === 'review' ? 'Pending proposals and interrupted runs.' :
         `${entries.size}${cursor ? '+' : ''} ${entries.size === 1 ? 'thread' : 'threads'} · Most recent activity first`;
     } catch {
-      if (!controller.signal.aborted) {
-        note.textContent = 'Could not load threads. Refresh to try again.';
-        more.hidden = !cursor;
+      if (request !== pending || !current()) return;
+      if (!append) {
+        cursor = null;
+        entries.clear();
+        list.replaceChildren();
       }
+      request = null;
+      busy(false);
+      note.textContent = 'Could not load threads. Refresh to try again.';
+      more.hidden = !cursor;
+      return;
     }
+    request = null;
+    busy(false);
+    selectFirst(pending.intent);
   }
 
   function choose(next) {
@@ -172,16 +208,24 @@ export function createThreadLibrary({ workspace, isOwner, roomName, open, handof
   });
   filters.forEach(btn => btn.addEventListener('click', () => choose(btn.dataset.threadFilter)));
   more.addEventListener('click', () => refresh(true));
-  search.addEventListener('input', () => {
+  function scheduleSearch(event) {
     cancel();
-    more.hidden = true;
-    list.replaceChildren();
-    note.textContent = 'Finding threads…';
-    timer = setTimeout(refresh, 160);
-  });
+    busy(true);
+    if (!event.isComposing) timer = setTimeout(refresh, 160);
+  }
+  search.addEventListener('input', scheduleSearch);
+  search.addEventListener('compositionend', scheduleSearch);
   dialog.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && event.target === search) list.querySelector('[data-open]')?.click();
-    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.target === search && (event.key === 'Enter' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      const intent = event.key === 'Enter' ? 'open' : 'focus';
+      if (timer != null) refresh(false, intent);
+      else if (request) request.intent = intent;
+      else if (!list.inert) selectFirst(intent);
+      return;
+    }
+    if (list.inert || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
     const opts = [...list.querySelectorAll('[data-open]')];
     const from = opts.indexOf(event.target);
     if (from < 0 && event.target !== search) return;
@@ -189,26 +233,39 @@ export function createThreadLibrary({ workspace, isOwner, roomName, open, handof
     const next = from + (event.key === 'ArrowDown' ? 1 : -1);
     (next < 0 ? search : opts[next])?.focus();
   });
+  search.addEventListener('blur', () => {
+    if (request) request.intent = null;
+  });
+  window.addEventListener('storage', event => {
+    if (!isOwner() || (event.key !== null && event.key !== key(workspace().id))) return;
+    syncSaveButton();
+    if (!current()) return;
+    if (filter === 'saved') return refresh();
+    const saved = savedIds();
+    for (const item of entries.values()) reflectSaved(item, saved.has(item.id));
+  });
   dialog.addEventListener('close', () => {
+    if (dialog.open) return;
     cancel();
+    busy(false);
     entries.clear();
     list.replaceChildren();
     search.value = '';
   });
   list.addEventListener('click', async event => {
     const b = event.target.closest('button');
-    if (!b || workspace().id !== scope || !isOwner()) return;
+    if (!b || list.inert || !current()) return;
     const row = entries.get(Number(b.dataset.open || b.dataset.pass || b.dataset.save || b.dataset.mask));
     if (!row) return;
     if (b.dataset.save) return changeSaved(row);
     if (b.dataset.mask) {
       try {
         const thread = await api('/api/messages/' + row.seq + '/thread');
-        if (dialog.open && b.isConnected && scope === workspace().id && isOwner() && thread.root.id === row.id) {
+        if (current() && !list.inert && b.isConnected && thread.root.id === row.id) {
           review(thread);
         }
       } catch {
-        note.textContent = 'Could not open this comparison. Refresh to try again.';
+        if (current() && !list.inert && b.isConnected) note.textContent = 'Could not open this comparison. Refresh to try again.';
       }
       return;
     }
