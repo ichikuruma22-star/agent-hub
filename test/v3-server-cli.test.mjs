@@ -176,10 +176,15 @@ test('v3.0 Desktop 5ms HMAC proof, synchronous hub.pid write, and EADDRINUSE exi
     assert.equal(health.pid, process.pid);
     assert.ok(typeof health.instance_id === 'string' && health.instance_id.length >= 16);
     assert.equal(health.proof, expectedProof);
+    // Embedded servers never offer a way to terminate their host process.
+    assert.equal(health.stop_id, undefined);
+    assert.equal(health.owner_proof, undefined);
+    assert.equal((await ctx.req('POST', '/api/room/stop', { nonce, proof: expectedProof })).status, 403);
 
     // Malformed nonces must NOT return proof
     const bad1 = await (await fetch(`${ctx.url}/health?nonce=tooshort`)).json();
     assert.equal(bad1.proof, undefined);
+    assert.equal(bad1.owner_proof, undefined);
     const bad2 = await (await fetch(`${ctx.url}/health?nonce=zzzzzzzzzzzzzzzzzzzz`)).json();
     assert.equal(bad2.proof, undefined);
 
@@ -1675,6 +1680,10 @@ test('v3.0.1 Bundled Desktop runtime: AGENT_HUB_DATA_DIR auto-creates data/token
     assert.ok(token.length >= 16, 'auto-generated secret.token must be non-empty');
     const expectedProof = crypto.createHmac('sha256', token).update(nonce).digest('hex');
     assert.equal(health.proof, expectedProof, '/health?nonce= proof must match HMAC-SHA256(secret.token, nonce)');
+    assert.match(health.stop_id, /^[a-f0-9]{32}$/);
+    const ownerProof = crypto.createHmac('sha256', token)
+      .update(`agent-hub:owner:${nonce}:${health.instance_id}:${port}:${child.pid}:${health.stop_id}`).digest('hex');
+    assert.equal(health.owner_proof, ownerProof);
 
     // Validate auto-generated token strictly against allowed token alphabet before authenticating over loopback
     const SAFE_TOKEN_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~+/=-';
@@ -1749,6 +1758,16 @@ test('v3.0.1 Bundled Desktop runtime: AGENT_HUB_DATA_DIR auto-creates data/token
       runtimeSnapshotBefore,
       'Bundled runtime directory must remain completely untouched (zero writes)',
     );
+
+    // Exercise the standalone shutdown path on every CI platform, including Windows.
+    const stop = spawnSync(process.execPath, ['--no-warnings', CLI_PATH, 'stop', '--url', baseUrl, '--data-dir', dataDir], {
+      env: childEnv, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(stop.status, 0, stop.stderr);
+    assert.equal(fs.existsSync(pidPath), false);
+    const stopDeadline = Date.now() + 5000;
+    while (child.exitCode === null && Date.now() < stopDeadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(child.exitCode, 0);
   } finally {
     if (child.exitCode === null) {
       child.kill('SIGTERM');

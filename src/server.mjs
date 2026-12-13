@@ -20,8 +20,9 @@ import { createBrowserCdpManager } from './browser-cdp.mjs';
 import { createComputerUseManager, verifyComputerAuditChain } from './computer-use.mjs';
 import {
   VERSION, compareSemver, ensureDataDir, loadConfig, loadOrCreateToken, normalizeAgent,
-  normalizeChannel, nowIso, parseAllowedOrigins, resolveDefaultDataDir, timingSafeTokenEqual,
+  normalizeChannel, nowIso, parseAllowedOrigins, resolveDefaultDataDir, roomInstanceId, timingSafeTokenEqual,
 } from './config.mjs';
+import { createRoomStop } from './room-stop.mjs';
 import { DEFAULT_FILE_LEASE_TTL_MINUTES, HubDB, extractReplayCsp } from './db.mjs';
 import {
   checkoutBranch, commitChanges, createCheckpoint, createPr, diffCheckpoint, discardFiles,
@@ -744,8 +745,7 @@ function createOwnedHubServer(options, config, roomLock) {
   const uiBuildHash = computeUiBuildHashCached(config.publicDir);
   const sessionSecret = crypto.createHash('sha256').update(`session:${token}`).digest('hex');
   // Browsers share cookies across ports. The data folder identifies this Hub even when its preview port changes.
-  const folder = config.dataDir;
-  const instance = crypto.createHash('sha256').update(process.platform === 'win32' ? folder.toLowerCase() : folder).digest('hex').slice(0, 20);
+  const instance = roomInstanceId(config.dataDir);
   const cookieName = `ahub_session_${instance}`;
   const inviteCookieName = `${cookieName}_invite`;
 
@@ -775,6 +775,7 @@ function createOwnedHubServer(options, config, roomLock) {
   const proposalWaiters = new Map(); // seq -> Set<waiter>
   const mcpSessions = new Map();
   let serverPort = port;
+  let roomStop;
   let selfUpdateInFlight = false;
   let hubApiRef = null;
   const startedAtMs = Date.now();
@@ -2635,6 +2636,9 @@ function createOwnedHubServer(options, config, roomLock) {
         const proof = /^[0-9a-f]{16,64}$/i.test(rawNonce)
           ? { proof: crypto.createHmac('sha256', String(token || '').trim()).update(rawNonce).digest('hex') }
           : {};
+        if (roomStop && proof.proof && isDirectLoopbackRequest(req)) {
+          Object.assign(proof, roomStop.health(rawNonce));
+        }
         return jsonDone(200, {
           ok: true, service: 'agent-hub', version: VERSION, ui_hash: uiBuildHash, preset: config.preset,
           started_at: startedAt, latest_seq: db.getLatestSeq(), fts: db.ftsAvailable, pid: process.pid, instance_id: instance, ...proof,
@@ -2681,6 +2685,19 @@ function createOwnedHubServer(options, config, roomLock) {
     }
 
     if (req.method !== 'POST') return false;
+    if (pathname === '/api/room/stop') {
+      // Authenticate the command itself. Never accept a browser cookie, scoped token or a health proof.
+      if (!roomStop || !isDirectLoopbackRequest(req) || req.headers.origin !== undefined
+          || req.headers.referer !== undefined || req.headers['sec-fetch-site'] !== undefined) {
+        return jsonDone(403, { error: 'Stop requires a direct local standalone room' });
+      }
+      const body = await readJsonBody(req, 1024);
+      const receipt = !hubClosed && roomStop.accept(body);
+      if (!receipt) return jsonDone(403, { error: 'Room stop refused' });
+      jsonDone(202, receipt, { Connection: 'close' });
+      setImmediate(options.onLocalStop);
+      return true;
+    }
     const rejectRateLimited = (kind) => {
       const rl = checkLoginRateLimit(req);
       if (rl.allowed) return false;
@@ -5610,6 +5627,12 @@ function createOwnedHubServer(options, config, roomLock) {
             if (!hubClosed) console.error(`[agent-hub] ${nowIso()} server error:`, err?.message || err);
           });
           serverPort = server.address().port;
+          if (typeof options.onLocalStop === 'function') {
+            roomStop = createRoomStop({
+              token, instance, port: serverPort, pid: process.pid,
+              readPid: () => fs.readFileSync(config.pidPath, 'utf8'),
+            });
+          }
           if (options.writePidFile !== false && config.pidPath) {
             try {
               ensureDataDir(path.dirname(config.pidPath));
@@ -5626,7 +5649,7 @@ function createOwnedHubServer(options, config, roomLock) {
         });
       });
     },
-    async close() {
+    async close({ removePidFile = false } = {}) {
       hubClosed = true;
       clearInterval(sessionPruneTimer);
       autoWake?.close();
@@ -5658,7 +5681,15 @@ function createOwnedHubServer(options, config, roomLock) {
       mcpSubscriptions.clear();
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(() => resolve()));
-      try { db.close(); } finally { roomLock.close(); }
+      try {
+        db.close();
+        // Keep recovery information through shutdown and exclude a replacement until cleanup finishes.
+        if (removePidFile) {
+          try {
+            if (fs.readFileSync(config.pidPath, 'utf8').trim() === String(process.pid)) fs.unlinkSync(config.pidPath);
+          } catch { /* best effort */ }
+        }
+      } finally { roomLock.close(); }
     },
   };
   return hubApiRef;
@@ -5703,7 +5734,7 @@ if (isMainModule()) {
   ensureDataDir(config.dataDir);
   let hub;
   try {
-    hub = createHubServer({ waitForRoom: true });
+    hub = createHubServer({ waitForRoom: true, onLocalStop: shutdown });
   } catch (err) {
     if (err.code !== 'ROOM_IN_USE') throw err;
     console.error(`[agent-hub] ${err.message} Open the running room or choose a different data directory.`);
@@ -5725,17 +5756,12 @@ if (isMainModule()) {
   });
 
   let shuttingDown = false;
-  const shutdown = async () => {
+  async function shutdown() {
     if (shuttingDown) return;
     shuttingDown = true;
-    try {
-      if (fs.readFileSync(hub.config.pidPath, 'utf8').trim() === String(process.pid)) {
-        fs.unlinkSync(hub.config.pidPath);
-      }
-    } catch { /* ignore */ }
-    await hub.close();
+    await hub.close({ removePidFile: true });
     process.exit(0);
-  };
+  }
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

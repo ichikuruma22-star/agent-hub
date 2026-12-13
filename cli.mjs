@@ -18,8 +18,11 @@ import {
   ensureDataDir,
   loadConfig,
   readExistingToken,
+  roomInstanceId,
   rotateLogIfLarge,
+  timingSafeTokenEqual,
 } from './src/config.mjs';
+import { roomStopProof } from './src/room-stop.mjs';
 import {
   CLIENT_ALIASES,
   SUPPORTED_HOOK_CLIENTS,
@@ -251,6 +254,85 @@ async function isHealthy(baseUrl, timeoutMs = 2500) {
     return r.ok ? await r.json() : null;
   } catch {
     return null;
+  }
+}
+
+export async function stopLocalHub({ config, baseUrl }, {
+  readPid = () => fs.readFileSync(config.pidPath, 'utf8'),
+  readToken = readExistingToken,
+  request = fetch,
+  wait = sleep,
+  now = () => performance.now(),
+  selfPid = process.pid,
+} = {}) {
+  const url = new URL(baseUrl);
+  if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+      || url.pathname !== '/' || url.search || url.hash || url.username || url.password) {
+    throw new Error('Stop requires a direct local Agent Hub URL. Check --url and AGENT_HUB_URL.');
+  }
+  let raw;
+  try {
+    raw = readPid();
+  } catch (err) {
+    if (err.code === 'ENOENT') throw new Error('No PID file found. Check the room data directory.');
+    throw err;
+  }
+  const pid = Number(raw);
+  if (!/^[1-9]\d{0,9}(?:\r?\n)?$/.test(raw) || pid <= 1 || pid > 0x7fffffff || pid === selfPid) {
+    throw new Error('Invalid Agent Hub PID file. Refusing to stop.');
+  }
+  const token = readToken(config);
+  if (token.length < 16) throw new Error('Cannot verify the room without its existing token.');
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const instance = roomInstanceId(config.dataDir);
+  const hosts = url.hostname === 'localhost' ? ['127.0.0.1', '[::1]'] : [url.hostname];
+  let health;
+  for (const host of hosts) {
+    url.hostname = host; // Pin localhost to numeric loopback addresses, without DNS or redirects.
+    try {
+      const response = await request(`${url.origin}/health?nonce=${nonce}`, {
+        redirect: 'error', signal: AbortSignal.timeout(1200),
+      });
+      if (response.ok) health = await response.json();
+      break;
+    } catch { /* unavailable */ }
+  }
+  const startId = health?.stop_id;
+  const sign = (purpose) => roomStopProof(token, purpose, { nonce, instance, port: url.port || 80, pid, startId });
+  const matches = health?.ok === true && health.service === 'agent-hub' && health.pid === pid && health.instance_id === instance;
+  if (matches && startId === undefined && timingSafeTokenEqual(health.proof, crypto.createHmac('sha256', token).update(nonce).digest('hex'))) {
+    throw new Error('This room does not support graceful CLI stop. Quit it from its launcher or press Ctrl+C in its original terminal, then start the updated server once.');
+  }
+  if (!matches || typeof startId !== 'string' || !/^[a-f0-9]{32}$/.test(startId)
+      || !timingSafeTokenEqual(health.owner_proof, sign('owner'))) {
+    throw new Error(`Cannot verify local Agent Hub (pid=${pid}). Check the room and port. For unresponsive rooms, use the original launcher or verify ownership in your OS process manager first.`);
+  }
+  if (readPid() !== raw) throw new Error('Agent Hub PID file changed during verification. Retry stop.');
+  // Send the signed command exactly once. A replacement listener never receives the master token.
+  let receipt;
+  try {
+    const response = await request(`${url.origin}/api/room/stop`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nonce, proof: sign('stop') }),
+    });
+    if (response.status === 202) receipt = await response.json();
+  } catch { /* The request may have arrived. Never retry automatically. */ }
+  if (receipt?.accepted !== true || !timingSafeTokenEqual(receipt.proof, sign('accepted'))) {
+    throw new Error('Agent Hub shutdown was not acknowledged. Check room status before retrying.');
+  }
+  // The standalone server removes its PID record only after closing all services and the database.
+  const deadline = now() + 4000;
+  for (;;) {
+    let current;
+    try {
+      current = readPid();
+    } catch (err) {
+      if (err.code === 'ENOENT') return pid;
+      throw err;
+    }
+    if (current !== raw) throw new Error('Agent Hub PID file changed during shutdown. Check room status.');
+    if (now() >= deadline) throw new Error(`Timed out waiting for Agent Hub (pid=${pid}) to finish cleanup.`);
+    await wait(100);
   }
 }
 
@@ -618,7 +700,7 @@ function usage(baseUrl) {
 
 Lifecycle & Setup:
   start [--preset general|security|minimal] [--port <n>] [--data-dir <dir>] [--open]
-  stop                                      Stop running daemon via PID file
+  stop [--port <n>] [--data-dir <dir>]      Ask the verified local daemon to shut down and wait for cleanup
   status                                    Show server health, PID, and preset
   url                                       Print one-click authenticated browser URL
   mcp [--agent <name>] [--url <url>] [--token <tok>] [--data-dir <dir>] [--claude-channel]
@@ -1524,33 +1606,8 @@ const COMMANDS = {
   },
 
   async stop({ rt }) {
-    let rawPid;
-    try {
-      rawPid = fs.readFileSync(rt.config.pidPath, 'utf8').trim();
-    } catch (err) {
-      if (err?.code === 'ENOENT') return console.log('No PID file found.');
-      throw err;
-    }
-    const pid = Number(rawPid);
-    if (pid) {
-      const h = await isHealthy(rt.baseUrl, 1200);
-      if (h?.pid && Number(h.pid) !== pid) {
-        return console.log(`PID file (${pid}) does not match live Hub PID (${h.pid}); refusing to signal unrelated process.`);
-      }
-      try {
-        process.kill(pid);
-        console.log(`Stopped Agent Hub (pid=${pid})`);
-      } catch (e) {
-        console.log(`Could not signal pid ${pid}: ${e.message}`);
-      }
-      const deadline = Date.now() + 4000;
-      while (Date.now() < deadline && (await isHealthy(rt.baseUrl, 500))) await sleep(150);
-    }
-    try {
-      fs.unlinkSync(rt.config.pidPath);
-    } catch {
-      /* ignore */
-    }
+    const pid = await stopLocalHub(rt);
+    console.log(`Stopped Agent Hub (pid=${pid})`);
   },
 
   async status({ rt }) {
