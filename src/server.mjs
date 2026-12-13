@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
 import { URL, fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { buildAgentCard, buildAgentsDirectory, handleA2aRpc, handleA2aStream } from './a2a.mjs';
@@ -873,6 +874,28 @@ export function createHubServer(options = {}) {
   if (options.rootDir) config.rootDir = path.resolve(options.rootDir);
   if (options.publicDir) config.publicDir = path.resolve(options.publicDir);
   ensureDataDir(config.dataDir);
+  // Runner recovery changes persistent state before listen(). Hold a separate SQLite
+  // writer lock for the server lifetime so normal writes to hub.sqlite stay independent.
+  // The OS releases it on process exit, including crashes. Never unlink the lock file.
+  const roomLock = new DatabaseSync(path.join(config.dataDir, 'hub.owner.sqlite'));
+  try {
+    roomLock.exec('BEGIN IMMEDIATE');
+  } catch (err) {
+    roomLock.close();
+    if (err.errcode === 5) { // SQLITE_BUSY
+      throw new Error('Agent Hub room is already in use by another server.', { cause: err });
+    }
+    throw err;
+  }
+  try {
+    return createOwnedHubServer(options, config, roomLock);
+  } catch (err) {
+    roomLock.close();
+    throw err;
+  }
+}
+
+function createOwnedHubServer(options, config, roomLock) {
   const isBundledRuntime =
     !options.rootDir &&
     !fs.existsSync(path.join(config.rootDir, '.git')) &&
@@ -8675,6 +8698,7 @@ export function createHubServer(options = {}) {
       }
       await new Promise((resolve) => server.close(() => resolve()));
       db.close();
+      roomLock.close();
     },
   };
 }
