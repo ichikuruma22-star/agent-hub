@@ -2771,7 +2771,7 @@ export class RunnerManager {
             workspace_id: turnWorkspaceId, agent_id: c.id, provider: c.provider, model: turnModel,
             input_tokens: tokens.input_tokens, output_tokens: tokens.output_tokens, cost_usd: finalUsageLive.costUsd,
           };
-          this.db.recordRunnerUsage({ ...usageRec, turn_ok: Boolean(r.ok) });
+          this.db.recordRunnerUsage({ run_id: ctx.run_id, ...usageRec, turn_ok: Boolean(r.ok) });
           this.#broadcast('usage_updated', {
             ...usageRec, cached_tokens: tokens.cached_tokens,
             context_used: finalUsageLive.contextUsed, context_window: finalUsageLive.contextWindow, context_pct: finalUsageLive.contextPct,

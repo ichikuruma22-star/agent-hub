@@ -38,8 +38,8 @@ const PROPOSAL_DECISION_MAP = {
 const BACKUP_SQLITE_RE = /^[a-zA-Z0-9._-]+\.sqlite$/;
 const AUTOMATION_TRIGGERS = ['cron', 'file_watch', 'hook', 'webhook', 'manual'];
 const INVITE_COLS = 'id, handle, display_name, created_by, created_at, expires_at, revoked_at, last_used_at';
-const HUB_SCHEMA_VERSION = 4301;
-const SCHEMA_VER_META_KEY = 'schema_ver_v4301';
+const HUB_SCHEMA_VERSION = 4302;
+const SCHEMA_VER_META_KEY = `schema_ver_v${HUB_SCHEMA_VERSION}`;
 
 const normWsFilter = (raw) => {
   const s = String(raw || '').trim().toLowerCase();
@@ -841,6 +841,7 @@ export class HubDB {
     this.migrateDeliveries();
     this.migrateMentionsText();
     this.ensureRunnerRunIndexes();
+    this.ensureRunnerBudgets();
     this.pruneRunnerRuns();
   }
 
@@ -870,6 +871,58 @@ export class HubDB {
        COALESCE(NULLIF(workspace_id, ''), 'default'), created_at, updated_at`,
       FINDINGS_INDEX_DDLS,
     );
+  }
+
+  // Seed each balance once, before startup retention. Legacy usage has no
+  // run key and its completion time may be on a different UTC day. Never
+  // combine the two sources or guess amounts for already removed history.
+  ensureRunnerBudgets() {
+    this.#withTx(() => {
+      if (!this.hasTable('runner_budget_lifetime')) {
+        this.db.exec(`
+          CREATE TABLE runner_budget_receipts (run_id TEXT PRIMARY KEY) WITHOUT ROWID;
+          CREATE TABLE runner_budget_lifetime (
+            agent_id TEXT PRIMARY KEY, cost_usd REAL NOT NULL, input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL, turns INTEGER NOT NULL
+          );
+          INSERT INTO runner_budget_lifetime
+            SELECT agent_id, SUM(cost_usd), SUM(input_tokens), SUM(output_tokens), COUNT(*)
+            FROM runner_usage GROUP BY agent_id;
+          CREATE TRIGGER runner_budget_usage_ai AFTER INSERT ON runner_usage BEGIN
+            INSERT INTO runner_budget_lifetime VALUES (NEW.agent_id, NEW.cost_usd, NEW.input_tokens, NEW.output_tokens, 1)
+            ON CONFLICT(agent_id) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd,
+              input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens,
+              turns = turns + 1;
+          END;
+        `);
+      }
+      // RunnerStore creates runner_runs lazily on a new hub.
+      if (!this.hasTable('runner_runs') || this.hasTable('runner_budget_daily')) return;
+      for (const col of ['input_tokens', 'output_tokens']) this.addColumnIfMissing('runner_runs', col, T_INT0);
+      this.db.exec(`
+        CREATE TABLE runner_budget_daily (
+          day TEXT NOT NULL, agent_id TEXT NOT NULL, cost_usd REAL NOT NULL, runs INTEGER NOT NULL,
+          input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, PRIMARY KEY (day, agent_id)
+        ) WITHOUT ROWID;
+        INSERT INTO runner_budget_daily
+          SELECT substr(started_at, 1, 10), agent_id, COALESCE(SUM(cost_usd), 0), COUNT(*),
+            COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+          FROM runner_runs GROUP BY substr(started_at, 1, 10), agent_id;
+        CREATE TRIGGER runner_budget_runs_ai AFTER INSERT ON runner_runs BEGIN
+          INSERT INTO runner_budget_daily VALUES (substr(NEW.started_at, 1, 10), NEW.agent_id,
+            COALESCE(NEW.cost_usd, 0), 1, COALESCE(NEW.input_tokens, 0), COALESCE(NEW.output_tokens, 0))
+          ON CONFLICT(day, agent_id) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd, runs = runs + 1,
+            input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens;
+        END;
+        CREATE TRIGGER runner_budget_runs_au AFTER UPDATE OF cost_usd, input_tokens, output_tokens ON runner_runs BEGIN
+          UPDATE runner_budget_daily SET
+            cost_usd = cost_usd + (COALESCE(NEW.cost_usd, 0) - COALESCE(OLD.cost_usd, 0)),
+            input_tokens = input_tokens + (COALESCE(NEW.input_tokens, 0) - COALESCE(OLD.input_tokens, 0)),
+            output_tokens = output_tokens + (COALESCE(NEW.output_tokens, 0) - COALESCE(OLD.output_tokens, 0))
+          WHERE day = substr(NEW.started_at, 1, 10) AND agent_id = NEW.agent_id;
+        END;
+      `);
+    });
   }
 
   ensureRunnerRunIndexes() {
@@ -4597,7 +4650,7 @@ export class HubDB {
   // ---------------- Runner Token Usage & Cost Telemetry ----------------
 
   recordRunnerUsage({
-    workspace_id = 'default', agent_id, provider = '', model = '',
+    run_id = null, workspace_id = 'default', agent_id, provider = '', model = '',
     input_tokens = 0, output_tokens = 0, cost_usd = 0, turn_ok = true, created_at = null,
   } = {}) {
     const ws = normWsId(workspace_id);
@@ -4609,9 +4662,15 @@ export class HubDB {
     const cleanProv = String(provider || '').slice(0, 40);
     const cleanModel = String(model || '').slice(0, 120);
     const ts = created_at || nowIso();
-    const info = this._stmt(
+    const insert = () => this._stmt(
       'INSERT INTO runner_usage (workspace_id, agent_id, provider, model, input_tokens, output_tokens, cost_usd, turn_ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(ws, agent, cleanProv, cleanModel, inTok, outTok, cost, turn_ok ? 1 : 0, ts);
+    // The receipt outlives both the run and its removable workspace detail.
+    const info = run_id ? this.#withTx(() => {
+      if (!this._stmt('INSERT OR IGNORE INTO runner_budget_receipts VALUES (?)').run(run_id).changes) return null;
+      return insert();
+    }) : insert();
+    if (!info) return null;
     return {
       id: Number(info.lastInsertRowid), workspace_id: ws, agent_id: agent, provider: cleanProv, model: cleanModel,
       input_tokens: inTok, output_tokens: outTok, cost_usd: Number(cost.toFixed(6)), turn_ok: Boolean(turn_ok), created_at: ts,
@@ -4622,11 +4681,11 @@ export class HubDB {
     const agent = normalizeAgent(agentId || '', this.aliases);
     if (!agent) return { cost_usd: 0, input_tokens: 0, output_tokens: 0, turns: 0 };
     const cleanWs = normWsFilter(workspace_id);
-    const row = this._stmt(`
-      SELECT COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(input_tokens), 0) AS input_tokens,
-             COALESCE(SUM(output_tokens), 0) AS output_tokens, COUNT(*) AS turns
-      FROM runner_usage WHERE agent_id = ?${cleanWs ? ' AND workspace_id = ?' : ''}
-    `).get(...(cleanWs ? [agent, cleanWs] : [agent]));
+    const row = cleanWs ? this._stmt(`
+      SELECT SUM(cost_usd) AS cost_usd, SUM(input_tokens) AS input_tokens,
+             SUM(output_tokens) AS output_tokens, COUNT(*) AS turns
+      FROM runner_usage WHERE agent_id = ? AND workspace_id = ?
+    `).get(agent, cleanWs) : this._stmt('SELECT * FROM runner_budget_lifetime WHERE agent_id = ?').get(agent);
     return {
       cost_usd: Number(Number(row?.cost_usd || 0).toFixed(6)),
       input_tokens: Number(row?.input_tokens || 0),

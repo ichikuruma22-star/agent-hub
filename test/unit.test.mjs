@@ -13,7 +13,7 @@ import { DEFAULT_FILE_LEASE_TTL_MINUTES, HubDB, LEASE_RENEW_FLOOR_MINUTES, build
 import { renderMarkdown } from '../src/public/assets/markdown.js';
 import { parseAgyModelsOutput, parseCodexModelListResult } from '../src/runners/cli-tools.mjs';
 import { resolveCommand } from '../src/runners/env.mjs';
-import { classifyTurnError } from '../src/runners/manager.mjs';
+import { classifyTurnError, RunnerManager } from '../src/runners/manager.mjs';
 import { normalizeAgentConfig } from '../src/runners/schema.mjs';
 import { RunnerStore } from '../src/runners/store.mjs';
 import { planUserMcp, readAgyServerMap, readCodexMcp, readOpenCodeMcp } from '../src/runners/user-mcp.mjs';
@@ -195,6 +195,137 @@ test('Room ownership prevents a competing server from recovering active work', a
     assert.equal(restarted.runtime.runner.store.getRun(runId).status, 'interrupted');
   } finally {
     await restarted.close();
+  }
+});
+
+test('Room budgets survive pruning, workspace reuse, replay and restart at the runner admission gate', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-budget-'));
+  const file = path.join(dir, 'room.sqlite');
+  const config = { rootDir: dir, defaultHuman: 'human', channels: ['general'] };
+  let db = new HubDB(file);
+  db.seedWorkspace(config);
+  let sessions = 0;
+  const manager = () => new RunnerManager({
+    db, config, getActiveWaiters: () => new Set(), broadcastEvent() {}, postAndBroadcast() {},
+  }, { keychain: {}, sessionFactory() { sessions++; throw new Error('unexpected provider session'); } });
+  let runner = manager();
+  t.after(async () => {
+    await runner.close();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const agent_id = 'budget-bot';
+  runner.createAgent({ id: agent_id, provider: 'claude', dailyBudgetUsd: 1, maxBudgetUsd: 1 });
+  db.createWorkspace({ id: 'gone', name: 'Temporary' });
+  let receipt;
+  for (let i = 0; i < 10; i++) {
+    const workspace_id = i === 9 ? 'default' : 'gone';
+    const run = runner.store.createRun({ agent_id, channel: i === 9 ? 'general' : 'gone__general' });
+    const patch = { status: 'done', cost_usd: 0.1, input_tokens: 5 };
+    runner.store.updateRun(run.id, patch);
+    runner.store.updateRun(run.id, patch);
+    const rec = { run_id: run.id, workspace_id, agent_id, cost_usd: 0.1, input_tokens: 5 };
+    receipt ??= rec;
+    db.recordRunnerUsage(rec);
+    assert.equal(db.recordRunnerUsage(rec), null);
+  }
+  for (let i = 0; i < 500; i++) {
+    const run = runner.store.createRun({ agent_id: 'other', channel: 'general' });
+    runner.store.updateRun(run.id, { status: 'done', cost_usd: 1 });
+  }
+  const cleanup = new HubDB(file); // startup retention on another connection
+  try {
+    assert.equal(runner.store.getRun(receipt.run_id), null);
+    assert.equal(cleanup.pruneRunnerRuns().deleted, 0);
+    const recent = runner.store.createRun({ agent_id: 'recent', channel: 'gone__general' });
+    runner.store.updateRun(recent.id, { status: 'done', cost_usd: 2 });
+    cleanup.deleteWorkspace('gone');
+    cleanup.createWorkspace({ id: 'gone', name: 'New' });
+    assert.equal(runner.store.getRun(recent.id), null);
+    assert.equal(runner.budgetSummary().by_agent.find((r) => r.agent_id === 'recent').spent_usd, 2);
+  } finally {
+    cleanup.close();
+  }
+  await runner.close();
+  db.close();
+  db = new HubDB(file);
+  runner = manager();
+  assert.equal(db.recordRunnerUsage(receipt), null);
+  assert.equal(db.getUsageSummary({ workspace_id: 'gone' }).turns, 0);
+  assert.equal(db.getAgentTotalSpend(agent_id, { workspace_id: 'default' }).cost_usd, 0.1);
+  assert.deepEqual(db.getAgentTotalSpend(agent_id), { cost_usd: 1, turns: 10, input_tokens: 50, output_tokens: 0 });
+  const daily = runner.budgetSummary().by_agent.find((r) => r.agent_id === agent_id);
+  assert.equal(daily.spent_usd, 1);
+  assert.equal(daily.exceeded, true);
+  const period = runner.usageSummary().by_agent.find((r) => r.agent_id === agent_id);
+  assert.equal(period.spent_usd, 1);
+  assert.equal(period.today_usd, 1);
+  assert.equal(period.runs, 10);
+  const wake = () => runner.wakeAgent(agent_id, { channel: 'general', sender: 'human', seq: 1, body: 'test' });
+  assert.equal(wake().reason, 'budget_paused');
+  runner.updateAgent(agent_id, { clearBudgetPause: true });
+  const totalAttempt = wake();
+  await new Promise(setImmediate);
+  assert.match(runner.store.getRun(totalAttempt.run_id).error, /^budget cap reached/);
+  runner.updateAgent(agent_id, { maxBudgetUsd: 2 });
+  const dayAttempt = wake();
+  await new Promise(setImmediate);
+  assert.match(runner.store.getRun(dayAttempt.run_id).error, /^daily budget cap reached/);
+  assert.equal(sessions, 0);
+  runner.updateAgent(agent_id, { maxBudgetUsd: null, dailyBudgetUsd: null });
+  assert.equal(runner.budgetSummary().by_agent.find((r) => r.agent_id === agent_id).exceeded, false);
+  assert.equal(db.getAgentTotalSpend(agent_id).cost_usd, 1);
+});
+
+test('Room budget retries a failed usage insert without losing or duplicating the charge', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const usage = { run_id: 'retry', agent_id: 'bot', cost_usd: 1 };
+  db.db.exec("CREATE TEMP TRIGGER fail_usage BEFORE INSERT ON runner_usage BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+  assert.throws(() => db.recordRunnerUsage(usage), /test failure/);
+  assert.equal(db.getAgentTotalSpend('bot').cost_usd, 0);
+  db.db.exec('DROP TRIGGER fail_usage');
+  db.recordRunnerUsage(usage);
+  db.recordRunnerUsage(usage);
+  assert.equal(db.getAgentTotalSpend('bot').cost_usd, 1);
+  assert.equal(db.getUsageSummary().turns, 1);
+});
+
+test('Room budget migration seeds surviving sources once before startup pruning and keeps UTC start days', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-budget-upgrade-'));
+  const file = path.join(dir, 'room.sqlite');
+  let db = new HubDB(file);
+  t.after(() => {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  new RunnerStore(db);
+  db.db.exec(`
+    DROP TRIGGER runner_budget_usage_ai;
+    DROP TRIGGER runner_budget_runs_ai;
+    DROP TRIGGER runner_budget_runs_au;
+    DROP TABLE runner_budget_lifetime;
+    DROP TABLE runner_budget_receipts;
+    DROP TABLE runner_budget_daily;
+    PRAGMA user_version = 4301;
+  `);
+  const before = '2026-02-01T23:59:59.999Z';
+  const midnight = '2026-02-02T00:00:00.000Z';
+  const insert = db.db.prepare("INSERT INTO runner_runs(id, agent_id, channel, status, cost_usd, started_at) VALUES (?, 'bot', 'general', 'done', ?, ?)");
+  insert.run('crossing', 2, before);
+  insert.run('new-day', 1, midnight);
+  for (let i = 0; i < 500; i++) insert.run(String(i), 0, midnight);
+  db.recordRunnerUsage({ agent_id: 'bot', cost_usd: 2, created_at: midnight });
+  db.recordRunnerUsage({ agent_id: 'bot', cost_usd: 7, created_at: midnight });
+  for (let i = 0; i < 2; i++) {
+    db.close();
+    db = new HubDB(file);
+    const store = new RunnerStore(db);
+    assert.equal(store.getRun('crossing'), null);
+    assert.equal(db.getAgentTotalSpend('bot').cost_usd, 9);
+    assert.deepEqual(store.agentDailySpend('bot', '2026-02-01T00:00:00.000Z'), { spent_usd: 2, runs: 1 });
+    assert.deepEqual(store.agentDailySpend('bot', midnight), { spent_usd: 1, runs: 501 });
+    assert.deepEqual(store.agentDailySpend('bot', '2026-02-03T00:00:00.000Z'), { spent_usd: 0, runs: 0 });
   }
 });
 
