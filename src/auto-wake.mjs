@@ -288,13 +288,16 @@ function cleanHandle(raw) {
   return cleaned;
 }
 
+const CACHED_MENTION_RE = mentionPattern();
+
 function extractRawMentionTokens(text) {
-  if (!text || typeof text !== 'string') return [];
-  const stripped = mentionText(text);
-  const re = mentionPattern();
+  if (!text || typeof text !== 'string' || !text.includes('@')) return [];
+  const needsStrip = text.includes('`') || text.includes('*') || text.includes('http') || text.includes('HTTP');
+  const stripped = needsStrip ? mentionText(text) : text;
+  CACHED_MENTION_RE.lastIndex = 0;
   const out = [];
   let m;
-  while ((m = re.exec(stripped)) !== null) {
+  while ((m = CACHED_MENTION_RE.exec(stripped)) !== null) {
     out.push({ raw: m[1].toLowerCase(), qual: m[2] ? m[2].toLowerCase() : '' });
   }
   return out;
@@ -576,8 +579,8 @@ export class AutoWakeEngine {
     return true;
   }
 
-  #findManagedRunnerByProviderRole(provider, role, cliSpec = null) {
-    const managed = this.#getManagedAgents();
+  #findManagedRunnerByProviderRole(provider, role, cliSpec = null, managedOverride = null) {
+    const managed = managedOverride || this.#getManagedAgents();
     if (!managed.length) return null;
     const cleanRole = cleanHandle(role);
     const cliId = cliSpec?.id ? cleanHandle(cliSpec.id) : '';
@@ -621,18 +624,18 @@ export class AutoWakeEngine {
     return candidates[0];
   }
 
-  #findManagedRunnerFor(targetId, cliSpec = null) {
-    const managed = this.#getManagedAgents();
+  #findManagedRunnerFor(targetId, cliSpec = null, managedOverride = null, managedByIdOverride = null) {
+    const managed = managedOverride || this.#getManagedAgents();
     if (!managed.length) return null;
 
     // 1. Exact ID match
-    const exact = managed.find((a) => a.config?.id === targetId);
+    const exact = managedByIdOverride ? managedByIdOverride.get(targetId) : managed.find((a) => a.config?.id === targetId);
     if (exact) return exact;
 
     // 2. Previously auto-created managed runner mapped to this target
     const mappedId = this.managedIdByTarget.get(targetId);
     if (mappedId) {
-      const mapped = managed.find((a) => a.config?.id === mappedId);
+      const mapped = managedByIdOverride ? managedByIdOverride.get(mappedId) : managed.find((a) => a.config?.id === mappedId);
       if (mapped) return mapped;
       this.managedIdByTarget.delete(targetId);
     }
@@ -644,7 +647,7 @@ export class AutoWakeEngine {
         targetId === cliSpec.defaultRole ||
         (Array.isArray(cliSpec.aliases) && cliSpec.aliases.includes(targetId));
       if (isCliHandle) {
-        const byProviderRole = this.#findManagedRunnerByProviderRole(cliSpec.provider, cliSpec.defaultRole || targetId, cliSpec);
+        const byProviderRole = this.#findManagedRunnerByProviderRole(cliSpec.provider, cliSpec.defaultRole || targetId, cliSpec, managed);
         if (byProviderRole) return byProviderRole;
       } else {
         const byCustomRole = managed.find(
@@ -684,9 +687,9 @@ export class AutoWakeEngine {
     return true;
   }
 
-  #isManagedRunnerKickedInRoster(roster, targetId, managed = null) {
+  #isManagedRunnerKickedInRoster(roster, targetId, managed = null, kickedSetOverride = null, memberSetOverride = null) {
     if (!roster) return false;
-    const kickedSet = new Set(roster.kicked || []);
+    const kickedSet = kickedSetOverride || new Set(roster.kicked || []);
     if (!kickedSet.size) return false;
     const cleanTarget = cleanHandle(targetId);
     if (cleanTarget && kickedSet.has(cleanTarget)) return true;
@@ -695,21 +698,27 @@ export class AutoWakeEngine {
     const mId = cleanHandle(managed?.config?.id);
     if (mId && kickedSet.has(mId)) return true;
     const mRole = cleanHandle(managed?.config?.role);
-    const memberSet = new Set(roster.members || []);
+    const memberSet = memberSetOverride || new Set(roster.members || []);
     if (mRole && mRole !== mId && kickedSet.has(mRole) && !memberSet.has(mId)) return true;
     return false;
   }
 
-  resolveTarget(rawHandle) {
+  resolveTarget(rawHandle, snapshot = null) {
     const clean = cleanHandle(rawHandle);
     if (!clean) return null;
 
-    const clis = this.listDetectedClis();
-    const cliById = new Map(clis.map((c) => [c.id, c]));
-    const activeWaiters = this.getActiveWaiters() || new Set();
+    let cliById = snapshot?.cliById;
+    if (!cliById) {
+      const clis = this.listDetectedClis();
+      cliById = new Map(clis.map((c) => [c.id, c]));
+    }
+    const activeWaiters = snapshot?.activeWaiters || this.getActiveWaiters() || new Set();
+    const managedList = snapshot?.managedList || this.#getManagedAgents();
+    const managedById = snapshot?.managedById || null;
 
     // Check exact managed agent first (covers openai-compat, custom handles, etc.)
-    const exactManaged = this.#getManagedAgents().find((a) => a.config?.id === clean) || null;
+    const exactManaged =
+      (managedById ? managedById.get(clean) : managedList.find((a) => a.config?.id === clean)) || null;
 
     // Check direct CLI alias mapping
     let cliSpec = resolveCliSpec(clean);
@@ -740,7 +749,7 @@ export class AutoWakeEngine {
     }
 
     const detectedCli = cliSpec ? cliById.get(cliSpec.id) || null : null;
-    const managed = exactManaged || this.#findManagedRunnerFor(clean, cliSpec);
+    const managed = exactManaged || this.#findManagedRunnerFor(clean, cliSpec, managedList, managedById);
 
     // Canonical target ID: prefer exact managed ID, else canonical CLI ID if rawHandle was a CLI alias, else clean
     const targetId = exactManaged ? exactManaged.config.id : cliSpec && cliSpec.aliases.includes(clean) ? cliSpec.id : clean;
@@ -1072,7 +1081,11 @@ export class AutoWakeEngine {
 
   // ---------------- Message Dispatch (P1 -> P2 -> P3 -> P4) ----------------
 
-  #isCandidateAllowedByRoster(roster, targetId, { rawTarget = '', managedId = null, viaBroadcastAll = false, isAutoWakePool = true } = {}) {
+  #isCandidateAllowedByRoster(
+    roster,
+    targetId,
+    { rawTarget = '', managedId = null, viaBroadcastAll = false, isAutoWakePool = true, kickedSet = null, memberSet = null, dbAgent = undefined } = {},
+  ) {
     if (!roster) return true;
     const ch = roster.channel;
     const wsId = roster.workspace_id || 'default';
@@ -1080,23 +1093,23 @@ export class AutoWakeEngine {
     const cleanRaw = cleanHandle(rawTarget);
     const cleanManaged = cleanHandle(managedId);
 
-    const kickedSet = new Set(roster.kicked || []);
-    const memberSet = new Set(roster.members || []);
+    const kSet = kickedSet || new Set(roster.kicked || []);
+    const mSet = memberSet || new Set(roster.members || []);
 
-    if (kickedSet.has(cleanTarget) || (cleanRaw && kickedSet.has(cleanRaw)) || (cleanManaged && kickedSet.has(cleanManaged))) {
+    if (kSet.has(cleanTarget) || (cleanRaw && kSet.has(cleanRaw)) || (cleanManaged && kSet.has(cleanManaged))) {
       return false;
     }
 
     const isExplicitMember =
-      memberSet.has(cleanTarget) ||
-      (cleanRaw && memberSet.has(cleanRaw)) ||
-      (cleanManaged && memberSet.has(cleanManaged));
+      mSet.has(cleanTarget) ||
+      (cleanRaw && mSet.has(cleanRaw)) ||
+      (cleanManaged && mSet.has(cleanManaged));
 
     if (roster.restricted) {
       if (!isExplicitMember) return false;
       // If a separate managed runner (e.g. codex-2) exists for an invited handle (e.g. codex),
       // do not wake the uninvited managed runner in restricted mode.
-      if (cleanManaged && cleanManaged !== cleanTarget && !memberSet.has(cleanManaged)) {
+      if (cleanManaged && cleanManaged !== cleanTarget && !mSet.has(cleanManaged)) {
         return false;
       }
     }
@@ -1105,17 +1118,33 @@ export class AutoWakeEngine {
       return false;
     }
 
+    const checkId =
+      isExplicitMember && cleanRaw && mSet.has(cleanRaw)
+        ? cleanRaw
+        : isExplicitMember && cleanManaged && mSet.has(cleanManaged)
+          ? cleanManaged
+          : cleanTarget;
+
+    if (dbAgent !== undefined && (!dbAgent || dbAgent.id === checkId || dbAgent.id === normalizeAgent(checkId, this.config?.aliases))) {
+      if (checkId === 'system' || checkId === (this.config?.defaultHuman || 'human')) return true;
+      const meta = dbAgent?.metadata;
+      if (meta?.removed_at || meta?.retired_at) return false;
+      if (Array.isArray(meta?.excluded_channels) && meta.excluded_channels.some((c) => normalizeChannel(c) === ch)) {
+        return false;
+      }
+      if (kSet.has(checkId)) return false;
+      const expCheck = mSet.has(checkId);
+      if (roster.restricted) return expCheck;
+      if (viaBroadcastAll && isAutoWakePool && !expCheck) return false;
+      return true;
+    }
+
     if (typeof this.db?.isAgentAllowedInChannel === 'function') {
-      const checkId =
-        isExplicitMember && cleanRaw && memberSet.has(cleanRaw)
-          ? cleanRaw
-          : isExplicitMember && cleanManaged && memberSet.has(cleanManaged)
-            ? cleanManaged
-            : cleanTarget;
       return this.db.isAgentAllowedInChannel(ch, checkId, {
         workspaceId: wsId,
         isBroadcastAll: Boolean(viaBroadcastAll),
         isAutoWakePool: Boolean(isAutoWakePool),
+        roster,
       });
     }
     return true;
@@ -1209,7 +1238,7 @@ export class AutoWakeEngine {
     return out;
   }
 
-  #isManagedRunnerHandlingMessage(managedAgent, msg, fromManaged, targetId = null) {
+  #isManagedRunnerHandlingMessage(managedAgent, msg, fromManaged, targetId = null, rosterOverride = null) {
     if (!managedAgent || !this.runnerManager || this.runnerManager.closed || this.runnerManager.paused) return false;
     const c = managedAgent.config;
     if (!c || !c.enabled || c.noChannels) return false;
@@ -1217,8 +1246,7 @@ export class AutoWakeEngine {
     if (msg.sender === c.id) return false;
     if (Array.isArray(c.channels) && c.channels.length > 0 && !c.channels.includes(msg.channel)) return false;
 
-    const workspaceId = this.#workspaceForChannel(msg.channel);
-    const roster = this.db?.getChannelRoster?.(msg.channel, workspaceId) || null;
+    const roster = rosterOverride || this.db?.getChannelRoster?.(msg.channel, this.#workspaceForChannel(msg.channel)) || null;
     if (roster) {
       if (roster.kicked.includes(c.id)) return false;
       if (c.role && c.role !== c.id && !roster.members.includes(c.id) && roster.kicked.includes(c.role)) return false;
@@ -1289,11 +1317,12 @@ export class AutoWakeEngine {
     // Never auto-wake on status/alert/system messages
     if (msg.kind === 'status' || msg.kind === 'alert' || msg.kind === 'system') return outcomes;
 
-    // Skip archived channels
-    if (this.db?.getChannel?.(msg.channel)?.archived) return outcomes;
+    // Skip archived channels (single channel lookup reused for workspaceId)
+    const chInfo = this.db?.getChannel?.(msg.channel);
+    if (chInfo?.archived) return outcomes;
 
     const fromManaged = Boolean(msg.meta?.managed) || Boolean(this.runnerManager?.agents?.has?.(msg.sender));
-    const workspaceId = this.#workspaceForChannel(msg.channel);
+    const workspaceId = chInfo?.workspace_id || 'default';
     const roster =
       this.db?.getChannelRoster?.(msg.channel, workspaceId) || {
         channel: normalizeChannel(msg.channel),
@@ -1305,6 +1334,18 @@ export class AutoWakeEngine {
 
     const candidates = this.#extractTargetCandidates(msg, roster);
     if (!candidates.length) return outcomes;
+
+    const kickedSet = new Set(roster.kicked || []);
+    const memberSet = new Set(roster.members || []);
+    const detectedClis = this.listDetectedClis();
+    const cliById = new Map(detectedClis.map((c) => [c.id, c]));
+    const activeWaiters = this.getActiveWaiters() || new Set();
+    const managedList = this.#getManagedAgents();
+    const managedById = new Map();
+    for (const m of managedList) {
+      if (m?.config?.id) managedById.set(m.config.id, m);
+    }
+    const resolveSnapshot = { cliById, activeWaiters, managedList, managedById };
 
     const cleanOnlyTarget = onlyTarget ? cleanHandle(onlyTarget) : null;
     const recordBlocked = (targetId, reason, viaBroadcastAll) => {
@@ -1320,12 +1361,13 @@ export class AutoWakeEngine {
       }
     };
 
+    const normMsgChannel = normalizeChannel(msg.channel);
     for (const candidate of candidates) {
       const rawTarget = candidate.handle;
       const viaBroadcastAll = Boolean(candidate.viaBroadcastAll);
       if (viaBroadcastAll && fromManaged) continue;
 
-      const resolved = this.resolveTarget(rawTarget);
+      const resolved = this.resolveTarget(rawTarget, resolveSnapshot);
       if (!resolved) continue;
       const targetId = resolved.id;
       if (cleanOnlyTarget && targetId !== cleanOnlyTarget) continue;
@@ -1338,6 +1380,9 @@ export class AutoWakeEngine {
           managedId,
           viaBroadcastAll,
           isAutoWakePool: !resolved.managed,
+          kickedSet,
+          memberSet,
+          dbAgent: resolved.dbAgent,
         })
       ) {
         recordBlocked(targetId, 'channel_roster_blocked', viaBroadcastAll);
@@ -1345,23 +1390,31 @@ export class AutoWakeEngine {
       }
 
       // Kicked Managed Runner Guard: never wake or re-enable a kicked managed runner (e.g. claude-2 kicked in #general on @claude)
-      if (this.#isManagedRunnerKickedInRoster(roster, targetId, resolved.managed)) {
+      if (this.#isManagedRunnerKickedInRoster(roster, targetId, resolved.managed, kickedSet, memberSet)) {
         recordBlocked(targetId, 'channel_roster_blocked', viaBroadcastAll);
         continue;
       }
 
-      // Skip removed or channel-excluded agents
-      if (this.db?.isAgentRemoved?.(targetId)) {
+      // Skip removed or channel-excluded agents (reuse resolved.dbAgent when matching targetId)
+      const normTarget = normalizeAgent(targetId, this.config?.aliases);
+      const dbMeta =
+        resolved.dbAgent && (resolved.dbAgent.id === targetId || resolved.dbAgent.id === normTarget)
+          ? resolved.dbAgent.metadata || {}
+          : null;
+      if (dbMeta ? Boolean(dbMeta.removed_at && targetId !== defaultHuman) : this.db?.isAgentRemoved?.(targetId)) {
         recordBlocked(targetId, 'agent_removed', viaBroadcastAll);
         continue;
       }
-      if (this.db?.getAgentExcludedChannels?.(targetId)?.has(msg.channel)) {
+      const isChannelExcluded = dbMeta
+        ? Array.isArray(dbMeta.excluded_channels) && dbMeta.excluded_channels.some((c) => normalizeChannel(c) === normMsgChannel)
+        : Boolean(this.db?.getAgentExcludedChannels?.(targetId)?.has(msg.channel));
+      if (isChannelExcluded) {
         recordBlocked(targetId, 'channel_excluded', viaBroadcastAll);
         continue;
       }
 
       // P1: Active hub_wait waiter (or just woken by hub_wait) -> NO duplicate wake
-      if (this.hasActiveWaiter(targetId, msg.channel) || wokenByWaiter.has(targetId) || wokenByWaiter.has(normalizeAgent(targetId, this.config?.aliases))) {
+      if (this.hasActiveWaiter(targetId, msg.channel) || wokenByWaiter.has(targetId) || wokenByWaiter.has(normTarget)) {
         outcomes.push({ agent: targetId, status: 'already_handled', reason: 'waiter', via: 'auto_wake' });
         continue;
       }
@@ -1380,7 +1433,7 @@ export class AutoWakeEngine {
       }
 
       // P1: Already-configured enabled managed runner already handled this message via RunnerManager.onMessage -> NO duplicate wake
-      if (resolved.managed && this.#isManagedRunnerHandlingMessage(resolved.managed, msg, fromManaged, targetId)) {
+      if (resolved.managed && this.#isManagedRunnerHandlingMessage(resolved.managed, msg, fromManaged, targetId, roster)) {
         outcomes.push({ agent: targetId, status: 'already_handled', reason: 'managed', via: 'auto_wake' });
         continue;
       }
@@ -1462,9 +1515,10 @@ export class AutoWakeEngine {
       // A clock correction must not extend a cooldown.
       const elapsedMs = Math.max(0, Date.now() - lastWake);
       const remaining = lastWake ? Math.max(0, this.cooldownMs - elapsedMs) : 0;
-      const delayMs = Math.max(this.settings.grace_ms, Math.min(MAX_WAKE_DELAY_MS, remaining));
-      // Reject an invalid delay before touching a valid wake already in progress.
-      if (delayMs > 30_000 || delayMs < 0 || !Number.isFinite(delayMs)) {
+      const rawGrace = this.settings.grace_ms;
+      const delayMs = Math.max(rawGrace, Math.min(MAX_WAKE_DELAY_MS, remaining));
+      // Reject an invalid delay (including negative grace_ms) before touching a valid wake already in progress.
+      if (!Number.isFinite(rawGrace) || rawGrace < 0 || delayMs > 30_000 || delayMs < 0 || !Number.isFinite(delayMs)) {
         recordBlocked(targetId, 'invalid_wake_delay', viaBroadcastAll);
         continue;
       }
@@ -1986,7 +2040,7 @@ export class AutoWakeEngine {
       if (a.metadata?.placeholder && !detected?.found && !managedById.has(a.id) && !activeWaiters.has(a.id)) {
         continue;
       }
-      const mappedManaged = managedById.get(a.id) || this.#findManagedRunnerFor(a.id, spec);
+      const mappedManaged = managedById.get(a.id) || this.#findManagedRunnerFor(a.id, spec, managedList, managedById);
       ensureEntry(a.id, {
         label: a.display_name && a.display_name !== a.id ? a.display_name : spec?.label || a.id,
         cli_id: detected?.found ? detected.id : null,
@@ -2023,7 +2077,7 @@ export class AutoWakeEngine {
     //    attach `cli_aliases` onto that managed runner instead of creating a phantom duplicate row.
     for (const cli of detectedClis) {
       if (!cli.found) continue;
-      const mappedManaged = this.#findManagedRunnerFor(cli.id, cli);
+      const mappedManaged = this.#findManagedRunnerFor(cli.id, cli, managedList, managedById);
       const mappedId = mappedManaged?.config?.id || null;
       if (
         mappedId &&
@@ -2050,10 +2104,10 @@ export class AutoWakeEngine {
     // 5. Ensure explicitly invited or kicked roster handles appear even if not currently detected/connected
     for (const rId of [...memberSet, ...kickedSet]) {
       const dbA = dbAgentById.get(rId);
-      if (!rId || this.db?.isAgentRemoved?.(rId) || (dbA?.metadata?.retired_at && !managedById.has(rId))) continue;
+      if (!rId || dbA?.metadata?.removed_at || (dbA?.metadata?.retired_at && !managedById.has(rId))) continue;
       const spec = resolveCliSpec(rId);
       const detected = spec ? cliById.get(spec.id) : null;
-      const mappedManaged = managedById.get(rId) || (spec ? this.#findManagedRunnerFor(rId, spec) : null);
+      const mappedManaged = managedById.get(rId) || (spec ? this.#findManagedRunnerFor(rId, spec, managedList, managedById) : null);
       ensureEntry(rId, {
         label: spec?.label || rId,
         cli_id: detected?.found ? detected.id : null,
@@ -2240,10 +2294,12 @@ export class AutoWakeEngine {
     const ids = [...new Set((Array.isArray(agentIds) ? agentIds : [agentIds]).filter(Boolean))];
     if (!ids.length) return [];
     const bySeq = new Map();
+    const rosterByCh = new Map();
     for (const aid of ids) {
       const excluded = this.db?.getAgentExcludedChannels?.(aid) || new Set();
       const rows = this.db.readMessages({
         since_seq: sinceSeq,
+        viewer: aid,
         mentions_for: aid,
         limit: 20,
       });
@@ -2253,10 +2309,15 @@ export class AutoWakeEngine {
         if (m.kind === 'status' && !m.ack_required) continue;
         if (excluded.has(m.channel)) continue;
         if (typeof this.db?.isAgentAllowedInChannel === 'function') {
-          const wsId = this.#workspaceForChannel(m.channel);
+          let roster = rosterByCh.get(m.channel);
+          if (!roster) {
+            const wsId = this.#workspaceForChannel(m.channel);
+            roster = this.db.getChannelRoster?.(m.channel, wsId) || null;
+            rosterByCh.set(m.channel, roster);
+          }
           const isAll = m.meta?.mention_all === true;
           const directHit = (m.mentions || []).includes(aid) || (m.to || []).includes(aid);
-          if (!this.db.isAgentAllowedInChannel(m.channel, aid, { workspaceId: wsId, isBroadcastAll: isAll && !directHit })) {
+          if (!this.db.isAgentAllowedInChannel(m.channel, aid, { workspaceId: roster?.workspace_id, isBroadcastAll: isAll && !directHit, roster })) {
             continue;
           }
         }
@@ -2615,3 +2676,5 @@ export class AutoWakeEngine {
     this.pushSubscribers.clear();
   }
 }
+
+AutoWakeEngine.prototype.getReachability._noEntries = true;

@@ -848,10 +848,11 @@ function readJsonBody(req, limit = MAX_BODY_BYTES) {
 
 function sendJson(res, status, data, extraHeaders = {}) {
   if (res.writableEnded) return;
-  const payload = JSON.stringify(data);
+  const payload = Buffer.from(JSON.stringify(data), 'utf8');
   res.writeHead(status, {
     ...BASE_SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': payload.length,
     'Cache-Control': 'no-store',
     ...extraHeaders,
   });
@@ -867,6 +868,102 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8', 
     ...extraHeaders,
   });
   res.end(text);
+}
+
+const UI_BUILD_HASH_CACHE = new Map(); // publicDir -> { key, hash }
+const WORKTREE_NEEDS_YOU_CACHE = new Map(); // repoHint -> { stamp, unmerged }
+
+function findGitDirUpward(startDir) {
+  let cur = path.resolve(startDir);
+  for (let depth = 0; depth < 32; depth++) {
+    const candidate = path.join(cur, '.git');
+    try {
+      const st = fs.statSync(candidate);
+      if (st.isDirectory()) return candidate;
+      if (st.isFile()) {
+        const content = fs.readFileSync(candidate, 'utf8');
+        const m = /^gitdir:\s*(.+)$/im.exec(content);
+        if (m) return path.resolve(cur, m[1].trim());
+        return candidate;
+      }
+    } catch {
+      /* not here */
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function computeGitWorktreeStamp(gitDir, dataDir) {
+  const parts = [];
+  const addMtime = (p) => {
+    try {
+      const st = fs.statSync(p);
+      parts.push(`${st.mtimeMs}:${st.size}`);
+    } catch {
+      parts.push('0');
+    }
+  };
+  let commonDir = gitDir;
+  try {
+    const cd = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim();
+    if (cd) commonDir = path.resolve(gitDir, cd);
+  } catch {
+    /* main git directory has no commondir file */
+  }
+  addMtime(path.join(gitDir, 'HEAD'));
+  addMtime(path.join(commonDir, 'HEAD'));
+  addMtime(path.join(commonDir, 'packed-refs'));
+  addMtime(path.join(commonDir, 'logs', 'HEAD'));
+  addMtime(path.join(commonDir, 'refs', 'heads'));
+  const wtRoot = path.join(commonDir, 'worktrees');
+  try {
+    const entries = fs.readdirSync(wtRoot).sort();
+    parts.push(`wt:${entries.length}`);
+    for (const name of entries) {
+      const wtDir = path.join(wtRoot, name);
+      addMtime(path.join(wtDir, 'HEAD'));
+      addMtime(path.join(wtDir, 'logs', 'HEAD'));
+    }
+  } catch {
+    parts.push('wt:0');
+  }
+  if (dataDir) {
+    addMtime(path.join(dataDir, 'runners'));
+  }
+  return parts.join('|');
+}
+
+function computeUiBuildHashCached(publicDir) {
+  const rels = ['index.html', 'assets/app.js', 'assets/app.css'];
+  const statParts = [String(VERSION)];
+  for (const rel of rels) {
+    try {
+      const st = fs.statSync(path.join(publicDir, rel));
+      statParts.push(`${st.mtimeMs}:${st.size}`);
+    } catch {
+      statParts.push('missing');
+    }
+  }
+  const key = statParts.join('|');
+  const cached = UI_BUILD_HASH_CACHE.get(publicDir);
+  if (cached && cached.key === key) return cached.hash;
+
+  const h = crypto.createHash('sha256').update(String(VERSION));
+  for (const rel of rels) {
+    try {
+      h.update('\0');
+      h.update(fs.readFileSync(path.join(publicDir, rel)));
+    } catch {
+      /* ignore missing fixture asset */
+    }
+  }
+  const hash = h.digest('hex').slice(0, 12);
+  if (UI_BUILD_HASH_CACHE.size > 32) UI_BUILD_HASH_CACHE.clear();
+  UI_BUILD_HASH_CACHE.set(publicDir, { key, hash });
+  return hash;
 }
 
 export function createHubServer(options = {}) {
@@ -915,18 +1012,7 @@ function createOwnedHubServer(options, config, roomLock) {
     screenshotDir: path.join(config.dataDir, 'screenshots'),
   });
   const token = options.token || loadOrCreateToken(config);
-  const uiBuildHash = (() => {
-    const h = crypto.createHash('sha256').update(String(VERSION));
-    for (const rel of ['index.html', 'assets/app.js', 'assets/app.css']) {
-      try {
-        h.update('\0');
-        h.update(fs.readFileSync(path.join(config.publicDir, rel)));
-      } catch {
-        /* ignore missing fixture asset */
-      }
-    }
-    return h.digest('hex').slice(0, 12);
-  })();
+  const uiBuildHash = computeUiBuildHashCached(config.publicDir);
   const sessionSecret = crypto.createHash('sha256').update(`session:${token}`).digest('hex');
   // Browsers share cookies across ports. The data folder identifies this Hub even when its preview port changes.
   const folder = config.dataDir;
@@ -1078,41 +1164,55 @@ function createOwnedHubServer(options, config, roomLock) {
       sseSubSeq += 1;
       resolvedId = `${lastSseMsgSeq}:${sseSubSeq}`;
     }
-    const chunk = `id: ${resolvedId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    const droppable = BACKPRESSURE_DROP_EVENTS.has(event);
-    const eventChannel = data && typeof data === 'object' ? data.channel || data.message?.channel || null : null;
-    for (const [res, clientInfo] of sseClients) {
-      const clientActor = typeof clientInfo === 'string' ? clientInfo : clientInfo?.actor;
-      const clientBound = typeof clientInfo === 'object' ? clientInfo?.boundAgent || null : null;
-      if (ownerOnly && clientActor !== 'human') continue;
-      if (clientBound && eventChannel) {
-        const excluded = db.getAgentExcludedChannels(clientBound);
-        if (excluded.has(eventChannel)) continue;
-      }
-      if (clientBound && (event === 'message' || event === 'message_updated') && db.isMessageHiddenForViewer(data, clientBound)) {
-        continue;
-      }
-      if (res.writableEnded || res.destroyed) {
-        sseClients.delete(res);
-        continue;
-      }
-      if (droppable && res.writableNeedDrain) {
-        continue;
-      }
-      let outChunk = chunk;
-      if (clientBound && event === 'blind_round_updated' && data && typeof data === 'object' && Array.isArray(data.replies)) {
-        const filteredData = { ...data, replies: db.filterMessagesForViewer(data.replies, clientBound) };
-        outChunk = `id: ${resolvedId}\nevent: ${event}\ndata: ${JSON.stringify(filteredData)}\n\n`;
-      }
-      try {
-        res.write(outChunk);
-      } catch {
-        sseClients.delete(res);
+    if (sseClients.size > 0) {
+      const chunk = `id: ${resolvedId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+      const droppable = BACKPRESSURE_DROP_EVENTS.has(event);
+      const isObj = Boolean(data && typeof data === 'object');
+      const eventChannel = isObj ? data.channel || data.message?.channel || null : null;
+      const isBlindSealedMsg = (event === 'message' || event === 'message_updated') && isObj && data.meta?.blind_sealed === true;
+      const isBlindRoundWithReplies = event === 'blind_round_updated' && isObj && Array.isArray(data.replies);
+      let excludedCache = null;
+      for (const [res, clientInfo] of sseClients) {
+        const clientActor = typeof clientInfo === 'string' ? clientInfo : clientInfo?.actor;
+        const clientBound = typeof clientInfo === 'object' ? clientInfo?.boundAgent || null : null;
+        if (ownerOnly && clientActor !== 'human') continue;
+        if (clientBound && eventChannel) {
+          if (!excludedCache) excludedCache = new Map();
+          let excluded = excludedCache.get(clientBound);
+          if (!excluded) {
+            excluded = db.getAgentExcludedChannels(clientBound);
+            excludedCache.set(clientBound, excluded);
+          }
+          if (excluded.has(eventChannel)) continue;
+        }
+        if (clientBound && isBlindSealedMsg && db.isMessageHiddenForViewer(data, clientBound)) {
+          continue;
+        }
+        if (res.writableEnded || res.destroyed) {
+          sseClients.delete(res);
+          continue;
+        }
+        if (droppable && res.writableNeedDrain) {
+          continue;
+        }
+        let outChunk = chunk;
+        if (clientBound && isBlindRoundWithReplies) {
+          const filteredData = { ...data, replies: db.filterMessagesForViewer(data.replies, clientBound) };
+          outChunk = `id: ${resolvedId}\nevent: ${event}\ndata: ${JSON.stringify(filteredData)}\n\n`;
+        }
+        try {
+          res.write(outChunk);
+        } catch {
+          sseClients.delete(res);
+        }
       }
     }
     if (!ownerOnly && mcpSubscriptions.size > 0) {
       const uris = resourceUrisForEvent(event, data);
       if (uris.length) notifyResourceUpdated(uris);
+    }
+    if (event === 'worktrees_updated') {
+      WORKTREE_NEEDS_YOU_CACHE.clear();
     }
     if (event === 'runners_updated' && autoWake && !autoWake.closed) {
       autoWake.broadcastReachability();
@@ -2324,42 +2424,93 @@ function createOwnedHubServer(options, config, roomLock) {
     const nextMidnightIso = new Date(todayStartMs + 24 * 60 * 60 * 1000).toISOString();
     const since7dIso = new Date(nowMs - SEVEN_DAYS_MS).toISOString();
 
-    const emptyAgg = { tokens_in: 0, tokens_out: 0, total_tokens: 0, cost_usd: 0, runs: 0 };
     const hasRunsTable = db.hasTable('runner_runs');
 
-    const queryAggregate = (sinceIso, includeOldest = false) => {
-      if (!hasRunsTable) {
-        return includeOldest ? { ...emptyAgg, oldest_started_at: null } : { ...emptyAgg };
-      }
-      const sql = includeOldest
-        ? `SELECT COALESCE(SUM(input_tokens), 0) AS tokens_in,
-                  COALESCE(SUM(output_tokens), 0) AS tokens_out,
-                  COALESCE(SUM(cost_usd), 0) AS cost_usd,
-                  COUNT(*) AS runs,
-                  MIN(started_at) AS oldest_started_at
-           FROM runner_runs
-           WHERE started_at >= ?${wsFilterSql}`
-        : `SELECT COALESCE(SUM(input_tokens), 0) AS tokens_in,
-                  COALESCE(SUM(output_tokens), 0) AS tokens_out,
-                  COALESCE(SUM(cost_usd), 0) AS cost_usd,
-                  COUNT(*) AS runs
-           FROM runner_runs
-           WHERE started_at >= ?${wsFilterSql}`;
-      const row = db.db.prepare(sql).get(sinceIso, ...wsParams) || {};
-      const tokensIn = Number(row.tokens_in || 0);
-      const tokensOut = Number(row.tokens_out || 0);
-      const out = {
-        tokens_in: tokensIn,
-        tokens_out: tokensOut,
-        total_tokens: tokensIn + tokensOut,
-        cost_usd: Number(Number(row.cost_usd || 0).toFixed(6)),
-        runs: Number(row.runs || 0),
-      };
-      if (includeOldest) out.oldest_started_at = row.oldest_started_at || null;
-      return out;
-    };
+    const agg5h = { tokens_in: 0, tokens_out: 0, total_tokens: 0, cost_usd: 0, runs: 0, oldest_started_at: null };
+    const agg24h = { tokens_in: 0, tokens_out: 0, total_tokens: 0, cost_usd: 0, runs: 0 };
+    const agg7d = { tokens_in: 0, tokens_out: 0, total_tokens: 0, cost_usd: 0, runs: 0 };
+    const byAgent5h = new Map();
+    const byAgentToday = new Map();
 
-    const agg5h = queryAggregate(since5hIso, true);
+    if (hasRunsTable) {
+      // Single cached SQL aggregation pass over 7d window computing 5h, 24h, 7d totals and per-agent rollups together.
+      const minSince = since7dIso < todayStartIso ? since7dIso : todayStartIso;
+      const rows = db
+        ._stmt(
+          `SELECT agent_id,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN input_tokens ELSE 0 END), 0) AS in_5h,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN output_tokens ELSE 0 END), 0) AS out_5h,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN cost_usd ELSE 0 END), 0) AS cost_5h,
+                  SUM(CASE WHEN started_at >= ? THEN 1 ELSE 0 END) AS runs_5h,
+                  MIN(CASE WHEN started_at >= ? THEN started_at END) AS oldest_5h,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN input_tokens ELSE 0 END), 0) AS in_24h,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN output_tokens ELSE 0 END), 0) AS out_24h,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN cost_usd ELSE 0 END), 0) AS cost_24h,
+                  SUM(CASE WHEN started_at >= ? THEN 1 ELSE 0 END) AS runs_24h,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN input_tokens ELSE 0 END), 0) AS in_7d,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN output_tokens ELSE 0 END), 0) AS out_7d,
+                  COALESCE(SUM(CASE WHEN started_at >= ? THEN cost_usd ELSE 0 END), 0) AS cost_7d,
+                  SUM(CASE WHEN started_at >= ? THEN 1 ELSE 0 END) AS runs_7d
+           FROM runner_runs
+           WHERE started_at >= ?${wsFilterSql}
+           GROUP BY agent_id`,
+        )
+        .all(
+          since5hIso, since5hIso, since5hIso, since5hIso, since5hIso,
+          todayStartIso, todayStartIso, todayStartIso, todayStartIso,
+          since7dIso, since7dIso, since7dIso, since7dIso,
+          minSince, ...wsParams,
+        );
+
+      for (const r of rows) {
+        const runs5h = Number(r.runs_5h || 0);
+        if (runs5h > 0) {
+          const in5 = Number(r.in_5h || 0);
+          const out5 = Number(r.out_5h || 0);
+          const cost5 = Number(r.cost_5h || 0);
+          agg5h.tokens_in += in5;
+          agg5h.tokens_out += out5;
+          agg5h.cost_usd += cost5;
+          agg5h.runs += runs5h;
+          if (r.oldest_5h && (!agg5h.oldest_started_at || r.oldest_5h < agg5h.oldest_started_at)) {
+            agg5h.oldest_started_at = r.oldest_5h;
+          }
+          byAgent5h.set(r.agent_id, {
+            tokens_in: in5,
+            tokens_out: out5,
+            cost_usd: cost5,
+            runs: runs5h,
+            oldest_started_at: r.oldest_5h || null,
+          });
+        }
+        const runs24h = Number(r.runs_24h || 0);
+        if (runs24h > 0) {
+          const cost24 = Number(r.cost_24h || 0);
+          agg24h.tokens_in += Number(r.in_24h || 0);
+          agg24h.tokens_out += Number(r.out_24h || 0);
+          agg24h.cost_usd += cost24;
+          agg24h.runs += runs24h;
+          byAgentToday.set(r.agent_id, {
+            cost_usd: cost24,
+            runs: runs24h,
+          });
+        }
+        const runs7d = Number(r.runs_7d || 0);
+        if (runs7d > 0) {
+          agg7d.tokens_in += Number(r.in_7d || 0);
+          agg7d.tokens_out += Number(r.out_7d || 0);
+          agg7d.cost_usd += Number(r.cost_7d || 0);
+          agg7d.runs += runs7d;
+        }
+      }
+      agg5h.total_tokens = agg5h.tokens_in + agg5h.tokens_out;
+      agg5h.cost_usd = Number(agg5h.cost_usd.toFixed(6));
+      agg24h.total_tokens = agg24h.tokens_in + agg24h.tokens_out;
+      agg24h.cost_usd = Number(agg24h.cost_usd.toFixed(6));
+      agg7d.total_tokens = agg7d.tokens_in + agg7d.tokens_out;
+      agg7d.cost_usd = Number(agg7d.cost_usd.toFixed(6));
+    }
+
     const oldest5hMs = agg5h.runs > 0 && agg5h.oldest_started_at ? Date.parse(agg5h.oldest_started_at) : NaN;
     const resets5hAt = Number.isFinite(oldest5hMs) ? new Date(oldest5hMs + FIVE_HOURS_MS).toISOString() : null;
     const window_5h = {
@@ -2373,7 +2524,6 @@ function createOwnedHubServer(options, config, roomLock) {
       resets_in_ms: resets5hAt ? Math.max(0, Date.parse(resets5hAt) - nowMs) : null,
     };
 
-    const agg24h = queryAggregate(todayStartIso, false);
     const window_24h = {
       since: todayStartIso,
       tokens_in: agg24h.tokens_in,
@@ -2385,7 +2535,6 @@ function createOwnedHubServer(options, config, roomLock) {
       resets_in_ms: Math.max(0, Date.parse(nextMidnightIso) - nowMs),
     };
 
-    const agg7d = queryAggregate(since7dIso, false);
     const window_7d = {
       since: since7dIso,
       tokens_in: agg7d.tokens_in,
@@ -2394,50 +2543,6 @@ function createOwnedHubServer(options, config, roomLock) {
       cost_usd: agg7d.cost_usd,
       runs: agg7d.runs,
     };
-
-    const byAgent5h = new Map();
-    const byAgentToday = new Map();
-    if (hasRunsTable) {
-      const rows5h = db.db
-        .prepare(
-          `SELECT agent_id,
-                  COALESCE(SUM(input_tokens), 0) AS tokens_in,
-                  COALESCE(SUM(output_tokens), 0) AS tokens_out,
-                  COALESCE(SUM(cost_usd), 0) AS cost_usd,
-                  COUNT(*) AS runs,
-                  MIN(started_at) AS oldest_started_at
-           FROM runner_runs
-           WHERE started_at >= ?${wsFilterSql}
-           GROUP BY agent_id`,
-        )
-        .all(since5hIso, ...wsParams);
-      for (const r of rows5h) {
-        byAgent5h.set(r.agent_id, {
-          tokens_in: Number(r.tokens_in || 0),
-          tokens_out: Number(r.tokens_out || 0),
-          cost_usd: Number(r.cost_usd || 0),
-          runs: Number(r.runs || 0),
-          oldest_started_at: r.oldest_started_at || null,
-        });
-      }
-
-      const rowsToday = db.db
-        .prepare(
-          `SELECT agent_id,
-                  COALESCE(SUM(cost_usd), 0) AS cost_usd,
-                  COUNT(*) AS runs
-           FROM runner_runs
-           WHERE started_at >= ?${wsFilterSql}
-           GROUP BY agent_id`,
-        )
-        .all(todayStartIso, ...wsParams);
-      for (const r of rowsToday) {
-        byAgentToday.set(r.agent_id, {
-          cost_usd: Number(r.cost_usd || 0),
-          runs: Number(r.runs || 0),
-        });
-      }
-    }
 
     const managedList = runner && typeof runner.listAgents === 'function' ? runner.listAgents() : [];
     const budgets = managedBudgets(managedList, nowDate);
@@ -2606,9 +2711,12 @@ function createOwnedHubServer(options, config, roomLock) {
     }
   }
 
+  const LOOPBACK_HOST_HEADER_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+
   function isValidHost(req) {
     const h = (req.headers.host || '').trim();
     if (!h) return req.httpVersionMajor < 1 || (req.httpVersionMajor === 1 && req.httpVersionMinor === 0);
+    if (LOOPBACK_HOST_HEADER_RE.test(h)) return true;
     try {
       const parsed = new URL(`http://${h}`);
       const hostname = parsed.hostname.toLowerCase();
@@ -2732,17 +2840,48 @@ function createOwnedHubServer(options, config, roomLock) {
   }
 
   const staticAssetCache = new Map(); // fullPath -> { mtimeMs, size, etag, contentType, raw, gzip }
+  const publicRootResolved = path.resolve(config.publicDir);
+  let publicRealRoot = '';
+  try {
+    publicRealRoot = (fs.realpathSync.native || fs.realpathSync)(publicRootResolved);
+  } catch {
+    publicRealRoot = publicRootResolved;
+  }
 
   async function readStaticAssetCached(fullPath) {
+    let lst;
+    try {
+      lst = await fsp.lstat(fullPath);
+    } catch {
+      staticAssetCache.delete(fullPath);
+      return null;
+    }
+    if (lst.isSymbolicLink()) {
+      staticAssetCache.delete(fullPath);
+      return { forbidden: true };
+    }
+    if (!lst.isFile()) return null;
+    const cached = staticAssetCache.get(fullPath);
+    if (cached && cached.mtimeMs === lst.mtimeMs && cached.size === lst.size) {
+      return cached;
+    }
+    // Verify realpath containment on cache miss/refresh to block symlinked parent directories too.
+    try {
+      const realFile = await fsp.realpath(fullPath);
+      if (!isPathInsideRoot(realFile, publicRealRoot)) {
+        staticAssetCache.delete(fullPath);
+        return { forbidden: true };
+      }
+    } catch {
+      staticAssetCache.delete(fullPath);
+      return null;
+    }
     let fh;
     try {
-      fh = await fsp.open(fullPath, 'r');
+      const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+      fh = await fsp.open(fullPath, openFlags);
       const st = await fh.stat();
       if (!st.isFile()) return null;
-      const cached = staticAssetCache.get(fullPath);
-      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-        return cached;
-      }
       const raw = await fh.readFile();
       const sha = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
       const etag = `"${sha}"`;
@@ -2760,8 +2899,9 @@ function createOwnedHubServer(options, config, roomLock) {
       }
       staticAssetCache.set(fullPath, entry);
       return entry;
-    } catch {
+    } catch (err) {
       staticAssetCache.delete(fullPath);
+      if (err?.code === 'ELOOP') return { forbidden: true };
       return null;
     } finally {
       if (fh) {
@@ -2784,13 +2924,15 @@ function createOwnedHubServer(options, config, roomLock) {
     if (decoded.includes('\0') || decoded.includes('\\')) {
       return sendJson(res, 403, { error: 'Forbidden path' });
     }
-    const publicRoot = path.resolve(config.publicDir);
     const cleaned = decoded.replace(/^\/+/, '');
-    const fullPath = path.resolve(publicRoot, cleaned);
-    if (!fullPath.startsWith(`${publicRoot}${path.sep}`)) {
+    const fullPath = path.resolve(publicRootResolved, cleaned);
+    if (!fullPath.startsWith(`${publicRootResolved}${path.sep}`)) {
       return sendJson(res, 403, { error: 'Forbidden path' });
     }
     const entry = await readStaticAssetCached(fullPath);
+    if (entry?.forbidden) {
+      return sendJson(res, 403, { error: 'Forbidden path' });
+    }
     if (!entry) {
       return sendJson(res, 404, { error: 'Asset not found' });
     }
@@ -4382,6 +4524,9 @@ function createOwnedHubServer(options, config, roomLock) {
       }
 
       if (pathname === '/api/worktrees' && req.method === 'GET') {
+        if (actor === 'teammate') {
+          throw new HttpError(403, 'Teammate invite sessions cannot inspect host git worktrees');
+        }
         const wsId = urlObj.searchParams.get('workspace_id') || '';
         const repoHint = resolveWorktreeRepoRoot(wsId);
         const listing = await listWorktrees(repoHint, { env: options.runnerEnv || process.env, dataDir: config.dataDir });
@@ -4402,6 +4547,7 @@ function createOwnedHubServer(options, config, roomLock) {
           },
           { env: options.runnerEnv || process.env, dataDir: config.dataDir },
         );
+        WORKTREE_NEEDS_YOU_CACHE.clear();
         broadcastEvent('worktrees_updated', { action: 'created', id: created.worktree.id, workspace_id: body.workspace_id || 'default' });
         return sendJson(res, 201, created);
       }
@@ -4416,12 +4562,16 @@ function createOwnedHubServer(options, config, roomLock) {
           dataDir: config.dataDir,
           maxAgeMs: Number(body.maxAgeMs ?? body.max_age_ms ?? 0) || 0,
         });
+        WORKTREE_NEEDS_YOU_CACHE.clear();
         broadcastEvent('worktrees_updated', { action: 'pruned', workspace_id: wsId || 'default', pruned: result.pruned?.length || 0 });
         return sendJson(res, 200, result);
       }
 
       const wtDiffMatch = /^\/api\/worktrees\/([^/]+)\/diff$/.exec(pathname);
       if (wtDiffMatch && req.method === 'GET') {
+        if (actor === 'teammate') {
+          throw new HttpError(403, 'Teammate invite sessions cannot inspect host git diffs');
+        }
         let wtId;
         try {
           wtId = decodeURIComponent(wtDiffMatch[1]);
@@ -5977,6 +6127,9 @@ function createOwnedHubServer(options, config, roomLock) {
       }
       const wsFilesMatch = /^\/api\/workspaces\/([^/]+)\/files$/.exec(pathname);
       if (wsFilesMatch && req.method === 'GET') {
+        if (actor === 'teammate') {
+          throw new HttpError(403, 'Teammate invite sessions cannot list host workspace files');
+        }
         let wsId;
         try {
           wsId = decodeURIComponent(wsFilesMatch[1]).toLowerCase();
@@ -6855,18 +7008,33 @@ function createOwnedHubServer(options, config, roomLock) {
         let unmerged_worktrees = [];
         try {
           const repoHint = resolveWorktreeRepoRoot(wsId);
-          const wtListing = await listWorktrees(repoHint, {
-            env: options.runnerEnv || process.env,
-            dataDir: config.dataDir,
-          });
-          if (wtListing?.is_git && Array.isArray(wtListing.worktrees)) {
-            unmerged_worktrees = wtListing.worktrees.filter((wt) => !wt.is_main && Number(wt.ahead || 0) > 0);
+          const runnerEnv = options.runnerEnv || process.env;
+          const gitDir = runnerEnv?.GIT_DIR ? path.resolve(repoHint, runnerEnv.GIT_DIR) : findGitDirUpward(repoHint);
+          if (gitDir) {
+            const cacheKey = `${repoHint}\0${config.dataDir || ''}`;
+            const stamp = computeGitWorktreeStamp(gitDir, config.dataDir);
+            const cached = WORKTREE_NEEDS_YOU_CACHE.get(cacheKey);
+            if (cached && cached.stamp === stamp) {
+              unmerged_worktrees = cached.unmerged;
+            } else {
+              const wtListing = await listWorktrees(repoHint, {
+                env: runnerEnv,
+                dataDir: config.dataDir,
+              });
+              if (wtListing?.is_git && Array.isArray(wtListing.worktrees)) {
+                unmerged_worktrees = wtListing.worktrees.filter((wt) => !wt.is_main && Number(wt.ahead || 0) > 0);
+              }
+              if (WORKTREE_NEEDS_YOU_CACHE.size > 32) WORKTREE_NEEDS_YOU_CACHE.clear();
+              WORKTREE_NEEDS_YOU_CACHE.set(cacheKey, { stamp, unmerged: unmerged_worktrees });
+            }
           }
         } catch {
           unmerged_worktrees = [];
         }
 
         // Git discovery may outlive the request or the hub itself during a restart.
+        // Yield once on fast cache/non-git paths so an already-destroyed response is observed before sending.
+        await Promise.resolve();
         // Do not read from a closed database or write to an abandoned response.
         if (hubClosed || res.destroyed || res.writableEnded) return;
         const computer_approvals = computerUse ? computerUse.listPendingApprovals() : [];
@@ -7002,18 +7170,25 @@ function createOwnedHubServer(options, config, roomLock) {
         const rawWho = String(urlObj.searchParams.get('agent') || '').toLowerCase();
         const who = boundAgent ? requireBoundMatch(rawWho, 'agent') : rawWho;
         if (!who) throw new HttpError(400, 'agent is required');
+        if (ch) db.assertAgentAllowed(who, ch);
+        else db.assertAgentAllowed(who, null);
+        const excludedCh = db.getAgentExcludedChannels(who);
         const managedCfg = runner?.agents?.get(who)?.config;
         const uid = managedCfg?.uid || `ext:${who}`;
+        const rawNotes = db.recallMemory({
+          owner_uid: uid,
+          channel: ch || 'general',
+          project_dir: projectDir || managedCfg?.cwd || config.rootDir,
+          query,
+          include_archived: includeArchived,
+          touch: true,
+          limit: 100,
+        });
+        const visibleNotes = excludedCh.size
+          ? rawNotes.filter((n) => n.scope !== 'room' || !excludedCh.has(normalizeChannel(n.channel || '')))
+          : rawNotes;
         return sendJson(res, 200, {
-          memory: db.recallMemory({
-            owner_uid: uid,
-            channel: ch || 'general',
-            project_dir: projectDir || managedCfg?.cwd || config.rootDir,
-            query,
-            include_archived: includeArchived,
-            touch: true,
-            limit: 100,
-          }),
+          memory: visibleNotes,
         });
       }
       if (pathname === '/api/memory' && req.method === 'POST') {
@@ -7668,7 +7843,7 @@ function createOwnedHubServer(options, config, roomLock) {
           if (!summaryText) {
             const recent = db.readMessages({ channel: ch.name, limit: 16 });
             const lines = recent
-              .filter((m) => !m.meta?.managed_notice)
+              .filter((m) => !m.meta?.managed_notice && m.meta?.blind_sealed !== true)
               .slice(-12)
               .map((m) => `@${m.sender}: ${String(m.body || '').replace(/\s+/g, ' ').slice(0, 180)}`);
             summaryText = lines.length
@@ -8117,7 +8292,7 @@ function createOwnedHubServer(options, config, roomLock) {
         if (threadViewer && db.isMessageHiddenForViewer(target, threadViewer)) {
           throw new HttpError(403, `Message #${seq} is sealed in an active blind compare round`);
         }
-        const thread = db.getThread(seq);
+        const thread = db.getThread(seq, { viewer: threadViewer || null });
         if (!thread) throw new HttpError(404, `Message #${seq} not found`);
         if (boundAgent) {
           db.assertAgentAllowed(boundAgent, thread.root?.channel || null);
@@ -8140,12 +8315,16 @@ function createOwnedHubServer(options, config, roomLock) {
       const msgPinMatch = /^\/api\/messages\/(\d+)\/pin$/.exec(pathname);
       if (msgPinMatch && req.method === 'POST') {
         const seq = Number(msgPinMatch[1]);
-        if (boundAgent) {
+        const body = await readJsonBody(req);
+        const pinViewer = boundAgent || urlObj.searchParams.get('agent') || body.agent || '';
+        if (boundAgent || (pinViewer && !db.isOwnerOrSystemViewer(pinViewer))) {
           const existing = db.getMessage(seq);
           if (!existing) throw new HttpError(404, `Message #${seq} not found`);
-          db.assertAgentAllowed(boundAgent, existing.channel);
+          if (boundAgent) db.assertAgentAllowed(boundAgent, existing.channel);
+          if (pinViewer && db.isMessageHiddenForViewer(existing, pinViewer)) {
+            throw new HttpError(403, `Message #${seq} is sealed in an active blind compare round`);
+          }
         }
-        const body = await readJsonBody(req);
         const msg = db.pinMessage(seq, body.pinned !== false);
         if (!msg) throw new HttpError(404, `Message #${seq} not found`);
         broadcastEvent('message_updated', msg);
@@ -8163,10 +8342,14 @@ function createOwnedHubServer(options, config, roomLock) {
             : boundAgent
               ? requireBoundMatch(body.agent || body.sender, 'agent')
               : body.agent || body.sender || config.defaultHuman;
-        if (boundAgent) {
+        const reactViewer = boundAgent || (!db.isOwnerOrSystemViewer(reactor) ? reactor : '');
+        if (boundAgent || reactViewer) {
           const existing = db.getMessage(seq);
           if (!existing) throw new HttpError(404, `Message #${seq} not found`);
-          db.assertAgentAllowed(boundAgent, existing.channel);
+          if (boundAgent) db.assertAgentAllowed(boundAgent, existing.channel);
+          if (reactViewer && db.isMessageHiddenForViewer(existing, reactViewer)) {
+            throw new HttpError(403, `Message #${seq} is sealed in an active blind compare round`);
+          }
         }
         const resReact = db.toggleReaction(
           seq,
@@ -8471,15 +8654,22 @@ function createOwnedHubServer(options, config, roomLock) {
         const idOrKey = decodeURIComponent(claimMatch[1]);
         if (req.method === 'PATCH') {
           const body = await readJsonBody(req);
+          const rawWs = body.workspace_id ?? urlObj.searchParams.get('workspace_id') ?? null;
+          const cleanWs =
+            rawWs && String(rawWs).trim() && String(rawWs).trim().toLowerCase() !== 'all'
+              ? String(rawWs).trim().toLowerCase()
+              : null;
+          let targetId = idOrKey;
           if (boundAgent) {
-            const existing = db.getClaim(idOrKey);
+            const existing = db.getClaim(idOrKey, cleanWs);
             if (!existing) throw new HttpError(404, `Claim '${idOrKey}' not found`);
             if (existing.owner !== boundAgent) {
               throw new HttpError(403, `Scoped token for @${boundAgent} cannot modify claim owned by @${existing.owner}`);
             }
             if (body.owner !== undefined) requireBoundMatch(body.owner, 'owner');
+            targetId = existing.id;
           }
-          const updated = db.updateClaim(idOrKey, body);
+          const updated = db.updateClaim(targetId, cleanWs ? { ...body, workspace_id: cleanWs } : body);
           if (!updated) throw new HttpError(404, `Claim '${idOrKey}' not found`);
           broadcastEvent('claims_updated', { claim: updated });
           if (body.status !== undefined) broadcastAttention();
@@ -8494,14 +8684,21 @@ function createOwnedHubServer(options, config, roomLock) {
           return sendJson(res, 200, { claim: updated });
         }
         if (req.method === 'DELETE') {
+          const rawWs = urlObj.searchParams.get('workspace_id') || null;
+          const cleanWs =
+            rawWs && String(rawWs).trim() && String(rawWs).trim().toLowerCase() !== 'all'
+              ? String(rawWs).trim().toLowerCase()
+              : null;
+          let targetId = idOrKey;
           if (boundAgent) {
-            const existing = db.getClaim(idOrKey);
+            const existing = db.getClaim(idOrKey, cleanWs);
             if (!existing) throw new HttpError(404, `Claim '${idOrKey}' not found`);
             if (existing.owner !== boundAgent) {
               throw new HttpError(403, `Scoped token for @${boundAgent} cannot delete claim owned by @${existing.owner}`);
             }
+            targetId = existing.id;
           }
-          const ok = db.deleteClaim(idOrKey);
+          const ok = db.deleteClaim(targetId, cleanWs);
           if (!ok) throw new HttpError(404, `Claim '${idOrKey}' not found`);
           broadcastEvent('claims_updated', { deleted: idOrKey });
           return sendJson(res, 200, { ok: true });
@@ -8640,6 +8837,9 @@ function createOwnedHubServer(options, config, roomLock) {
       }
 
       if (req.method === 'POST' && pathname === '/api/bridge/sync') {
+        if (actor === 'teammate') {
+          throw new HttpError(403, 'Teammate invite sessions cannot trigger host bus sync');
+        }
         const result = await executeTool(runtime, 'hub_bus_sync', {});
         return sendJson(res, 200, result);
       }
