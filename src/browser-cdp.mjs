@@ -183,11 +183,6 @@ const DOM_SELECTOR_HELPER = `
     return parts.join(' > ');
   }`;
 
-const INSPECT_STYLE_KEYS = JSON.stringify([
-  'display', 'position', 'fontFamily', 'fontSize', 'fontWeight', 'color',
-  'backgroundColor', 'padding', 'margin', 'borderRadius', 'width', 'height', 'gap', 'zIndex',
-]);
-
 const buildSnapshotExpression = (maxNodes) => `/* ahub:snapshot */ ((maxNodes) => {${DOM_SELECTOR_HELPER}
   const nodes = [];
   for (const el of document.querySelectorAll('a, button, input, textarea, select, [role="button"], [role="link"], h1, h2, h3, label, form')) {
@@ -215,7 +210,7 @@ const buildInspectAtExpression = (nx, ny) => `/* ahub:inspectAt */ ((x, y) => {$
   const el = document.elementFromPoint(x, y);
   if (!el) return { found: false };
   const cs = window.getComputedStyle(el), styles = {};
-  for (const k of ${INSPECT_STYLE_KEYS}) styles[k] = cs[k] || '';
+  for (const k of ['display', 'position', 'fontFamily', 'fontSize', 'fontWeight', 'color', 'backgroundColor', 'padding', 'margin', 'borderRadius', 'width', 'height', 'gap', 'zIndex']) styles[k] = cs[k] || '';
   return {
     found: true, tag: el.tagName.toLowerCase(), id: el.id || '',
     classes: el.classList ? Array.from(el.classList).slice(0, 16) : [],
@@ -335,7 +330,7 @@ export function createBrowserCdpManager({
     resolveLoadWaiters(false);
   }
 
-  const eventHandlers = {
+  const eventHandlers = new Map(Object.entries({
     'Runtime.consoleAPICalled': (p) => pushConsole(normalizeConsoleLevel(p.type), (Array.isArray(p.args) ? p.args : []).map(formatRemoteArg).join(' '), 'console'),
     'Log.entryAdded': (p) => {
       const e = p.entry || {};
@@ -365,7 +360,7 @@ export function createBrowserCdpManager({
     'Page.frameNavigated': (p) => {
       if (!p.frame?.parentId && typeof p.frame?.url === 'string' && p.frame.url) currentUrl = p.frame.url;
     },
-  };
+  }));
 
   function sendCdp(method, params = {}) {
     if (!isWsOpen()) return Promise.reject(statusError(503, 'Browser CDP session is not connected'));
@@ -419,7 +414,7 @@ export function createBrowserCdpManager({
           if (msg.error) item.reject(statusError(502, `CDP ${item.method} failed: ${msg.error.message || 'Unknown error'}`));
           else item.resolve(msg.result || {});
         } else if (typeof msg.method === 'string') {
-          eventHandlers[msg.method]?.(msg.params || {});
+          eventHandlers.get(msg.method)?.(msg.params || {});
         }
       });
       socket.addEventListener('error', (err) => settleErr(502, `CDP WebSocket error: ${err?.message || 'connection failed'}`));

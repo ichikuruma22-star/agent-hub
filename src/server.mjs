@@ -586,13 +586,11 @@ function findGitDirUpward(startDir) {
   for (let depth = 0; depth < 32; depth++) {
     const candidate = path.join(cur, '.git');
     try {
-      const st = fs.statSync(candidate);
-      if (st.isDirectory()) return candidate;
-      if (st.isFile()) {
-        const m = /^gitdir:\s*(.+)$/im.exec(fs.readFileSync(candidate, 'utf8'));
-        return m ? path.resolve(cur, m[1].trim()) : candidate;
-      }
-    } catch { /* not here */ }
+      const m = /^gitdir:\s*(.+)$/im.exec(fs.readFileSync(candidate, 'utf8'));
+      return m ? path.resolve(cur, m[1].trim()) : candidate;
+    } catch (err) {
+      if (err?.code === 'EISDIR') return candidate;
+    }
     const parent = path.dirname(cur);
     if (parent === cur) break;
     cur = parent;
@@ -1943,33 +1941,19 @@ function createOwnedHubServer(options, config, roomLock) {
   try { publicRealRoot = (fs.realpathSync.native || fs.realpathSync)(publicRootResolved); } catch { /* fallback */ }
 
   async function readStaticAssetCached(fullPath) {
-    let lst;
-    try { lst = await fsp.lstat(fullPath); } catch {
-      staticAssetCache.delete(fullPath);
-      return null;
-    }
-    if (lst.isSymbolicLink()) {
-      staticAssetCache.delete(fullPath);
-      return { forbidden: true };
-    }
-    if (!lst.isFile()) return null;
-    const cached = staticAssetCache.get(fullPath);
-    if (cached && cached.mtimeMs === lst.mtimeMs && cached.size === lst.size) return cached;
-    // Verify realpath containment on cache miss/refresh to block symlinked parent directories too.
-    try {
-      if (!isPathInsideRoot(await fsp.realpath(fullPath), publicRealRoot)) {
-        staticAssetCache.delete(fullPath);
-        return { forbidden: true };
-      }
-    } catch {
-      staticAssetCache.delete(fullPath);
-      return null;
-    }
     let fh;
     try {
       fh = await fsp.open(fullPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
       const st = await fh.stat();
       if (!st.isFile()) return null;
+      const cached = staticAssetCache.get(fullPath);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached;
+      // Verify realpath containment on cache miss/refresh to block symlinked files and parent dirs (including Windows where O_NOFOLLOW is 0).
+      const real = await (fsp.realpath.native || fsp.realpath)(fullPath);
+      if (!isPathInsideRoot(real, publicRealRoot)) {
+        staticAssetCache.delete(fullPath);
+        return { forbidden: true };
+      }
       const raw = await fh.readFile();
       const etag = `"${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16)}"`;
       const ext = path.extname(fullPath).toLowerCase();

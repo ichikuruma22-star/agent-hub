@@ -316,7 +316,7 @@ export class AutoWakeEngine {
       throw new Error('Auto-wake config patch must be an object');
     }
     const prevEnabled = this.settings.enabled;
-    const nextPerAgent = Object.assign(Object.create(null), this.settings.per_agent);
+    const nextPerAgent = new Map(Object.entries(this.settings.per_agent));
     if (patch.per_agent !== undefined) {
       if (!patch.per_agent || typeof patch.per_agent !== 'object' || Array.isArray(patch.per_agent)) {
         throw new Error('per_agent must be an object mapping agent handles to booleans');
@@ -325,10 +325,11 @@ export class AutoWakeEngine {
         const id = cleanHandle(rawKey);
         if (!id) continue;
         if (val === null) {
-          delete nextPerAgent[id];
+          nextPerAgent.delete(id);
         } else {
-          nextPerAgent[id] = Boolean(val);
-          if (nextPerAgent[id]) this.resetCircuitBreaker(id);
+          const enabled = Boolean(val);
+          nextPerAgent.set(id, enabled);
+          if (enabled) this.resetCircuitBreaker(id);
         }
       }
     }
@@ -337,7 +338,7 @@ export class AutoWakeEngine {
       enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : this.settings.enabled,
       grace_ms: patch.grace_ms !== undefined ? patch.grace_ms : this.settings.grace_ms,
       max_hops: patch.max_hops !== undefined ? patch.max_hops : this.settings.max_hops,
-      per_agent: nextPerAgent,
+      per_agent: Object.assign(Object.create(null), Object.fromEntries(nextPerAgent)),
     });
     this.settings = next;
 

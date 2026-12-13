@@ -1348,7 +1348,7 @@ const TEAMMATE_FORBIDDEN_TOOLS = new Set([
 const CALLER_FROM = (a) => a.from || a.sender;
 const CALLER_OWNER = (a) => a.owner;
 const CALLER_MEMORY = (a) => a.agent || a.from || a.owner;
-const CALLER_EXTRACTORS = {
+const CALLER_EXTRACTORS = new Map(Object.entries({
   hub_post: CALLER_FROM,
   hub_propose: CALLER_FROM,
   hub_handoff: CALLER_FROM,
@@ -1360,12 +1360,12 @@ const CALLER_EXTRACTORS = {
   hub_memory_save: CALLER_MEMORY,
   hub_memory_recall: CALLER_MEMORY,
   hub_skill_save: () => undefined,
-};
+}));
 
 // Keep attribution and tool execution in sync. Scoped connections always report their bound handle.
 export function mcpCaller(toolName, args = {}, fallback = '', aliases, boundAgent = '') {
   if (boundAgent) return normalizeAgent(boundAgent, aliases);
-  const extract = hasOwn(CALLER_EXTRACTORS, toolName) ? CALLER_EXTRACTORS[toolName] : (a) => a.agent;
+  const extract = CALLER_EXTRACTORS.get(toolName) || ((a) => a.agent);
   return normalizeAgent(extract(args) || fallback, aliases);
 }
 

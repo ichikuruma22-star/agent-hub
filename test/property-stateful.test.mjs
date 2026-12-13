@@ -1224,17 +1224,19 @@ describe('Bug Class #16 & #17: One-way add_only reactions, A2A history page iden
 
   it('deduplicates 80% daily & total spending alerts to at most 1 per agent across workspaces and never rounds up to 100% early (816d805, 7a8cef7)', async () => {
     const tmp = makeTempDir('spend');
+    const token = 'ahub_proptest_spend_fixture_token_001';
     const hub = createHubServer({
       port: 0,
       dataDir: tmp,
       rootDir: tmp,
+      token,
       runnersEnabled: true,
       runnerApiAdmin: true,
       automationsAutoStart: false,
     });
     const { url: baseUrl } = await hub.listen();
     try {
-      const headers = { Authorization: `Bearer ${hub.token}`, 'Content-Type': 'application/json' };
+      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
       const runner = hub.runtime.runner;
       assert.ok(runner, 'runner manager must be active');
       hub.db.createWorkspace({ id: 'ws-b', name: 'Workspace B' });

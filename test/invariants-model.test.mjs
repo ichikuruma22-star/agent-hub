@@ -1548,16 +1548,26 @@ test('INV-20 [CE-10 REGRESSION]: file_watch cooldown remains live after backward
       },
     });
     await engine.reload();
+    // macOS FSEvents can drop writes issued immediately after fs.watch() attaches.
+    await new Promise((r) => setTimeout(r, 150));
 
     // First edit fires at T1 = 2_000_000_000_000
     fs.writeFileSync(path.join(watchDir, 'a.txt'), 'first\n', 'utf8');
-    const first = await waitFor(() => fired.length >= 1, 2000);
+    let first = await waitFor(() => fired.length >= 1, 1000);
+    if (!first) {
+      fs.writeFileSync(path.join(watchDir, 'a.txt'), 'first-retry\n', 'utf8');
+      first = await waitFor(() => fired.length >= 1, 3000);
+    }
     assert.ok(first, 'Initial file_watch run must fire');
 
     // Step system clock backward by 1 hour (NTP / VM resume)
     fakeNow -= 3_600_000;
     fs.writeFileSync(path.join(watchDir, 'b.txt'), 'second-after-clock-step\n', 'utf8');
-    const second = await waitFor(() => fired.length >= 2, 1200);
+    let second = await waitFor(() => fired.length >= 2, 1000);
+    if (!second) {
+      fs.writeFileSync(path.join(watchDir, 'b.txt'), 'second-retry\n', 'utf8');
+      second = await waitFor(() => fired.length >= 2, 2000);
+    }
     assert.ok(second, 'CE-10: file_watch must not starve when system wall clock jumps backward');
   } finally {
     Date.now = origDateNow;

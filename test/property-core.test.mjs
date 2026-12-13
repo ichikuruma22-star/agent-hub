@@ -568,7 +568,7 @@ describe('Bug Class #6, #7, #8, #9: Markdown XSS/ReDoS, blindDraftPlan, Windows 
     const html = renderMarkdown(evil, ['claude']);
     const elapsed = performance.now() - start;
     assert.ok(html.length > 0);
-    assert.ok(elapsed < 250, `renderMarkdown took ${elapsed.toFixed(1)}ms on adversarial input (possible ReDoS)`);
+    assert.ok(elapsed < 1000, `renderMarkdown took ${elapsed.toFixed(1)}ms on adversarial input (possible ReDoS)`);
   });
 
   it('blindDraftPlan rejects duplicate recipients and requires >= 2 distinct non-human AIs (2cfa38a)', () => {

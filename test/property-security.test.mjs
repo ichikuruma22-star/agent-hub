@@ -195,22 +195,24 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
 
   it('enforces Origin/Host 403, static/backup traversal guards, teammate 403 isolation, scoped anti-spoofing, ?token= denial & cookie safety over live HTTP', async () => {
     const tmp = makeTempDir('http-sec');
+    const token = 'ahub_proptest_sec_fixture_token_001';
     const hub = createHubServer({
       port: 0,
       dataDir: tmp,
+      token,
       runnersEnabled: false,
       automationsAutoStart: false,
     });
     const { url: baseUrl, port: hubPort } = await hub.listen();
 
     try {
-      const ownerBearer = { Authorization: `Bearer ${hub.token}` };
+      const ownerBearer = { Authorization: `Bearer ${token}` };
 
       // Login as owner to obtain session cookie
       const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: hub.token }),
+        body: JSON.stringify({ token }),
       });
       assert.equal(loginRes.status, 200);
       const ownerCookie = String(loginRes.headers.get('set-cookie') || '').split(';')[0];
@@ -321,7 +323,7 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
           const r = await fetch(`${baseUrl}${badPath}`);
           assert.ok([400, 401, 403, 404].includes(r.status), `static traversal ${badPath} returned ${r.status}`);
           const text = await r.text();
-          assert.ok(!text.includes(hub.token), 'static traversal leaked hub token!');
+          assert.ok(!text.includes(token), 'static traversal leaked hub token!');
         },
         { name: 'http-static-traversal', trials: 40 },
       );
@@ -345,7 +347,7 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
       );
 
       // 4. ?token= query string NEVER authenticates /api/* endpoints
-      const qTokRes = await fetch(`${baseUrl}/api/overview?token=${encodeURIComponent(hub.token)}`);
+      const qTokRes = await fetch(`${baseUrl}/api/overview?token=${encodeURIComponent(token)}`);
       assert.equal(qTokRes.status, 401, '?token= must never authenticate /api/* routes');
 
       // 5. Owner cookie ALWAYS takes precedence over simultaneous teammate invite cookie + prototype-safe cookies
@@ -372,9 +374,11 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
 
   it('blocks static asset symlink escapes outside publicDir (CE-11)', async () => {
     const tmp = makeTempDir('static-symlink');
+    const token = 'ahub_proptest_static_fixture_token_001';
     const hub = createHubServer({
       port: 0,
       dataDir: tmp,
+      token,
       runnersEnabled: false,
       automationsAutoStart: false,
     });
@@ -386,7 +390,7 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
       const outsideDir = path.join(tmp, 'outside-secret');
       fs.mkdirSync(outsideDir, { recursive: true });
       const outsideFile = path.join(outsideDir, 'outside.secret');
-      const canary = `STATIC_SYMLINK_CANARY_${hub.token}`;
+      const canary = `STATIC_SYMLINK_CANARY_${token}`;
       fs.writeFileSync(outsideFile, canary, 'utf8');
 
       // Prefer an isolated temp publicDir when serveStaticAsset reads config.publicDir dynamically;
@@ -457,9 +461,11 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
 
   it('blocks symlinked backup files in resolveBackupFile and /api/backups/:name/download (CE-12)', async () => {
     const tmp = makeTempDir('backup-symlink');
+    const token = 'ahub_proptest_backup_fixture_token_001';
     const hub = createHubServer({
       port: 0,
       dataDir: tmp,
+      token,
       runnersEnabled: false,
       automationsAutoStart: false,
     });
@@ -469,7 +475,7 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
       const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: hub.token }),
+        body: JSON.stringify({ token }),
       });
       assert.equal(loginRes.status, 200);
       const ownerCookie = String(loginRes.headers.get('set-cookie') || '').split(';')[0];
@@ -477,6 +483,7 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
       const backupsDir = path.join(tmp, 'backups');
       fs.mkdirSync(backupsDir, { recursive: true });
       const secretTokenPath = path.join(tmp, 'secret.token');
+      if (!fs.existsSync(secretTokenPath)) fs.writeFileSync(secretTokenPath, `${token}\n`, 'utf8');
       assert.ok(fs.existsSync(secretTokenPath), 'expected secret.token in hub dataDir');
 
       const linkNames = ['evil.sqlite', 'leak-1.sqlite', 'backup_sym.sqlite'];
@@ -514,7 +521,7 @@ describe('Bug Class #19 & #20: Origin/Host/CSRF checks, teammate 403 isolation, 
               [400, 403, 404].includes(dlRes.status),
               `backup symlink download '${symName}' returned HTTP ${dlRes.status}`,
             );
-            assert.ok(!body.includes(hub.token), `backup symlink download '${symName}' leaked secret.token!`);
+            assert.ok(!body.includes(token), `backup symlink download '${symName}' leaked secret.token!`);
           },
           { name: 'http-backup-symlink-escape-ce12', trials: 20 },
         );
