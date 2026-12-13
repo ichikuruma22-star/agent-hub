@@ -1,9 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod connection_queue;
 mod room;
 mod settings;
 mod tray;
 
+use connection_queue::{Attempt, ConnectionQueue, Finish};
 use serde::Serialize;
 use settings::{
     MonitorBounds, Settings, WindowState, WindowStatePersister, DEFAULT_WINDOW_HEIGHT,
@@ -35,7 +37,8 @@ struct DesktopState {
     current_port: Arc<AtomicU16>,
     close_to_tray: Arc<AtomicBool>,
     quitting: Arc<AtomicBool>,
-    starting: Arc<AtomicBool>,
+    connections: Arc<ConnectionQueue>,
+    tray_available: AtomicBool,
     pending_restart: Arc<AtomicBool>,
     revealed: Arc<AtomicBool>,
     initial_maximized: Arc<AtomicBool>,
@@ -50,6 +53,7 @@ struct RoomConfigView {
     default_port: u16,
     directory: Option<String>,
     close_to_tray: bool,
+    tray_available: bool,
     sandbox: bool,
     config_file: String,
     builtin_data_dir: Option<String>,
@@ -197,6 +201,7 @@ fn build_config_view(state: &DesktopState, settings: &Settings) -> RoomConfigVie
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned()),
         close_to_tray: settings.close_to_tray,
+        tray_available: state.tray_available.load(Ordering::Acquire),
         sandbox: state.sandbox,
         config_file: state
             .config_dir
@@ -215,80 +220,115 @@ fn start_connect_worker(app: AppHandle, window: WebviewWindow, restart_hub: bool
     let Some(state) = app.try_state::<DesktopState>() else {
         return;
     };
-    if state.starting.swap(true, Ordering::AcqRel) {
-        if restart_hub {
-            state.pending_restart.store(true, Ordering::Release);
-        }
-        return;
+    if let Some(attempt) = state.connections.request(restart_hub) {
+        run_connect_attempt(app.clone(), window, attempt);
     }
+}
 
+fn run_connect_attempt(app: AppHandle, window: WebviewWindow, attempt: Attempt) {
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return;
+    };
     let config_dir = state.config_dir.clone();
     let runtime_paths = state.runtime_paths.clone();
     let sandbox = state.sandbox;
-    let current_port = state.current_port.clone();
-    let close_to_tray = state.close_to_tray.clone();
-    let starting = state.starting.clone();
-    let pending_restart = state.pending_restart.clone();
-
+    let connections = state.connections.clone();
+    let quitting = state.quitting.clone();
     tray::set_connection_state(&app, tray::ConnectionState::Connecting, None);
 
     std::thread::spawn(move || {
-        let app_for_status = app.clone();
-        let win_for_status = window.clone();
-        let on_status = move |status: room::ConnectStatus| {
-            push_status_to_welcome(&win_for_status, &status);
-            // If cold-starting the hub or retrying/failing, reveal the dark welcome card
-            // immediately so the user sees live progress rather than waiting blind.
-            if status.phase == "starting" || status.phase == "error" || status.attempt > 1 {
-                reveal_main_window(&app_for_status);
+        let current = || !quitting.load(Ordering::Acquire) && connections.current(attempt);
+        let mut last_try = 1;
+        let on_status = |status: room::ConnectStatus| {
+            last_try = status.attempt;
+            // Final status is published once, together with the navigation decision.
+            if !current() || matches!(status.phase, "error" | "connected") {
+                return;
             }
-        };
-
-        let outcome = if restart_hub {
-            room::restart_and_connect(&config_dir, sandbox, &runtime_paths, on_status)
-        } else {
-            room::connect_with_retry(&config_dir, sandbox, &runtime_paths, on_status)
-        };
-
-        match outcome {
-            Ok(connected) => {
-                let port = connected.settings.port;
-                current_port.store(port, Ordering::Release);
-                close_to_tray.store(connected.settings.close_to_tray, Ordering::Release);
-                tray::set_connection_state(&app, tray::ConnectionState::Connected, Some(port));
-
-                let nav_result: Result<(), &'static str> = (|| {
-                    if let Some(cookie) = connected.cookie {
-                        window.set_cookie(cookie).map_err(|_| {
-                            "The room accepted sign-in, but the window could not open the session."
-                        })?;
-                    }
-                    let url: tauri::Url = room::desktop_room_url(port)
-                        .parse()
-                        .expect("loopback room URL");
-                    window
-                        .navigate(url)
-                        .map_err(|_| "The window could not open the room.")
-                })();
-
-                if let Err(message) = nav_result {
-                    tray::set_connection_state(&app, tray::ConnectionState::Disconnected, None);
-                    push_status_to_welcome(&window, &room::ConnectStatus::error(message, 1));
-                    reveal_main_window(&app);
+            let updates = connections.clone();
+            let win = window.clone();
+            let _ = app.run_on_main_thread(move || {
+                if !updates.current(attempt) {
+                    return;
                 }
-            }
-            Err(failure) => {
-                tray::set_connection_state(&app, tray::ConnectionState::Disconnected, None);
-                push_status_to_welcome(&window, &room::ConnectStatus::from_failure(&failure, 1));
-                reveal_main_window(&app);
-            }
-        }
+                push_status_to_welcome(&win, &status);
+                if status.phase == "starting" || status.attempt > 1 {
+                    reveal_main_window(win.app_handle());
+                }
+            });
+        };
 
-        starting.store(false, Ordering::Release);
-        if pending_restart.swap(false, Ordering::AcqRel) {
-            start_connect_worker(app, window, true);
-        }
+        let outcome = if attempt.restart {
+            room::restart_and_connect(&config_dir, sandbox, &runtime_paths, current, on_status)
+        } else {
+            room::connect_with_retry(&config_dir, sandbox, &runtime_paths, current, on_status)
+        };
+
+        // Serialize this decision with Switch Room. No queue lock is held during
+        // native UI calls, which can themselves cause another page-load event.
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if quitting.load(Ordering::Acquire) {
+                return;
+            }
+            match connections.finish(attempt) {
+                Finish::Discard => {}
+                Finish::Start(next) => run_connect_attempt(handle, window, next),
+                Finish::Publish => finish_connection(&handle, &window, outcome, last_try),
+            }
+        });
     });
+}
+
+fn finish_connection(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    outcome: Result<room::ConnectedRoom, room::ConnectFailure>,
+    last_try: u32,
+) {
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return;
+    };
+    match outcome {
+        Ok(connected) => {
+            let port = connected.settings.port;
+            state.current_port.store(port, Ordering::Release);
+            state
+                .close_to_tray
+                .store(connected.settings.close_to_tray, Ordering::Release);
+            push_status_to_welcome(window, &room::ConnectStatus::connected(last_try));
+
+            let nav_result: Result<(), &'static str> = (|| {
+                if let Some(cookie) = connected.cookie {
+                    window.set_cookie(cookie).map_err(|_| {
+                        "The room accepted sign-in, but the window could not open the session."
+                    })?;
+                }
+                let url: tauri::Url = room::desktop_room_url(port)
+                    .parse()
+                    .expect("loopback room URL");
+                window
+                    .navigate(url)
+                    .map_err(|_| "The window could not open the room.")
+            })();
+
+            if let Err(message) = nav_result {
+                tray::set_connection_state(app, tray::ConnectionState::Disconnected, None);
+                push_status_to_welcome(window, &room::ConnectStatus::error(message, last_try));
+                reveal_main_window(app);
+            } else {
+                tray::set_connection_state(app, tray::ConnectionState::Connected, Some(port));
+            }
+        }
+        Err(failure) => {
+            tray::set_connection_state(app, tray::ConnectionState::Disconnected, None);
+            push_status_to_welcome(
+                window,
+                &room::ConnectStatus::from_failure(&failure, last_try),
+            );
+            reveal_main_window(app);
+        }
+    }
 }
 
 fn handle_tray_action(app: &AppHandle, action: tray::TrayAction) {
@@ -306,6 +346,7 @@ fn handle_tray_action(app: &AppHandle, action: tray::TrayAction) {
                 {
                     start_connect_worker(app.clone(), window, true);
                 } else {
+                    state.connections.cancel();
                     state.pending_restart.store(true, Ordering::Release);
                     let target = resolve_welcome_url(&state, false);
                     let _ = window.navigate(target);
@@ -316,13 +357,16 @@ fn handle_tray_action(app: &AppHandle, action: tray::TrayAction) {
             reveal_main_window(app);
             tray::show_room(app, state.offscreen);
             if let Some(window) = app.get_webview_window("main") {
+                state.connections.cancel();
                 state.pending_restart.store(false, Ordering::Release);
+                tray::set_connection_state(app, tray::ConnectionState::Disconnected, None);
                 let target = resolve_welcome_url(&state, true);
                 let _ = window.navigate(target);
             }
         }
         tray::TrayAction::Quit => {
             state.quitting.store(true, Ordering::Release);
+            state.connections.cancel();
             if let Some(persister) = &state.persister {
                 persister.flush();
             }
@@ -412,6 +456,7 @@ fn save_room_config(
     };
     next.save(&state.config_dir, state.sandbox)
         .map_err(str::to_owned)?;
+    state.connections.cancel();
     state.current_port.store(next.port, Ordering::Release);
     state
         .close_to_tray
@@ -436,6 +481,7 @@ fn use_builtin_room(
     };
     next.save(&state.config_dir, state.sandbox)
         .map_err(str::to_owned)?;
+    state.connections.cancel();
     state.current_port.store(next.port, Ordering::Release);
     state
         .close_to_tray
@@ -515,7 +561,6 @@ fn main() {
             let current_port = Arc::new(AtomicU16::new(initial_port));
             let close_to_tray = Arc::new(AtomicBool::new(initial_close_to_tray));
             let quitting = Arc::new(AtomicBool::new(false));
-            let starting = Arc::new(AtomicBool::new(false));
             let pending_restart = Arc::new(AtomicBool::new(false));
             let revealed = Arc::new(AtomicBool::new(false));
             let initial_maximized = Arc::new(AtomicBool::new(false));
@@ -531,7 +576,8 @@ fn main() {
                 current_port: current_port.clone(),
                 close_to_tray: close_to_tray.clone(),
                 quitting: quitting.clone(),
-                starting,
+                connections: Arc::new(ConnectionQueue::default()),
+                tray_available: AtomicBool::new(false),
                 pending_restart,
                 revealed: revealed.clone(),
                 initial_maximized: initial_maximized.clone(),
@@ -707,12 +753,14 @@ fn main() {
                         if !state.offscreen
                             && !state.quitting.load(Ordering::Acquire)
                             && state.close_to_tray.load(Ordering::Acquire)
+                            && state.tray_available.load(Ordering::Acquire)
+                            && win_for_events.hide().is_ok()
                         {
                             api.prevent_close();
-                            let _ = win_for_events.hide();
                         }
                     }
                     WindowEvent::Destroyed => {
+                        state.connections.cancel();
                         if let Some(persister) = &state.persister {
                             persister.flush();
                         }
@@ -730,6 +778,10 @@ fn main() {
                 handle_tray_action,
             ) {
                 eprintln!("Agent Hub notification area unavailable: {error}");
+            } else {
+                app.state::<DesktopState>()
+                    .tray_available
+                    .store(true, Ordering::Release);
             }
             Ok(())
         })

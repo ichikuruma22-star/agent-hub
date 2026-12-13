@@ -677,6 +677,7 @@ pub fn connect_with_retry<F>(
     config_dir: &Path,
     sandbox: bool,
     runtime_paths: &RuntimePaths,
+    current: impl Fn() -> bool,
     on_status: F,
 ) -> Result<ConnectedRoom, ConnectFailure>
 where
@@ -687,6 +688,7 @@ where
         sandbox,
         runtime_paths,
         MAX_CONNECT_BUDGET,
+        current,
         on_status,
     )
 }
@@ -697,6 +699,7 @@ pub fn restart_and_connect<F>(
     config_dir: &Path,
     sandbox: bool,
     runtime_paths: &RuntimePaths,
+    current: impl Fn() -> bool,
     mut on_status: F,
 ) -> Result<ConnectedRoom, ConnectFailure>
 where
@@ -704,6 +707,9 @@ where
 {
     on_status(ConnectStatus::restarting(1));
     if let Ok(settings) = Settings::load(config_dir, sandbox) {
+        if !current() {
+            return Err(ConnectFailure::simple("Room changed."));
+        }
         stop_verified_local_hub(&settings, runtime_paths);
     }
     connect_with_retry_budget(
@@ -711,6 +717,7 @@ where
         sandbox,
         runtime_paths,
         MAX_CONNECT_BUDGET,
+        current,
         on_status,
     )
 }
@@ -720,6 +727,7 @@ fn connect_with_retry_budget<F>(
     sandbox: bool,
     runtime_paths: &RuntimePaths,
     budget: Duration,
+    current: impl Fn() -> bool,
     mut on_status: F,
 ) -> Result<ConnectedRoom, ConnectFailure>
 where
@@ -728,6 +736,9 @@ where
     let started = Instant::now();
     let mut attempt: u32 = 1;
     loop {
+        if !current() {
+            return Err(ConnectFailure::simple("Room changed."));
+        }
         let settings = match Settings::load(config_dir, sandbox) {
             Ok(s) => s,
             Err(message) => {
@@ -744,6 +755,9 @@ where
             }
         };
 
+        if !current() {
+            return Err(ConnectFailure::simple("Room changed."));
+        }
         match connect_once(&settings, runtime_paths, attempt, &mut on_status) {
             Ok(room) => {
                 on_status(ConnectStatus::connected(attempt));
@@ -1939,6 +1953,7 @@ mod tests {
             false,
             &RuntimePaths::default(),
             Duration::from_secs(3),
+            || true,
             |s| statuses.push(s),
         )
         .unwrap();
@@ -1997,6 +2012,7 @@ mod tests {
             false,
             &RuntimePaths::default(),
             Duration::from_secs(2),
+            || true,
             |_| {},
         )
         .err()
@@ -2046,6 +2062,7 @@ mod tests {
             false,
             &RuntimePaths::default(),
             Duration::from_secs(3),
+            || true,
             move |status| {
                 if status.attempt == 1 && status.phase == "checking" {
                     // Simulate settings updating before the retry attempt fires.
@@ -2122,6 +2139,7 @@ mod tests {
             false,
             &runtime_paths,
             Duration::from_secs(12),
+            || true,
             |s| statuses.push(s),
         )
         .expect("bundled server should auto-start, pass HMAC verification, and issue a session cookie");
@@ -2151,6 +2169,7 @@ mod tests {
             false,
             &runtime_paths,
             Duration::from_secs(4),
+            || true,
             |s| second_statuses.push(s),
         )
         .expect("reconnecting to running built-in room should succeed immediately");
@@ -2167,6 +2186,22 @@ mod tests {
             probe_health_with_timeout(port, None, Duration::from_millis(300)),
             Err(ProbeError::NotRunning)
         ));
+    }
+
+    #[test]
+    fn superseded_attempt_stops_before_checking_a_room() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let err = connect_with_retry_budget(
+            config_dir.path(),
+            true,
+            &RuntimePaths::default(),
+            Duration::from_secs(4),
+            || false,
+            |_| panic!("a superseded connection must not publish a status"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.message, "Room changed.");
     }
 
     #[test]
@@ -2190,6 +2225,7 @@ mod tests {
             false,
             &RuntimePaths::default(),
             Duration::from_secs(4),
+            || true,
             |_| {},
         )
         .err()
@@ -2247,6 +2283,7 @@ mod tests {
             false,
             &runtime_paths,
             Duration::from_secs(12),
+            || true,
             |_| {},
         )
         .expect("initial auto-start should succeed");
@@ -2261,9 +2298,13 @@ mod tests {
         assert!(first_pid > 0);
 
         let mut restart_statuses = Vec::new();
-        let restarted = restart_and_connect(config_dir.path(), false, &runtime_paths, |s| {
-            restart_statuses.push(s);
-        })
+        let restarted = restart_and_connect(
+            config_dir.path(),
+            false,
+            &runtime_paths,
+            || true,
+            |s| restart_statuses.push(s),
+        )
         .expect("restart_and_connect should cleanly restart the verified local hub");
         assert!(restarted.cookie.is_some());
         assert_eq!(restart_statuses[0].message, "Restarting your local room…");
@@ -2344,6 +2385,7 @@ mod tests {
             false,
             &runtime_paths,
             Duration::from_secs(12),
+            || true,
             |_| {},
         )
         .expect("verbatim-path RuntimePaths should strip \\\\?\\ and auto-start cleanly");

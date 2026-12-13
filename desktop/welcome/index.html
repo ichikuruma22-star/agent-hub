@@ -8,45 +8,50 @@
 </head>
 <body>
   <main class="startup-card" data-phase="checking">
-    <img class="startup-mark" alt="" src="mark.svg" width="56" height="56" />
-    <h1>Agent Hub</h1>
-    <p class="startup-tagline">One local room for every AI app you already use</p>
+    <header class="startup-heading">
+      <img class="startup-mark" alt="" src="mark.svg" width="40" height="40" />
+      <h1>Agent Hub</h1>
+      <span id="versionLabel" class="startup-version">Desktop</span>
+    </header>
 
-    <div class="startup-live">
-      <p id="status" class="startup-status" role="status" aria-live="polite">Opening your room…</p>
+    <div class="startup-live" role="status" aria-live="polite" aria-atomic="true">
+      <p id="status" class="startup-status">Opening your room…</p>
       <p id="detail" class="startup-detail" hidden></p>
     </div>
 
     <div id="actions" class="startup-actions" hidden>
       <button id="installNodeBtn" type="button" class="startup-retry" hidden>Download Node.js</button>
-      <button id="retry" type="button" class="startup-retry">Start room again</button>
-      <button id="useBuiltinBtn" type="button" class="startup-secondary">Use built-in local room</button>
-      <button id="settingsToggle" type="button" class="startup-secondary">Room settings</button>
+      <button id="retry" type="button" class="startup-retry">Try again</button>
+      <button id="settingsToggle" type="button" class="startup-secondary" aria-controls="roomForm" aria-expanded="false">Room settings</button>
+      <button id="useBuiltinBtn" type="button" class="startup-secondary">Use built-in room</button>
     </div>
 
-    <form id="roomForm" class="room-form" autocomplete="off" hidden>
-      <label class="room-field">
-        <span>Local Port</span>
-        <input id="roomPort" type="number" min="1" max="65535" inputmode="numeric" required />
-      </label>
-      <label class="room-field">
-        <span>Custom Room Folder <small>(optional — leave blank for built-in local room)</small></span>
-        <input id="roomDir" type="text" placeholder="Auto-managed built-in local room" />
-      </label>
+    <form id="roomForm" class="room-form" autocomplete="off" hidden aria-label="Room settings">
+      <div class="room-fields">
+        <label class="room-field">
+          <span>Local port</span>
+          <input id="roomPort" type="number" min="1" max="65535" inputmode="numeric" required />
+        </label>
+        <label class="room-field">
+          <span>Room folder <small>Optional</small></span>
+          <input id="roomDir" type="text" placeholder="Leave blank for the built-in room" />
+        </label>
+      </div>
       <label class="room-check">
         <input id="closeToTray" type="checkbox" checked />
-        <span>Minimize to system tray when closing window</span>
+        <span id="trayLabel">Keep Agent Hub in the tray when I close this window</span>
       </label>
       <p id="formError" class="form-error" role="alert" hidden></p>
       <div class="room-form-actions">
-        <button id="saveConnectBtn" type="submit" class="startup-retry">Save &amp; Connect</button>
-        <button id="formBuiltinBtn" type="button" class="startup-secondary">Built-in room</button>
+        <button id="formBuiltinBtn" type="button" class="startup-secondary">Use built-in room</button>
         <button id="cancelSettingsBtn" type="button" class="startup-secondary">Cancel</button>
+        <button id="saveConnectBtn" type="submit" class="startup-retry">Save &amp; connect</button>
       </div>
-      <p id="configPath" class="config-path" hidden></p>
+      <details id="configDetails" hidden>
+        <summary>Settings file</summary>
+        <p id="configPath" class="config-path"></p>
+      </details>
     </form>
-
-    <p id="versionLabel" class="startup-version">v4.1.0 · Local · Private</p>
   </main>
   <script src="startup.js"></script>
 </body>
