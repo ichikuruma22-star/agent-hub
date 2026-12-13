@@ -178,7 +178,8 @@ export function renderAutomationsView({
     const cards = (automations || []).length
       ? automations
           .map((a) => {
-            const enabled = a.enabled !== 0 && a.enabled !== false;
+            const review = Boolean(a.schedule_review_required);
+            const enabled = !review && a.enabled !== 0 && a.enabled !== false;
             const triggerDesc =
               a.trigger_type === 'cron'
                 ? `cron: ${a.cron_expr || 'manual'}`
@@ -202,16 +203,17 @@ export function renderAutomationsView({
                 </div>
               </div>
               <div class="entry-body">
+                ${review ? '<p class="entry-detail-line">Paused after upgrade. Review the schedule and action before enabling it. Missed runs will stay skipped.</p>' : ''}
                 <div class="entry-detail-line mono-meta">${escHtml(isScript ? a.command || '' : a.prompt || '')}</div>
               </div>
               <div class="entry-foot">
                 <div class="entry-meta-items">
                   ${a.last_run_at ? `<span>last run: ${escHtml(formatRelativeTime(a.last_run_at))}</span>` : '<span>never run</span>'}
-                  ${a.next_run_at ? `<span>next: ${escHtml(formatRelativeTime(a.next_run_at))}</span>` : ''}
+                  ${enabled && a.next_run_at ? `<span>next: ${escHtml(formatRelativeTime(a.next_run_at))}</span>` : ''}
                 </div>
                 <div class="entry-actions">
                   <button type="button" class="btn-primary btn-xs" data-auto-run="${escHtml(a.id)}">${iconSvg('play')}<span>Run now</span></button>
-                  <button type="button" class="btn-secondary btn-xs" data-auto-toggle-enabled="${escHtml(a.id)}" data-enabled="${enabled ? '1' : '0'}">${enabled ? 'Pause' : 'Enable'}</button>
+                  <button type="button" class="btn-secondary btn-xs" data-auto-toggle-enabled="${escHtml(a.id)}" data-enabled="${enabled ? '1' : '0'}">${enabled ? 'Pause' : review ? 'Enable schedule' : 'Enable'}</button>
                   <button type="button" class="btn-ghost-danger btn-xs" data-auto-delete="${escHtml(a.id)}">Delete</button>
                 </div>
               </div>
