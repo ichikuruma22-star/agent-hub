@@ -132,6 +132,32 @@ async function postA2aMessage(runtime, params, defaultAgent, authCtx) {
   return { empty: false, meta, sender, posted };
 }
 
+function messageTaskRun(runner, seq) {
+  const [run, other] = runner?.store?.taskRunsForMessage?.(seq) || [];
+  const active = (row) => ['queued', 'running', 'awaiting_approval'].includes(row?.status);
+  if (active(other)) return { ambiguous: true };
+  if (other && !active(run) && other.agent_id !== run.agent_id) return {};
+  return { run };
+}
+
+function runTask(runner, run, { taskId = run.id, message, metadata, history } = {}) {
+  const cancelled = run.status === 'cancelled' || (run.status === 'interrupted' && run.error_kind === 'cancelled');
+  const requested = runner.isCancellationRequested?.(run.id) === true;
+  let state = 'TASK_STATE_FAILED';
+  if (cancelled) state = 'TASK_STATE_CANCELED';
+  else if (run.status === 'done') state = 'TASK_STATE_COMPLETED';
+  else if (run.status === 'queued') state = 'TASK_STATE_SUBMITTED';
+  else if (requested || run.status === 'running') state = 'TASK_STATE_WORKING';
+  else if (run.status === 'awaiting_approval') state = 'TASK_STATE_INPUT_REQUIRED';
+  return taskEnvelope(taskId, run.channel, state, run.ended_at || run.started_at, message, {
+    ...(history ? { history } : {}),
+    metadata: {
+      ...metadata, run_id: run.id, agent_id: run.agent_id, run_status: run.status,
+      cancelled, cancellation_requested: requested,
+    },
+  });
+}
+
 export async function handleA2aRpc(runtime, rpc, defaultAgent = '', authCtx = {}) {
   if (!rpc || typeof rpc !== 'object' || rpc.jsonrpc !== '2.0') {
     return rpcErr(rpc?.id ?? null, -32600, 'Invalid JSON-RPC 2.0 request');
@@ -158,6 +184,19 @@ export async function handleA2aRpc(runtime, rpc, defaultAgent = '', authCtx = {}
       const limit = Math.max(1, Math.min(Number(params?.historyLength ?? params?.limit) || 30, 200));
       const reader = boundAgent || normalizeAgent(defaultAgent || '', aliases);
 
+      // Preserve channel lookup for names starting with run_.
+      if (rawId.startsWith('run_') && !params?.channel) {
+        const run = runtime.runner?.store?.getRun(rawId);
+        if (run) {
+          if (boundAgent) {
+            runtime.db.assertAgentAllowed(boundAgent, run.channel);
+            if (run.agent_id !== boundAgent) return rpcErr(id, -32003, 'Cannot read runs for another agent');
+          }
+          return rpcOk(id, runTask(runtime.runner, run));
+        }
+        if (!runtime.db.getChannel(rawId)) return rpcErr(id, -32001, `Task '${rawId}' not found`);
+      }
+
       if (rawId && /^\d+$/.test(rawId)) {
         const seq = Number(rawId);
         const readTask = (opts) => executeTool(runtime, 'hub_read', { reply_to: seq, mark_read: false, ...opts }, reader, null, authCtx);
@@ -167,10 +206,19 @@ export async function handleA2aRpc(runtime, rpc, defaultAgent = '', authCtx = {}
         if (root?.seq !== seq) return rpcErr(id, -32001, `Task #${seq} not found`);
         const latest = readRes.messages.at(-1) || root;
         const pendingProp = root.kind === 'proposal' && (!root.proposal_status || root.proposal_status === 'pending');
-        return rpcOk(id, taskEnvelope(root.seq, root.channel, pendingProp ? 'TASK_STATE_INPUT_REQUIRED' : 'TASK_STATE_COMPLETED', latest.created_at, messageToA2aMessage(latest), {
+        const details = {
           history: readRes.messages.map(messageToA2aMessage),
           metadata: { latest_seq: readRes.latest_seq, count: readRes.count, proposal_status: root.proposal_status || null },
-        }));
+        };
+        const { run, ambiguous } = root.kind === 'proposal' ? {} : messageTaskRun(runtime.runner, seq);
+        if (ambiguous && !boundAgent) {
+          details.metadata.multiple_active_runs = true;
+          return rpcOk(id, taskEnvelope(root.seq, root.channel, 'TASK_STATE_WORKING', latest.created_at, messageToA2aMessage(latest), details));
+        }
+        if (run && run.channel === root.channel && (!boundAgent || run.agent_id === boundAgent)) {
+          return rpcOk(id, runTask(runtime.runner, run, { ...details, taskId: seq, message: messageToA2aMessage(latest) }));
+        }
+        return rpcOk(id, taskEnvelope(root.seq, root.channel, pendingProp ? 'TASK_STATE_INPUT_REQUIRED' : 'TASK_STATE_COMPLETED', latest.created_at, messageToA2aMessage(latest), details));
       }
 
       const channel = params?.channel || (rawId && rawId !== 'latest' ? rawId : 'all');
@@ -199,51 +247,48 @@ export async function handleA2aRpc(runtime, rpc, defaultAgent = '', authCtx = {}
       const caller = boundAgent || normalizeAgent(params?.agent || defaultAgent || runtime.config?.defaultHuman || 'a2a', aliases) || 'a2a';
       const reason = String(params?.reason || 'Cancelled via A2A tasks/cancel').trim().slice(0, 500);
 
-      if (rawId.startsWith('run_') && runtime.runner?.store) {
-        const run = runtime.runner.store.getRun(rawId);
+      const runner = runtime.runner;
+      const cannotCancel = () => rpcErr(id, -32002, `Task '${rawId}' cannot be canceled`);
+      let run;
+      let msg;
+      if (rawId.startsWith('run_')) {
+        run = runner?.store?.getRun(rawId);
         if (!run) return rpcErr(id, -32001, `Task '${rawId}' not found`);
-        if (boundAgent) {
-          runtime.db.assertAgentAllowed(boundAgent, run.channel || null);
-          if (run.agent_id !== boundAgent) return rpcErr(id, -32003, `Scoped token for @${boundAgent} cannot cancel runs for @${run.agent_id}`);
-        }
-        if (typeof runtime.runner.interruptAgent === 'function') await runtime.runner.interruptAgent(run.agent_id).catch(() => {});
-        const cancelMsg = { role: 'ROLE_AGENT', messageId: `cancel-${rawId}`, parts: [{ text: reason }] };
-        return rpcOk(
-          id,
-          taskEnvelope(rawId, run.channel || 'general', 'TASK_STATE_CANCELED', nowIso(), cancelMsg, {
-            metadata: { cancelled: true, run_id: rawId, agent_id: run.agent_id },
-          }),
-        );
-      }
-
-      if (/^\d+$/.test(rawId)) {
+      } else if (/^\d+$/.test(rawId)) {
         const seq = Number(rawId);
-        const msg = runtime.db.getMessage(seq);
-        if (!msg) return rpcErr(id, -32001, `Task #${seq} not found`);
+        msg = runtime.db.getMessage(seq);
+        if (!msg || msg.deleted_at || (boundAgent && runtime.db.isMessageHiddenForViewer(msg, boundAgent))) return rpcErr(id, -32001, `Task #${seq} not found`);
         if (boundAgent) runtime.db.assertAgentAllowed(boundAgent, msg.channel);
-        let cancelledProposal = false;
-        let interruptedRun = null;
-        if (msg.kind === 'proposal' && (!msg.proposal_status || msg.proposal_status === 'pending')) {
+        if (msg.kind === 'proposal') {
           if (boundAgent) return rpcErr(id, -32003, `Scoped token for @${boundAgent} cannot cancel proposals`);
+          if (msg.proposal_status && msg.proposal_status !== 'pending') return cannotCancel();
           const decide = typeof runtime.decideProposalAndNotify === 'function' ? runtime.decideProposalAndNotify : runtime.db.decideProposal.bind(runtime.db);
-          decide(seq, { decision: 'rejected', note: reason, agent: caller });
-          cancelledProposal = true;
+          const result = decide(seq, { decision: 'rejected', note: reason, agent: caller });
+          if (result?.decision !== 'rejected') return cannotCancel();
+          return rpcOk(id, taskEnvelope(seq, msg.channel, 'TASK_STATE_CANCELED', nowIso(), messageToA2aMessage(result.message), {
+            metadata: { cancelled: true, seq, proposal_cancelled: true, interrupted_run: null, reason },
+          }));
         }
-        if (runtime.runner?.store && typeof runtime.runner.interruptAgent === 'function') {
-          const active = runtime.runner.store
-            .listRuns({ limit: 50 })
-            .find((r) => (Number(r.trigger_seq) === seq || Number(r.reply_seq) === seq) && ['queued', 'running', 'awaiting_approval'].includes(r.status));
-          if (active && (!boundAgent || active.agent_id === boundAgent)) {
-            await runtime.runner.interruptAgent(active.agent_id).catch(() => {});
-            interruptedRun = active.id;
-          }
-        }
-        const refreshed = runtime.db.getMessage(seq) || msg;
-        return rpcOk(id, taskEnvelope(seq, refreshed.channel, 'TASK_STATE_CANCELED', nowIso(), messageToA2aMessage(refreshed), {
-          metadata: { cancelled: true, seq, proposal_cancelled: cancelledProposal, interrupted_run: interruptedRun, reason },
-        }));
+        const match = messageTaskRun(runner, seq);
+        if (match.ambiguous) return rpcErr(id, -32002, 'Multiple active runs for this task. Specify a run id.');
+        run = match.run;
+        if (!run || run.channel !== msg.channel) return cannotCancel();
+      } else {
+        return rpcErr(id, -32001, `Task '${rawId}' not found`);
       }
-      return rpcErr(id, -32001, `Task '${rawId}' not found`);
+      if (boundAgent) {
+        runtime.db.assertAgentAllowed(boundAgent, run.channel);
+        if (run.agent_id !== boundAgent) return rpcErr(id, -32003, `Scoped token for @${boundAgent} cannot cancel runs for @${run.agent_id}`);
+      }
+      if (typeof runner.cancelRun !== 'function' || (await runner.cancelRun(run.id)) !== true) return cannotCancel();
+      const current = runner.store.getRun(run.id);
+      if (!current || !['cancelled', 'interrupted', 'running', 'awaiting_approval'].includes(current.status)) return cannotCancel();
+      const task = runTask(runner, current, {
+        taskId: msg?.seq || run.id,
+        message: msg ? messageToA2aMessage(msg) : { role: 'ROLE_AGENT', messageId: `cancel-${rawId}`, parts: [{ text: reason }] },
+        metadata: msg ? { seq: msg.seq, proposal_cancelled: false, interrupted_run: current.status === 'interrupted' ? run.id : null, reason } : {},
+      });
+      return task.metadata.cancelled || task.metadata.cancellation_requested ? rpcOk(id, task) : cannotCancel();
     }
 
     if (method === 'agent/getAuthenticatedExtendedCard' || method === 'GetExtendedAgentCard') {

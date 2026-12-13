@@ -59,6 +59,8 @@ const SCHEMA_SQL = `
     cost_usd REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, ended_at TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_runner_runs_agent ON runner_runs(agent_id, started_at);
+  CREATE INDEX IF NOT EXISTS idx_runner_runs_trigger ON runner_runs(trigger_seq);
+  CREATE INDEX IF NOT EXISTS idx_runner_runs_reply ON runner_runs(reply_seq);
   CREATE TABLE IF NOT EXISTS runner_approvals (
     id TEXT PRIMARY KEY, run_id TEXT NOT NULL, agent_id TEXT NOT NULL, reply_seq INTEGER,
     tool_name TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', input_json TEXT NOT NULL DEFAULT '{}',
@@ -272,6 +274,13 @@ export class RunnerStore {
   }
 
   getRun(id) { return this.#get(`SELECT ${RUN_COLS} FROM runner_runs WHERE id = ?`, id) || null; }
+  // Prefer a live attempt over previous retries. Two live rows signal ambiguous fan-out.
+  taskRunsForMessage(seq) {
+    return this.#all(`SELECT id, agent_id, channel, status, error_kind, started_at, ended_at FROM runner_runs
+      WHERE trigger_seq = ? OR reply_seq = ?
+      ORDER BY status IN ('queued', 'running', 'awaiting_approval') DESC, rowid DESC LIMIT 2`, seq, seq);
+  }
+
   getRunDiff(id) { return this.#getRunJson(id, 'diff_json', null); }
   getRunOutput(id) { return this.#getRunJson(id, 'output_json', null); }
   getRunTimeline(id) { return this.#getRunJson(id, 'timeline_json', []); }
