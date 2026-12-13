@@ -657,6 +657,40 @@ test('v3.0.2 Adding an agent enables @all & Auto-Wake; restricted=true limits st
   }
 });
 
+test('SSE replay exposes a resume point even when every row on a page is excluded', async () => {
+  const ctx = await startRosterHub({ autoWakeEnabled: false, runnersEnabled: false });
+  let stream;
+  try {
+    const { db } = ctx.hub;
+    const issued = await ctx.req('POST', '/api/tokens', { agent_id: 'reader', label: 'replay' });
+    assert.equal(issued.status, 201);
+    const headers = { Authorization: `Bearer ${issued.json.token}` };
+    db.ensureChannel('excluded');
+    db.removeAgent('reader', { channel: 'excluded' });
+    const since = db.getLatestSeq();
+    const hidden = () => db.postMessage({ sender: 'writer', channel: 'excluded', body: 'hidden' });
+    db.deleteMessage(hidden().seq); // Sequence gaps rule out inferring progress from a count.
+    for (let i = 0; i < 200; i++) hidden();
+    const through = db.getLatestSeq();
+    const next = db.postMessage({ sender: 'writer', channel: 'general', body: '@reader next' });
+    stream = openSseStream(`${ctx.url}/events?since_seq=${since}`, headers);
+    await stream.ready;
+    const marker = await waitFor(() => stream.events.find((e) => e.event === 'replay_truncated'));
+    assert.equal(marker.data.replayed, 0);
+    assert.equal(marker.data.scanned_through_seq, through);
+    assert.equal(marker.data.latest_seq, next.seq);
+    assert.equal(stream.events.some((e) => e.event === 'message'), false);
+    stream.close();
+    stream = openSseStream(`${ctx.url}/events?since_seq=${marker.data.scanned_through_seq}`, headers);
+    await stream.ready;
+    const message = await waitFor(() => stream.events.find((e) => e.event === 'message'));
+    assert.equal(message.data.seq, next.seq);
+  } finally {
+    stream?.close();
+    await ctx.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 6. Auto-Wake reuses existing managed runner for (provider, role) — zero -3 duplicates
 // ---------------------------------------------------------------------------

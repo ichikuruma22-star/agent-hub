@@ -131,6 +131,8 @@ function parseArgs(argv) {
 }
 
 const CLAUDE_CHANNEL_PROTOCOL_VERSION = '2025-11-25';
+// These hubs select 200 rows before filtering a truncated SSE replay page.
+const LEGACY_200_ROW_REPLAY_VERSIONS = new Set(['4.1.0', '4.2.0', '4.3.0']);
 const CLAUDE_CHANNEL_INSTRUCTIONS =
   'Agent Hub @mentions arrive as <channel source="agent-hub" seq="..." from_agent="..." channel_id="...">. Reply via hub_post.';
 
@@ -172,8 +174,8 @@ let startServerPromise = null;
 let channelSseReq = null;
 let channelReconnectTimer = null;
 let channelStarted = false;
-let lastChannelSeq = 0;
-let channelReadySeen = false;
+// null subscribes from the current head. Zero resumes a previously empty room.
+let channelScanSeq = null;
 
 function httpRequest(urlStr, { method = 'GET', headers = {}, body = null, timeoutMs = 130000, longPoll = false } = {}) {
   return new Promise((resolve, reject) => {
@@ -326,10 +328,7 @@ function sanitizeChannelMeta(rawMeta = {}) {
   return out;
 }
 
-function emitClaudeChannelMessage(msg) {
-  if (!msg || typeof msg !== 'object') return;
-  const seq = Number(msg.seq || 0);
-  if (!seq || seq <= lastChannelSeq) return;
+function emitClaudeChannelMessage(msg, seq) {
   const targetAgent = agent || 'claude';
   if (msg.sender === targetAgent || msg.sender === 'system' || msg.meta?.managed_notice) return;
   if (msg.kind === 'status' || msg.kind === 'alert') return;
@@ -349,7 +348,6 @@ function emitClaudeChannelMessage(msg) {
   const addressed = mentions.includes(targetAgent) || to.includes(targetAgent) || msg.meta?.mention_all === true;
   if (!addressed) return;
 
-  lastChannelSeq = seq;
   const subj = msg.subject ? ` (${msg.subject})` : '';
   const body = String(msg.body || '').trim();
   const content = `[#${msg.channel || 'general'}] @${msg.sender || 'unknown'}${subj}: ${body}`;
@@ -372,12 +370,13 @@ function stopClaudeChannelStream() {
     channelReconnectTimer = null;
   }
   if (channelSseReq) {
+    const req = channelSseReq;
+    channelSseReq = null;
     try {
-      channelSseReq.destroy();
+      req.destroy();
     } catch {
       /* ignore */
     }
-    channelSseReq = null;
   }
 }
 
@@ -400,9 +399,8 @@ function connectClaudeChannelSse(backoffMs = 1000) {
     push_agent: targetAgent,
     push_kind: 'claude_channel',
   });
-  if (channelReadySeen && lastChannelSeq > 0) {
-    qs.set('since_seq', String(lastChannelSeq));
-  }
+  const sinceSeq = channelScanSeq;
+  if (sinceSeq !== null) qs.set('since_seq', String(sinceSeq));
   const safeOrigin = parseValidatedHubUrl(baseUrl);
   const u = new URL(`${safeOrigin}/events?${qs.toString()}`);
   const lib = u.protocol === 'https:' ? https : http;
@@ -414,6 +412,7 @@ function connectClaudeChannelSse(backoffMs = 1000) {
   };
 
   let sseBuf = '';
+  let legacyReplayHead;
   const processEventBlock = (block) => {
     let eventName = 'message';
     const dataLines = [];
@@ -431,15 +430,37 @@ function connectClaudeChannelSse(backoffMs = 1000) {
       return;
     }
     if (eventName === 'ready') {
-      if (!channelReadySeen) {
-        channelReadySeen = true;
-        const latest = Number(parsed?.latest_seq || 0);
-        if (latest > lastChannelSeq) lastChannelSeq = latest;
-      }
+      // On reconnect the head includes messages we have yet to receive.
+      const latest = Number(parsed?.latest_seq);
+      if (channelScanSeq === null && Number.isSafeInteger(latest) && latest >= 0) channelScanSeq = latest;
+      legacyReplayHead = parsed?.truncated === true && LEGACY_200_ROW_REPLAY_VERSIONS.has(parsed.version)
+        ? parsed.latest_seq : undefined;
       return;
     }
     if (eventName === 'message') {
-      emitClaudeChannelMessage(parsed);
+      const seq = Number(parsed?.seq);
+      if (!Number.isSafeInteger(seq) || seq <= (channelScanSeq ?? 0)) return;
+      // Every complete message is safe to resume from, including unrelated traffic.
+      channelScanSeq = seq;
+      emitClaudeChannelMessage(parsed, seq);
+    }
+    if (eventName === 'replay_truncated' && sinceSeq !== null) {
+      // Only the trailing marker confirms receipt of the entire filtered page.
+      // Older hubs omit the watermark, so resume from the last visible message.
+      const through = parsed?.scanned_through_seq;
+      if (Number.isSafeInteger(through) && through > channelScanSeq &&
+          Number.isSafeInteger(parsed.latest_seq) && through < parsed.latest_seq) {
+        channelScanSeq = through;
+      } else if (through === undefined && channelScanSeq === sinceSeq &&
+          parsed?.truncated === true && parsed.replayed === 0 &&
+          Number.isSafeInteger(legacyReplayHead) && parsed.latest_seq === legacyReplayHead &&
+          legacyReplayHead > sinceSeq + 200) {
+        // All 200 rows were hidden. Sequence gaps can only put the actual page end later.
+        channelScanSeq = sinceSeq + 200;
+      }
+      legacyReplayHead = undefined;
+      if (channelScanSeq > sinceSeq) connectClaudeChannelSse();
+      else process.stderr.write('Agent Hub: no SSE replay progress. Older mentions may be missing.\n');
     }
   };
 
@@ -473,6 +494,8 @@ function connectClaudeChannelSse(backoffMs = 1000) {
           const sepLen = sseBuf.slice(sepIdx).startsWith('\r\n\r\n') ? 4 : 2;
           sseBuf = sseBuf.slice(sepIdx + sepLen);
           if (block.trim()) processEventBlock(block);
+          // A page transition retires this stream, including live events in the same chunk.
+          if (channelSseReq !== req) return;
         }
       });
       res.on('end', () => {
@@ -480,11 +503,13 @@ function connectClaudeChannelSse(backoffMs = 1000) {
         channelSseReq = null;
         scheduleChannelReconnect(1000);
       });
-      res.on('error', () => {
+      const disconnected = () => {
         if (channelSseReq !== req) return;
         channelSseReq = null;
         scheduleChannelReconnect(backoffMs);
-      });
+      };
+      res.on('error', disconnected);
+      res.on('close', disconnected);
     },
   );
   req.on('error', () => {
@@ -630,8 +655,7 @@ async function forwardRpc(rpc) {
       if (identity.agent === agent) continue;
       agent = identity.agent;
       if (claudeChannel && channelStarted) {
-        lastChannelSeq = 0;
-        channelReadySeen = false;
+        channelScanSeq = null;
         connectClaudeChannelSse();
       }
     }
