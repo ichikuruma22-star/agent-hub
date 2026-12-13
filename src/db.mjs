@@ -2105,7 +2105,8 @@ export class HubDB {
         },
       }, { inTransaction: true });
       const updated = this.#applyChannelMerge(source, target, message.seq, archive);
-      return { source: updated, target: target.name, message, summary: prep.summary };
+      const committed = this.getMessage(message.seq);
+      return { source: updated, target: target.name, message: committed, summary: prep.summary };
     });
     this.#renewPostLeases(result.message.sender);
     return result;
