@@ -350,6 +350,36 @@ async function startHub(extra = {}) {
   return { hub, url, call, owner, tmpDir, cleanup: async () => { await hub.close(); fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } };
 }
 
+test('Run event pages retain the newest events after completion and page back across sequence gaps', async (t) => {
+  const { hub, owner, cleanup } = await startHub();
+  t.after(cleanup);
+  const store = hub.runtime.runner.store;
+  const run = store.createRun({ agent_id: 'reader', channel: 'general' });
+  const url = `/api/runner/runs/${run.id}/events`;
+  // Thinking deltas advance the sequence without being persisted.
+  for (let seq = 2; seq <= 406; seq += 2) store.appendRunEvent(run.id, seq, 'usage_live', { tokens: seq });
+  store.appendRunEvent(run.id, 409, 'checkpoint', { phase: 'after' });
+  store.updateRun(run.id, { status: 'done' });
+
+  const latest = await owner('GET', url);
+  assert.equal(latest.status, 200);
+  assert.equal(latest.json.live, false);
+  assert.equal(latest.json.events.length, 200);
+  assert.equal(latest.json.events.at(-1).phase, 'after');
+  assert.equal(latest.json.next_before_seq, 10);
+  const earlier = await owner('GET', `${url}?before_seq=${latest.json.next_before_seq}`);
+  assert.equal(earlier.status, 200);
+  assert.equal(earlier.json.next_before_seq, null);
+  assert.deepEqual([...earlier.json.events, ...latest.json.events].map(e => e.seq),
+    [...Array.from({ length: 203 }, (_, i) => 2 * (i + 1)), 409]);
+  const exact = await owner('GET', `${url}?before_seq=402`);
+  assert.equal(exact.json.events.length, 200);
+  assert.equal(exact.json.next_before_seq, null);
+  assert.equal((await owner('GET', `${url}?before_seq=2`)).json.events.length, 0);
+  assert.equal((await owner('GET', `${url}?before_seq=1.5`)).status, 400);
+  assert.equal((await owner('GET', '/api/runner/runs/missing/events')).status, 404);
+});
+
 test('Recent working folders are checked on demand and exclude protected subtrees and their aliases', async () => {
   const root = fs.mkdtempSync(path.join(process.env.AGENT_HUB_TEST_TMP || os.tmpdir(), 'ahub-picker-'));
   let cleanup;
