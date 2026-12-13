@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderNotifyBar, resolveRecipients } from '../src/public/assets/recipients.js';
 import { renderMarkdown } from '../src/public/assets/markdown.js';
+import { agentContext, mentionAtCursor, rankMentions, sessionInstructions, suggestWindowHandle } from '../src/public/assets/mentions.js';
 import { buildFeedbackDraft, feedbackEnvironment } from '../src/public/assets/feedback.js';
 import {
   CONNECT_APPS,
@@ -223,6 +224,9 @@ test('Answer review masks authors, ignores sealed and deleted replies and detect
   assert.doesNotMatch(card, /codex|private-model/);
   assert.match(card, /Answer A/);
   assert.match(reviewCard(answers[0], 0, 0), /@codex/);
+  const peers = [agent('codex', { display_name: 'Atlas', role: 'Test engineer' })];
+  assert.doesNotMatch(reviewCard(answers[0], 0, -1, peers), /Atlas|Test engineer|codex/);
+  assert.match(reviewCard(answers[0], 0, 0, peers), /Atlas · @codex · Test engineer/);
   assert.equal(sameReview(thread, structuredClone(thread)), true);
   const changed = structuredClone(thread);
   changed.replies[2].body = 'Other answer';
@@ -245,6 +249,91 @@ test('connected sessions show their exact mention handle, client and model toget
   assert.ok(html.includes('@editor · Editor</span>'));
   assert.ok(html.includes('@other · A&amp;B</span>'));
   for (const { id } of connections) assert.ok(html.includes(`data-insert-mention="${id}"`));
+});
+
+test('copying a second window setup respects occupied handles and defaults to explicit identity', () => {
+  const opts = { occupied: ['atlas', 'ATLAS-2'], aliases: { aide: 'agent' }, defaultHuman: 'owner' };
+  assert.equal(suggestWindowHandle('atlas', opts), 'atlas-3');
+  assert.equal(suggestWindowHandle('@Atlas-2'), 'atlas-3');
+  assert.equal(suggestWindowHandle('a'.repeat(32)).length, 32);
+  for (const handle of ['', '1test', 'a/b', 'a'.repeat(33), '@ATLAS', 'aide', 'agent', 'owner', 'human', 'system', 'everyone', 'all', 'team']) {
+    assert.ok(sessionInstructions({ ...opts, handle }).error, handle);
+  }
+  const shared = sessionInstructions({ ...opts, handle: '@Atlas-QA', role: 'Review "UX"', token: 'private' });
+  assert.match(shared.text, /"agent":"atlas-qa"/);
+  assert.equal(JSON.parse(shared.text.split('with ')[1].split('.\n')[0]).role, 'Review "UX"');
+  assert.doesNotMatch(shared.text, /use_for_session|private/);
+  assert.match(shared.text, /from on posts, and owner on claims/);
+  const dedicated = sessionInstructions({ handle: 'atlas-qa', dedicated: true });
+  assert.match(dedicated.text, /"use_for_session":true/);
+  assert.match(dedicated.text, /session_identity.scope/);
+});
+
+test('mention choices distinguish matching names, current work, provider and offline state', () => {
+  const peers = [
+    { id: 'atlas-old', label: 'Atlas', offline: true },
+    { id: 'atlas-test', label: 'Atlas', role: 'QA', model: 'GPT-5.4', focus: 'Reviewing keyboard navigation', here: true },
+    { id: 'atlas', label: 'Atlas', role: 'Design' },
+    { id: 'atlas-dev', blocked: true },
+    { id: 'delta', label: 'Atlas', aliases: ['docs'] },
+    { id: 'all', group: true },
+  ];
+  const ids = (q) => rankMentions(peers, q).map((c) => c.id);
+  assert.deepEqual(ids('atl'), ['atlas-test', 'atlas', 'delta', 'atlas-old', 'atlas-dev']);
+  assert.equal(ids('atlas')[0], 'atlas');
+  assert.equal(ids('atlas-old')[0], 'atlas-old');
+  assert.deepEqual(ids('qa'), ['atlas-test']);
+  assert.deepEqual(ids('keyboard'), ['atlas-test']);
+  assert.deepEqual(ids('docs'), ['delta']);
+  assert.deepEqual(ids('all'), ['all']);
+  assert(!ids('a').includes('all'));
+  assert.deepEqual(ids('README/'), []);
+  assert.equal(rankMentions(peers, 'gpt')[0].matchedDetail, 'GPT-5.4');
+  assert.equal(agentContext(peers[1]), 'QA · GPT-5.4 · Reviewing keyboard navigation');
+  assert.deepEqual(mentionAtCursor('ask @atl-test please', 8), { query: 'atl', start: 4, end: 13 });
+  assert.equal(mentionAtCursor('@review* docs', 4).end, 8);
+  assert.equal(mentionAtCursor('@review#atlas-qa docs', 4).end, 16);
+  assert.equal(mentionAtCursor('@atlas#42 docs', 4).end, 6);
+  for (const draft of ['a@atlas', 'sample `use @atl', '```\ncheck @atlas']) {
+    assert.equal(mentionAtCursor(draft, draft.length), null);
+  }
+  assert.equal(mentionAtCursor('`text` @atl', 11).query, 'atl');
+});
+
+test('room roster searches the exact handles, tasks and models across collapsed sections', () => {
+  const peers = [
+    agent('atlas', { display_name: 'Atlas', role: 'Design', status: 'online' }),
+    agent('atlas-qa', { display_name: 'Atlas', role: 'QA', model: 'GPT-5.4', focus: 'Review keyboard', status: 'online' }),
+    agent('delta', { display_name: 'Atlas', role: 'Docs', status: 'offline' }),
+  ];
+  const opts = { channel: 'general', channelRoster: { members: [], kicked: [], restricted: false } };
+  const search = (query) => renderRosterList(peers, {}, 'human', { ...opts, query });
+  const html = search('atlas');
+  assert.match(html, /data-insert-mention="atlas-qa"/);
+  assert.match(html, /QA · Review keyboard/);
+  assert.match(html, /Offline/);
+  assert.match(html, /data-agent-id="delta"/);
+  assert.doesNotMatch(html, /data-kick-offline|data-cleanup-ghosts/);
+  assert.doesNotMatch(search('@atlas-qa'), /data-agent-id="atlas"/);
+  assert.match(search('keyboard gpt'), /data-agent-id="atlas-qa"/);
+  assert.match(search('not found'), /No matching agents/);
+  assert.match(search(''), /data-kick-offline/);
+});
+
+test('preview, Markdown and runner selection agree on the full recipient', () => {
+  const agents = [agent('atlas'), agent('atlas-qa')];
+  const text = '@atlas-qa, `@atlas` and @atlas-qa-new https://example.org/?q=@atlas @atlas/project';
+  const result = resolveRecipients(text, { agents, sender: 'human', channel: 'general' });
+  assert.deepEqual(result.recipients.map((r) => r.id), ['atlas-qa']);
+  assert.deepEqual(result.problems.map((p) => p.token), ['@atlas-qa-new']);
+  const tags = (s) => [...renderMarkdown(s, agents.map((a) => a.id)).matchAll(/<span class="mention-tag">([^<]+)<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(tags(text), ['@atlas-qa']);
+  assert.deepEqual(tags('**@atlas-qa** @atlas#42, @review#atlas-qa'), ['@atlas-qa', '@atlas', '@review#atlas-qa']);
+  const managedAgents = [inst('atlas', 'ops'), inst('atlas-qa', 'review')];
+  const choose = (draft) => resolveActiveChef(draft, { managedAgents, selectedChefId: 'atlas' }).config.id;
+  assert.equal(choose('`@atlas` @review#atlas-qa'), 'atlas-qa');
+  assert.equal(choose('@wrong#atlas-qa'), 'atlas');
+  assert.equal(choose('https://example.org/review/@atlas @atlas-qa'), 'atlas-qa');
 });
 
 test('room participants use exact handles, scoped runs and recent posts even when a search hides the feed', () => {

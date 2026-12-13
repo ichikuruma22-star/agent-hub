@@ -1,5 +1,6 @@
 // Zero-dependency XSS-safe Markdown renderer for Agent Hub messages.
 // Always escapes raw HTML first; only allows http(s) links; strict CSP safe (no inline handlers).
+import { mentionPattern } from './mentions.js';
 
 export function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
@@ -9,10 +10,6 @@ export function escHtml(s) {
     '"': '&quot;',
     "'": '&#39;',
   }[c]));
-}
-
-function escapeRegExp(s) {
-  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // Split trailing sentence punctuation from a bare URL without breaking balanced parens
@@ -119,14 +116,9 @@ function replaceMarkdownLinks(input, holdLink) {
   return result;
 }
 
-function formatInline(raw, knownAgents = []) {
+function formatInline(raw, agentSet) {
   // Split inline code spans first so formatting never mutates code content
   const segments = String(raw ?? '').split(/(`[^`\n]+`)/g);
-  const agentSet = new Set(['all', 'everyone', 'team', ...knownAgents.map((a) => String(a).toLowerCase())]);
-  const mentionPattern =
-    agentSet.size > 0
-      ? new RegExp(`(^|[^a-zA-Z0-9_.-])(@(?:${[...agentSet].map(escapeRegExp).join('|')}))\\b`, 'gi')
-      : null;
 
   return segments
     .map((seg, idx) => {
@@ -154,12 +146,16 @@ function formatInline(raw, knownAgents = []) {
       // Bold, strikethrough & italic
       out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
       out = out.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
-      out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+      out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
 
-      // Dynamic @mentions
-      if (mentionPattern) {
-        out = out.replace(mentionPattern, '$1<span class="mention-tag">$2</span>');
-      }
+      // Match a whole handle first, including hyphens, even when a shorter name exists.
+      out = out.replace(mentionPattern(), (match, id, qualifier) => {
+        const qualified = qualifier && /[a-z]/i.test(qualifier);
+        if (!agentSet.has((qualified ? qualifier : id).toLowerCase())) return match;
+        const start = match.lastIndexOf('@');
+        const end = qualifier && !qualified ? start + 1 + id.length : match.length;
+        return match.slice(0, start) + '<span class="mention-tag">' + match.slice(start, end) + '</span>' + match.slice(end);
+      });
 
       // Clickable #seq message references (e.g. #42)
       out = out.replace(/(^|[\s(])#(\d{1,7})\b/g, '$1<button type="button" class="seq-ref-btn" data-jump-seq="$2">#$2</button>');
@@ -297,6 +293,7 @@ function renderBlocks(text, knownAgents) {
 
 export function renderMarkdown(rawText, knownAgents = []) {
   const raw = String(rawText ?? '');
+  const agentSet = new Set(['all', 'everyone', 'team', ...knownAgents.map((a) => String(a).toLowerCase())]);
   const renderCodeBlock = (langRaw, codeRaw) => {
     const lang = (langRaw || 'text').trim();
     const code = String(codeRaw || '').replace(/\n$/, '');
@@ -321,10 +318,10 @@ export function renderMarkdown(rawText, knownAgents = []) {
       const openFence = isLast ? /(?:^|\n)```([a-zA-Z0-9_+-]*)\n?([\s\S]*)$/.exec(prose) : null;
       if (openFence) {
         const before = prose.slice(0, openFence.index);
-        if (before) out.push(renderBlocks(before, knownAgents));
+        if (before) out.push(renderBlocks(before, agentSet));
         out.push(renderCodeBlock(openFence[1], openFence[2]));
       } else {
-        out.push(renderBlocks(prose, knownAgents));
+        out.push(renderBlocks(prose, agentSet));
       }
     }
 

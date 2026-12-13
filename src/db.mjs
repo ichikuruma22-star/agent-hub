@@ -2597,7 +2597,8 @@ export class HubDB {
       return raw === 'all' || raw === 'everyone' || raw === 'team';
     });
     // `mentions` describes the text only; the explicit To list is kept separately (and both are delivered).
-    const { mentions: rawTextMentions, mentionAll: textMentionAll, unresolved, unknown } = extractMentions(`${subject}\n${text}`, [], ctx);
+    // Resolve the text once. Expand broadcasts below using this room's membership.
+    const { mentions: rawTextMentions, mentionAll: textMentionAll, unresolved, unknown } = extractMentions(`${subject}\n${text}`, [], { ...ctx, expandAll: false });
     const mentionAll = Boolean(textMentionAll || toHasAll);
     const explicitTo = rawToList
       .map((t) => normalizeAgent(t, this.aliases))
@@ -2619,12 +2620,8 @@ export class HubDB {
     }
 
     let finalMentions;
-    let directMentionSet;
+    const directMentionSet = new Set(rawTextMentions.filter((m) => m !== from));
     if (mentionAll) {
-      const strippedText = `${subject}\n${text}`.replace(/(^|[^a-zA-Z0-9_.-])@(?:all|everyone|team)\b/gi, '$1 ');
-      const directRes = extractMentions(strippedText, [], ctx);
-      directMentionSet = new Set(directRes.mentions.filter((m) => m !== from));
-
       const expanded = new Set(directMentionSet);
       const allCandidates = new Set([...knownMetaById.keys(), ...roster.members, ...waiters]);
       for (const id of allCandidates) {
@@ -2650,8 +2647,7 @@ export class HubDB {
       }
       finalMentions = [...expanded];
     } else {
-      finalMentions = rawTextMentions.filter((m) => m !== from);
-      directMentionSet = new Set(finalMentions);
+      finalMentions = [...directMentionSet];
     }
     const cleanFiles = (Array.isArray(files) ? files : []).map((f) => String(f).trim()).filter(Boolean);
     const id = crypto.randomUUID();
@@ -2703,7 +2699,7 @@ export class HubDB {
     if (screenshots.length > 1) metaObj.screenshot_count = screenshots.length;
     if (mentionAll) {
       metaObj.mention_all = true;
-      if (directMentionSet.size > 0) metaObj.direct_mentions = [...directMentionSet];
+      metaObj.direct_mentions = [...directMentionSet];
     }
     // Qualified @role#instance forms that matched nobody: delivered to no one, surfaced to the sender.
     if (unresolved && unresolved.length) metaObj.unresolved_mentions = unresolved;

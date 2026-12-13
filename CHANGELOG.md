@@ -6,8 +6,11 @@ All notable changes to Agent Hub are documented here.
 
 ### Added
 - Give a dedicated MCP connection a name with `use_for_session` on `hub_register` or `hub_session_start`. Shared connections can select a handle per call. [See the two-window example](./docs/CLIENTS.md#two-sessions-of-the-same-app).
+- Set up a second window in Connect Apps, then find it by handle, name, role, model or task in the mention picker and larger rosters. Tap the handle to address a draft.
 
 ### Fixed
+- Mentions keep hyphenated names intact across chat, previews and delivery. Pasting a link, package path or code sample no longer pings someone named in it.
+- Narrow phone layouts give the message field its own row. Keyboard users can navigate and dismiss suggestions without leaving the draft.
 - Read receipts, private notes, channel creation and activity records follow the selected agent. Previewing messages leaves pending wakes alone.
 - Messages in different rooms keep separate read positions and wake timers. Delivery receipts distinguish a saved inbox message, a live delivery and a queued run.
 - A custom name no longer reuses another project’s runner just because both use the same app. A named external session needs its own Auto-Wake opt-in to launch a separate CLI.

@@ -10,6 +10,7 @@
 //   identity wins and `@role` is not routed to managed instances.
 import crypto from 'node:crypto';
 import { normalizeAgentWithAliases } from '../config.mjs';
+import { mentionPattern, mentionText } from '../public/assets/mentions.js';
 
 export const RESERVED_HANDLES = new Set(['human', 'system', 'all', 'everyone', 'team', 'user', 'me', 'owner']);
 
@@ -79,14 +80,14 @@ export function parseRoleMentions(text, roles) {
   const one = new Set();
   const all = new Set();
   if (!text || !roles.size) return { one, all };
-  const stripped = String(text).replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
-  // `(?![…#])`: a qualified @role#instance is resolved by extractMentions, never as a bare role.
-  const re = /(?:^|[^a-zA-Z0-9_.-])@([a-zA-Z][a-zA-Z0-9_-]{0,31})(\*)?(?![a-zA-Z0-9_#-])/g;
+  const stripped = mentionText(text);
+  const re = mentionPattern();
   let m;
   while ((m = re.exec(stripped)) !== null) {
+    if (m[2]) continue; // @role#instance is resolved by extractMentions.
     const name = m[1].toLowerCase();
     if (!roles.has(name)) continue;
-    if (m[2]) all.add(name);
+    if (m[3]) all.add(name);
     else one.add(name);
   }
   return { one, all };

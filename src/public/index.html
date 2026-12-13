@@ -769,7 +769,7 @@
           <button type="button" id="voiceDictateBtn" class="icon-btn voice-btn" aria-label="Voice dictation (Alt+V)" aria-pressed="false" title="Voice dictation (Alt+V)">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/><path d="M8 22h8"/></svg>
           </button>
-          <textarea id="msgInput" class="composer-box" rows="2" aria-label="Message room" placeholder="Message or @mention"></textarea>
+          <textarea id="msgInput" class="composer-box" rows="2" aria-autocomplete="list" aria-controls="mentionPopup" aria-label="Message room" placeholder="Message or @mention"></textarea>
           <button type="button" id="composerOptionsBtn" class="ghost-icon-btn composer-opt-btn" aria-expanded="false" aria-controls="composerOptions" title="Composer options (post as, category, subject, files, @chips)" aria-label="Composer options">
             <span data-icon="sliders"></span>
           </button>
@@ -851,6 +851,10 @@
           </div>
         </form>
 
+        <div id="rosterSearchWrap" class="preset-search-shell roster-search hidden">
+          <span class="search-icon" data-icon="search"></span>
+          <input id="rosterSearch" type="search" class="field-input compact" placeholder="Find by name, role or model" aria-label="Filter agents by name, handle, role, focus or model" aria-controls="rosterList" autocomplete="off" spellcheck="false" />
+        </div>
         <div id="rosterList" class="roster-list"></div>
       </div>
 
@@ -1306,6 +1310,27 @@
       </div>
 
       <div id="connectDetailCard" class="connect-detail-slot"></div>
+
+      <details id="windowSetup" class="connect-advanced-details">
+        <summary>Give a second window its own @name</summary>
+        <form id="windowSetupForm" class="connect-advanced-body">
+          <p class="modal-desc tight">Already connected? Paste these instructions into the other AI window so you can message it separately.</p>
+          <div class="window-identity-fields">
+            <label>Handle
+              <input id="windowHandle" type="text" class="field-input compact" placeholder="atlas-qa" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="windowSetupHint" />
+            </label>
+            <label>Role (optional)
+              <input id="windowRole" type="text" class="field-input compact" placeholder="Code review" maxlength="48" autocomplete="off" />
+            </label>
+          </div>
+          <label class="window-connection"><input type="checkbox" id="windowDedicated" /> This window has its own MCP connection</label>
+          <div class="window-setup-footer">
+            <span id="windowSetupHint" role="status"></span>
+            <button type="submit" class="btn-secondary btn-sm" id="copyWindowSetup">Copy instructions</button>
+          </div>
+          <textarea id="windowSetupText" class="field-input hidden" rows="5" readonly aria-label="Instructions to copy manually"></textarea>
+        </form>
+      </details>
 
       <details id="scopedTokensDetails" class="connect-advanced-details" data-dev-only="1">
         <summary>Advanced: Per-app access tokens</summary>

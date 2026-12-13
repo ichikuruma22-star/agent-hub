@@ -22,6 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeAgent, normalizeChannel, nowIso } from './config.mjs';
+import { mentionPattern, mentionText } from './public/assets/mentions.js';
 import { resolveCommand } from './runners/env.mjs';
 import { PROVIDERS } from './runners/schema.mjs';
 import { detectWorktreeKey } from './worktrees.mjs';
@@ -288,8 +289,8 @@ function cleanHandle(raw) {
 
 function extractRawMentionTokens(text) {
   if (!text || typeof text !== 'string') return [];
-  const stripped = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
-  const re = /(?:^|[^a-zA-Z0-9_.-])@([a-zA-Z][a-zA-Z0-9_-]{0,31})(?:#([A-Za-z0-9_-]{1,40}))?\b/g;
+  const stripped = mentionText(text);
+  const re = mentionPattern();
   const out = [];
   let m;
   while ((m = re.exec(stripped)) !== null) {
@@ -1143,7 +1144,8 @@ export class AutoWakeEngine {
     let explicitGeminiMention = false;
     for (const tok of rawTokens) {
       if (tok.qual && /[a-z]/.test(tok.qual)) {
-        directSet.add(tok.qual);
+        // The Hub already resolved @role#handle (or #instance_uid) and rejected
+        // mismatches. A suffix by itself must never start another runner.
         continue;
       }
       if (isAllToken(tok.raw)) continue;
@@ -1156,7 +1158,10 @@ export class AutoWakeEngine {
 
     // Explicit `to` entries are always direct targets (excluding 'all'/'everyone'/'team').
     // Only fold `msg.mentions` into directSet when this is NOT an @all broadcast (since postMessage expands @all into msg.mentions).
-    const structuredSources = isBroadcastAll ? rawToList : [...rawMentionsList, ...rawToList];
+    const directMentions = Array.isArray(msg.meta?.direct_mentions) ? msg.meta.direct_mentions : [];
+    const structuredSources = isBroadcastAll
+      ? [...directMentions, ...rawToList]
+      : [...rawMentionsList, ...rawToList];
     for (const t of structuredSources) {
       const clean = cleanHandle(t);
       if (!clean || isAllToken(clean)) continue;
@@ -1615,7 +1620,7 @@ export class AutoWakeEngine {
     }
     const cleanText = String(text || '').trim();
     if (!msg && cleanText && this.postAndBroadcast) {
-      const bodyWithMention = new RegExp(`(?:^|\\s)@${targetId}\\b`, 'i').test(cleanText)
+      const bodyWithMention = extractRawMentionTokens(cleanText).some((m) => m.raw === targetId && !m.qual)
         ? cleanText
         : `@${targetId} ${cleanText}`;
       const posted = this.postAndBroadcast({

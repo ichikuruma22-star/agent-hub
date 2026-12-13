@@ -35,9 +35,12 @@ export function sameReview(first, current) {
     item.seq === b[n].seq && item.sender === b[n].sender && item.body === b[n].body);
 }
 
-export function reviewCard(answer, index, pick) {
+export function reviewCard(answer, index, pick, agents = []) {
   const selected = index === pick;
-  const heading = pick < 0 ? 'Answer ' + String.fromCharCode(65 + index) : '@' + answer.sender;
+  const author = pick < 0 ? null : agents.find((a) => a.id === answer.sender);
+  const name = author?.display_name && author.display_name !== answer.sender ? author.display_name : '';
+  const heading = pick < 0 ? 'Answer ' + String.fromCharCode(65 + index)
+    : [name, '@' + answer.sender, author?.role].filter(Boolean).join(' · ');
   return `<article class="answer-option${selected ? ' is-choice' : ''}">
     <div><strong>${escHtml(heading)}</strong>
       <button type="button" class="btn-secondary btn-xs" data-choose="${index}" aria-pressed="${selected}">
@@ -48,7 +51,7 @@ export function reviewCard(answer, index, pick) {
   </article>`;
 }
 
-export function openAnswerReview({ thread, winner, sender, current, notify, room }) {
+export function openAnswerReview({ thread, winner, sender, current, notify, room, agents = [] }) {
   const dialog = $('compareReviewDialog');
   const list = $('compareReviewList');
   const status = $('compareReviewNote');
@@ -62,7 +65,7 @@ export function openAnswerReview({ thread, winner, sender, current, notify, room
   $('compareQuestion').textContent = question;
 
   function render() {
-    list.innerHTML = answers.map((a, i) => reviewCard(a, i, pick)).join('');
+    list.innerHTML = answers.map((a, i) => reviewCard(a, i, pick, agents)).join('');
     status.textContent = pick < 0
       ? 'Names and run details are hidden here. Replies may identify their authors. Choose one to reveal the names.'
       : 'Your choice is private. Posting the instruction below may start an agent run.';

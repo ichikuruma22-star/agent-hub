@@ -701,6 +701,20 @@ test('v3.0.1 anti-loop guards: self/status skip, last_woken_seq, max_hops + huma
   }
 });
 
+test('A qualified typo, a link and a package name cannot wake the CLI named in them', async (t) => {
+  const ctx = await startWakeTestHub({ detectedClis: ['codex'], autoWakeGraceMs: 50 });
+  t.after(() => ctx.cleanup());
+  const { hub, req } = ctx;
+  const posted = await req('POST', '/api/messages', {
+    channel: 'general', body: '@wrong#codex check https://example.org/?q=@codex and @codex/utils',
+  });
+  assert.deepEqual(posted.json.message.meta.unresolved_mentions, ['wrong#codex']);
+  assert.deepEqual(posted.json.message.mentions, []);
+  assert.deepEqual(hub.autoWake.onMessage(posted.json.message), []);
+  assert.deepEqual(posted.json.delivery.delivered, []);
+  assert.equal(ctx.createdSessions.length, 0);
+});
+
 test('A named external inbox, a live waiter and a separate CLI have distinct receipts', async (t) => {
   const ctx = await startWakeTestHub({ detectedClis: ['codex'], autoWakeGraceMs: 50 });
   t.after(() => ctx.cleanup());

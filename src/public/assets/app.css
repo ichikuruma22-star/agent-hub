@@ -1521,6 +1521,7 @@ svg.icon {
 
 .composer-box {
   flex: 1;
+  min-width: 0;
   min-height: 44px;
   max-height: 180px;
   resize: vertical;
@@ -1539,10 +1540,12 @@ svg.icon {
 .mention-popup {
   position: absolute;
   bottom: calc(100% + 6px);
-  left: 0;
-  min-width: 220px;
-  max-height: 200px;
+  inset-inline-start: min(92px, max(0px, 100% - 430px));
+  width: min(430px, 100%);
+  max-height: min(346px, 44dvh);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -1552,6 +1555,8 @@ svg.icon {
 }
 .mention-option {
   width: 100%;
+  min-width: 0;
+  min-height: 40px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1568,6 +1573,68 @@ svg.icon {
 .mention-option:hover, .mention-option.selected {
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+.mention-option.selected { box-shadow: inset 3px 0 var(--accent); }
+.mention-option .mono-meta, .mention-who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-option .mono-meta { max-width: 55%; }
+.mention-option.mention-agent {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px 11px;
+  color: var(--text-primary);
+}
+.mention-person { display: grid; gap: 2px; min-width: 0; }
+.mention-handle { display: flex; align-items: baseline; gap: 8px; min-width: 0; line-height: 1.35; }
+.mention-handle strong {
+  color: var(--agent-hue, var(--text-primary));
+  font: 650 13px/1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.mention-handle > span, .mention-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-handle > span { color: var(--text-primary); }
+.mention-detail, .mention-state { color: var(--text-secondary); font-size: 12px; line-height: 1.33; }
+.mention-state { max-width: 104px; text-align: end; overflow-wrap: anywhere; }
+.mention-state.is-blocked { color: var(--amber); }
+.mention-popup .mention-group-label { padding: 4px 10px; color: var(--text-secondary); }
+
+@media (max-width: 600px) {
+  /* Keep the entire first row available for text, even on a 320px screen. */
+  .composer-editor-shell {
+    display: grid;
+    grid-template-columns: 44px 44px 44px minmax(0, 1fr);
+    gap: 5px;
+  }
+  .composer-editor-shell .composer-box {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 100%;
+    max-height: min(136px, 26dvh);
+    font-size: 16px;
+    resize: none;
+  }
+  .composer-editor-shell :is(.composer-attach-btn, .voice-btn, .composer-opt-btn) {
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    align-self: center;
+  }
+  .composer-editor-shell .send-btn { justify-self: end; }
+  .mention-popup { inset-inline-start: 0; width: 100%; }
+  .mention-option.mention-agent { padding: 8px; gap: 8px; }
+  .mention-handle { gap: 6px; }
+  .mention-handle strong { font-size: 12.5px; }
+  .mention-state { max-width: 72px; font-size: 11.5px; }
 }
 
 /* ==========================================================================
@@ -1735,6 +1802,11 @@ svg.icon {
 .panel-sub { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
 .panel-head-actions { display: flex; align-items: center; gap: 5px; }
 
+#rosterMode .roster-search { margin: 8px 12px 0; flex: 0 0 auto; }
+#rosterSearch { width: 100%; padding-left: 28px; min-width: 0; }
+#rosterMode.is-filtered .room-roster-actions { display: none; }
+#rosterMode.is-filtered .agent-card.is-offline .agent-focus { display: -webkit-box; }
+
 .roster-list {
   flex: 1;
   min-height: 0;
@@ -1780,6 +1852,26 @@ svg.icon {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.roster-handle {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.roster-handle strong {
+  color: var(--agent-hue, var(--text-primary));
+  font: 700 12px/1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+.roster-handle .agent-display { color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+.roster-handle:hover strong, .roster-handle:focus-visible strong { text-decoration: underline; text-underline-offset: 3px; }
 
 .presence-pill {
   display: inline-flex;
@@ -7841,6 +7933,21 @@ svg.icon {
 .connect-advanced-details > summary:hover {
   color: var(--text-primary);
 }
+.window-identity-fields, .window-setup-footer, .window-connection {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.window-identity-fields, .window-setup-footer { flex-wrap: wrap; }
+.window-identity-fields label { display: grid; gap: 4px; flex: 1 1 180px; min-width: 0; }
+.window-identity-fields input { min-width: 0; width: 100%; }
+#windowHandle { font-family: var(--font-mono); }
+.window-connection { gap: 7px; cursor: pointer; }
+.window-connection input { margin: 0; }
+#windowSetupHint { flex: 1 1 210px; line-height: 1.45; overflow-wrap: anywhere; }
+#windowSetupHint.is-error { color: var(--red); }
 .connect-advanced-body {
   display: flex;
   flex-direction: column;

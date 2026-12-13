@@ -73,6 +73,7 @@ import {
   setDiffCommentHandler,
 } from './kitchen.js';
 import { escHtml } from './markdown.js';
+import { agentContext, mentionAtCursor, rankMentions, sessionInstructions, suggestWindowHandle } from './mentions.js';
 import {
   isDesktopNotifyEnabled,
   sendDesktopNotification,
@@ -114,6 +115,8 @@ import {
   formatCompactSpend,
   formatRelativeTime,
   formatSoulCharBudget,
+  agentHueClass,
+  avatar,
   isGeneralChannel,
   loadPinnedChannels,
   parseHandoffSlashCommand,
@@ -168,7 +171,7 @@ import {
   togglePauseRunners,
   updateQueuedTurn,
 } from './runners.js';
-import { describeParticipant, renderNotifyBar, resolveRecipients } from './recipients.js';
+import { renderNotifyBar, resolveRecipients } from './recipients.js';
 import {
   WORKSPACE_MODE_STORAGE_KEY,
   buildBlindCrosscheckPrompt,
@@ -1729,6 +1732,7 @@ function selectChannel(nextChannel, { resetPinned = true } = {}) {
   }
   state.channel = nextChannel;
   state.blindCompose = false;
+  if (prevChannel !== nextChannel) $('rosterSearch').value = '';
   state.rosterAddSectionOpen = false;
   state.rosterOfflineSectionOpen = false;
   if (resetPinned) {
@@ -2529,6 +2533,7 @@ async function deleteManagedRunner(agentId, { triggerBtn = null } = {}) {
 
 function openRoomRoster({ expandAdd = false, expandOffline = false } = {}) {
   closeMobileOverflowMenu();
+  if (expandAdd || expandOffline) $('rosterSearch').value = '';
   if (state.threadData) closeThread();
   if (state.inspectedAgentId) closeKitchenInspector();
   if (state.diffOpen) closeDiffDrawer();
@@ -2545,8 +2550,7 @@ function openRoomRoster({ expandAdd = false, expandOffline = false } = {}) {
     if (details) {
       details.open = true;
       details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      const kickBtn = details.querySelector('[data-kick-offline]');
-      if (kickBtn) kickBtn.focus({ preventScroll: true });
+      details.querySelector('summary')?.focus({ preventScroll: true });
     }
     return;
   }
@@ -2948,7 +2952,12 @@ function renderRoster() {
     channel: ch,
     channelRoster: roster,
   });
+  const query = $('rosterSearch').value.trim();
+  const size = buckets.activeInRoomCount + buckets.offlineInRoomAgents.length + buckets.notInRoomCount;
+  $('rosterSearchWrap').classList.toggle('hidden', !query && size <= 5);
+  $('rosterMode').classList.toggle('is-filtered', Boolean(query));
   const html = renderRosterList(state.agents, managed, state.publicConfig.defaultHuman, {
+    query,
     uiMode: state.uiMode,
     reachability: state.reachability,
     channel: ch,
@@ -3835,7 +3844,7 @@ function handlePickCompareWinner(winner, rootSeq, thread = state.threadData) {
   const sender = state.currentSender || state.publicConfig.defaultHuman || 'human';
   const workspace = state.workspaceId;
   openAnswerReview({
-    thread: structuredClone(thread), winner, sender, notify: showToast, room: channelLabel(thread.root.channel),
+    thread: structuredClone(thread), winner, sender, agents: state.agents, notify: showToast, room: channelLabel(thread.root.channel),
     current: () => workspace === state.workspaceId &&
       (fromLibrary ? $('threadsDialog').open && !isTeammateSession() : state.threadData?.root?.seq === rootSeq) &&
       sender === (state.currentSender || state.publicConfig.defaultHuman || 'human'),
@@ -9406,7 +9415,7 @@ function updateNotifyBar() {
       : '';
   const html = renderNotifyBar(result, { uiMode: state.uiMode }) + blindControlHtml;
   bar.innerHTML = html;
-  bar.classList.toggle('hidden', !html);
+  bar.classList.toggle('hidden', !html || state.popupMode === 'mention');
   const hasBlocked = result.recipients.some((r) => r.blockedInChannel);
   const emptyAll = Boolean(result.everyone && (!result.everyoneTargets || result.everyoneTargets.length === 0));
   bar.classList.toggle('has-problem', result.problems.length > 0 || hasBlocked || emptyAll);
@@ -9431,13 +9440,53 @@ function isSendKey(e) {
 let fileSearchTimer = null;
 let fileSearchSeq = 0;
 
-function hideMentionPopup() {
-  $('mentionPopup').classList.add('hidden');
+function cancelFileSearch() {
+  clearTimeout(fileSearchTimer);
+  fileSearchTimer = null;
+  fileSearchSeq++;
+}
+
+function hideMentionPopup(keepSearch = false) {
+  if (!keepSearch) cancelFileSearch();
+  const popup = $('mentionPopup');
+  popup.classList.add('hidden');
+  popup.replaceChildren();
+  $('msgInput').removeAttribute('aria-activedescendant');
+  const bar = $('notifyBar');
+  bar.classList.toggle('hidden', !bar.innerHTML);
   state.mentionMatches = [];
   state.fileMentionMatches = [];
   state.slashMatches = [];
   state.popupMode = null;
   state.mentionIdx = 0;
+}
+
+function selectPopupOption() {
+  const popup = $('mentionPopup');
+  const options = popup.querySelectorAll('.mention-option');
+  options.forEach((option, i) => {
+    option.classList.toggle('selected', i === state.mentionIdx);
+    option.setAttribute('aria-selected', String(i === state.mentionIdx));
+  });
+  const selected = options[state.mentionIdx];
+  if (!selected) return;
+  $('msgInput').setAttribute('aria-activedescendant', selected.id);
+  const top = selected.offsetTop - 4;
+  const bottom = selected.offsetTop + selected.offsetHeight + 4;
+  if (top < popup.scrollTop) popup.scrollTop = top;
+  else if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight;
+}
+
+function showMentionPopup() {
+  const popup = $('mentionPopup');
+  popup.querySelectorAll('.mention-option').forEach((option, i) => {
+    option.id = 'mention-choice-' + i;
+    option.setAttribute('role', 'option');
+    option.tabIndex = -1;
+  });
+  if (state.popupMode === 'mention') $('notifyBar').classList.add('hidden');
+  popup.classList.remove('hidden');
+  selectPopupOption();
 }
 
 function renderMentionAndFilePopup() {
@@ -9448,7 +9497,7 @@ function renderMentionAndFilePopup() {
     ...files.map((f) => ({ kind: 'file', item: f })),
   ];
   if (!combined.length) {
-    hideMentionPopup();
+    hideMentionPopup(Boolean(fileSearchTimer));
     return;
   }
   state.popupMode = 'mention';
@@ -9460,9 +9509,18 @@ function renderMentionAndFilePopup() {
     html += agents
       .map((c) => {
         const cur = idx++;
-        return `<button type="button" class="mention-option ${cur === state.mentionIdx ? 'selected' : ''}" data-pick-mention="${escHtml(c.id)}">
-          <span class="mention-who">${c.label && c.label !== 'role' ? `<strong>${escHtml(c.label)}</strong> ` : ''}@${escHtml(c.id)}</span>
-          <span class="mono-meta">${escHtml(c.status)}</span>
+        const detail = [c.role, c.matchedDetail || c.focus || c.model || c.client].filter(Boolean).join(' · ');
+        const title = ['@' + c.id, c.label, agentContext(c), c.status].filter(Boolean).join(' · ');
+        const badge = c.group
+          ? `<span class="agent-badge avatar-ring" aria-hidden="true">${iconSvg('users')}</span>`
+          : avatar(c, null, c.waiting ? 'listening' : c.presence || 'idle', state.publicConfig.defaultHuman);
+        return `<button type="button" class="mention-option mention-agent ${agentHueClass(c.id)} ${cur === state.mentionIdx ? 'selected' : ''}" data-pick-mention="${escHtml(c.id)}" title="${escHtml(title)}">
+          ${badge}
+          <span class="mention-person">
+            <span class="mention-handle"><strong>@${escHtml(c.id)}</strong>${c.label ? `<span>${escHtml(c.label)}</span>` : ''}</span>
+            ${detail ? `<span class="mention-detail">${escHtml(detail)}</span>` : ''}
+          </span>
+          <span class="mention-state${c.blocked ? ' is-blocked' : ''}">${escHtml(c.status)}</span>
         </button>`;
       })
       .join('');
@@ -9483,12 +9541,15 @@ function renderMentionAndFilePopup() {
       .join('');
   }
   $('mentionPopup').innerHTML = html;
-  $('mentionPopup').classList.remove('hidden');
+  showMentionPopup();
 }
 
 function updateMentionAutocomplete() {
+  cancelFileSearch();
+  state.fileMentionMatches = [];
   const box = $('msgInput');
   const pos = box.selectionStart;
+  if (pos !== box.selectionEnd) return hideMentionPopup();
   const before = box.value.slice(0, pos);
 
   // Slash command & custom /skills completion when the draft starts with `/`
@@ -9522,17 +9583,17 @@ function updateMentionAutocomplete() {
              </button>`,
         )
         .join('');
-      $('mentionPopup').classList.remove('hidden');
+      showMentionPopup();
       return;
     }
   }
 
-  const match = /(?:^|[\s(])@([a-zA-Z0-9_./-]*)$/.exec(before);
+  const match = mentionAtCursor(box.value, pos);
   if (!match) {
     hideMentionPopup();
     return;
   }
-  const query = match[1].toLowerCase();
+  const query = match.query;
   const roleNames = [...new Set(Object.values(managedAgentStates()).map((m) => m.config.role))].filter(
     (r) => r && !state.agents.some((a) => a.id === r),
   );
@@ -9559,6 +9620,7 @@ function updateMentionAutocomplete() {
     }
     if (!r) return '';
     if (r.auth_paused) return 'auth paused · /login';
+    if (r.inbox_only) return r.status === 'offline' ? 'offline' : 'inbox';
     if (r.state === 'listening') return 'listening';
     if (r.state === 'push') return 'live push';
     if (r.state === 'auto_wake') return 'auto-wake';
@@ -9581,6 +9643,9 @@ function updateMentionAutocomplete() {
       id: r.id,
       label: r.label && r.label.toLowerCase() !== String(r.id).toLowerCase() ? r.label : '',
       status: memberHint(r.id) || reachStatusText(r) || 'auto-wake',
+      fallback: true,
+      blocked: Boolean(memberHint(r.id)),
+      aliases: r.cli_aliases,
     }));
   const allPreviewCount = Array.isArray(activeRoster.effective_all)
     ? activeRoster.effective_all.filter((id) => id !== String(state.currentSender || '').toLowerCase() && id !== String(state.publicConfig.defaultHuman || 'human').toLowerCase()).length
@@ -9589,52 +9654,62 @@ function updateMentionAutocomplete() {
         channel: activeChannel,
         channelRoster: activeRoster,
       }).activeInRoomCount;
+  const recent = state.recentAuthors.get(activeChannel);
+  const cutoff = Date.now() - 86400000;
   const candidates = [
     ...state.agents
-      .filter((a) => !a.metadata?.removed_at && !a.metadata?.retired_at)
+      .filter((a) => a.id !== state.currentSender && !a.metadata?.removed_at && !a.metadata?.retired_at)
       .map((a) => {
-        const d = describeParticipant(a);
         const reach = reachById.get(String(a.id).toLowerCase()) || null;
-        const who = a.id === state.publicConfig.defaultHuman ? 'You' : state.uiMode === 'simple' ? '' : d.label;
-        const notInRoom = a.id === state.publicConfig.defaultHuman ? '' : memberHint(a.id, a);
-        const st = a.id === state.publicConfig.defaultHuman ? '' : notInRoom || reachStatusText(reach, a.id) || a.status;
-        return { id: a.id, label: a.display_name && a.display_name !== a.id ? a.display_name : '', status: [who, st].filter(Boolean).join(' · ') };
+        const managed = managedMap[a.id];
+        const human = a.id === state.publicConfig.defaultHuman;
+        const elsewhere = managed?.config?.noChannels || (managed?.config?.channels?.length && !managed.config.channels.includes(activeChannel));
+        const notInRoom = human ? '' : memberHint(a.id, a);
+        const paused = managed && (snap?.paused || managed.state?.auth_paused || managed.state?.budget_paused);
+        const waiting = reach ? Boolean(reach.waiter_active || reach.state === 'push') : a.waiting;
+        const offline = !waiting && a.status === 'offline' && !['auto_wake', 'listening'].includes(reach?.state);
+        const status = human ? 'You' : notInRoom || (elsewhere ? 'other rooms' : managed?.config?.enabled === false ? 'disabled' : '') ||
+          reachStatusText(reach, a.id) || a.status;
+        return {
+          id: a.id, label: a.display_name && a.display_name !== a.id ? a.display_name : '', status,
+          client: a.client, model: a.model || managed?.config?.model, role: a.role || managed?.config?.role || a.metadata?.role,
+          focus: a.focus, metadata: a.metadata, aliases: reach?.cli_aliases, presence: a.status,
+          here: Boolean(recent?.get(a.id) >= cutoff || activeRoster.members?.includes(a.id) || managed?.config?.channels?.includes(activeChannel)),
+          blocked: Boolean(notInRoom || elsewhere || paused || managed?.config?.enabled === false),
+          waiting, offline, fallback: reach?.state === 'auto_wake',
+        };
       }),
     ...autoWakeExtras,
     ...roleNames.flatMap((r) => [
-      { id: r, label: 'role', status: 'role · least busy' },
-      { id: `${r}*`, label: 'role', status: 'role · all instances' },
+      { id: r, group: true, status: 'least busy' },
+      { id: `${r}*`, group: true, status: 'all instances' },
     ]),
     {
       id: 'all',
+      group: true,
       label: allPreviewCount > 0
         ? `Notify ${allPreviewCount} ${allPreviewCount === 1 ? 'AI' : 'AIs'} in #${activeChDisplay}`
         : `No AIs in #${activeChDisplay} yet`,
       status: 'room',
     },
-  ].filter((c) => c.id !== 'system' && !query.includes('/') && !query.includes('.') && c.id.toLowerCase().startsWith(query));
-
-  const exactIndex = candidates.findIndex((candidate) => candidate.id.toLowerCase() === query);
-  if (exactIndex > 0) {
-    const [exact] = candidates.splice(exactIndex, 1);
-    candidates.unshift(exact);
-  }
+  ];
   state.slashMatches = [];
-  state.mentionMatches = candidates.slice(0, 6);
+  state.mentionMatches = rankMentions(candidates, query);
 
   if (state.uiMode !== 'simple') {
-    clearTimeout(fileSearchTimer);
-    const reqId = ++fileSearchSeq;
+    const reqId = fileSearchSeq;
     const wsId = state.workspaceId || 'default';
-    if (query.length >= 1 || query.includes('/') || query.includes('.')) {
+    if (query.length >= 1) {
       fileSearchTimer = setTimeout(async () => {
         try {
           const res = await api(`/api/workspaces/${encodeURIComponent(wsId)}/files?q=${encodeURIComponent(query)}&limit=8`);
-          if (reqId !== fileSearchSeq) return;
+          if (reqId !== fileSearchSeq || box.selectionStart !== pos || box.value.slice(0, pos) !== before || wsId !== (state.workspaceId || 'default')) return;
           state.fileMentionMatches = Array.isArray(res?.files) ? res.files.slice(0, 8) : [];
           renderMentionAndFilePopup();
         } catch {
           /* ignore */
+        } finally {
+          if (reqId === fileSearchSeq) fileSearchTimer = null;
         }
       }, 90);
     } else {
@@ -9677,10 +9752,11 @@ function insertSlashCompletion(insertText) {
 
 function insertMentionCompletion(agentId) {
   const box = $('msgInput');
-  const pos = box.selectionStart;
-  const before = box.value.slice(0, pos);
-  const after = box.value.slice(pos);
-  const replaced = before.replace(/@[a-zA-Z0-9_-]*$/, `@${agentId} `);
+  const match = mentionAtCursor(box.value, box.selectionStart);
+  if (!match) return hideMentionPopup();
+  const after = box.value.slice(match.end);
+  const suffix = /^[\s,.!?:;)]/.test(after) ? '' : ' ';
+  const replaced = box.value.slice(0, match.start) + '@' + agentId + suffix;
   box.value = replaced + after;
   box.focus();
   box.setSelectionRange(replaced.length, replaced.length);
@@ -9713,6 +9789,35 @@ function isAutoSetupClient(clientId) {
 function cleanConnectAgent() {
   const raw = state.connectAgent || $('connectAgentName')?.value?.trim() || defaultConnectHandle(state.connectClient);
   return String(raw || 'claude').trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9_-]/g, '') || 'claude';
+}
+
+function windowHandleOptions() {
+  return {
+    aliases: state.publicConfig.aliases || {},
+    defaultHuman: state.publicConfig.defaultHuman,
+    occupied: [
+      ...state.agents.map((a) => a.id),
+      ...Object.values(managedAgentStates()).flatMap((m) => [m.config?.id, m.config?.role]),
+      ...(state.reachability?.agents || []).flatMap((r) => [r.id, ...(r.cli_aliases || [])]),
+    ],
+  };
+}
+
+function refreshWindowSetup() {
+  const input = $('windowHandle');
+  const dedicated = $('windowDedicated').checked;
+  const options = windowHandleOptions();
+  if (!input.dataset.edited) input.value = suggestWindowHandle(cleanConnectAgent(), options);
+  const result = sessionInstructions({ ...options, handle: input.value, role: $('windowRole').value, dedicated });
+  const hint = $('windowSetupHint');
+  hint.textContent = result.error || (dedicated
+    ? `This connection will request @${result.handle} as its default.`
+    : 'Leave unchecked if unsure. Other windows keep their names.');
+  hint.classList.toggle('is-error', Boolean(result.error));
+  input.setAttribute('aria-invalid', String(Boolean(result.error)));
+  $('copyWindowSetup').disabled = Boolean(result.error);
+  $('windowSetupText').classList.add('hidden');
+  return result;
 }
 
 function clearMintedToken() {
@@ -9749,6 +9854,7 @@ function renderConnectBrowser() {
 
 function renderConnectSnippet() {
   const agent = cleanConnectAgent();
+  if ($('windowSetup')?.open && !$('windowHandle').dataset.edited) refreshWindowSetup();
   const btn = $('mintTokenBtn');
   if (btn) btn.textContent = `Generate token for @${agent}`;
   const activeTok = state.mintedToken && state.mintedToken.agent_id === agent ? state.mintedToken.token : '';
@@ -10155,6 +10261,9 @@ async function loadScopedTokens() {
 
 function openConnectDialog() {
   clearMintedToken();
+  $('windowSetup').open = false;
+  $('windowSetupForm').reset();
+  delete $('windowHandle').dataset.edited;
   state.connectManualOpen = null;
   state.setupApplyResult = null;
   state.setupHooksResult = null;
@@ -10166,6 +10275,7 @@ function openConnectDialog() {
   if ($('connectSearchInput')) $('connectSearchInput').value = state.connectQuery || '';
   renderConnectBrowser();
   renderConnectSnippet();
+  refreshWindowSetup();
   $('connectDialog').showModal();
   loadSetupClients().then(() => loadConnectPreview());
   loadSetupHooks();
@@ -12909,6 +13019,11 @@ function bindEvents() {
     updateNotifyBar();
     renderKitchenBarUI();
   });
+  $('mentionPopup').addEventListener('mousedown', (event) => event.preventDefault());
+  document.addEventListener('pointerdown', (event) => {
+    if ((state.popupMode || fileSearchTimer) && !event.target.closest('#mentionPopup, #msgInput')) hideMentionPopup();
+  });
+  $('msgInput').addEventListener('click', updateMentionAutocomplete);
   $('mentionPopup').addEventListener('click', (e) => {
     const slashOpt = e.target.closest('[data-pick-slash]');
     if (slashOpt) {
@@ -13629,6 +13744,10 @@ function bindEvents() {
     await kickOfflineChannelMembers(composerChannel(), { triggerBtn: e.currentTarget });
   });
   $('roomAddAiBtn')?.addEventListener('click', () => {
+    if ($('rosterSearch').value) {
+      $('rosterSearch').value = '';
+      renderRoster();
+    }
     const details = $('rosterAddSection');
     if (details) {
       state.rosterAddSectionOpen = true;
@@ -13639,6 +13758,17 @@ function bindEvents() {
       return;
     }
     openAgentsModal();
+  });
+  $('rosterSearch').addEventListener('input', () => {
+    renderRoster();
+    $('rosterList').scrollTop = 0;
+  });
+  $('rosterSearch').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !e.target.value || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.target.value = '';
+    renderRoster();
   });
   $('rosterList').addEventListener('change', async (e) => {
     const toggle = e.target.closest('[data-toggle-agent-autowake]');
@@ -13778,6 +13908,12 @@ function bindEvents() {
   });
   $('msgInput').addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return; // IME composition owns these keys
+    if (e.key === 'Escape' && fileSearchTimer && !state.popupMode) {
+      e.preventDefault();
+      hideMentionPopup();
+      return;
+    }
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && (state.popupMode || fileSearchTimer)) hideMentionPopup();
     const combinedMentions = [
       ...(state.mentionMatches || []).map((m) => ({ kind: 'agent', value: m.id })),
       ...(state.fileMentionMatches || []).map((f) => ({ kind: 'file', value: typeof f === 'string' ? f : f.path })),
@@ -13787,15 +13923,13 @@ function bindEvents() {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         state.mentionIdx = (state.mentionIdx + 1) % activeList.length;
-        if (state.popupMode === 'slash') updateMentionAutocomplete();
-        else renderMentionAndFilePopup();
+        selectPopupOption();
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         state.mentionIdx = (state.mentionIdx - 1 + activeList.length) % activeList.length;
-        if (state.popupMode === 'slash') updateMentionAutocomplete();
-        else renderMentionAndFilePopup();
+        selectPopupOption();
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
@@ -14524,6 +14658,26 @@ function bindEvents() {
   $('connectDialog').addEventListener('close', () => {
     clearMintedToken();
     clearTimeout(connectPreviewTimer);
+  });
+  $('windowSetup').addEventListener('toggle', () => {
+    if ($('windowSetup').open) refreshWindowSetup();
+  });
+  $('windowSetupForm').addEventListener('input', (e) => {
+    if (e.target.id === 'windowHandle') e.target.dataset.edited = 'true';
+    refreshWindowSetup();
+  });
+  $('windowSetupForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    // Recheck the displayed handle in case another client just registered.
+    $('windowHandle').dataset.edited = 'true';
+    const result = refreshWindowSetup();
+    if (result.error) return;
+    if (!await copyToClipboard(result.text, `Copied setup for @${result.handle}`)) {
+      const box = $('windowSetupText');
+      box.value = result.text;
+      box.classList.remove('hidden');
+      box.select();
+    }
   });
   $('connectSearchInput')?.addEventListener('input', (e) => {
     state.connectQuery = e.target.value || '';

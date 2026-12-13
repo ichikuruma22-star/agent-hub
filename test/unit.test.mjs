@@ -109,6 +109,38 @@ test('extractMentions resolves dynamic roster, aliases, @all, and ignores code b
   assert.deepEqual(allRes.mentions.sort(), ['claude', 'codex']);
 });
 
+test('only complete mentions address an inbox or select a runner role', async () => {
+  const { parseRoleMentions } = await import('../src/runners/identity.mjs');
+  const long = 'a'.repeat(32);
+  const knownAgents = ['atlas', 'atlas-qa', long, 'tools', 'dev', 'ops'];
+  const parse = (body) => extractMentions(body, [], { knownAgents });
+  assert.deepEqual(parse('Ping @Atlas-QA#42, then @atlas-qa.').mentions, ['atlas-qa']);
+  assert.deepEqual(parse('@' + long + '-qa').mentions, []);
+  assert.deepEqual(parse('@atlas-qa-alt @atlas-qa-').mentions, []);
+  const sample = '`@atlas` me@atlas.com https://example.org/?user=@atlas @tools/project [@ops](https://example.org) /@dev';
+  assert.deepEqual(parse(sample).mentions, []);
+  assert.deepEqual(parse('See @atlas-qa\n```\n@all').mentions, ['atlas-qa']);
+  assert.equal(parse('See @atlas-qa\n```\n@all').mentionAll, false);
+  const roles = new Set(['dev', 'ops', 'atlas']);
+  assert.deepEqual(parseRoleMentions(sample + ' @dev#atlas @atlas-qa', roles), { one: new Set(), all: new Set() });
+  assert.deepEqual(parseRoleMentions('**@dev** *@ops*', roles), { one: new Set(['dev', 'ops']), all: new Set() });
+  assert.deepEqual(parseRoleMentions('@dev* @ops*', roles), { one: new Set(), all: new Set(['dev', 'ops']) });
+});
+
+test('broadcasts keep explicit recipients separate and never expand a partial handle', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  for (const id of ['atlas', 'all-docs', 'atlas-qa']) db.upsertAgent({ id, status: 'online' });
+  db.upsertAgent({ id: 'atlas-old', status: 'offline' });
+  const post = (body) => db.postMessage({ sender: 'human', body, channel: 'general' });
+  assert.deepEqual(post('@all-docs').mentions, ['all-docs']);
+  const room = post('@all#31 @all-docs @atlas-qa');
+  assert.deepEqual(room.meta.direct_mentions, ['all-docs', 'atlas-qa']);
+  assert.deepEqual(room.mentions.sort(), ['all-docs', 'atlas', 'atlas-qa']);
+  assert.deepEqual(post('@all @atlas-old').meta.direct_mentions, ['atlas-old']);
+  assert.deepEqual(post('@all').meta.direct_mentions, []);
+});
+
 test('HubDB FTS5 search handles multi-word and punctuation-heavy queries safely', () => {
   const db = new HubDB(':memory:');
   try {

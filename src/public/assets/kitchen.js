@@ -3,6 +3,7 @@
 // 2) Agent Kitchen Inspector Drawer — inspect any managed or external native-app session in #rightPanel.
 import { iconSvg } from './icons.js';
 import { escHtml } from './markdown.js';
+import { mentionPattern, mentionText } from './mentions.js';
 import { agentBadges, agentHueClass, avatar, formatRelativeTime, formatTime } from './views.js';
 
 const MODE_SHORT = {
@@ -45,11 +46,14 @@ const PROVIDER_KITCHEN_LABEL = {
 export function resolveActiveChef(draftText, { selectedChefId = null, managedAgents = [] } = {}) {
   if (!managedAgents.length) return null;
   const byId = new Map(managedAgents.map((a) => [a.config.id, a]));
-  const text = String(draftText || '');
-  const mentionRe = /(?:^|[\s(])@([a-z][a-z0-9_-]{0,31})\b/gi;
+  const text = mentionText(draftText);
+  const mentionRe = mentionPattern();
   let m;
   while ((m = mentionRe.exec(text)) !== null) {
-    const hit = byId.get(m[1].toLowerCase());
+    const name = m[1].toLowerCase();
+    const qualified = m[2] && /[a-z]/i.test(m[2]);
+    const hit = byId.get(qualified ? m[2].toLowerCase() : name);
+    if (qualified && hit?.config.role !== name && hit?.config.id !== name) continue;
     if (hit) return hit;
   }
   if (selectedChefId && byId.has(selectedChefId)) return byId.get(selectedChefId);

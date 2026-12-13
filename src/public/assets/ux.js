@@ -1,6 +1,8 @@
 // Pure daily-driver UX helpers (draft persistence, window title badges, textarea sizing,
 // ArrowUp last-message lookup, safe 2-step delete arming) — unit-testable under Node.
 
+import { mentionPattern, mentionText } from './mentions.js';
+
 export const DRAFTS_STORAGE_KEY = 'ahub_drafts_v1';
 export const LAST_READ_STORAGE_KEY = 'ahub_last_read_v1';
 export const MUTED_STORAGE_KEY = 'ahub_muted_v1';
@@ -456,8 +458,6 @@ export function isDesktopShell(win = typeof window !== 'undefined' ? window : nu
   return detected;
 }
 
-const MENTION_SCAN_RE = /(?:^|[^a-zA-Z0-9_.-])@([a-zA-Z][a-zA-Z0-9_-]{0,31})(?:#[A-Za-z0-9_-]{1,40})?\*?/g;
-
 /**
  * Extract wakeable agent handles mentioned in a message.
  * A handle is wakeable if reachability knows it has a local CLI or managed runner
@@ -479,10 +479,9 @@ export function extractWakeableMentions(msg, { reachability = null, managed = {}
     const clean = String(id || '').trim().replace(/^@/, '').toLowerCase();
     if (clean) rawTargets.add(clean);
   }
-  const stripped = String(msg.body || '').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
-  MENTION_SCAN_RE.lastIndex = 0;
-  let m;
-  while ((m = MENTION_SCAN_RE.exec(stripped)) !== null) {
+  const stripped = mentionText(msg.body);
+  for (const m of stripped.matchAll(mentionPattern())) {
+    if (m[2] && /[a-z]/i.test(m[2])) continue; // use the resolved recipient from msg.mentions
     const clean = String(m[1] || '').toLowerCase();
     if (clean) rawTargets.add(clean);
   }

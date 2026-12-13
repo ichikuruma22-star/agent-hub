@@ -2,6 +2,7 @@
 // (extractMentions + RunnerManager.onMessage): exact handle wins, @role -> least-busy instance,
 // @role* -> every instance, @role#instance / @role#ins_uid -> that instance only, unknown -> nobody.
 import { escHtml } from './markdown.js';
+import { mentionPattern, mentionText } from './mentions.js';
 import { getAgentChannelMembership, normalizeChannelRoster } from './ux.js';
 
 const PROVIDER_LABEL = {
@@ -234,17 +235,13 @@ export function resolveRecipients(
     problems.push({ token, message: `${token} starts no run here (${reasons.join('; ')})${fix ? '; mentioning the instance reaches its inbox only' : ''}`, fix });
   };
 
-  const stripped = String(text || '').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
-  const re = /(?:^|[^a-zA-Z0-9_.-])@([a-zA-Z][a-zA-Z0-9_-]{0,31})(?:#([A-Za-z0-9_-]{1,40}))?(\*)?/g;
+  const stripped = mentionText(text);
+  const re = mentionPattern();
   let m;
   while ((m = re.exec(stripped)) !== null) {
     const name = m[1].toLowerCase();
     const qual = (m[2] || '').toLowerCase();
     const star = Boolean(m[3]);
-    if (['all', 'everyone', 'team'].includes(name)) {
-      everyone = true;
-      continue;
-    }
     if (qual && /[a-z]/.test(qual)) {
       // Qualified @role#handle / @role#ins_uid: delivered only when that instance has that role.
       const qualAgent = byIdLower.get(qual) || null;
@@ -265,6 +262,10 @@ export function resolveRecipients(
         const fix = closest(qual, pool) || (pool.length === 1 ? pool[0] : null);
         problems.push({ token, message: `${token} matches no agent with role @${name}, so it would reach nobody`, fix: fix ? `@${fix}` : null });
       }
+      continue;
+    }
+    if (['all', 'everyone', 'team'].includes(name)) {
+      everyone = true;
       continue;
     }
     const resolved = aliases[name] || name;

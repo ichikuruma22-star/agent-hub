@@ -1,6 +1,7 @@
 import { iconSvg } from './icons.js';
 import { MAX_SCREENSHOTS, screenshotUrl } from './chat-images.js';
 import { escHtml, renderMarkdown } from './markdown.js';
+import { agentContext } from './mentions.js';
 import {
   findUnansweredWakeTargets,
   formatLeaseExpiry,
@@ -344,7 +345,7 @@ export function renderRoomStage(state, managed, runs) {
   members.sort((a, b) => rank(a.status) - rank(b.status) || a.a.id.localeCompare(b.a.id));
   const chips = members.map(({ a, c, status }) => {
     const label = !c && a.id !== state.publicConfig.defaultHuman ? statusText(status) + ' (Hub presence)' : statusText(status);
-    const title = [a.display_name, '@' + a.id, label].filter(Boolean).join(' · ');
+    const title = [a.display_name, '@' + a.id, agentContext(a), label].filter(Boolean).join(' · ');
     return `<button type="button" class="participant-chip ${agentHueClass(a.id)}" data-insert-mention="${escHtml(a.id)}" title="${escHtml(title)}" aria-label="Mention ${escHtml(title)}">${avatar(a, c, status, state.publicConfig.defaultHuman)}<span>@${escHtml(a.id)}</span></button>`;
   }).join('');
   const offlinePill = offlineCount > 0
@@ -652,6 +653,7 @@ export function renderRosterList(
     channelRoster = null,
     addSectionOpen = false,
     offlineSectionOpen = false,
+    query = '',
     buckets: precomputedBuckets = null,
   } = {},
 ) {
@@ -700,7 +702,7 @@ export function renderRosterList(
       const retired = isRetired(a);
       const isHumanOrSys = a.id === defaultHuman || a.id === 'system';
       const isActiveOp = ['working', 'running', 'awaiting_approval', 'budget_paused'].includes(status);
-      const rb = !isActiveOp && !isHumanOrSys && !removed && !retired
+      const rb = !isActiveOp && !isHumanOrSys && !removed && !retired && !(isOfflineGroup && reach?.inbox_only)
         ? reachBadgeInfo(reach, { authPaused })
         : null;
       const pillClass = authPaused ? 'auth_paused' : (rb ? rb.cls : status);
@@ -727,6 +729,7 @@ export function renderRosterList(
         : managedAgent
           ? `Managed CLI · ${m?.config?.provider || a.metadata?.provider || 'built-in'}`
           : `External app · ${a.client || 'MCP'}`;
+      const focusLine = [...new Set([a.role || m?.config?.role || a.metadata?.role, a.focus].filter(Boolean))].join(' · ');
       const clientAndModel = !managedAgent && a.client && a.model && a.client !== a.model
         ? `${a.client} · ${a.model}`
         : a.model || a.client || 'agent';
@@ -753,7 +756,14 @@ export function renderRosterList(
       const deleteRunnerBtn = managedAgent && !removed && !retired
         ? `<button type="button" class="roster-delete-btn" data-delete-runner="${escHtml(a.id)}" title="Delete built-in runner @${escHtml(a.id)} permanently (click twice to confirm)">Delete</button>`
         : '';
-      const actionBtnsHtml = `${!roomMode ? wakeBtn : ''}${a.id !== defaultHuman ? `<button type="button" class="ghost-icon-btn agent-inspect-btn" data-inspect-agent="${escHtml(a.id)}" title="Inspect @${escHtml(a.id)} runner &amp; session" aria-label="Inspect @${escHtml(a.id)}">${iconSvg('sliders')}</button>` : ''}${a.id !== defaultHuman && !removed ? `<button type="button" class="ghost-icon-btn agent-mention-btn" data-insert-mention="${escHtml(a.id)}" title="Mention @${escHtml(a.id)}" aria-label="Mention @${escHtml(a.id)}">@</button>` : ''}${externalActionBtn}${!roomMode ? deleteRunnerBtn : ''}${configBtn}`;
+      const showHandle = roomMode && !isHumanOrSys && !removed && !retired;
+      const name = a.display_name && a.display_name.toLowerCase() !== low ? a.display_name : '';
+      const identity = showHandle
+        ? `<button type="button" class="roster-handle" data-insert-mention="${escHtml(a.id)}" title="Mention @${escHtml(a.id)}" aria-label="Mention @${escHtml(a.id)}">
+             <strong>@${escHtml(a.id)}</strong>${name ? `<span class="agent-display">${escHtml(name)}</span>` : ''}
+           </button>`
+        : `<span class="agent-display">${escHtml(a.display_name || a.id)}</span>`;
+      const actionBtnsHtml = `${!roomMode ? wakeBtn : ''}${a.id !== defaultHuman ? `<button type="button" class="ghost-icon-btn agent-inspect-btn" data-inspect-agent="${escHtml(a.id)}" title="Inspect @${escHtml(a.id)} runner &amp; session" aria-label="Inspect @${escHtml(a.id)}">${iconSvg('sliders')}</button>` : ''}${!showHandle && a.id !== defaultHuman && !removed ? `<button type="button" class="ghost-icon-btn agent-mention-btn" data-insert-mention="${escHtml(a.id)}" title="Mention @${escHtml(a.id)}" aria-label="Mention @${escHtml(a.id)}">@</button>` : ''}${externalActionBtn}${!roomMode ? deleteRunnerBtn : ''}${configBtn}`;
       const invitedTag = roomMode && membership === 'member'
         ? '<span class="roster-status-tag is-invited">Invited</span>'
         : '';
@@ -773,17 +783,17 @@ export function renderRosterList(
           <div class="agent-top">
             <div class="agent-id-row">
               ${avatar(a, m?.config, status, defaultHuman)}
-              <span class="agent-display">${escHtml(a.display_name || a.id)}</span>
+              ${identity}
             </div>
             <span class="presence-pill presence-${escHtml(pillClass)}${pillExtraClass}" title="${escHtml(pillTip)}">
               <span class="p-dot" aria-hidden="true"></span>
               <span>${escHtml(statusLabel)}</span>
             </span>
           </div>
-          ${a.focus || a.role ? `<div class="agent-focus" title="${escHtml(a.focus || a.role)}">${escHtml(a.focus || a.role)}</div>` : ''}
+          ${focusLine ? `<div class="agent-focus" title="${escHtml(focusLine)}">${escHtml(focusLine)}</div>` : ''}
           <div class="agent-foot">
             <div class="agent-foot-info">
-              <span class="agent-foot-id" title="@${escHtml(a.id)} · ${escHtml(clientAndModel)} · ${escHtml(originTip)}">@${escHtml(a.id)} · ${escHtml(clientAndModel)}</span>
+              <span class="agent-foot-id" title="@${escHtml(a.id)} · ${escHtml(clientAndModel)} · ${escHtml(originTip)}">${showHandle ? '' : `@${escHtml(a.id)} · `}${escHtml(clientAndModel)}</span>
               ${badgesHtml ? `<span class="agent-foot-badges">${badgesHtml}</span>` : ''}
               <span class="agent-foot-time">${escHtml(formatRelativeTime(a.last_seen))}</span>
             </div>
@@ -955,6 +965,31 @@ export function renderRosterList(
       </article>
     `;
   };
+
+  // Search the same membership buckets as the complete roster. Reveal matches
+  // from collapsed groups without changing counts, invitations or bulk actions.
+  const words = query.trim().toLowerCase().replace(/^@/, '').split(/\s+/).filter(Boolean);
+  if (words.length) {
+    const match = ({ agent, reach, managed: m }) => {
+      const a = agent || reach;
+      const haystack = [a.id, a.label, a.display_name, agentContext(a), a.client,
+        m?.config?.model, m?.config?.role, ...(reach?.cli_aliases || [])].filter(Boolean).join(' ').toLowerCase();
+      return words.every((word) => haystack.includes(word));
+    };
+    const section = (title, items, render) => {
+      const hits = items.filter(match);
+      return hits.length
+        ? `<h3 class="roster-group">${escHtml(title)} <span class="mono-meta">${hits.length}</span></h3>${hits.map(render).join('')}`
+        : '';
+    };
+    const active = section(buckets.roomScoped ? `Active in #${chDisplay}` : 'Connected', [...buckets.activeInRoomAgents, ...buckets.inRoomClis],
+      (row) => row.agent ? card(row.agent, { roomMode: buckets.roomScoped, membership: row.membership }) : renderInRoomCliCard(row.reach));
+    const offline = section('Offline', buckets.offlineInRoomAgents,
+      (row) => card(row.agent, { roomMode: true, membership: row.membership, isOfflineGroup: true }));
+    const available = section(buckets.roomScoped ? `Not in #${chDisplay}` : 'Ready on @mention', [...buckets.notInRoomAgents, ...buckets.notInRoomClis],
+      (row) => row.agent ? renderNotInRoomAgentCard(row) : buckets.roomScoped ? renderNotInRoomCliCard(row) : renderReadyCliCard(row.reach));
+    return active + offline + available || '<p class="roster-room-empty" role="status">No matching agents. Try a handle or role.</p>';
+  }
 
   const othersBlock = buckets.others.length
     ? `<details class="roster-collapsed"><summary class="roster-group">You and retired agents <span class="mono-meta">${buckets.others.length}</span></summary>${buckets.others.map((a) => card(a)).join('')}</details>`
@@ -1964,7 +1999,8 @@ function senderIdentity(id, state) {
   let originTip = '';
   if (a?.metadata?.managed) originTip = `${PROVIDER_LABEL[a.metadata.provider] || 'Agent'} · Managed`;
   else if (a && id !== 'system' && id !== (state.publicConfig?.defaultHuman || 'human')) originTip = a.client ? `External · ${a.client}` : 'External app';
-  const tipAttr = originTip ? ` title="${escHtml(originTip)}"` : '';
+  const detail = originTip ? [originTip, agentContext(a)].filter(Boolean).join(' · ') : '';
+  const tipAttr = detail ? ` title="${escHtml(detail)}"` : '';
   return `${name}<span class="msg-sender"${tipAttr}>@${escHtml(id)}</span>`;
 }
 

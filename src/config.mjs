@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getPreset } from './presets.mjs';
+import { mentionPattern, mentionText } from './public/assets/mentions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
@@ -500,7 +501,7 @@ const IGNORED_MENTION_ANNOTATIONS = new Set([
   'custom',
 ]);
 
-export function extractMentions(text, explicitTo = [], { aliases = DEFAULT_ALIASES, knownAgents = [], defaultHuman = 'human' } = {}) {
+export function extractMentions(text, explicitTo = [], { aliases = DEFAULT_ALIASES, knownAgents = [], defaultHuman = 'human', expandAll = true } = {}) {
   const found = new Set();
   let mentionAll = false;
 
@@ -549,11 +550,8 @@ export function extractMentions(text, explicitTo = [], { aliases = DEFAULT_ALIAS
   }
 
   if (typeof text === 'string' && text) {
-    // Strip fenced code blocks and inline code so code annotations like @override don't trigger mentions
-    const stripped = text
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/`[^`\n]+`/g, ' ');
-    const re = /(?:^|[^a-zA-Z0-9_.-])@([a-zA-Z][a-zA-Z0-9_-]{0,31})(?:#([A-Za-z0-9_-]{1,40}))?\b/g;
+    const stripped = mentionText(text);
+    const re = mentionPattern();
     let m;
     while ((m = re.exec(stripped)) !== null) {
       const raw = m[1].toLowerCase();
@@ -575,14 +573,14 @@ export function extractMentions(text, explicitTo = [], { aliases = DEFAULT_ALIAS
         found.add(raw);
       } else {
         const afterChar = stripped[m.index + m[0].length] || '';
-        if (!roleSet.has(raw) && afterChar !== '/' && afterChar !== '*' && !IGNORED_MENTION_ANNOTATIONS.has(raw)) {
+        if (!roleSet.has(raw) && afterChar !== '/' && !m[3] && !IGNORED_MENTION_ANNOTATIONS.has(raw)) {
           unknownSet.add(raw);
         }
       }
     }
   }
 
-  if (mentionAll) {
+  if (mentionAll && expandAll) {
     for (const id of knownSet) {
       if (id !== 'system' && id !== defaultHuman) found.add(id);
     }

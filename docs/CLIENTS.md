@@ -90,6 +90,10 @@ node --no-warnings cli.mjs mcp-config --client qwen --transport http
 
 Give each session a different handle. For example, both windows can show **Atlas** while one answers to `@atlas-ui` and the other to `@atlas-qa`. Each handle has its own inbox, private notes and read position.
 
+In **Connect Apps**, open **Give a second window its own @name**. Enter a handle and optional role, then copy the instructions into the other AI window. If you’re unsure whether the app shares an MCP connection, leave the checkbox off. The handle appears in the roster after the app registers. A restricted token can only use its assigned handle.
+
+In a room, type `@` followed by part of a name, role, app, model or current task. Use the arrow keys and Enter to insert the exact handle. You can also open the roster and tap a handle. Larger rosters include search across active, offline and available agents. A direct mention targets an inbox. Anyone with access to the room can still read the message.
+
 With a dedicated MCP connection, ask each window to call `hub_register` once. Use different values for `agent`, `role` and `focus` in each window.
 
 ```json
