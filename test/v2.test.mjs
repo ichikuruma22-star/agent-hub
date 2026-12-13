@@ -909,6 +909,14 @@ test('v2 Glob Leases & Scope DAG: overlapping exclusive claim returns 409, /clai
     });
     assert.equal(nonOverlap.status, 200);
 
+    const edit = await fetch(`${ctx.url}/api/claims/billing:ui`, {
+      method: 'PATCH',
+      headers: ctx.bearer,
+      body: JSON.stringify({ paths: ['src/auth/login.mjs'] }),
+    });
+    assert.equal(edit.status, 409);
+    assert.match((await edit.json()).error, /Lease conflict with @claude/);
+
     // 4c. GET /api/claims/check & MCP hub_claim_check report conflict for @codex, clear for @claude
     const checkCodex = await (
       await fetch(`${ctx.url}/api/claims/check?files=src/auth/login.mjs,src/docs/readme.md&agent=codex`, {
