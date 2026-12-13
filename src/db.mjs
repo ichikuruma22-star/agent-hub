@@ -5159,9 +5159,37 @@ export class HubDB {
 
   // ---------------- Export ----------------
 
+  readExportMessages({ channel = null, workspace_id = null, limit = 200, viewer = null, exclude_channels = null } = {}) {
+    const count = Number(limit);
+    if (!Number.isInteger(count) || count < 1 || count > 1000) {
+      throw statusError(400, 'Export limit must be an integer from 1 to 1000');
+    }
+
+    // Walk backwards from the newest visible row. A new post cannot shift later
+    // pages, and interactive reads keep their normal page size.
+    const pages = [];
+    let before_seq = null;
+    let remaining = count;
+    let bytes = 0;
+    while (remaining > 0) {
+      const size = Math.min(remaining, 50);
+      const page = this.readMessages({ channel, workspace_id, viewer, exclude_channels, before_seq, limit: size });
+      // All four renderers buffer their output. Bound the input even for large message bodies.
+      for (const message of page) {
+        bytes += Buffer.byteLength(JSON.stringify(message));
+        if (bytes > 50 * 1024 * 1024) throw statusError(413, 'Export messages exceed 50 MiB. Request a smaller limit.');
+      }
+      pages.push(page);
+      if (page.length < size) break;
+      before_seq = page[0].seq;
+      remaining -= page.length;
+    }
+    return pages.reverse().flat();
+  }
+
   exportMarkdown({ channel = null, workspace_id = null, limit = 200, includeClaims = true, includeFindings = true } = {}) {
     const ws = workspace_id ? this.getWorkspace(workspace_id) : null;
-    const messages = this.readMessages({ channel, workspace_id, limit });
+    const messages = this.readExportMessages({ channel, workspace_id, limit });
     const chObj = channel && channel !== 'all' ? this.getChannel(channel) : null;
     const scopeLabel = channel && channel !== 'all'
       ? `#${chObj?.display_name || normalizeChannel(channel)}`
@@ -5223,7 +5251,7 @@ export class HubDB {
     hubName = 'Agent Hub',
     title = '',
   } = {}) {
-    const messages = this.readMessages({ channel, workspace_id, limit });
+    const messages = this.readExportMessages({ channel, workspace_id, limit });
     const agents = this.listAgents();
     const claims = this.listClaims({ status: 'all', workspace_id });
     const cleanHubName = redactSecrets(String(hubName || 'Agent Hub')).slice(0, 80);
