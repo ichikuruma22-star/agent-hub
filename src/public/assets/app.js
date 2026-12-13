@@ -8869,6 +8869,7 @@ function connectSSE() {
     }
     // Our own action reloads after the server responds. Batch updates from other windows.
     if (pendingRoutines.has(`run:${data.automationId}`) || pendingRoutines.has(`change:${data.id}`) ||
+        pendingRoutines.has(`skill-delete:${data.id}`) ||
         pendingRoutines.has(routineDraftKey(event.type === 'skills_updated' ? 'skill' : 'routine'))) return;
     clearTimeout(routineRefresh);
     routineRefresh = setTimeout(() => {

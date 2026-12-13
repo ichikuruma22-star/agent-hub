@@ -645,16 +645,10 @@ export class HubDB {
     return true;
   }
 
-  ensureV3Tables() {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS memory_profiles (
-        scope TEXT PRIMARY KEY,
-        content TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
+  ensureSkillsTable() {
+    const schema = `
       CREATE TABLE IF NOT EXISTS skills (
-        id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
         workspace_id TEXT,
         name TEXT NOT NULL,
         description TEXT,
@@ -663,9 +657,46 @@ export class HubDB {
         mode TEXT,
         source TEXT,
         created_at TEXT,
-        updated_at TEXT
+        updated_at TEXT,
+        PRIMARY KEY(workspace_id, id)
       );
-      CREATE INDEX IF NOT EXISTS idx_skills_workspace ON skills(workspace_id, name);
+    `;
+    const scoped = () => this.db.prepare('PRAGMA table_info(skills)').all()
+      .some(col => col.name === 'workspace_id' && col.pk > 0);
+    if (scoped()) return;
+    // Earlier databases keyed skills only by slug, so saving /review in one
+    // project moved another project's record. Copy every field atomically.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!scoped()) {
+        const legacy = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skills'").get();
+        if (legacy) this.db.exec('ALTER TABLE skills RENAME TO skills_global_ids');
+        this.db.exec(schema);
+        if (legacy) {
+          this.db.exec(`
+            INSERT INTO skills (id, workspace_id, name, description, prompt, agent, mode, source, created_at, updated_at)
+            SELECT id, workspace_id, name, description, prompt, agent, mode, source, created_at, updated_at
+            FROM skills_global_ids;
+            DROP TABLE skills_global_ids;
+          `);
+        }
+        this.db.exec('CREATE INDEX IF NOT EXISTS idx_skills_workspace ON skills(workspace_id, name)');
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  ensureV3Tables() {
+    this.ensureSkillsTable();
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS memory_profiles (
+        scope TEXT PRIMARY KEY,
+        content TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS automations (
         id TEXT PRIMARY KEY,
@@ -6211,16 +6242,18 @@ export class HubDB {
         : null;
     const rows = cleanWs
       ? this.db
-          .prepare("SELECT * FROM skills WHERE workspace_id = ? OR workspace_id IS NULL OR workspace_id = '' ORDER BY updated_at DESC, name ASC")
-          .all(cleanWs)
+          .prepare(`SELECT * FROM skills WHERE workspace_id = ? OR workspace_id IS NULL OR workspace_id = ''
+                    ORDER BY (workspace_id = ?) DESC, updated_at DESC, name ASC`)
+          .all(cleanWs, cleanWs)
       : this.db.prepare('SELECT * FROM skills ORDER BY updated_at DESC, name ASC').all();
     return rows.map((r) => this.hydrateSkill(r));
   }
 
-  getSkill(id) {
+  getSkill(id, workspaceId = 'default') {
     const key = String(id || '').trim().toLowerCase();
     if (!key) return null;
-    const row = this.db.prepare('SELECT * FROM skills WHERE id = ?').get(key);
+    const ws = String(workspaceId || 'default').trim().toLowerCase() || 'default';
+    const row = this.db.prepare('SELECT * FROM skills WHERE workspace_id = ? AND id = ?').get(ws, key);
     return this.hydrateSkill(row);
   }
 
@@ -6239,27 +6272,21 @@ export class HubDB {
     const cleanMode = String(mode || '').trim().slice(0, 32);
     const cleanSource = String(source || 'db').trim().slice(0, 32);
     const ts = nowIso();
-    const existing = this.getSkill(slug);
-    if (existing) {
-      this.db
-        .prepare(
-          'UPDATE skills SET workspace_id = ?, name = ?, description = ?, prompt = ?, agent = ?, mode = ?, source = ?, updated_at = ? WHERE id = ?',
-        )
-        .run(cleanWs, cleanName, cleanDesc, cleanPrompt, cleanAgent, cleanMode, cleanSource, ts, slug);
-    } else {
-      this.db
-        .prepare(
-          'INSERT INTO skills (id, workspace_id, name, description, prompt, agent, mode, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        )
-        .run(slug, cleanWs, cleanName, cleanDesc, cleanPrompt, cleanAgent, cleanMode, cleanSource, ts, ts);
-    }
-    return this.getSkill(slug);
+    this.db.prepare(`
+      INSERT INTO skills (id, workspace_id, name, description, prompt, agent, mode, source, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(workspace_id, id) DO UPDATE SET
+        name = excluded.name, description = excluded.description, prompt = excluded.prompt,
+        agent = excluded.agent, mode = excluded.mode, source = excluded.source, updated_at = excluded.updated_at
+    `).run(slug, cleanWs, cleanName, cleanDesc, cleanPrompt, cleanAgent, cleanMode, cleanSource, ts, ts);
+    return this.getSkill(slug, cleanWs);
   }
 
-  deleteSkill(id) {
+  deleteSkill(id, workspaceId = 'default') {
     const key = String(id || '').trim().toLowerCase();
     if (!key) return false;
-    return this.db.prepare('DELETE FROM skills WHERE id = ?').run(key).changes > 0;
+    const ws = String(workspaceId || 'default').trim().toLowerCase() || 'default';
+    return this.db.prepare('DELETE FROM skills WHERE workspace_id = ? AND id = ?').run(ws, key).changes > 0;
   }
 
   // ---------------- v3.0 Automations & Runs ----------------

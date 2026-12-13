@@ -641,6 +641,51 @@ test('v3.0 @file workspace search, bounded attachments & POST /api/messages over
 // 6. Skills, USER.md / MEMORY.md Profiles & 29 MCP Tools
 // ---------------------------------------------------------------------------
 
+test('Skills stay in the selected project across chat, HTTP, MCP and deletion', async (t) => {
+  const ctx = await startTestHub({ skillsHomeDir: '', includeExternalSkills: false });
+  t.after(() => ctx.cleanup());
+  const { db } = ctx.hub;
+  db.createWorkspace({ id: 'notes', name: 'Notes' });
+  db.createWorkspace({ id: 'ideas', name: 'Ideas' });
+  const call = async (name, args) => {
+    const { json } = await ctx.mcpRpc('tools/call', { name, arguments: args });
+    assert.ok(json.result?.structuredContent, name);
+    return json.result.structuredContent;
+  };
+  const review = { id: 'review', name: 'Review changes' };
+  const main = await ctx.req('POST', '/api/skills', { ...review, prompt: 'Read the diff' });
+  assert.equal(main.status, 201);
+  const notes = await call('hub_skill_save', { ...review, workspace_id: 'notes', prompt: 'Read the notes' });
+  const message = await ctx.req('POST', '/api/messages', { channel: 'ideas__general', body: 'Read the ideas' });
+  const ideas = await ctx.req('POST', `/api/messages/${message.json.message.seq}/save-skill`, review);
+  assert.equal(ideas.status, 201);
+  assert.equal(ideas.json.skill.workspace_id, 'ideas');
+  assert.equal(new Set([main.json.file_path, notes.file_path, ideas.json.file_path]).size, 3);
+  const updated = await ctx.req('PUT', '/api/skills/review', {
+    ...review, workspace_id: 'notes', prompt: 'Read the new notes',
+  });
+  assert.equal(updated.status, 200);
+  for (const [workspace_id, prompt] of [['default', 'Read the diff'], ['notes', 'Read the new notes'], ['ideas', 'Read the ideas']]) {
+    const listed = await ctx.req('GET', `/api/skills?workspace=${workspace_id}`);
+    assert.deepEqual(listed.json.skills.map(s => [s.id, s.prompt]), [['review', prompt]]);
+    assert.equal(db.getSkill('review', workspace_id).prompt, prompt);
+    assert.equal((await call('hub_skill_get', { workspace_id, id: 'review' })).prompt, prompt);
+  }
+
+  const sibling = path.join(path.dirname(notes.file_path), 'notes.txt');
+  fs.writeFileSync(sibling, 'keep this');
+  assert.equal((await ctx.req('DELETE', '/api/skills/review?workspace=unknown')).status, 404);
+  assert.equal((await ctx.req('DELETE', '/api/skills/review?workspace=notes')).status, 200);
+  assert.equal(fs.existsSync(notes.file_path), false);
+  assert.equal(fs.readFileSync(sibling, 'utf8'), 'keep this');
+  assert.equal(db.getSkill('review', 'notes'), null);
+  assert.deepEqual((await call('hub_skill_list', { workspace_id: 'notes' })).skills, []);
+  const session = await call('hub_session_start', { workspace_id: 'notes', agent: 'claude' });
+  assert.deepEqual(session.skills_index, []);
+  assert.equal((await call('hub_skill_get', { id: 'review' })).prompt, 'Read the diff');
+  assert.equal((await call('hub_skill_get', { workspace_id: 'ideas', id: 'review' })).prompt, 'Read the ideas');
+});
+
 test('v3.0 Self-improving skills, USER.md/MEMORY.md profiles (caps + disk sync) & 29 MCP tools', async () => {
   const repoDir = makeTempDir('ahub-v3-skills-');
   const fakeHome = makeTempDir('ahub-v3-home-');

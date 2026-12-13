@@ -19,6 +19,45 @@ import { RunnerStore } from '../src/runners/store.mjs';
 import { planUserMcp, readAgyServerMap, readCodexMcp, readOpenCodeMcp } from '../src/runners/user-mcp.mjs';
 import { createHubServer, isMainModule, stripWindowsVerbatimPrefix } from '../src/server.mjs';
 
+test('Upgrading skills preserves saved fields and gives each project its own slash command', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-skills-upgrade-'));
+  const file = path.join(dir, 'room.sqlite');
+  let db = new HubDB(file);
+  t.after(() => {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const original = db.upsertSkill({
+    id: 'review', name: 'Review changes', description: 'Read the diff',
+    prompt: 'Review the current branch', agent: 'claude', mode: 'plan', source: 'workspace-skill',
+  });
+  // Rebuild only this disposable database's skills table as shipped in 4.1.
+  db.db.exec(`
+    ALTER TABLE skills RENAME TO snapshot;
+    CREATE TABLE skills (
+      id TEXT PRIMARY KEY, workspace_id TEXT, name TEXT NOT NULL, description TEXT,
+      prompt TEXT NOT NULL, agent TEXT, mode TEXT, source TEXT, created_at TEXT, updated_at TEXT
+    );
+    INSERT INTO skills SELECT * FROM snapshot;
+    DROP TABLE snapshot;
+    CREATE INDEX idx_skills_workspace ON skills(workspace_id, name);
+  `);
+  db.close();
+  db = new HubDB(file);
+  assert.deepEqual(db.getSkill('review'), original);
+  const second = db.upsertSkill({ workspace_id: 'beta', id: 'review', prompt: 'Review beta' });
+  const changed = db.upsertSkill({ workspace_id: 'beta', id: 'review', prompt: 'Review beta again' });
+  assert.equal(changed.created_at, second.created_at);
+  assert.equal(changed.prompt, 'Review beta again');
+  db.close();
+  db = new HubDB(file);
+  assert.deepEqual(db.listSkills({ workspace_id: 'beta' }), [changed]);
+  assert.deepEqual(db.listSkills({ workspace_id: 'default' }), [original]);
+  assert.equal(db.deleteSkill('review', 'beta'), true);
+  assert.equal(db.deleteSkill('review', 'beta'), false);
+  assert.deepEqual(db.getSkill('review'), original);
+});
+
 test('Existing schedules wait for owner review while new and explicitly resumed schedules keep working', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-cron-upgrade-'));
   const file = path.join(dir, 'room.sqlite');

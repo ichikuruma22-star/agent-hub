@@ -1200,7 +1200,7 @@ export const MCP_TOOLS = [
         mode: { type: 'string', description: 'Optional default mode (e.g. plan, build).' },
         kind: { type: 'string', enum: ['skill', 'command'], description: 'Disk layout when write_disk is true: skill (SKILL.md, default) or command (.md).' },
         workspace_id: { type: 'string', description: 'Optional workspace id (default: default).' },
-        write_disk: { type: 'boolean', description: 'Also write SKILL.md / command .md into workspace .agent-hub/ (default: true when workspace has cwd).' },
+        write_disk: { type: 'boolean', description: 'Also save a file in the project folder or its own room storage (default true).' },
       },
     },
     outputSchema: {
@@ -2520,6 +2520,13 @@ export function mcpCaller(toolName, args = {}, fallback = '', aliases, boundAgen
   return normalizeAgent(id || fallback, aliases);
 }
 
+function skillStorageFor(runtime, wsId) {
+  if (runtime.skillStorage) return runtime.skillStorage(wsId);
+  // Lightweight embedded runtimes may only provide db and config.
+  const primary = runtime.db.getWorkspace(wsId)?.cwd || (wsId === 'default' ? runtime.config.rootDir : '');
+  return { primary, save: data => saveWorkspaceSkill(primary, data) };
+}
+
 export async function executeTool(runtime, toolName, args = {}, defaultAgent = '', signal = null, authCtx = {}) {
   if (authCtx?.actor === 'teammate' && TEAMMATE_FORBIDDEN_TOOLS.has(toolName)) {
     const err = new Error(`Teammate invite sessions cannot invoke privileged tool '${toolName}'`);
@@ -2639,7 +2646,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       let skillsIndex = [];
       try {
         const dbSkills = typeof db.listSkills === 'function' ? db.listSkills({ workspace_id: wsId }) : [];
-        const loadedSkills = await loadWorkspaceSkills(workspaceCwd, dbSkills, {
+        const loadedSkills = await loadWorkspaceSkills(skillStorageFor(runtime, wsId).primary, dbSkills, {
           homeDir: runtime.skillsHomeDir,
           includeExternalSkills: runtime.includeExternalSkills !== false,
         });
@@ -3368,11 +3375,10 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
     case 'hub_skill_list': {
       if (caller && caller !== 'system') db.assertAgentAllowed(caller);
       const wsId = String(args.workspace_id || 'default').trim().toLowerCase() || 'default';
-      const wsRow = db.getWorkspace(wsId);
-      const workspaceCwd = wsRow?.cwd || config.rootDir || '';
+      const storage = skillStorageFor(runtime, wsId);
       const dbSkills = typeof db.listSkills === 'function' ? db.listSkills({ workspace_id: wsId }) : [];
       const includeExternal = args.include_external !== false && runtime.includeExternalSkills !== false;
-      const all = await loadWorkspaceSkills(workspaceCwd, dbSkills, {
+      const all = await loadWorkspaceSkills(storage.primary, dbSkills, {
         homeDir: runtime.skillsHomeDir,
         includeExternalSkills: includeExternal,
       });
@@ -3396,10 +3402,9 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       const target = String(args.id || args.name || '').trim().toLowerCase();
       if (!target) throw statusError(400, 'id is required');
       const wsId = String(args.workspace_id || 'default').trim().toLowerCase() || 'default';
-      const wsRow = db.getWorkspace(wsId);
-      const workspaceCwd = wsRow?.cwd || config.rootDir || '';
+      const storage = skillStorageFor(runtime, wsId);
       const dbSkills = typeof db.listSkills === 'function' ? db.listSkills({ workspace_id: wsId }) : [];
-      const all = await loadWorkspaceSkills(workspaceCwd, dbSkills, {
+      const all = await loadWorkspaceSkills(storage.primary, dbSkills, {
         homeDir: runtime.skillsHomeDir,
         includeExternalSkills: runtime.includeExternalSkills !== false,
       });
@@ -3427,16 +3432,15 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       }
       if (caller && caller !== 'system') db.assertAgentAllowed(caller);
       const wsId = String(args.workspace_id || 'default').trim().toLowerCase() || 'default';
-      const wsRow = db.getWorkspace(wsId);
-      const workspaceCwd = wsRow?.cwd || config.rootDir || '';
+      const storage = skillStorageFor(runtime, wsId);
       const cleanName = String(args.name || args.id || '').trim();
       const cleanPrompt = String(args.prompt || '').trim();
       if (!cleanName || !cleanPrompt) throw statusError(400, 'name and prompt are required');
       const kind = args.kind === 'command' ? 'command' : 'skill';
       let filePath = null;
       let source = 'db';
-      if (args.write_disk !== false && workspaceCwd) {
-        const diskSaved = await saveWorkspaceSkill(workspaceCwd, {
+      if (args.write_disk !== false && storage.primary) {
+        const diskSaved = await storage.save({
           id: args.id || '',
           name: cleanName,
           description: args.description || '',

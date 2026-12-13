@@ -1935,6 +1935,42 @@ function createOwnedHubServer(options, config, roomLock) {
     autoStart: false,
   });
 
+  const isReadOnlyFsError = (err) =>
+    ['EACCES', 'EPERM', 'EROFS'].includes(String(err?.code || '').toUpperCase());
+
+  function resolveWritableWorkspaceCwd(cwd, fallback = config.dataDir) {
+    if (!cwd) return fallback;
+    if (isBundledRuntime && isPathInsideRoot(path.resolve(cwd), path.resolve(config.rootDir))) {
+      return fallback;
+    }
+    return cwd;
+  }
+
+  // A folderless project owns its own commands. It must never borrow the
+  // default project's folder, even if the app bundle is read-only.
+  function skillStorage(wsId) {
+    const ws = db.getWorkspace(wsId);
+    if (!ws || ws.id !== wsId || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(ws.id)) {
+      throw new HttpError(404, 'Project not found');
+    }
+    const fallback = wsId === 'default' ? config.dataDir : path.join(config.dataDir, 'workspaces', 'ws-' + ws.id);
+    const primary = resolveWritableWorkspaceCwd(ws.cwd || (wsId === 'default' ? config.rootDir : ''), fallback);
+    return {
+      primary,
+      fallback,
+      async save(data) {
+        if (primary === fallback) ensureDataDir(primary);
+        try {
+          return await saveWorkspaceSkill(primary, data);
+        } catch (err) {
+          if (!isReadOnlyFsError(err) || path.resolve(primary) === path.resolve(fallback)) throw err;
+          ensureDataDir(fallback);
+          return saveWorkspaceSkill(fallback, data);
+        }
+      },
+    };
+  }
+
   const runtime = {
     db,
     config,
@@ -1945,6 +1981,7 @@ function createOwnedHubServer(options, config, roomLock) {
     automationEngine,
     telegramBridge,
     autoWake,
+    skillStorage,
     skillsHomeDir: options.skillsHomeDir,
     includeExternalSkills: options.includeExternalSkills !== false,
     postAndBroadcast,
@@ -5460,34 +5497,10 @@ function createOwnedHubServer(options, config, roomLock) {
         return res.end(data);
       }
 
-      const isReadOnlyFsError = (err) =>
-        ['EACCES', 'EPERM', 'EROFS'].includes(String(err?.code || '').toUpperCase());
-
-      const resolveWritableWorkspaceCwd = (cwd) => {
-        if (!cwd) return config.dataDir;
-        if (isBundledRuntime && isPathInsideRoot(path.resolve(cwd), path.resolve(config.rootDir))) {
-          return config.dataDir;
-        }
-        return cwd;
-      };
-
-      const saveWorkspaceSkillSafe = async (cwd, skillData) => {
-        const primaryCwd = resolveWritableWorkspaceCwd(cwd);
-        try {
-          return await saveWorkspaceSkill(primaryCwd, skillData);
-        } catch (err) {
-          if (isReadOnlyFsError(err) && path.resolve(primaryCwd) !== path.resolve(config.dataDir)) {
-            ensureDataDir(config.dataDir);
-            return await saveWorkspaceSkill(config.dataDir, skillData);
-          }
-          throw err;
-        }
-      };
-
       // ---------------- v3.0 Self-Improving Skills (/api/skills) ----------------
       if (pathname === '/api/skills' && req.method === 'GET') {
         const wsId = String(urlObj.searchParams.get('workspace') || urlObj.searchParams.get('workspace_id') || 'default').trim().toLowerCase() || 'default';
-        const cwd = resolveWritableWorkspaceCwd(resolveWorktreeRepoRoot(wsId));
+        const cwd = skillStorage(wsId).primary;
         const dbSkills = db.listSkills({ workspace_id: wsId });
         const merged = await loadWorkspaceSkills(cwd, dbSkills, {
           homeDir: options.skillsHomeDir,
@@ -5500,12 +5513,12 @@ function createOwnedHubServer(options, config, roomLock) {
         requireOwner('Creating skills is limited to the owner in the web UI (set AGENT_HUB_API_ADMIN=1 for automation)');
         const body = await readJsonBody(req);
         const wsId = String(body.workspace_id || body.workspace || 'default').trim().toLowerCase() || 'default';
-        const cwd = resolveWorktreeRepoRoot(wsId);
+        const storage = skillStorage(wsId);
         const kind = body.kind === 'command' ? 'command' : 'skill';
         let filePath = null;
         let source = 'db';
-        if (body.write_disk !== false && cwd) {
-          const savedDisk = await saveWorkspaceSkillSafe(cwd, {
+        if (body.write_disk !== false) {
+          const savedDisk = await storage.save({
             id: body.id || '',
             name: body.name || '',
             description: body.description || '',
@@ -5538,12 +5551,12 @@ function createOwnedHubServer(options, config, roomLock) {
           requireOwner('Updating skills is limited to the owner in the web UI (set AGENT_HUB_API_ADMIN=1 for automation)');
           const body = await readJsonBody(req);
           const wsId = String(body.workspace_id || body.workspace || 'default').trim().toLowerCase() || 'default';
-          const cwd = resolveWorktreeRepoRoot(wsId);
+          const storage = skillStorage(wsId);
           const kind = body.kind === 'command' ? 'command' : 'skill';
           let filePath = null;
           let source = body.source || 'db';
-          if (body.write_disk !== false && cwd) {
-            const savedDisk = await saveWorkspaceSkillSafe(cwd, {
+          if (body.write_disk !== false) {
+            const savedDisk = await storage.save({
               id: skillId,
               name: body.name || skillId,
               description: body.description || '',
@@ -5571,17 +5584,13 @@ function createOwnedHubServer(options, config, roomLock) {
         if (req.method === 'DELETE') {
           requireOwner('Deleting skills is limited to the owner in the web UI (set AGENT_HUB_API_ADMIN=1 for automation)');
           const wsId = String(urlObj.searchParams.get('workspace') || urlObj.searchParams.get('workspace_id') || 'default').trim().toLowerCase() || 'default';
-          const cwd = resolveWritableWorkspaceCwd(resolveWorktreeRepoRoot(wsId));
-          const deletedDb = db.deleteSkill(skillId);
+          const { primary, fallback } = skillStorage(wsId);
           let deletedDisk = false;
-          for (const dir of [...new Set([cwd, config.dataDir].filter(Boolean))]) {
-            try {
-              const resDel = await deleteWorkspaceSkill(dir, skillId);
-              if (resDel?.deleted) deletedDisk = true;
-            } catch {
-              /* ignore read-only or missing skill file */
-            }
+          for (const dir of new Set([primary, fallback])) {
+            const result = await deleteWorkspaceSkill(dir, skillId);
+            if (result.deleted) deletedDisk = true;
           }
+          const deletedDb = db.deleteSkill(skillId, wsId);
           if (!deletedDb && !deletedDisk) {
             throw new HttpError(404, `Skill '${skillId}' not found`);
           }
@@ -8008,7 +8017,7 @@ function createOwnedHubServer(options, config, roomLock) {
         const body = await readJsonBody(req).catch(() => ({}));
         const chRow = db.getChannel(msg.channel);
         const wsId = String(body.workspace_id || body.workspace || chRow?.workspace_id || 'default').trim().toLowerCase() || 'default';
-        const cwd = resolveWorktreeRepoRoot(wsId);
+        const storage = skillStorage(wsId);
         const kind = body.kind === 'command' ? 'command' : 'skill';
         const name = String(body.name || msg.subject || `skill-${seq}`).trim().slice(0, 120);
         const description = String(body.description || `Saved from #${seq} in #${msg.channel}`).trim().slice(0, 300);
@@ -8028,7 +8037,7 @@ function createOwnedHubServer(options, config, roomLock) {
         }
         if (!promptText) throw new HttpError(400, 'Message has no content to save as skill');
 
-        const savedDisk = await saveWorkspaceSkillSafe(cwd, {
+        const savedDisk = await storage.save({
           id: body.id || '',
           name,
           description,

@@ -13,6 +13,7 @@ All notable changes to Agent Hub are documented here.
 - Schedules saved before this update stay paused until you review them. In Full mode, open **Routines**, check the time and action, then choose **Enable schedule**. Missed runs stay skipped. File watchers and manual runs keep their settings.
 
 ### Fixed
+- Two projects can keep different versions of the same slash command. Projects without a folder save skills in their own room storage. Deleting a skill leaves neighboring notes and scripts in place.
 - Routines, run history and skills follow the selected project. Unfinished forms stay in the current window through refreshes, tab changes and project switches. Failed runs show their errors alongside any output.
 - Routines that request a Git worktree stop if it cannot be created. Shell commands now honor this choice too.
 - On short phone screens, tap the recipient count to review everyone without hiding Send. Opening a comparison dismisses the keyboard and closing it returns to chat.

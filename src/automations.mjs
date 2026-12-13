@@ -495,6 +495,7 @@ export async function saveWorkspaceSkill(
   const cleanMode = String(mode || '').trim().slice(0, 32);
 
   const fmLines = ['---', `name: ${formatYamlValue(cleanName)}`];
+  if (normalizeSkillId(cleanName) !== slug) fmLines.push(`id: ${slug}`);
   if (cleanDesc) fmLines.push(`description: ${formatYamlValue(cleanDesc)}`);
   if (cleanAgent) fmLines.push(`agent: ${formatYamlValue(cleanAgent)}`);
   if (cleanMode) fmLines.push(`mode: ${formatYamlValue(cleanMode)}`);
@@ -534,13 +535,22 @@ export async function deleteWorkspaceSkill(cwd, rawId) {
   const cmdFile = path.join(resolvedCwd, '.agent-hub', 'commands', `${slug}.md`);
   const skillDir = path.join(resolvedCwd, '.agent-hub', 'skills', slug);
   let deleted = false;
-  if (await fsp.access(cmdFile).then(() => true).catch(() => false)) {
-    await fsp.rm(cmdFile, { force: true });
+  const skillFile = path.join(skillDir, 'SKILL.md');
+  for (const file of [cmdFile, skillFile]) {
+    try {
+      await fsp.unlink(file);
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      throw err;
+    }
     deleted = true;
-  }
-  if (await fsp.access(path.join(skillDir, 'SKILL.md')).then(() => true).catch(() => false)) {
-    await fsp.rm(skillDir, { recursive: true, force: true });
-    deleted = true;
+    // A skill can have hand-written notes, scripts and other sibling files.
+    // Only remove its folder when empty.
+    if (file === skillFile) {
+      await fsp.rmdir(skillDir).catch(err => {
+        if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(err.code)) throw err;
+      });
+    }
   }
   return { ok: true, id: slug, deleted };
 }
