@@ -26,6 +26,7 @@ import { AgentBusBridge } from '../src/bridge.mjs';
 import { VERSION } from '../src/config.mjs';
 import { HubDB, USER_PROFILE_CHAR_CAP, WORKSPACE_MEMORY_CHAR_CAP } from '../src/db.mjs';
 import { MCP_TOOLS } from '../src/mcp-core.mjs';
+import { Keychain, memoryBackend } from '../src/runners/keychain.mjs';
 import { createHubServer } from '../src/server.mjs';
 import {
   SUPPORTED_SETUP_CLIENTS,
@@ -80,6 +81,7 @@ async function startTestHub(extraOpts = {}) {
     bridgeEnabled: false,
     runnersEnabled: extraOpts.runnersEnabled ?? false,
     seed: extraOpts.seed ?? false,
+    secretKeychain: new Keychain({ backend: memoryBackend() }),
     ...extraOpts,
   });
   const info = await hub.listen();
