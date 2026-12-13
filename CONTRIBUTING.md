@@ -17,11 +17,23 @@ Run an isolated instance on a custom port and temporary data directory so you do
 AGENT_HUB_PORT=18799 AGENT_HUB_DATA_DIR=./data-dev node --no-warnings src/server.mjs
 ```
 
-Run the complete test suite:
+Run the zero-dependency test suite
 
 ```bash
 npm test
 ```
+
+## Browser checks
+
+Full CI runs also open a temporary room in Chromium and WebKit. These tests check same-name mentions, blind comparisons and scrolling with a phone keyboard open. To run them locally from the repository root, install Playwright in the test directory.
+
+```bash
+npm install --prefix test/browser --no-save --no-package-lock --ignore-scripts --no-fund --no-audit playwright@1.63.0
+node test/browser/node_modules/playwright/cli.js install --only-shell chromium webkit
+node --no-warnings --test test/browser/room.mjs
+```
+
+On Linux, add `--with-deps` to the browser install command if system libraries are missing. The browsers use an isolated test database and in-memory keychain. No provider credentials or running hub are required.
 
 ## Quality reports
 

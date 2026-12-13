@@ -118,6 +118,26 @@ jobs:
           path: ${{ runner.temp }}/quality.json
           if-no-files-found: error
 
+  room-ui:
+    name: Room UI (Chromium and WebKit)
+    needs: [changes]
+    if: needs.changes.outputs.all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install test-only browsers
+        run: |
+          npm install --prefix test/browser --no-save --no-package-lock --ignore-scripts --no-fund --no-audit playwright@1.63.0
+          node test/browser/node_modules/playwright/cli.js install --with-deps --only-shell chromium webkit
+      - name: Exercise a temporary room at phone sizes
+        run: node --no-warnings --test test/browser/room.mjs
+
   test:
     needs: [changes]
     if: needs.changes.outputs.all == 'true'

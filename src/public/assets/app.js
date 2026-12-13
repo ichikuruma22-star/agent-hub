@@ -1217,7 +1217,7 @@ function syncArchivedComposer() {
     note = document.createElement('div');
     note.id = 'archivedNote';
     note.className = 'composer-archived-note';
-    $('composerWrap').prepend(note);
+    $('composerContext').prepend(note);
   }
   if (note) {
     note.classList.toggle('hidden', !archived);
@@ -8037,7 +8037,11 @@ async function openThread(seq, { refresh = false } = {}) {
     $('threadMode').classList.remove('hidden');
     renderThreadDrawer();
     applyRightPanelWidth({ expand: isCompareThreadWide() });
-    if (window.innerWidth <= 1120) openRightDrawer();
+    if (!refresh && window.innerWidth <= 1120) {
+      openRightDrawer();
+      // Release the room keyboard so the new comparison is visible.
+      $('threadTitle').focus({ preventScroll: true });
+    }
   } catch (err) {
     if (request !== threadRequest) return;
     requestedThread = state.threadSeq;
@@ -9457,7 +9461,10 @@ async function sendCurrentMessage() {
   } finally {
     sendingMessage = false;
     syncArchivedComposer();
-    $('msgInput').focus();
+    if (sameRoom() && state.view === 'chat' && !$('rightPanel').classList.contains('open') &&
+        [document.body, $('sendBtn'), $('msgInput')].includes(document.activeElement)) {
+      $('msgInput').focus();
+    }
   }
 }
 
@@ -9484,6 +9491,7 @@ function composerRecipients(body) {
   });
 }
 
+let lastNotifyPreview = '';
 /** The preview and the submitted draft share one recipient calculation. */
 function updateNotifyBar() {
   const bar = $('notifyBar');
@@ -9504,8 +9512,20 @@ function updateNotifyBar() {
   const blindHint = missingForBlind
     ? `<span class="notify-blind-hint" role="status">${escHtml(plan.hint)}</span>`
     : '';
-  const html = renderNotifyBar(result, { uiMode: state.uiMode }) + blindControlHtml + blindHint;
-  bar.innerHTML = html;
+  const preview = renderNotifyBar(result, { uiMode: state.uiMode });
+  const count = new Set([...result.recipients, ...result.everyoneTargets].map((r) => r.id)).size;
+  // On a short phone, leave space for Send and keep blind mode one tap away.
+  // Any warning still takes precedence over the compact recipient preview.
+  const summary = count > 1
+    ? `<button type="button" class="notify-count btn-secondary btn-xs" data-toggle-notify-list aria-controls="notifyList" aria-expanded="false">${result.everyone ? 'Everyone · ' : ''}${count} recipients ${iconSvg('chevronDown')}</button>`
+    : '';
+  const html = summary
+    ? `${summary}<div class="notify-list" id="notifyList">${preview}</div>${blindControlHtml}${blindHint}`
+    : preview + blindControlHtml + blindHint;
+  if (html !== lastNotifyPreview) {
+    bar.innerHTML = html;
+    lastNotifyPreview = html;
+  }
   state.blindNeedsAgents = missingForBlind;
   $('sendBtn').disabled = missingForBlind || $('msgInput').disabled || sendingMessage;
   bar.classList.toggle('hidden', !html || state.popupMode === 'mention');
@@ -12417,8 +12437,19 @@ function bindEvents() {
     }
   });
   $('closeRosterBtn').addEventListener('click', closeMobileDrawers);
-  $('drawerBackdrop').addEventListener('click', closeMobileDrawers);
-  $('closeThreadBtn').addEventListener('click', closeThread);
+  function dismissThread() {
+    const seq = state.threadSeq;
+    closeThread();
+    if (window.innerWidth > 1120) return;
+    closeMobileDrawers();
+    const origin = $('messageList').querySelector(`.thread-pill[data-open-thread="${Number(seq)}"]`);
+    (origin || $('rosterToggleBtn')).focus({ preventScroll: true });
+  }
+  $('drawerBackdrop').addEventListener('click', () => {
+    if (state.threadSeq && $('rightPanel').classList.contains('open')) dismissThread();
+    else closeMobileDrawers();
+  });
+  $('closeThreadBtn').addEventListener('click', dismissThread);
   $('threadHandoffBtn').addEventListener('click', () => openHandoffDialog());
   $('closeKitchenBtn').addEventListener('click', closeKitchenInspector);
 
@@ -13880,7 +13911,21 @@ function bindEvents() {
       showToast(err.message, 'error');
     }
   });
+  // WebKit blurs the textarea before a button click. Reopening the bottom
+  // tabs mid-tap would move the target out from under the pointer.
+  $('composerWrap').addEventListener('mousedown', (e) => {
+    if (e.button === 0 && document.activeElement === $('msgInput') &&
+        e.target.closest('#notifyBar button, .composer-editor-shell button') &&
+        window.matchMedia('(max-width: 780px) and (max-height: 440px)').matches) {
+      e.preventDefault();
+    }
+  });
   $('notifyBar').addEventListener('click', async (e) => {
+    const countBtn = e.target.closest('[data-toggle-notify-list]');
+    if (countBtn) {
+      countBtn.setAttribute('aria-expanded', String(countBtn.getAttribute('aria-expanded') !== 'true'));
+      return;
+    }
     const blindToggleBtn = e.target.closest('[data-toggle-blind-compose]');
     if (blindToggleBtn) {
       state.blindCompose = !state.blindCompose;

@@ -687,79 +687,81 @@
 
       <!-- COMPOSER -->
       <div id="composerWrap" class="composer-wrap">
-        <div id="relayGateBanner" class="relay-gate-banner hidden" role="region" aria-label="Pending agent relays"></div>
-        <div id="roomActivity" class="room-activity hidden" role="group" aria-label="Current activity in this room"></div>
-        <div id="promptQueueStrip" class="prompt-queue-strip hidden" data-dev-only="1" aria-label="Queued follow-up prompts"></div>
-        <div id="kitchenBar" class="kitchen-bar-wrap hidden" aria-label="Active runner controls"></div>
-        <div id="diffChipsBar" class="diff-chips-bar hidden" aria-label="Attached diff review comments"></div>
-        <div id="replyBanner" class="reply-banner hidden">
-          <span id="replyText">Replying to #</span>
-          <button type="button" id="cancelReplyBtn" class="btn-secondary btn-xs">Cancel</button>
-        </div>
-
-        <div id="composerOptions" class="composer-options hidden">
-          <div id="mentionChipBar" class="mention-bar" aria-label="Quick mention agents"></div>
-          <div class="composer-controls">
-            <label class="sr-only" for="senderSelect" data-dev-only="1">Post as</label>
-            <select id="senderSelect" class="field-select compact" data-dev-only="1" title="Send as agent"></select>
-
-            <label class="sr-only" for="postChannelSelect">Target channel</label>
-            <select id="postChannelSelect" class="field-select compact hidden" title="Target channel"></select>
-
-            <label class="sr-only" for="kindSelect" data-dev-only="1">Message category</label>
-            <select id="kindSelect" class="field-select compact" data-dev-only="1" title="Message category">
-              <option value="chat">chat</option>
-              <option value="proposal">proposal</option>
-              <option value="handoff">handoff</option>
-              <option value="decision">decision</option>
-              <option value="status">status</option>
-              <option value="alert">alert</option>
-            </select>
-
-            <input id="subjectInput" class="field-input compact flex-1" type="text" placeholder="Optional subject…" maxlength="240" />
-
-            <label class="composer-ack-toggle" data-dev-only="1" title="Require explicit acknowledgement from mentioned agents">
-              <input id="reqAckToggle" type="checkbox" />
-              <span>Require ack</span>
-            </label>
-
-            <label class="sr-only" for="deliveryModeSelect" data-dev-only="1">Delivery mode</label>
-            <select id="deliveryModeSelect" class="field-select compact" data-dev-only="1" title="Follow-up delivery mode when an agent is working">
-              <option value="steer">Steer</option>
-              <option value="queue">Queue</option>
-            </select>
-
-            <button type="button" id="toggleFilesBtn" class="btn-secondary btn-xs" data-dev-only="1" title="Attach file paths">
-              <span data-icon="paperclip"></span>
-              <span>Files</span>
-            </button>
+        <div class="composer-context" id="composerContext">
+          <div id="relayGateBanner" class="relay-gate-banner hidden" role="region" aria-label="Pending agent relays"></div>
+          <div id="roomActivity" class="room-activity hidden" role="group" aria-label="Current activity in this room"></div>
+          <div id="promptQueueStrip" class="prompt-queue-strip hidden" data-dev-only="1" aria-label="Queued follow-up prompts"></div>
+          <div id="kitchenBar" class="kitchen-bar-wrap hidden" aria-label="Active runner controls"></div>
+          <div id="diffChipsBar" class="diff-chips-bar hidden" aria-label="Attached diff review comments"></div>
+          <div id="replyBanner" class="reply-banner hidden">
+            <span id="replyText">Replying to #</span>
+            <button type="button" id="cancelReplyBtn" class="btn-secondary btn-xs">Cancel</button>
           </div>
-        </div>
 
-        <div id="filesRow" class="files-row hidden" data-dev-only="1">
-          <input id="filesInput" class="field-input compact flex-1" type="text" placeholder="Comma-separated file paths (e.g. src/server.mjs, test/e2e.test.mjs)" />
-        </div>
+          <div id="composerOptions" class="composer-options hidden">
+            <div id="mentionChipBar" class="mention-bar" aria-label="Quick mention agents"></div>
+            <div class="composer-controls">
+              <label class="sr-only" for="senderSelect" data-dev-only="1">Post as</label>
+              <select id="senderSelect" class="field-select compact" data-dev-only="1" title="Send as agent"></select>
 
-        <div id="notifyBar" class="notify-bar hidden" aria-live="polite"></div>
+              <label class="sr-only" for="postChannelSelect">Target channel</label>
+              <select id="postChannelSelect" class="field-select compact hidden" title="Target channel"></select>
 
-        <dialog id="screenshotDialog" class="modal-dialog screenshot-dialog" aria-label="Full-size screenshot">
-          <div class="screenshot-dialog-bar">
-            <a id="downloadScreenshot" class="btn-secondary btn-xs" href="#" download="screenshot.png">Download</a>
-            <form method="dialog"><button class="btn-secondary btn-xs" autofocus>Close</button></form>
+              <label class="sr-only" for="kindSelect" data-dev-only="1">Message category</label>
+              <select id="kindSelect" class="field-select compact" data-dev-only="1" title="Message category">
+                <option value="chat">chat</option>
+                <option value="proposal">proposal</option>
+                <option value="handoff">handoff</option>
+                <option value="decision">decision</option>
+                <option value="status">status</option>
+                <option value="alert">alert</option>
+              </select>
+
+              <input id="subjectInput" class="field-input compact flex-1" type="text" placeholder="Optional subject…" maxlength="240" />
+
+              <label class="composer-ack-toggle" data-dev-only="1" title="Require explicit acknowledgement from mentioned agents">
+                <input id="reqAckToggle" type="checkbox" />
+                <span>Require ack</span>
+              </label>
+
+              <label class="sr-only" for="deliveryModeSelect" data-dev-only="1">Delivery mode</label>
+              <select id="deliveryModeSelect" class="field-select compact" data-dev-only="1" title="Follow-up delivery mode when an agent is working">
+                <option value="steer">Steer</option>
+                <option value="queue">Queue</option>
+              </select>
+
+              <button type="button" id="toggleFilesBtn" class="btn-secondary btn-xs" data-dev-only="1" title="Attach file paths">
+                <span data-icon="paperclip"></span>
+                <span>Files</span>
+              </button>
+            </div>
           </div>
-          <div id="fullScreenshot"></div>
-        </dialog>
-        <div id="fileAttachDraft" class="file-attach-draft hidden" aria-label="Attached files"></div>
-        <div id="screenshotDraft" class="screenshot-draft hidden">
-          <span id="screenshotPreview"></span>
-          <span id="screenshotStatus" aria-live="polite"></span>
-          <button type="button" id="removeScreenshot" class="btn-secondary btn-xs">Clear images</button>
-        </div>
-        <input id="screenshotFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.log,.pdf,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.go,.sol,.html,.css,.yml,.yaml,.toml,.sql" multiple hidden />
-        <div id="voiceLivePill" class="voice-live-pill" role="status" aria-live="polite" hidden>
-          <span class="voice-live-dot" aria-hidden="true"></span>
-          <span id="voiceLiveText" class="voice-live-text">Listening…</span>
-          <button type="button" id="voiceStopBtn" class="btn-secondary btn-xs">Stop</button>
+
+          <div id="filesRow" class="files-row hidden" data-dev-only="1">
+            <input id="filesInput" class="field-input compact flex-1" type="text" placeholder="Comma-separated file paths (e.g. src/server.mjs, test/e2e.test.mjs)" />
+          </div>
+
+          <div id="notifyBar" class="notify-bar hidden" aria-live="polite"></div>
+
+          <dialog id="screenshotDialog" class="modal-dialog screenshot-dialog" aria-label="Full-size screenshot">
+            <div class="screenshot-dialog-bar">
+              <a id="downloadScreenshot" class="btn-secondary btn-xs" href="#" download="screenshot.png">Download</a>
+              <form method="dialog"><button class="btn-secondary btn-xs" autofocus>Close</button></form>
+            </div>
+            <div id="fullScreenshot"></div>
+          </dialog>
+          <div id="fileAttachDraft" class="file-attach-draft hidden" aria-label="Attached files"></div>
+          <div id="screenshotDraft" class="screenshot-draft hidden">
+            <span id="screenshotPreview"></span>
+            <span id="screenshotStatus" aria-live="polite"></span>
+            <button type="button" id="removeScreenshot" class="btn-secondary btn-xs">Clear images</button>
+          </div>
+          <input id="screenshotFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.csv,.log,.pdf,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.go,.sol,.html,.css,.yml,.yaml,.toml,.sql" multiple hidden />
+          <div id="voiceLivePill" class="voice-live-pill" role="status" aria-live="polite" hidden>
+            <span class="voice-live-dot" aria-hidden="true"></span>
+            <span id="voiceLiveText" class="voice-live-text">Listening…</span>
+            <button type="button" id="voiceStopBtn" class="btn-secondary btn-xs">Stop</button>
+          </div>
         </div>
         <div class="composer-editor-shell">
           <div id="mentionPopup" class="mention-popup hidden" role="listbox" aria-label="Mention and command suggestions"></div>
@@ -862,7 +864,7 @@
       <div id="threadMode" class="right-panel-body hidden">
         <div class="panel-head">
           <div>
-            <h2 id="threadTitle" class="panel-title">Thread</h2>
+            <h2 id="threadTitle" class="panel-title" tabindex="-1">Thread</h2>
             <p id="threadSub" class="panel-sub"></p>
           </div>
           <button type="button" id="threadSaveBtn" class="ghost-icon-btn" aria-label="Save thread" aria-pressed="false" hidden><span data-icon="bookmark"></span></button>
@@ -880,7 +882,7 @@
             <span id="threadScreenshotStatus" aria-live="polite"></span>
             <button type="button" id="removeThreadScreenshot" class="btn-secondary btn-xs">Clear images</button>
           </div>
-          <textarea id="threadReplyInput" class="composer-box compact-box" rows="2" placeholder="Reply in thread… (Enter to send, paste screenshots)"></textarea>
+          <textarea id="threadReplyInput" class="composer-box compact-box" rows="2" aria-label="Reply in thread" placeholder="Reply in thread…" title="Enter to send. Paste screenshots to attach them."></textarea>
           <div class="thread-composer-foot">
             <span id="threadReplyAs" class="mono-meta"></span>
             <input id="threadImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />

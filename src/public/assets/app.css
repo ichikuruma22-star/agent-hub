@@ -2695,6 +2695,10 @@ svg.icon {
   font-size: 12px;
 }
 .notify-bar.has-problem { border-color: var(--amber-border); }
+.notify-list { display: contents; }
+.notify-bar .notify-count { display: none; }
+.notify-bar > :is(.notify-chip, .notify-problem),
+.notify-list > :is(.notify-chip, .notify-problem) { max-width: 100%; overflow-wrap: anywhere; }
 .notify-label { color: var(--text-muted); font-weight: 600; }
 .notify-chip {
   display: inline-flex;
@@ -7758,11 +7762,50 @@ svg.icon {
   }
 }
 
-/* Preserve room for messages when the keyboard reduces the available height. */
+/* The editor and Send stay outside the scrollable draft details. */
+.composer-context { display: contents; }
+@media (max-width: 780px) {
+  .thread-composer .composer-box { min-height: 44px; max-height: min(130px, 25dvh); font-size: 16px; }
+  .thread-composer-foot button, #threadMode .panel-head button { min-height: 40px; min-width: 40px; }
+  .thread-composer-foot .mono-meta { min-width: 0; overflow-wrap: anywhere; }
+  .composer-context {
+    display: block;
+    max-height: min(34dvh, 260px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+}
 @media (max-width: 780px) and (max-height: 440px) {
-  .app-shell:has(#msgInput:focus) :is(.mobile-bottom-nav, #roomParticipants) { display: none; }
-  .composer-wrap:has(#msgInput:focus) { padding-block: 6px; }
-  .composer-editor-shell #msgInput:focus { padding-block: 6px; max-height: clamp(44px, 20dvh, 74px); }
+  .app-shell:has(.composer-wrap:focus-within) :is(.mobile-bottom-nav, #roomParticipants) { display: none; }
+  .composer-wrap:focus-within { padding-block: 6px; }
+  .composer-wrap:focus-within .composer-context { max-height: clamp(44px, 24dvh, 102px); }
+  .composer-editor-shell #msgInput { padding-block: 6px; max-height: clamp(44px, 20dvh, 74px); }
+  .composer-context .notify-bar { padding: 2px 4px; margin: 0 0 4px; gap: 4px; }
+  .notify-bar:not(.has-problem) .notify-count {
+    display: inline-flex;
+    justify-content: space-between;
+    flex: 1;
+    min-height: 36px;
+  }
+  .notify-bar:not(.has-problem) .notify-count[aria-expanded="false"] + .notify-list { display: none; }
+  .composer-wrap:focus-within .composer-context:has(.notify-count[aria-expanded="true"]) {
+    max-height: clamp(44px, 100dvh - 172px, 160px);
+  }
+  .notify-count[aria-expanded="true"] .icon { transform: rotate(180deg); }
+  .notify-bar:not(.has-problem) .notify-count + .notify-list {
+    order: 1;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .notify-bar:not(.has-problem) .notify-count[aria-expanded="true"] + .notify-list { display: flex; }
+  .notify-bar:not(.has-problem) .notify-count + .notify-list .notify-label { display: none; }
+  .notify-list .notify-chip { padding-inline: 4px; }
+  .notify-bar .notify-blind-toggle { min-height: 36px; }
+  .notify-bar .notify-blind-pill { white-space: normal; }
+  .notify-bar .notify-blind-hint, .notify-bar .notify-problem,
+  .notify-bar .notify-blocked { order: -1; }
 }
 
 /* Mission Card inline Simple/Full footer & Playbook section groupings */
