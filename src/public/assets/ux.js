@@ -888,6 +888,11 @@ export function mergeBlindRoundIntoMessages(messages = [], payload = {}, { revea
   };
 }
 
+// Check the timestamp as well as the server flag. A lease can expire between refreshes.
+export function isActiveClaim(claim) {
+  return claim?.status === 'active' && !claim.expired && formatLeaseExpiry(claim.expires_at).tone !== 'expired';
+}
+
 /**
  * Format a file-lease expiry timestamp into a live countdown label + semantic tone.
  * - No expiry -> { text: 'No expiry', tone: 'neutral' }

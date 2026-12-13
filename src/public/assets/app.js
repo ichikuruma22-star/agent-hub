@@ -273,6 +273,7 @@ const state = {
   notifiedEventKeys: new Set(),
   boardMessages: [],
   boardClaims: [],
+  chatNeedsRefresh: false,
   boardFindings: [],
   radarFilterAgent: 'all',
   attention: null,
@@ -889,6 +890,18 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
     state.usageData = null;
     state.usageWindows = null;
     state.needsYou = null;
+    state.messages = [];
+    state.claims = [];
+    state.findings = [];
+    state.ledgerHandoffs = [];
+    state.boardClaims = [];
+    state.boardMessages = [];
+    state.boardFindings = [];
+    state.boardJobFormOpen = false;
+    state.radarFilterAgent = 'all';
+    state.chatNeedsRefresh = true;
+    state.editingSeq = null;
+    $('messageList').replaceChildren();
     if ($('rosterSearch')) $('rosterSearch').value = '';
     renderNeedsYouPill();
     renderNeedsYouDrawerUI();
@@ -924,6 +937,8 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
   renderChannels();
   updateHeader();
   restoreChannelDraft(composerChannel());
+  if (state.view === 'board') renderBoard();
+  if (state.view === 'radar') renderRadar();
 
   if (load) {
     if (state.view === 'board') await loadBoardData();
@@ -1755,12 +1770,13 @@ function selectChannel(nextChannel, { resetPinned = true } = {}) {
   populateAgentControls();
   renderKitchenInspectorUI();
   restoreChannelDraft(composerChannel());
-  loadMessages();
+  const messages = loadMessages();
   loadReachability().catch(() => {});
   loadChannelMembers().catch(() => {});
   loadGitStatus().catch(() => {});
   if (state.diffOpen || state.splitMode === 'diff') refreshDiffDrawer().catch(() => {});
   if (state.terminalOpen || state.splitMode === 'terminal') loadTerminalData().catch(() => {});
+  return messages;
 }
 
 function markAllChannelsRead() {
@@ -2656,6 +2672,7 @@ async function loadReachability({ refreshConfig = false } = {}) {
       }
       syncAutoWakeRailControls();
       renderRoster();
+      if (state.view === 'board') renderBoard();
       updateNotifyBar();
       syncVisibleMessageWakeBars();
       scheduleWakeNudges();
@@ -4089,11 +4106,13 @@ function renderRadar() {
 
 async function loadRadarData() {
   try {
-    const wsQs = encodeURIComponent(state.workspaceId || 'default');
+    const workspace = state.workspaceId;
+    const wsQs = encodeURIComponent(workspace || 'default');
     const [claimsRes, msgsRes] = await Promise.all([
       api(`/api/claims?status=all&workspace_id=${wsQs}`),
       api(`/api/messages?limit=60&mark_read=false&workspace_id=${wsQs}`),
     ]);
+    if (workspace !== state.workspaceId) return;
     state.boardClaims = claimsRes.claims || [];
     state.boardMessages = msgsRes.messages || [];
   } catch {
@@ -7404,7 +7423,10 @@ async function openKitchenInspector(agentId) {
 
   const snap = runnerSnapshot();
   const isManaged = snap.agents.some((a) => a.config.id === agentId);
-  const tasks = [api(`/api/claims?status=all&workspace_id=${encodeURIComponent(state.workspaceId)}`).then((d) => { state.boardClaims = d.claims || []; }).catch(() => {})];
+  const workspace = state.workspaceId;
+  const tasks = [api(`/api/claims?status=all&workspace_id=${encodeURIComponent(workspace)}`).then((d) => {
+    if (workspace === state.workspaceId) state.boardClaims = d.claims || [];
+  }).catch(() => {})];
   if (isManaged) {
     tasks.push(
       api(`/api/runner/runs?agent=${encodeURIComponent(agentId)}&limit=15`)
@@ -7444,6 +7466,7 @@ function updateBoardBadge() {
   updateDocumentTitle();
 }
 
+let lastBoardHtml = null;
 function renderBoard() {
   updateBoardBadge();
   if (state.view !== 'board') return;
@@ -7458,8 +7481,12 @@ function renderBoard() {
     messages: state.boardMessages.length ? state.boardMessages : state.messages,
     findings: state.boardFindings.length ? state.boardFindings : state.findings,
     defaultHuman: state.publicConfig.defaultHuman || 'human',
+    viewer: state.currentSender || state.publicConfig.defaultHuman || 'human',
+    reachability: state.reachability,
   });
-  $('viewBoard').innerHTML = renderBoardView(model, {
+  const board = $('viewBoard');
+  const html = renderBoardView(model, {
+    channelLabel,
     defaultHuman: state.publicConfig.defaultHuman || 'human',
     runnersEnabled: snap.enabled,
     paused: snap.paused,
@@ -7470,12 +7497,30 @@ function renderBoard() {
     selectedJobId: state.boardJobLogsId || null,
     selectedJobLogs: state.boardJobLogs || null,
   });
+
+  if (lastBoardHtml === html) return;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  // Status changes arrive while people are typing. Keep their draft and open sections.
+  const section = (el) => el.closest('.board-col')?.querySelector('h4')?.textContent || el.className;
+  const expanded = new Set([...board.querySelectorAll('details[open]')].map(section));
+  for (const el of template.content.querySelectorAll('details')) el.open = expanded.has(section(el));
+  const form = board.querySelector('#boardJobForm');
+  const active = document.activeElement;
+  const restoreFocus = form?.contains(active);
+  if (form) template.content.querySelector('#boardJobForm')?.replaceWith(form);
+  board.replaceChildren(template.content);
+  lastBoardHtml = html;
+  if (restoreFocus && active.isConnected) active.focus({ preventScroll: true });
 }
 
+let boardRequest = 0;
 async function loadBoardData() {
+  const request = ++boardRequest;
+  const workspace = state.workspaceId;
   try {
     const snap = runnerSnapshot();
-    const wsQs = encodeURIComponent(state.workspaceId || 'default');
+    const wsQs = encodeURIComponent(workspace || 'default');
     const [claimsRes, msgsRes, findingsRes, usageRes, sysRes, jobsRes] = await Promise.all([
       api(`/api/claims?status=all&workspace_id=${wsQs}`),
       api(`/api/messages?limit=60&mark_read=false&workspace_id=${wsQs}`),
@@ -7484,6 +7529,7 @@ async function loadBoardData() {
       snap.enabled ? api('/api/runner/system').catch(() => null) : Promise.resolve(null),
       snap.enabled ? api('/api/runner/jobs').catch(() => null) : Promise.resolve(null),
     ]);
+    if (request !== boardRequest || workspace !== state.workspaceId) return;
     state.boardClaims = claimsRes.claims || [];
     state.boardMessages = msgsRes.messages || [];
     state.boardFindings = findingsRes.findings || [];
@@ -7505,7 +7551,7 @@ function renderThreadDrawer() {
   const rs = messageRenderState();
   $('threadTitle').textContent = `Thread #${root.seq}`;
   $('threadHandoffBtn').classList.toggle('hidden', isTeammateSession() || Boolean(root.deleted_at));
-  $('threadSub').textContent = `#${root.channel} · ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}`;
+  $('threadSub').textContent = `#${channelLabel(root.channel)} · ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}`;
   $('threadReplyAs').textContent = `Replying as @${state.currentSender}`;
   const compareTargets = getCompareTargets(root);
   const blindRound = getBlindRound(root);
@@ -7760,8 +7806,12 @@ async function loadOverview() {
   updateHeader();
 }
 
+let feedRequest = 0;
 async function loadMessages({ beforeSeq = null, appendOlder = false } = {}) {
-  const qs = new URLSearchParams({ limit: '60', mark_read: 'false', workspace_id: state.workspaceId || 'default' });
+  const request = appendOlder ? feedRequest : ++feedRequest;
+  const { workspaceId, channel } = state;
+  if (!appendOlder) state.chatNeedsRefresh = false;
+  const qs = new URLSearchParams({ limit: '60', mark_read: 'false', workspace_id: workspaceId || 'default' });
   if (state.channel !== 'all') qs.set('channel', state.channel);
   if (state.kindFilter !== 'all') qs.set('kind', state.kindFilter);
   if (state.pinnedOnly) qs.set('pinned', 'true');
@@ -7770,6 +7820,7 @@ async function loadMessages({ beforeSeq = null, appendOlder = false } = {}) {
   if (beforeSeq != null) qs.set('before_seq', String(beforeSeq));
 
   const data = await api(`/api/messages?${qs.toString()}`);
+  if (request !== feedRequest || workspaceId !== state.workspaceId || channel !== state.channel) return;
   rememberRoomAuthors(data.messages || []);
   state.latestSeq = Math.max(state.latestSeq, data.latest_seq || 0);
   state.hasMoreMessages = Boolean(data.has_more);
@@ -7824,6 +7875,7 @@ async function loadClaims() {
     api(`/api/claims?${qs.toString()}`),
     api(`/api/claims/ready?${readyQs.toString()}`).catch(() => null),
   ]);
+  if (wsId !== (state.workspaceId || 'default')) return;
   const readyList = Array.isArray(readyRes?.claims)
     ? readyRes.claims
     : Array.isArray(readyRes?.ready)
@@ -7889,7 +7941,8 @@ async function loadLedgerSecrets() {
 }
 
 async function loadFindings() {
-  const qs = new URLSearchParams({ workspace_id: state.workspaceId || 'default' });
+  const workspace = state.workspaceId;
+  const qs = new URLSearchParams({ workspace_id: workspace || 'default' });
   const proj = $('findingProjectFilter').value;
   const kind = $('findingKindFilter').value;
   const status = $('findingStatusFilter').value;
@@ -7912,6 +7965,7 @@ async function loadFindings() {
     state.ledgerTab === 'handoffs' || state.ledgerHandoffs.length === 0
       ? api(`/api/messages?limit=80&mark_read=false&workspace_id=${encodeURIComponent(state.workspaceId || 'default')}`)
           .then((r) => {
+            if (workspace !== state.workspaceId) return;
             const q = state.search.trim().toLowerCase();
             state.ledgerHandoffs = (r?.messages || [])
               .filter((m) => m && !m.deleted_at && ['handoff', 'proposal', 'decision'].includes(String(m.kind || '').toLowerCase()))
@@ -7926,6 +7980,7 @@ async function loadFindings() {
           .catch(() => {})
       : Promise.resolve(),
   ]);
+  if (workspace !== state.workspaceId) return;
   state.findings = data.findings || [];
   if (data.projects) {
     state.projects = data.projects;
@@ -8023,7 +8078,13 @@ function switchView(view) {
   renderChannels();
   updateHeader();
   renderAttention();
-  if (view === 'chat') renderPlaybookStrip();
+  if (view === 'chat') {
+    renderPlaybookStrip();
+    // Room selection may start the feed request itself before this microtask.
+    if (state.chatNeedsRefresh) queueMicrotask(() => {
+      if (state.view === 'chat' && state.chatNeedsRefresh) loadMessages().catch((err) => showToast(err.message, 'error'));
+    });
+  }
   if (view === 'board') loadBoardData();
   if (view === 'radar') loadRadarData();
   if (view === 'automations') loadAutomationsData();
@@ -13369,12 +13430,7 @@ function bindEvents() {
     const mentionBtn = e.target.closest('[data-insert-mention]');
     if (mentionBtn) {
       switchView('chat');
-      const box = $('msgInput');
-      box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${mentionBtn.dataset.insertMention} `;
-      box.focus();
-      updateNotifyBar();
-      renderKitchenBarUI();
-      closeMobileDrawers();
+      appendParticipantMention(mentionBtn.dataset.insertMention);
       return;
     }
     const cfgBtn = e.target.closest('[data-config-agent]');
@@ -13622,45 +13678,56 @@ function bindEvents() {
     const pingBtn = e.target.closest('[data-board-ping]');
     if (pingBtn) {
       switchView('chat');
-      const box = $('msgInput');
-      box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${pingBtn.dataset.boardPing} `;
-      box.focus();
-      updateNotifyBar();
-      renderKitchenBarUI();
+      appendParticipantMention(pingBtn.dataset.boardPing);
       return;
     }
     const goChat = e.target.closest('[data-board-go-chat]');
     if (goChat) {
-      state.channel = goChat.dataset.boardGoChat;
-      switchView('chat');
-      loadMessages();
+      selectChannel(goChat.dataset.boardGoChat);
       return;
     }
     const jumpMsg = e.target.closest('[data-board-jump-msg]');
     if (jumpMsg) {
       const ch = jumpMsg.dataset.boardCh;
       const seq = Number(jumpMsg.dataset.boardJumpMsg);
-      if (ch && ch !== state.channel) {
-        state.channel = ch;
-        switchView('chat');
-        await loadMessages();
+      if (ch && (ch !== state.channel || state.chatNeedsRefresh)) {
+        await selectChannel(ch);
+        if (state.channel !== ch || state.view !== 'chat') return;
       } else {
         switchView('chat');
       }
       jumpToMessage(seq);
       return;
     }
-    const ackBtn = e.target.closest('[data-board-ack]');
-    if (ackBtn) {
+    const action = e.target.closest('[data-board-ack], [data-board-done]');
+    if (action) {
+      const seq = Number(action.dataset.boardDone || action.dataset.boardAck);
+      const reaction = action.dataset.boardDone ? 'done' : 'ack';
+      const workspace = state.workspaceId;
+      const previous = state.boardMessages.find((m) => m.seq === seq);
+      action.disabled = true;
       try {
-        await api(`/api/messages/${ackBtn.dataset.boardAck}/reactions`, {
+        const result = await api(`/api/messages/${seq}/reactions`, {
           method: 'POST',
-          body: JSON.stringify({ agent: state.currentSender, reaction: 'ack' }),
+          body: JSON.stringify({ agent: state.currentSender, reaction, add_only: true }),
         });
-        showToast(`Acknowledged #${ackBtn.dataset.boardAck}`, 'success', 1800);
-        loadBoardData();
+        if (workspace !== state.workspaceId) return;
+        showToast(reaction === 'done' ? `Marked handoff #${seq} done` : `Acknowledged #${seq}`, 'success', 1800);
+        // A newer update from the event stream takes priority over this response.
+        if (previous && state.boardMessages.find((m) => m.seq === seq) !== previous) return;
+        if (result.message?.seq === seq) {
+          for (const messages of [state.boardMessages, state.messages]) {
+            const index = messages.findIndex((m) => m.seq === seq);
+            if (index !== -1) messages[index] = result.message;
+          }
+          renderBoard();
+        } else {
+          await loadBoardData();
+        }
       } catch (err) {
         showToast(err.message, 'error');
+      } finally {
+        action.disabled = false;
       }
       return;
     }
@@ -13801,9 +13868,11 @@ function bindEvents() {
   $('composerOptionsBtn').addEventListener('click', () => setComposerOptionsOpen($('composerOptions').classList.contains('hidden')));
   function mentionParticipant(e) {
     const btn = e.target.closest('[data-insert-mention]');
-    if (!btn) return;
+    if (btn) appendParticipantMention(btn.dataset.insertMention);
+  }
+  function appendParticipantMention(id) {
     const box = $('msgInput');
-    box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${btn.dataset.insertMention} `;
+    box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? ' ' : ''}@${id} `;
     box.focus();
     syncComposerRows(box, 2, 8);
     persistCurrentDraft();

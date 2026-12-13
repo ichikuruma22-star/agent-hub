@@ -201,27 +201,28 @@ function originMicroTagHtml(isExternal) {
     : '<span class="roster-origin-tag is-managed" title="Managed CLI — local runner managed by Agent Hub">Managed CLI</span>';
 }
 
-function presence(agent, managed, reach = null, avail = null) {
+export function presence(agent, managed, reach = null, avail = null) {
   if (isAgentAuthPaused(agent, managed, reach, avail)) return 'auth_paused';
   if (managed?.state?.budget_paused || managed?.state?.status === 'budget_paused') return 'budget_paused';
   const status = managed?.state?.status || avail?.status || reach?.status || agent.status || 'offline';
+  if (status === 'idle' && managed?.state?.last_error_kind === 'model_unavailable') return 'model_unavailable';
   if (status === 'running') return 'working';
   if (status === 'waiting') return 'listening';
   if (status === 'idle' && managed?.config?.enabled && !managed.config.noChannels) return 'listening';
   return status;
 }
 
-const statusText = (status) =>
-  status === 'awaiting_approval'
-    ? 'needs approval'
-    : status === 'budget_paused'
-      ? 'Budget paused'
-      : status === 'auth_paused'
-        ? AUTH_PAUSED_LABEL
-        : status;
+export function statusText(status) {
+  if (status === 'awaiting_approval') return 'needs approval';
+  if (status === 'budget_paused') return 'Budget paused';
+  if (status === 'auth_paused') return AUTH_PAUSED_LABEL;
+  if (status === 'model_unavailable') return 'Model unavailable';
+  if (status === 'disabled') return 'Disabled';
+  return status;
+}
 
 function rosterStatusLabel(status, uiMode = 'full') {
-  if (status === 'auth_paused') return AUTH_PAUSED_LABEL;
+  if (['auth_paused', 'model_unavailable', 'disabled'].includes(status)) return statusText(status);
   if (status === 'awaiting_approval') return uiMode === 'simple' ? 'Needs OK' : 'Needs approval';
   if (status === 'budget_paused') return uiMode === 'simple' ? 'Paused' : 'Budget paused';
   if (status === 'working' || status === 'running') return 'Working';
@@ -359,7 +360,7 @@ export function renderRoomStage(state, managed, runs) {
   return `<div class="participant-list">${chips}${offlinePill}</div><span class="room-counts">${counts}</span>`;
 }
 
-function reachBadgeInfo(reach, { authPaused = false } = {}) {
+export function reachBadgeInfo(reach, { authPaused = false } = {}) {
   if (authPaused || reach?.auth_paused) {
     return { cls: 'auth_paused', label: AUTH_PAUSED_LABEL, tip: AUTH_PAUSED_TIP };
   }
@@ -702,15 +703,15 @@ export function renderRosterList(
       const removed = isRemoved(a);
       const retired = isRetired(a);
       const isHumanOrSys = a.id === defaultHuman || a.id === 'system';
-      const isActiveOp = ['working', 'running', 'awaiting_approval', 'budget_paused'].includes(status);
+      const isActiveOp = ['working', 'running', 'awaiting_approval', 'budget_paused', 'model_unavailable', 'disabled'].includes(status);
       const rb = !isActiveOp && !isHumanOrSys && !removed && !retired && !(isOfflineGroup && reach?.inbox_only)
         ? reachBadgeInfo(reach, { authPaused })
         : null;
       const pillClass = authPaused ? 'auth_paused' : (rb ? rb.cls : status);
       const statusLabel = authPaused ? AUTH_PAUSED_LABEL : (rb ? rb.label : rosterStatusLabel(status, uiMode));
-      const pillTip = authPaused
-        ? AUTH_PAUSED_TIP
-        : rb
+      const pillTip = status === 'model_unavailable'
+        ? 'The last run couldn’t use this model. Select an available model in Agents and retry.'
+        : authPaused ? AUTH_PAUSED_TIP : rb
           ? `${rb.tip}${a.last_seen ? ` · Last seen ${formatTime(a.last_seen)}` : ''}`
           : !managedAgent && !isHumanOrSys && status === 'offline'
             ? `Offline — reopen ${a.client || 'host app'} or add a built-in Managed agent · Last seen ${formatTime(a.last_seen)}`
@@ -1567,18 +1568,8 @@ function renderProposalCard(m) {
   </div>`;
 }
 
-function renderAckReceiptBar(m, currentActor) {
-  const senderLower = String(m.sender || '').toLowerCase();
-  const targets = [
-    ...new Set([
-      ...(Array.isArray(m.to) ? m.to : []),
-      ...(Array.isArray(m.mentions) ? m.mentions : []),
-      ...(Array.isArray(m.delivered_to) ? m.delivered_to.map((d) => d?.agent) : []),
-    ]),
-  ]
-    .map((id) => String(id || '').trim())
-    .filter((id) => id && id !== '*' && id.toLowerCase() !== 'all' && id.toLowerCase() !== senderLower);
-
+// A reply or an explicit MCP acknowledgement can be recorded without a reaction.
+export function messageAcknowledgements(m) {
   const ackedMap = new Map();
   if (Array.isArray(m.acks)) {
     for (const a of m.acks) {
@@ -1595,6 +1586,22 @@ function renderAckReceiptBar(m, currentActor) {
       if (id && !ackedMap.has(id.toLowerCase())) ackedMap.set(id.toLowerCase(), { id, at: '' });
     }
   }
+  return ackedMap;
+}
+
+function renderAckReceiptBar(m, currentActor) {
+  const senderLower = String(m.sender || '').toLowerCase();
+  const targets = [
+    ...new Set([
+      ...(Array.isArray(m.to) ? m.to : []),
+      ...(Array.isArray(m.mentions) ? m.mentions : []),
+      ...(Array.isArray(m.delivered_to) ? m.delivered_to.map((d) => d?.agent) : []),
+    ]),
+  ]
+    .map((id) => String(id || '').trim())
+    .filter((id) => id && id !== '*' && id.toLowerCase() !== 'all' && id.toLowerCase() !== senderLower);
+
+  const ackedMap = messageAcknowledgements(m);
 
   const pending = targets.filter((id) => !ackedMap.has(id.toLowerCase()));
   const acked = [...ackedMap.values()];

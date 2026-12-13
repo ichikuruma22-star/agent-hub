@@ -197,7 +197,7 @@ export function renderAutomationsView({
                 </div>
                 <div class="entry-badges">
                   ${modeTag}
-                  ${a.channel ? `<span class="tag-pill">#${escHtml(a.channel)}</span>` : ''}
+                  ${a.channel ? `<span class="tag-pill">#${escHtml(channels.find((ch) => ch.name === a.channel)?.display_name || a.channel)}</span>` : ''}
                   <span class="tag-pill ${enabled ? 'st-active' : ''}">${enabled ? 'Active' : 'Paused'}</span>
                 </div>
               </div>

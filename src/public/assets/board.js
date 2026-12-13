@@ -2,11 +2,14 @@
 // Zero new DB tables — composed live from existing agents, runs, approvals, claims, messages, and ledger entries.
 import { iconSvg } from './icons.js';
 import { escHtml } from './markdown.js';
-import { agentBadges, agentHueClass, avatar, formatRelativeTime, formatTime, renderHandoffCard } from './views.js';
+import { agentBadges, agentHueClass, avatar, formatRelativeTime, formatTime, messageAcknowledgements, presence, reachBadgeInfo, renderHandoffCard, statusText } from './views.js';
+import { isActiveClaim } from './ux.js';
 
 const STATUS_RANK = {
   awaiting_approval: 0,
   budget_paused: 1,
+  auth_paused: 1,
+  model_unavailable: 1,
   working: 2,
   running: 2,
   listening: 3,
@@ -19,12 +22,7 @@ const STATUS_RANK = {
 
 function agentStatus(agent, managed, liveRun) {
   if (liveRun) return liveRun.status === 'running' ? 'working' : liveRun.status;
-  if (managed?.state?.budget_paused || managed?.state?.status === 'budget_paused') return 'budget_paused';
-  const raw = managed?.state?.status || agent.status || 'offline';
-  if (raw === 'running') return 'working';
-  if (raw === 'waiting') return 'listening';
-  if (raw === 'idle' && managed?.config?.enabled && !managed.config.noChannels) return 'listening';
-  return raw;
+  return presence(agent, managed);
 }
 
 /**
@@ -40,13 +38,15 @@ export function buildBoardModel({
   messages = [],
   findings = [],
   defaultHuman = 'human',
+  viewer = defaultHuman,
+  reachability = null,
 } = {}) {
+  const reachById = new Map((reachability?.agents || []).map((entry) => [entry.id, entry]));
   const runByAgent = new Map(liveRuns.map((r) => [r.agent, r]));
   const activeClaimCounts = new Map();
-  for (const cl of claims) {
-    if (cl.status === 'active') {
-      activeClaimCounts.set(cl.owner, (activeClaimCounts.get(cl.owner) || 0) + 1);
-    }
+  const activeWork = claims.filter(isActiveClaim).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+  for (const cl of activeWork) {
+    activeClaimCounts.set(cl.owner, (activeClaimCounts.get(cl.owner) || 0) + 1);
   }
 
   const team = agents
@@ -59,6 +59,7 @@ export function buildBoardModel({
       const pendingApproval = approvals.find((ap) => ap.agent_id === a.id && ap.status === 'pending') || null;
       return {
         agent: a,
+        reach: reachById.get(a.id),
         managed: m,
         run,
         status: pendingApproval ? 'awaiting_approval' : status,
@@ -75,28 +76,21 @@ export function buildBoardModel({
 
   const humanMentions = messages
     .filter((m) => {
-      if (m.deleted_at || m.sender === defaultHuman || m.sender === 'system') return false;
+      if (m.deleted_at || m.sender === viewer || m.sender === 'system') return false;
       const targets = new Set([...(m.mentions || []), ...(m.to || [])]);
-      if (!targets.has(defaultHuman)) return false;
-      const rx = m.reactions || {};
-      const ackedByHuman = ['ack', 'done', 'approved'].some((k) => (rx[k] || []).includes(defaultHuman));
-      return !ackedByHuman;
+      if (!targets.has(viewer) || messageAcknowledgements(m).has(viewer.toLowerCase())) return false;
+      return !['done', 'approved'].some((k) => m.reactions?.[k]?.includes(viewer));
     })
     .slice(-8)
     .reverse();
 
-  const activeWork = claims
-    .filter((c) => c.status === 'active')
-    .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
-
-  const openHandoffs = messages
-    .filter((m) => {
-      if (m.deleted_at || m.kind !== 'handoff') return false;
-      const rx = m.reactions || {};
-      return !(rx.done?.length || rx.approved?.length);
-    })
-    .slice(-12)
-    .reverse();
+  const handoffs = messages.filter((m) => !m.deleted_at && m.kind === 'handoff');
+  const completedBy = (m) => m.reactions?.done?.[0] || m.reactions?.approved?.[0];
+  const openHandoffs = handoffs.filter((m) => !completedBy(m)).slice(-12).reverse();
+  const completedHandoffs = handoffs.filter(completedBy).slice(-6).map((m) => ({
+    kind: 'handoff', time: m.created_at, title: m.subject || m.body || 'Handoff',
+    owner: completedBy(m), channel: m.channel, seq: m.seq, data: m,
+  }));
 
   const doneClaims = claims
     .filter((c) => c.status === 'done')
@@ -112,7 +106,7 @@ export function buildBoardModel({
     .slice(0, 6)
     .map((f) => ({ kind: 'ledger', time: f.updated_at || f.created_at, title: f.title, owner: f.owner || 'team', severity: f.severity, status: f.status, data: f }));
 
-  const recentDone = [...doneClaims, ...decisions, ...recentLedger]
+  const recentDone = [...doneClaims, ...completedHandoffs, ...decisions, ...recentLedger]
     .sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')))
     .slice(0, 12);
 
@@ -123,6 +117,7 @@ export function buildBoardModel({
     pendingApprovals,
     recovery,
     humanMentions,
+    viewer,
     activeWork,
     openHandoffs,
     recentDone,
@@ -152,14 +147,15 @@ export function renderUsagePanel(usage, { paused = false } = {}) {
   const days = Number(usage.days || 7);
   const agents = (usage.by_agent || []).filter((a) => a.daily_budget_usd != null || a.spent_usd > 0 || a.runs > 0);
   const hasActivity = Number(t.runs || 0) > 0 || Number(t.spent_usd || 0) > 0 || agents.length > 0;
-  const maxSpend = Math.max(0.0001, ...agents.map((a) => Number(a.spent_usd || 0)));
 
   const agentRows = agents.length
     ? agents
         .slice(0, 8)
         .map((a) => {
           const cap = a.daily_budget_usd != null ? Number(a.daily_budget_usd) : null;
-          const pct = cap != null && cap > 0 ? Math.min(100, Math.round((Number(a.today_usd || 0) / cap) * 100)) : Math.min(100, Math.round((Number(a.spent_usd || 0) / maxSpend) * 100));
+          const pct = cap != null && cap > 0
+            ? Math.min(100, Math.floor((Number(a.today_usd || 0) * 1000) / cap) / 10)
+            : 0;
           const meterCls = a.exceeded ? 'is-exceeded' : cap != null && pct >= 80 ? 'is-warn' : '';
           const totalTok = Number(a.input_tokens || 0) + Number(a.output_tokens || 0);
           const capText = cap != null ? `${fmtUsdVal(a.today_usd)} / $${cap.toFixed(2)} daily cap` : `${fmtUsdVal(a.spent_usd)} (${days}d)`;
@@ -169,7 +165,7 @@ export function renderUsagePanel(usage, { paused = false } = {}) {
               ${a.exceeded ? '<span class="tag-pill sev-high">Cap hit</span>' : ''}
               <span class="mono-meta">${escHtml(capText)}</span>
             </div>
-            <progress class="usage-meter ${meterCls}" value="${pct}" max="100" aria-label="Spend for @${escHtml(a.agent_id)}"></progress>
+            ${cap > 0 ? `<progress class="usage-meter ${meterCls}" value="${pct}" max="100" aria-label="Daily spend for @${escHtml(a.agent_id)} across all workspaces"></progress>` : ''}
             <div class="usage-agent-meta mono-meta">${a.runs} ${a.runs === 1 ? 'run' : 'runs'}${totalTok > 0 ? ` · ${fmtTokCompact(totalTok)} tokens` : ''}</div>
           </div>`;
         })
@@ -207,7 +203,7 @@ export function renderUsagePanel(usage, { paused = false } = {}) {
   return `<section class="board-section board-usage" aria-label="Cost and usage dashboard">
     <div class="board-section-head">
       <h3>Cost &amp; Usage (${days}d)</h3>
-      <span class="mono-meta">${paused ? 'Runners paused · ' : ''}Today ${escHtml(fmtUsdVal(t.today_usd))} (${t.today_runs} runs)</span>
+      <span class="mono-meta">${paused ? 'Runners paused · ' : ''}All workspaces · UTC</span>
     </div>
     <div class="usage-kpis">
       <div class="usage-kpi"><span class="mono-meta">Today</span><strong>${escHtml(fmtUsdVal(t.today_usd))}</strong><span class="mono-meta">${t.today_runs} runs</span></div>
@@ -241,16 +237,16 @@ export function renderJobsPanel(jobs = [], { showForm = false, selectedJobId = n
   const formHtml = showForm
     ? `<form id="boardJobForm" class="board-job-form">
         <div class="board-job-grid">
-          <input name="name" class="field-input compact" type="text" required maxlength="80" placeholder="Job name (e.g. Test Watcher)" />
-          <input name="command" class="field-input compact mono-input" type="text" required maxlength="260" placeholder="Command (e.g. node, npm)" />
-          <input name="args" class="field-input compact mono-input" type="text" maxlength="500" placeholder="Args (space-separated, optional)" />
-          <input name="cwd" class="field-input compact mono-input" type="text" maxlength="500" placeholder="Working folder (defaults to Hub folder)" />
+          <input name="name" aria-label="Job name" class="field-input compact" type="text" required maxlength="80" placeholder="Job name (e.g. Test Watcher)" />
+          <input name="command" aria-label="Command" class="field-input compact mono-input" type="text" required maxlength="260" placeholder="Command (e.g. node, npm)" />
+          <input name="args" aria-label="Arguments" class="field-input compact mono-input" type="text" maxlength="500" placeholder="Args (space-separated, optional)" />
+          <input name="cwd" aria-label="Working folder" class="field-input compact mono-input" type="text" maxlength="500" placeholder="Working folder (defaults to Hub folder)" />
           <select name="restart_policy" class="field-select compact" aria-label="Restart policy">
             <option value="on-failure">Restart on failure</option>
             <option value="always">Always restart</option>
             <option value="never">Never restart</option>
           </select>
-          <input name="interval_sec" class="field-input compact mono-input" type="number" min="0" max="86400" value="0" placeholder="Interval sec (0 = daemon)" title="0 for continuous daemon, or seconds between runs" />
+          <input name="interval_sec" aria-label="Interval in seconds" class="field-input compact mono-input" type="number" min="0" max="86400" value="0" placeholder="Interval sec (0 = daemon)" title="0 for continuous daemon, or seconds between runs" />
         </div>
         <div class="board-job-form-foot">
           <label class="check-row"><input name="auto_start" type="checkbox" /><span>Auto-start on Hub boot</span></label>
@@ -347,13 +343,14 @@ function capColumnItems(items, emptyHtml, limit = 4) {
   return `${head}<details class="board-col-more"><summary>Show ${items.length - limit} more</summary><div class="board-col-body">${tail}</div></details>`;
 }
 
-export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled = false, paused = false, usage = null, system = null, jobs = null, showJobForm = false, selectedJobId = null, selectedJobLogs = null } = {}) {
+export function renderBoardView(model, { defaultHuman = 'human', channelLabel = (name) => name, runnersEnabled = false, paused = false, usage = null, system = null, jobs = null, showJobForm = false, selectedJobId = null, selectedJobLogs = null } = {}) {
   const needsCount = model.pendingApprovals.length + model.recovery.length + model.humanMentions.length;
 
-  const renderTile = ({ agent: a, managed: m, run, status, step, pendingApproval, claimCount }) => {
+  const renderTile = ({ agent: a, managed: m, run, status, step, pendingApproval, claimCount, reach }) => {
     const c = m?.config;
     const hue = agentHueClass(a.id);
-    const statusLabel = status === 'awaiting_approval' ? 'needs approval' : status === 'budget_paused' ? 'Budget paused' : status;
+    const badge = !run && ['idle', 'online', 'listening'].includes(status) ? reachBadgeInfo(reach) : null;
+    const statusLabel = badge?.label || statusText(status);
     const sub = c
       ? [c.provider, c.model || 'default', c.effort].filter(Boolean).join(' · ')
       : [a.client, a.model].filter(Boolean).join(' · ') || 'connected agent';
@@ -363,16 +360,17 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
         ? `${step.name}${step.summary ? ` — ${step.summary}` : ''}`
         : run?.text
           ? 'Writing a reply…'
-          : a.focus || a.role || 'Ready';
+          : status === 'model_unavailable' ? 'Last run failed. Choose another model in Agents and retry.'
+          : a.focus || a.role || (reach?.inbox_only ? 'Checks messages when connected' : '');
 
     return `<article class="board-agent-tile ${hue} ${status === 'awaiting_approval' ? 'needs-approval' : ''} ${status === 'offline' ? 'is-offline' : ''}" data-board-agent="${escHtml(a.id)}">
       <div class="board-tile-head">
         ${avatar(a, c, status, defaultHuman)}
         <div class="board-tile-id">
-          <strong>${escHtml(a.display_name || a.id)}</strong>
-          <span class="mono-meta">@${escHtml(a.id)} · ${escHtml(sub)}</span>
+          <strong title="@${escHtml(a.id)}">@${escHtml(a.id)}</strong>
+          <span class="mono-meta">${escHtml([a.display_name !== a.id && a.display_name, sub].filter(Boolean).join(' · '))}</span>
         </div>
-        <span class="presence-pill presence-${escHtml(status)}"><span class="p-dot" aria-hidden="true"></span><span>${escHtml(statusLabel)}</span></span>
+        <span class="presence-pill presence-${escHtml(badge?.cls || status)}" title="${escHtml(badge?.tip || statusLabel)}"><span class="p-dot" aria-hidden="true"></span><span>${escHtml(statusLabel)}</span></span>
       </div>
       <p class="board-tile-focus" title="${escHtml(activityLine)}">${escHtml(activityLine.slice(0, 120))}</p>
       <div class="board-tile-actions">
@@ -383,7 +381,7 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
           ? `<button type="button" class="btn-primary btn-xs" data-board-jump-approval="${escHtml(pendingApproval.id)}">${iconSvg('shield')} Review</button>`
           : run
             ? `<button type="button" class="btn-danger btn-xs" data-kitchen-stop="${escHtml(a.id)}">${iconSvg('stop')} Stop</button>`
-            : `<button type="button" class="btn-secondary btn-xs" data-board-ping="${escHtml(a.id)}">@</button>`}
+            : `<button type="button" class="btn-secondary btn-xs" data-board-ping="${escHtml(a.id)}" aria-label="Mention @${escHtml(a.id)}">@</button>`}
         <button type="button" class="btn-secondary btn-xs" data-inspect-agent="${escHtml(a.id)}">${iconSvg('sliders')} Inspect</button>
       </div>
     </article>`;
@@ -415,7 +413,7 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
     ...model.recovery.map((r) => `<article class="board-card board-card-amber">
       <div class="board-card-head">
         <span class="tag-pill sev-medium">Interrupted</span>
-        <span class="mono-meta">@${escHtml(r.agent_id)} · #${escHtml(r.channel)}</span>
+        <span class="mono-meta">@${escHtml(r.agent_id)} · #${escHtml(channelLabel(r.channel))}</span>
       </div>
       <div class="board-card-title">${r.status === 'not_started' ? 'Queued request never started' : 'Run stopped mid-flight on restart'}</div>
       <div class="board-card-foot">
@@ -426,13 +424,13 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
     ...model.humanMentions.map((m) => `<article class="board-card ${agentHueClass(m.sender)}">
       <div class="board-card-head">
         <span class="tag-pill">@${escHtml(m.sender)}</span>
-        <span class="mono-meta">#${escHtml(m.channel)} · #${Number(m.seq)}</span>
+        <span class="mono-meta">#${escHtml(channelLabel(m.channel))} · #${Number(m.seq)}</span>
       </div>
       <div class="board-card-title">${escHtml((m.subject || m.body || '').slice(0, 120))}</div>
       <div class="board-card-foot">
         <span class="mono-meta">${escHtml(formatRelativeTime(m.created_at))}</span>
         <div class="board-card-btns">
-          <button type="button" class="btn-secondary btn-xs" data-board-ack="${Number(m.seq)}">Ack</button>
+          <button type="button" class="btn-secondary btn-xs" data-board-ack="${Number(m.seq)}" aria-label="Acknowledge message #${Number(m.seq)}">Ack</button>
           <button type="button" class="btn-secondary btn-xs" data-board-jump-msg="${Number(m.seq)}" data-board-ch="${escHtml(m.channel)}">Jump</button>
         </div>
       </div>
@@ -442,7 +440,7 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
   // Column 2: Active Work (Claims)
   const activeItems = model.activeWork.map((cl) => {
     const proj = cl.project || cl.contest || 'general';
-    const meta = [`@${cl.owner}`, proj, cl.expires_at ? (cl.expired ? 'expired' : `until ${formatTime(cl.expires_at)}`) : '']
+    const meta = [`@${cl.owner}`, proj, cl.expires_at ? `until ${formatTime(cl.expires_at)}` : '']
       .filter(Boolean)
       .join(' · ');
     return `<article class="board-card ${agentHueClass(cl.owner)}">
@@ -466,16 +464,23 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
     const toList = [...new Set([...(m.to || []), ...(m.mentions || [])])].filter(Boolean);
     const route = toList.length ? `@${m.sender} → ${toList.map((t) => '@' + t).join(', ')}` : `@${m.sender}`;
     const cardBar = m.meta?.handoff ? renderHandoffCard(m.meta.handoff) : '';
+    const acks = messageAcknowledgements(m);
+    const viewer = model.viewer || defaultHuman;
+    const canAck = m.sender !== viewer && !acks.has(viewer.toLowerCase());
+    const names = [...acks.values()].map(({ id }) => `@${id}`).join(', ');
     return `<article class="board-card board-card-handoff ${agentHueClass(m.sender)}">
       <div class="board-card-head">
-        <span class="mono-meta">${escHtml(route)} · #${escHtml(m.channel)}</span>
+        <span class="mono-meta">${escHtml(route)} · #${escHtml(channelLabel(m.channel))}</span>
       </div>
       ${cardBar}
       <div class="board-card-title">${escHtml((m.subject || m.body || '').slice(0, 120))}</div>
+      ${names ? `<span class="mono-meta board-ack-names">Acknowledged by ${escHtml(names)}</span>` : ''}
       <div class="board-card-foot">
         <span class="mono-meta">#${Number(m.seq)} · ${escHtml(formatRelativeTime(m.created_at))}</span>
         <div class="board-card-btns">
-          <button type="button" class="btn-secondary btn-xs" data-board-ack="${Number(m.seq)}">Ack</button>
+          ${canAck
+            ? `<button type="button" class="btn-secondary btn-xs" data-board-ack="${Number(m.seq)}" aria-label="Acknowledge handoff #${Number(m.seq)}">Ack</button>`
+            : `<button type="button" class="btn-secondary btn-xs" data-board-done="${Number(m.seq)}" aria-label="Mark handoff #${Number(m.seq)} done">Mark done</button>`}
           <button type="button" class="btn-secondary btn-xs" data-board-jump-msg="${Number(m.seq)}" data-board-ch="${escHtml(m.channel)}">Open</button>
         </div>
       </div>
@@ -484,7 +489,9 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
 
   // Column 4: Recently Completed
   const doneItems = model.recentDone.map((item) => {
-    const badge = item.kind === 'claim' ? 'Scope done' : item.kind === 'decision' ? 'Decision' : `Ledger · ${item.severity || 'info'}`;
+    const badge = item.kind === 'claim' ? 'Scope done' : item.kind === 'decision' ? 'Decision'
+      : item.kind === 'handoff' ? (item.data.reactions?.done?.length ? 'Handoff done' : 'Handoff approved')
+      : `Ledger · ${item.severity || 'info'}`;
     const jump = item.seq
       ? `<button type="button" class="btn-secondary btn-xs" data-board-jump-msg="${Number(item.seq)}" data-board-ch="${escHtml(item.channel)}">#${Number(item.seq)}</button>`
       : '';
@@ -495,7 +502,7 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
       </div>
       <div class="board-card-title">${escHtml(String(item.title || '').slice(0, 120))}</div>
       <div class="board-card-foot">
-        <span class="mono-meta">${escHtml(formatRelativeTime(item.time))}</span>
+        <span class="mono-meta">${item.kind === 'handoff' ? 'Posted ' : ''}${escHtml(formatRelativeTime(item.time))}</span>
         ${jump}
       </div>
     </article>`;
@@ -507,13 +514,13 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
           ${iconSvg('pin')} <strong>#${Number(m.seq)}</strong> <span>${escHtml((m.subject || m.body || '').slice(0, 72))}</span>
         </button>`)
         .join('')
-    : '<span class="mono-meta">No pinned decisions yet. Pin key messages in any room to anchor them here.</span>';
+    : '';
 
   return `
     ${renderDiskAlert(system)}
     <div class="board-toolbar">
       <div class="board-toolbar-copy">
-        ${paused ? '<span class="tag-pill sev-medium">Runners paused</span> ' : ''}<span class="mono-meta">${model.team.length} agents · ${model.activeWork.length} active scopes · ${needsCount} needing attention</span>
+        ${paused ? '<span class="tag-pill sev-medium">Runners paused</span> ' : ''}<span class="mono-meta">${needsCount} ${needsCount === 1 ? 'request' : 'requests'} · ${handoffItems.length} open ${handoffItems.length === 1 ? 'handoff' : 'handoffs'}</span>
       </div>
       <div class="board-toolbar-actions">
         ${runnersEnabled ? (paused
@@ -526,21 +533,10 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
       </div>
     </div>
 
-    <section class="board-section" aria-label="Team pulse">
-      <div class="board-section-head">
-        <h3>Active Runners</h3>
-        <span class="mono-meta">Click Inspect on any agent to view its session &amp; turns</span>
-      </div>
-      ${teamTiles}
-    </section>
-
-    ${runnersEnabled && usage ? renderUsagePanel(usage, { paused }) : ''}
-    ${runnersEnabled && Array.isArray(jobs) ? renderJobsPanel(jobs, { showForm: showJobForm, selectedJobId, selectedJobLogs }) : ''}
-
     <section class="board-columns" aria-label="Coordination board">
       <div class="board-col">
-        <div class="board-col-head"><h4>Needs You</h4><span class="nav-badge ${needsCount ? '' : 'hidden'}">${needsCount}</span></div>
-        <div class="board-col-body">${capColumnItems(needsItems, '<p class="board-col-empty">All clear — nothing waiting on you.</p>', 4)}</div>
+        <div class="board-col-head"><h4>Requests</h4><span class="nav-badge ${needsCount ? '' : 'hidden'}">${needsCount}</span></div>
+        <div class="board-col-body">${capColumnItems(needsItems, '<p class="board-col-empty">No mentions, approvals or interrupted runs.</p>', 4)}</div>
       </div>
       <div class="board-col">
         <div class="board-col-head"><h4>Active Work</h4><span class="mono-meta">${activeItems.length}</span></div>
@@ -552,13 +548,24 @@ export function renderBoardView(model, { defaultHuman = 'human', runnersEnabled 
       </div>
       <div class="board-col">
         <div class="board-col-head"><h4>Recently Completed</h4><span class="mono-meta">${doneItems.length}</span></div>
-        <div class="board-col-body">${capColumnItems(doneItems, '<p class="board-col-empty">Completed scopes and decisions appear here.</p>', 4)}</div>
+        <div class="board-col-body">${capColumnItems(doneItems, '<p class="board-col-empty">No recent completions.</p>', 4)}</div>
       </div>
     </section>
 
-    <section class="board-pins" aria-label="Pinned decisions">
+    ${model.pinnedMessages.length ? `<section class="board-pins" aria-label="Pinned decisions">
       <span class="board-pins-label">Pinned</span>
       <div class="board-pins-list">${pinnedHtml}</div>
+    </section>` : ''}
+
+    <section class="board-section" aria-label="Team pulse">
+      <div class="board-section-head">
+        <h3>Agents</h3>
+        <span class="mono-meta">${activeTeam.length} shown${offlineTeam.length ? ` · ${offlineTeam.length} offline or disabled` : ''}</span>
+      </div>
+      ${teamTiles}
     </section>
+
+    ${runnersEnabled && usage ? renderUsagePanel(usage, { paused }) : ''}
+    ${runnersEnabled && Array.isArray(jobs) ? renderJobsPanel(jobs, { showForm: showJobForm, selectedJobId, selectedJobLogs }) : ''}
   `;
 }

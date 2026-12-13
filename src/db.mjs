@@ -3350,7 +3350,7 @@ export class HubDB {
     return this.getMessage(num);
   }
 
-  toggleReaction(seq, agentId, reaction) {
+  toggleReaction(seq, agentId, reaction, { addOnly = false } = {}) {
     const num = Number(seq);
     const normAgent = normalizeAgent(agentId, this.aliases);
     const cleanReaction = String(reaction || '').trim().toLowerCase().replace(/[^a-z0-9_+-]/g, '').slice(0, 24);
@@ -3364,6 +3364,8 @@ export class HubDB {
     let added = false;
     const ts = nowIso();
     if (existing) {
+      // Board actions are one-way. Repeated requests must not undo another window’s action.
+      if (addOnly) return { added: false, message: this.getMessage(num) };
       this.db
         .prepare('DELETE FROM message_reactions WHERE seq = ? AND agent_id = ? AND reaction = ?')
         .run(num, normAgent, cleanReaction);

@@ -659,6 +659,80 @@ test('Agent Kitchen Inspector renders native harness telemetry for managed and e
   assert.match(extHtml, /#99/);
 });
 
+test('Board uses the current viewer’s receipts, room labels and an explicit completion action', async () => {
+  const { renderAutomationsView } = await import('../src/public/assets/automations-ui.js');
+  const channel = 'ws_beta__general';
+  const handoff = {
+    seq: 12, channel, sender: 'atlas', kind: 'handoff', body: 'Check navigation', to: ['atlas-qa'],
+    reactions: {}, created_at: '2026-12-10T01:02:03Z',
+  };
+  const model = (m) => buildBoardModel({ agents: [agent('atlas')], messages: [m], viewer: 'atlas-qa' });
+  const opts = { channelLabel: (name) => name === channel ? 'Review & ship' : name };
+  const pending = model(handoff);
+  assert.equal(pending.humanMentions.length, 1);
+  const before = renderBoardView(pending, opts);
+  assert.match(before, /data-board-ack="12" aria-label="Acknowledge handoff #12"/);
+  assert.match(before, /aria-label="Mention @atlas"/);
+  assert.match(before, /#Review &amp; ship/);
+  assert.doesNotMatch(before, /#ws_beta__/);
+  assert.match(before, /data-board-ch="ws_beta__general"/);
+  assert.match(renderAutomationsView({
+    channels: [{ name: channel, display_name: 'Review & ship' }],
+    automations: [{ name: 'Daily', id: 'daily', channel, schedule: 'daily' }],
+  }), /#Review &amp; ship/);
+
+  for (const ack of [
+    { acks: [{ agent_id: 'atlas-qa' }] }, { acks: ['atlas-qa'] }, { reactions: { ack: ['atlas-qa'] } },
+  ]) {
+    const received = model({ ...handoff, ...ack });
+    assert.equal(received.humanMentions.length, 0);
+    assert.equal(received.openHandoffs.length, 1, 'receipt alone does not complete a handoff');
+    const after = renderBoardView(received, opts);
+    assert.match(after, /Acknowledged by @atlas-qa/);
+    assert.doesNotMatch(after, /data-board-ack="12"/);
+    assert.match(after, /data-board-done="12"/);
+  }
+  const other = model({ ...handoff, acks: [{ agent_id: 'reviewer' }] });
+  assert.equal(other.humanMentions.length, 1, 'another reader cannot dismiss my mention');
+  const done = model({ ...handoff, reactions: { done: ['atlas-qa'] } });
+  assert.equal(done.openHandoffs.length, 0);
+  assert.equal(done.recentDone[0].owner, 'atlas-qa');
+  assert.match(renderBoardView(done, opts), /Handoff done/);
+});
+
+test('Expired work and a failed model are reported consistently across activity views', async () => {
+  const { renderSwarmGraph } = await import('../src/public/assets/graph.js');
+  const atlas = managedAgent('atlas', 'Review', { status: 'online' });
+  const entry = inst('atlas', 'Review', { provider: 'claude' });
+  entry.state = { status: 'idle', last_error_kind: 'model_unavailable' };
+  const managed = { atlas: entry };
+  const claim = { owner: 'atlas', status: 'active', updated_at: new Date().toISOString() };
+  const claims = [
+    { ...claim, scope_key: 'past-flag', target: 'Old task', expired: true },
+    { ...claim, scope_key: 'past-time', target: 'Ended task', expires_at: '2020-01-01T01:00:00Z' },
+    { ...claim, scope_key: 'current', target: 'New task' },
+  ];
+  const model = buildBoardModel({ agents: [atlas], managed, claims });
+  assert.equal(model.team[0].claimCount, 1);
+  assert.deepEqual(model.activeWork.map((c) => c.scope_key), ['current']);
+  assert.match(renderBoardView(model), /Model unavailable/);
+  const inspector = renderKitchenInspector({ agent: atlas, managed: entry, claims });
+  assert.match(inspector, /Model unavailable/);
+  assert.match(inspector, /New task/);
+  assert.doesNotMatch(inspector, /Old task|Ended task/);
+  const radar = renderSwarmGraph({ agents: [atlas], managed, claims });
+  assert.match(radar, /1 lock/);
+  assert.match(radar, /Model unavailable/);
+  assert.doesNotMatch(radar, /past-flag|past-time/);
+  const render = () => renderRosterList([atlas], managed, 'human', { uiMode: 'simple' });
+  assert.match(render(), /Model unavailable/);
+  entry.state.status = 'running';
+  assert.doesNotMatch(render(), /Model unavailable/);
+  entry.state.status = 'idle';
+  entry.state.last_error_kind = '';
+  assert.doesNotMatch(render(), /Model unavailable/);
+});
+
 test('Command Board prioritizes approvals, tracks unacked human mentions, and filters completed handoffs', () => {
   const model = buildBoardModel({
     agents: [
@@ -689,7 +763,15 @@ test('Command Board prioritizes approvals, tracks unacked human mentions, and fi
   assert.equal(model.pinnedMessages.length, 1);
 
   const html = renderBoardView(model, { defaultHuman: 'human', runnersEnabled: true });
-  assert.match(html, /Active Runners/);
+  assert.match(html, /<h3>Agents<\/h3>/);
+  assert.ok(html.indexOf('Coordination board') < html.indexOf('Team pulse'));
+  const inbox = renderBoardView(buildBoardModel({
+    agents: [agent('atlas', { status: 'online', display_name: 'Atlas' })],
+    reachability: { agents: [{ id: 'atlas', state: 'manual', inbox_only: true }] },
+  }));
+  assert.match(inbox, /<strong title="@atlas">@atlas<\/strong>/);
+  assert.match(inbox, /Inbox/);
+  assert.doesNotMatch(inbox, /\bReady\b/);
   assert.match(html, /data-board-jump-approval="ap1"/);
   assert.match(html, /data-board-pause="1"/);
   assert.match(html, /Frontend Board/);

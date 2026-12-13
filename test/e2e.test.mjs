@@ -468,6 +468,18 @@ test('Full E2E: auth, security headers, REST CRUD, SSE replay, abortable wait, b
       })
     ).json();
     assert.equal(reactRes.added, true);
+    const boardReaction = async (reaction, add_only = true) => {
+      const response = await fetch(`${url}/api/messages/${post1.message.seq}/reactions`, {
+        method: 'POST', headers,
+        body: JSON.stringify({ agent: 'codex', reaction, add_only }),
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    assert.deepEqual((await boardReaction('ack')).message.reactions.ack, ['codex']);
+    assert.equal((await boardReaction('done')).added, true);
+    assert.deepEqual((await boardReaction('done')).message.reactions.done, ['codex']);
+    assert.equal((await boardReaction('done', false)).message.reactions.done, undefined, 'chat can still toggle a reaction off');
 
     await fetch(`${url}/api/messages/${post1.message.seq}/pin`, {
       method: 'POST',

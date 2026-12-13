@@ -8097,6 +8097,7 @@ export function createHubServer(options = {}) {
           seq,
           reactor,
           body.reaction,
+          { addOnly: body.add_only === true },
         );
         if (!resReact) throw new HttpError(404, `Message #${seq} not found`);
         broadcastEvent('message_updated', resReact.message);

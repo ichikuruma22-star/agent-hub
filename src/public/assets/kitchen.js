@@ -4,7 +4,8 @@
 import { iconSvg } from './icons.js';
 import { escHtml } from './markdown.js';
 import { mentionPattern, mentionText } from './mentions.js';
-import { agentBadges, agentHueClass, avatar, formatRelativeTime, formatTime } from './views.js';
+import { agentBadges, agentHueClass, avatar, formatRelativeTime, formatTime, presence, statusText } from './views.js';
+import { isActiveClaim } from './ux.js';
 
 const MODE_SHORT = {
   ask: 'Ask first',
@@ -724,9 +725,9 @@ export function renderKitchenInspector({
   const c = managed?.config || null;
   const s = managed?.state || null;
   const hue = agentHueClass(agent.id);
-  const rawStatus = liveRun?.status || (s?.budget_paused ? 'budget_paused' : s?.status) || agent.status || 'offline';
+  const rawStatus = liveRun?.status || presence(agent, managed);
   const status = rawStatus === 'running' ? 'working' : rawStatus === 'waiting' ? 'listening' : rawStatus;
-  const statusLabel = status === 'awaiting_approval' ? 'needs approval' : status === 'budget_paused' ? 'Budget paused' : status;
+  const statusLabel = statusText(status);
   const providerMeta = c ? (providerInfo?.providers || []).find((p) => p.id === c.provider) : null;
 
   const kitchenTitle = c
@@ -761,6 +762,7 @@ export function renderKitchenInspector({
       const loaded = (s.mcp.loads || []).length ? s.mcp.loads.join(', ') : 'Hub MCP only';
       specs.push(['MCP servers', loaded]);
     }
+    if (status === 'model_unavailable') specs.push(['Last run', 'Couldn’t use this model. Choose another in Full setup and retry.']);
     if (c.maxBudgetUsd > 0) specs.push(['Max budget', `$${Number(c.maxBudgetUsd).toFixed(2)} cap`]);
     if (totalCost >= 0.0001) specs.push(['Recent spend', `${fmtUsd(totalCost)} (${runs.length} ${runs.length === 1 ? 'run' : 'runs'})`]);
     const agentUsage = Array.isArray(usage?.by_agent) ? usage.by_agent.find((u) => u.agent_id === agent.id) : null;
@@ -878,7 +880,7 @@ export function renderKitchenInspector({
   }
 
   // Active claims owned by this agent
-  const activeClaims = claims.filter((cl) => cl.owner === agent.id && cl.status === 'active');
+  const activeClaims = claims.filter((cl) => cl.owner === agent.id && isActiveClaim(cl));
   const claimsHtml = activeClaims.length
     ? activeClaims
         .map((cl) => `<li class="kitchen-list-item">

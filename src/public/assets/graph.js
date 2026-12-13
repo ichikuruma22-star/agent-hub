@@ -2,7 +2,8 @@
 // mobile topology cards, and mention/handoff swimlane.
 // Zero external dependencies, strict CSP compliant (CSS classes and delegated events only).
 import { escHtml } from './markdown.js';
-import { agentHueClass, formatRelativeTime, formatTime } from './views.js';
+import { agentHueClass, formatRelativeTime, formatTime, presence, statusText } from './views.js';
+import { isActiveClaim } from './ux.js';
 
 const SVG_W = 880;
 const SVG_H = 404;
@@ -36,11 +37,12 @@ function getRenderSnapshot(container) {
 }
 
 function normalizeNodeStatus(agent, managedEntry) {
-  const raw = String(managedEntry?.state?.status || agent?.status || 'offline').toLowerCase();
+  const raw = String(presence(agent, managedEntry)).toLowerCase();
+  if (['model_unavailable', 'budget_paused', 'auth_paused', 'disabled'].includes(raw)) return raw;
   if (raw === 'running' || raw === 'working') return 'working';
   if (raw === 'waiting' || raw === 'listening') return 'listening';
   if (raw === 'awaiting_approval') return 'working';
-  if (raw === 'idle' && managedEntry?.config?.enabled && !managedEntry?.config?.noChannels) return 'listening';
+  if (raw === 'busy') return 'working';
   if (raw === 'online') return 'online';
   if (raw === 'idle') return 'idle';
   return 'offline';
@@ -181,7 +183,7 @@ function renderNodePopoverInner(node) {
         </div>
         <span class="radar-popover-status node-${escHtml(node.status)}">
           <span class="radar-dot node-${escHtml(node.status)}" aria-hidden="true"></span>
-          <span>${escHtml(node.status)}</span>
+          <span>${escHtml(statusText(node.status))}</span>
         </span>
       </div>
       <button type="button" class="ghost-icon-btn radar-popover-close" data-radar-action="close-popover" aria-label="Close inspector">&times;</button>
@@ -249,7 +251,7 @@ export function renderSwarmGraph(state = {}) {
   const rawAgents = Array.isArray(state.agents) ? state.agents : [];
   const allMessages = collectRecentMessages(state);
   const allClaims = Array.isArray(state.claims) ? state.claims : [];
-  const activeClaims = allClaims.filter((c) => c && c.status === 'active');
+  const activeClaims = allClaims.filter(isActiveClaim);
 
   const claimsByOwner = new Map();
   for (const cl of activeClaims) {
@@ -463,7 +465,7 @@ export function renderSwarmGraph(state = {}) {
       const isDimmed = activeFilter !== 'all' && !isSelected;
       const labelY = n.y >= CY ? n.y + NODE_R + 22 : n.y - NODE_R - 30;
       const subY = labelY + 15;
-      const subRaw = n.agent.client || n.agent.model || n.status;
+      const subRaw = n.agent.client || n.agent.model || statusText(n.status);
       const subLabel = String(subRaw).length > 18 ? `${String(subRaw).slice(0, 17)}…` : String(subRaw);
       const lockCount = n.locks.length;
       const lockRect = lockCount ? computeLockBadgeRect(n, lockCount) : null;
@@ -473,7 +475,7 @@ export function renderSwarmGraph(state = {}) {
              <text class="radar-lock-text" x="${fmtCoord(lockRect.x + lockRect.width / 2)}" y="${fmtCoord(lockRect.y + 12)}" text-anchor="middle">${lockCount} ${lockCount === 1 ? 'lock' : 'locks'}</text>
            </g>`
         : '';
-      const aria = `@${n.id} (${n.status}${lockCount ? `, ${lockCount} scope locks` : ''})`;
+      const aria = `@${n.id} (${statusText(n.status)}${lockCount ? `, ${lockCount} scope locks` : ''})`;
 
       return `<g class="radar-node ${hue} node-${escHtml(n.status)}${isSelected ? ' is-selected' : ''}${isDimmed ? ' is-dimmed' : ''}" data-radar-agent="${escHtml(n.id)}" role="button" tabindex="0" aria-pressed="${isSelected ? 'true' : 'false'}" aria-label="${escHtml(aria)}">
         <circle class="radar-node-halo" cx="${fmtCoord(n.x)}" cy="${fmtCoord(n.y)}" r="29" />
@@ -581,7 +583,7 @@ export function renderSwarmGraph(state = {}) {
                 </div>
                 <span class="radar-mobile-status node-${escHtml(n.status)}">
                   <span class="radar-dot node-${escHtml(n.status)}" aria-hidden="true"></span>
-                  <span>${escHtml(n.status)}</span>
+                  <span>${escHtml(statusText(n.status))}</span>
                 </span>
               </div>
               ${lockPills}
