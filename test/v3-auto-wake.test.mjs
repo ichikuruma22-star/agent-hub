@@ -25,7 +25,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { AutoWakeEngine, LOCAL_CLI_CATALOG, resolveCliSpec } from '../src/auto-wake.mjs';
-import { DEFAULT_ALIASES } from '../src/config.mjs';
+import { DEFAULT_ALIASES, VERSION } from '../src/config.mjs';
 import { HubDB } from '../src/db.mjs';
 import { createHubServer } from '../src/server.mjs';
 import { applyHooksConfig, getHooksStatus } from '../src/setup-clients.mjs';
@@ -769,6 +769,12 @@ test('Auto-wake bounds the scheduled delay after combining grace and cooldown', 
   await post();
   assert.deepEqual(delays, [1200, 5000, 30_000]);
   assert.equal(engine.pendingTimers.size, 1);
+  const pending = [...engine.pendingTimers.values()][0];
+  const original = pending.timer;
+  engine.settings.grace_ms = 30_001;
+  await post();
+  assert.equal(pending.timer, original);
+  assert.equal(delays.length, 3);
 });
 
 test('A read in one room does not cancel or merge a pending wake in another room', async (t) => {
@@ -1244,7 +1250,7 @@ test('v3.0.1 CLI hook-check, hook-watch (asyncRewake exit 2 + lockfile), install
   // Zero-stderr --version check
   const ver = spawnSync(process.execPath, [CLI_PATH, '--version'], { encoding: 'utf8' });
   assert.equal(ver.status, 0);
-  assert.equal(ver.stdout.trim(), 'agent-hub v4.1.0');
+  assert.equal(ver.stdout.trim(), `agent-hub v${VERSION}`);
   assert.equal(ver.stderr, '', '--version must produce empty stderr');
 
   // hook-check fails open (exit 0) when Hub is offline

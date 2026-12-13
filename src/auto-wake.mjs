@@ -1458,6 +1458,17 @@ export class AutoWakeEngine {
         continue;
       }
 
+      const lastWake = this.lastWakeAt.get(targetId) || 0;
+      // A clock correction must not extend a cooldown.
+      const elapsedMs = Math.max(0, Date.now() - lastWake);
+      const remaining = lastWake ? Math.max(0, this.cooldownMs - elapsedMs) : 0;
+      const delayMs = Math.max(this.settings.grace_ms, Math.min(MAX_WAKE_DELAY_MS, remaining));
+      // Reject an invalid delay before touching a valid wake already in progress.
+      if (delayMs > 30_000 || delayMs < 0 || !Number.isFinite(delayMs)) {
+        recordBlocked(targetId, 'invalid_wake_delay', viaBroadcastAll);
+        continue;
+      }
+
       // Single-flight debounce: coalesce burst mentions into 1 grace timer / 1 wake turn
       const existingPending = this.pendingTimers.get(pendingKey);
       if (existingPending) {
@@ -1471,13 +1482,6 @@ export class AutoWakeEngine {
       }
 
       const pushActive = this.hasActivePushSubscriber(targetId);
-      const lastWake = this.lastWakeAt.get(targetId) || 0;
-      // A clock correction must not extend the cooldown. Apply the grace
-      // limit to the final timer as well as to the saved setting.
-      const elapsedMs = Math.max(0, Date.now() - lastWake);
-      const cooldownRemaining = lastWake ? Math.max(0, this.cooldownMs - elapsedMs) : 0;
-      const delayMs = Math.min(MAX_WAKE_DELAY_MS, Math.max(this.settings.grace_ms, cooldownRemaining));
-
       const entry = existingPending || {
         targetId,
         timer: null,
