@@ -2137,6 +2137,8 @@ export class HubDB {
       for (const t of ['channel_cursors', 'channel_members', 'channel_worktrees', 'pending_relays']) {
         if (t === 'channel_cursors' || this.hasTable(t)) this._stmt(`DELETE FROM ${t} WHERE channel = ?`).run(ch);
       }
+      // Keep the definition for retargeting, but never watch for a deleted destination.
+      this._stmt("UPDATE automations SET enabled = 0, updated_at = ? WHERE channel = ? AND trigger_type = 'file_watch' AND enabled = 1").run(nowIso(), ch);
       const messages = this._stmt('DELETE FROM messages WHERE channel = ?').run(ch).changes;
       this._stmt('DELETE FROM channel_stats WHERE channel = ?').run(ch);
       this._stmt('DELETE FROM thread_index WHERE channel = ?').run(ch);

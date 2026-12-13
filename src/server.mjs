@@ -1388,17 +1388,20 @@ function createOwnedHubServer(options, config, roomLock) {
 
   automationEngine = createAutomationEngine({
     listAutomations: () => db.listAutomations(),
+    getAutomation: (id) => db.getAutomation(id),
     recordRun: (entry) => db.recordAutomationRun(entry),
     broadcast: (eventName, payload) => broadcastEvent(eventName, payload, null, true),
     runCommand: async (command, { cwd, timeoutMs, automation, context } = {}) => {
       const auto = automation || {};
       const { wsId, channel } = autoTarget(auto);
       const effectiveCwd = (await routineWorktree(auto)) || cwd || db.getWorkspace(wsId)?.cwd || config.rootDir || process.cwd();
+      context?.assertWatchCurrent?.();
       const started = await terminalManager.run({
         cwd: effectiveCwd, command, channel, workspaceId: wsId,
         label: `Routine: ${auto.name || 'script'}`, timeoutMs: timeoutMs || 60_000,
       });
       const finished = await terminalManager.wait(started.id);
+      context?.assertWatchCurrent?.();
       const outText = String(finished?.output || '').trim();
       const ok = finished?.exitCode === 0;
       const bodyLines = [outText ? `\`\`\`\n${outText.slice(0, 8000)}\n\`\`\`` : '_(no output)_'];
@@ -1422,6 +1425,7 @@ function createOwnedHubServer(options, config, roomLock) {
       const agentId = auto.agent_id || auto.agent || '';
       // A failed worktree request must not send the task to the main checkout.
       const worktreeCwd = await routineWorktree(auto);
+      context.assertWatchCurrent?.();
       const promptBody =
         agentId && !new RegExp(`(?:^|\\s)@${agentId}\\b`, 'i').test(auto.prompt || '')
           ? `@${agentId} ${auto.prompt || ''}`
@@ -4962,13 +4966,22 @@ function createOwnedHubServer(options, config, roomLock) {
       const body = await readJsonBody(c.req);
       const updated = db.updateWorkspace(wsId, { name: body.name, cwd: body.cwd, description: body.description, archived: body.archived });
       if (!updated) throw new HttpError(404, `Session '${wsId}' not found`);
+      if (body.cwd !== undefined) await syncAutomations({ workspace_id: wsId, action: 'workspace_updated' });
       return { workspace: updated, workspaces: broadcastWorkspaces() };
     })],
-    ['DELETE', /^\/api\/workspaces\/([^/]+)$/, withOwner(ownerWeb('Deleting a session'), (_c, m) => {
+    ['DELETE', /^\/api\/workspaces\/([^/]+)$/, withOwner(ownerWeb('Deleting a session'), async (_c, m) => {
       const wsId = decodeParam(m[1], 'Malformed workspace id').toLowerCase();
       const existingChannels = db.listChannels({ includeArchived: true, workspace_id: wsId });
-      const result = db.deleteWorkspace(wsId, { exportDir: path.join(config.dataDir, 'exports') });
+      let result;
+      try {
+        result = db.deleteWorkspace(wsId, { exportDir: path.join(config.dataDir, 'exports') });
+      } catch (err) {
+        // Earlier channel deletions may already have committed before an export failed.
+        await automationEngine.reload().catch(() => {});
+        throw err;
+      }
       if (!result) throw new HttpError(404, `Session '${wsId}' not found`);
+      await syncAutomations({ workspace_id: wsId, action: 'workspace_deleted' });
       if (runner) for (const ch of existingChannels) runner.onChannelDeleted(ch.name);
       return { ...result, workspaces: broadcastWorkspaces(), channels: broadcastChannels() };
     })],
@@ -5230,6 +5243,7 @@ function createOwnedHubServer(options, config, roomLock) {
         c.requireOwner(ownerApi('Renaming a channel'));
         const from = current.name;
         current = db.renameChannel(from, body.name);
+        await syncAutomations({ from, channel: current.name, action: 'channel_renamed' });
         runner?.onChannelRenamed(from, current.name);
         broadcastEvent('channel_renamed', { from, to: current.name });
       }
@@ -5244,10 +5258,11 @@ function createOwnedHubServer(options, config, roomLock) {
         channels: broadcastChannels(),
       };
     }],
-    ['DELETE', /^\/api\/channels\/([^/]+)$/, withOwner(ownerApi('Deleting a channel'), (_c, m) => {
+    ['DELETE', /^\/api\/channels\/([^/]+)$/, withOwner(ownerApi('Deleting a channel'), async (_c, m) => {
       const chName = decodeParam(m[1], 'Malformed channel name');
       const result = db.deleteChannel(chName, { exportDir: path.join(config.dataDir, 'exports') });
       if (!result) throw new HttpError(404, `Channel '${chName}' not found`);
+      await syncAutomations({ channel: chName, action: 'channel_deleted' });
       const stranded = runner ? runner.onChannelDeleted(String(chName).replace(/^#/, '').toLowerCase()) : [];
       const channels = broadcastChannels();
       broadcastEvent('channel_deleted', { name: chName, messages: result.messages });

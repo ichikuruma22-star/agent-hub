@@ -887,6 +887,72 @@ test('A disconnected inbox does not try to send results after Git discovery', as
   }
 });
 
+test('Project and channel routes reconcile active file watchers', async (t) => {
+  const ctx = await startTestHub({ automationsAutoStart: false });
+  t.after(() => ctx.cleanup());
+  const { db, automationEngine } = ctx.hub;
+  const roots = new Set();
+  t.mock.method(fs, 'watch', (root) => {
+    roots.add(root);
+    return { on() {}, close() { roots.delete(root); } };
+  });
+  db.createWorkspace({ id: 'red', name: 'Red', cwd: ctx.rootDir });
+  db.ensureChannel('files', '', 'human', { workspace_id: 'red' });
+  const add = (channel) => db.createAutomation({
+    workspace_id: 'red', name: channel, channel, trigger_type: 'file_watch', prompt: 'Review',
+  });
+  const rule = add('red__files');
+  await automationEngine.reload();
+  assert.deepEqual([...roots], [ctx.rootDir]);
+  const moved = path.join(ctx.rootDir, 'moved');
+  assert.equal((await ctx.req('PATCH', '/api/workspaces/red', { cwd: moved })).status, 200);
+  assert.deepEqual([...roots], [moved]);
+  const reload = t.mock.method(automationEngine, 'reload');
+  assert.equal((await ctx.req('PATCH', '/api/channels/red__files', { name: 'review' })).status, 200);
+  assert.equal(reload.mock.callCount(), 1);
+  assert.equal(db.getAutomation(rule.id).channel, 'red__review');
+  assert.equal((await ctx.req('DELETE', '/api/channels/red__review')).status, 200);
+  assert.equal(roots.size, 0);
+  add('red__general');
+  await automationEngine.reload();
+  assert.equal(roots.size, 1);
+  assert.equal((await ctx.req('DELETE', '/api/workspaces/red')).status, 200);
+  assert.equal(roots.size, 0);
+  assert.equal(automationEngine.getStatus().watcherCount, 0);
+});
+
+test('A file-watch command finishing after channel deletion cannot recreate its destination', { timeout: 10000 }, async (t) => {
+  const ctx = await startTestHub({ automationsAutoStart: false });
+  t.after(() => ctx.cleanup());
+  const { db, automationEngine, terminalManager } = ctx.hub;
+  let notify;
+  t.mock.method(fs, 'watch', (_root, _options, callback) => {
+    notify = callback;
+    return { on() {}, close() {} };
+  });
+  const started = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  t.mock.method(terminalManager, 'run', async () => ({ id: 'fake' }));
+  t.mock.method(terminalManager, 'wait', () => {
+    started.resolve();
+    return finished.promise;
+  });
+  db.createWorkspace({ id: 'red', name: 'Red', cwd: ctx.rootDir });
+  db.ensureChannel('files', '', 'human', { workspace_id: 'red' });
+  db.createAutomation({
+    workspace_id: 'red', channel: 'red__files', name: 'Check files', trigger_type: 'file_watch',
+    watch_glob: '**/*.js', action_type: 'command', command: 'mock-check',
+  });
+  await automationEngine.reload();
+  notify('change', 'src/file.js');
+  await started.promise;
+  assert.equal((await ctx.req('DELETE', '/api/channels/red__files')).status, 200);
+  finished.resolve({ exitCode: 0, output: 'done' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(automationEngine.getStatus().inFlight, []);
+  assert.equal(db.getChannel('red__files'), null);
+});
+
 test('Routine history filters by project before limits and combines with a routine id', async () => {
   const ctx = await startTestHub({ automationsAutoStart: false });
   try {
