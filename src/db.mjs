@@ -3518,13 +3518,9 @@ export class HubDB {
     const unread_mentions = me
       ? this.filterMessagesForViewer(this.readUnreadMentions(me, { limit: 25, excludedChannels: excluded }), me)
       : [];
-    const recent_messages = this.filterMessagesForViewer(
-      this.readMessages({
-        channel: options.channel || null,
-        limit: me && !this.isOwnerOrSystemViewer(me) ? Math.min(100, recentLimit * 2) : recentLimit,
-      }).filter((m) => !excluded.has(m.channel)),
-      me,
-    ).slice(-recentLimit);
+    const recent_messages = this.readMessages({
+      channel: options.channel || null, viewer: me, exclude_channels: excluded, limit: recentLimit,
+    });
 
     const agents = this.listAgents(activeWaiters).map((a) => ({
       id: a.id,
@@ -3586,6 +3582,7 @@ export class HubDB {
   readMessages({
     channel = null,
     exclude_channels = null,
+    viewer = null,
     workspace_id = null,
     since_seq = null,
     before_seq = null,
@@ -3621,6 +3618,12 @@ export class HubDB {
       conds.push('m.channel NOT IN (SELECT value FROM json_each(?))');
       params.push(JSON.stringify([...exclude_channels]));
     }
+    // Apply the same blind-round visibility rule as isMessageHiddenForViewer before LIMIT.
+    // A page of sealed answers should not hide the next visible message.
+    if (viewer && !this.isOwnerOrSystemViewer(viewer)) {
+      conds.push("(m.sender = ? OR COALESCE(json_extract(m.meta_json, '$.blind_sealed'), 0) = 0)");
+      params.push(normalizeAgent(viewer, this.aliases));
+    }
     if (since_seq != null && Number.isFinite(Number(since_seq))) {
       conds.push('m.seq > ?');
       params.push(Number(since_seq));
@@ -3653,13 +3656,13 @@ export class HubDB {
       const target = normalizeAgent(delivered_for, this.aliases);
       conds.push('EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND md.agent_id = ? AND md.instance_uid = ?)');
       params.push(target, this.currentInstanceUid(target));
-      if (after_channel_cursor) {
-        conds.push(`NOT EXISTS (
-          SELECT 1 FROM channel_cursors cc
-          WHERE cc.agent_id = ? AND cc.channel = m.channel AND cc.last_read_seq >= m.seq
-        )`);
-        params.push(target);
-      }
+    }
+    if (after_channel_cursor && (viewer || delivered_for)) {
+      conds.push(`NOT EXISTS (
+        SELECT 1 FROM channel_cursors cc
+        WHERE cc.agent_id = ? AND cc.channel = m.channel AND cc.last_read_seq >= m.seq
+      )`);
+      params.push(normalizeAgent(viewer || delivered_for, this.aliases));
     }
     if (mentions_for) {
       const target = normalizeAgent(mentions_for, this.aliases);
@@ -3803,6 +3806,7 @@ export class HubDB {
     while (out.length < cap) {
       const page = this.readMessages({
         since_seq: since,
+        viewer: norm,
         delivered_for: norm,
         after_channel_cursor: true,
         exclude_channels: excluded,

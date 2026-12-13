@@ -2546,14 +2546,8 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       const unreadMentions = me
         ? db.filterMessagesForViewer(db.readUnreadMentions(me, { limit: 50, excludedChannels: excluded }), me)
         : [];
-      const recentLimit = Math.min(Number(args.recent_limit) || 15, 50);
-      const recentFetchLimit = me && !db.isOwnerOrSystemViewer(me) ? Math.min(100, recentLimit * 2) : recentLimit;
-      const recent = db
-        .filterMessagesForViewer(
-          db.readMessages({ limit: recentFetchLimit }).filter((m) => !excluded.has(m.channel)),
-          me,
-        )
-        .slice(-recentLimit);
+      const recentLimit = Math.max(1, Math.min(Number(args.recent_limit) || 15, 50));
+      const recent = db.readMessages({ limit: recentLimit, exclude_channels: excluded, viewer: me });
       attachLightweightScreenshotMeta(db, unreadMentions);
       attachLightweightScreenshotMeta(db, recent);
       const attention = db.getAttentionSummary(me || config.defaultHuman);
@@ -2843,10 +2837,10 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       if (reader) db.assertAgentAllowed(reader, targetChannel);
       const excluded = reader ? db.getAgentExcludedChannels(reader) : new Set();
       const cappedLimit = Math.max(1, Math.min(Number(args.limit) || 30, 200));
-      const isAiViewer = Boolean(reader) && !db.isOwnerOrSystemViewer(reader);
-      const fetchLimit = isAiViewer ? Math.min(201, Math.max(cappedLimit + 1, cappedLimit + 20)) : Math.min(201, cappedLimit + 1);
-      const probeMessages = db.readMessages({
+      const visibleProbe = db.readMessages({
         channel: targetChannel,
+        exclude_channels: excluded,
+        viewer: reader,
         workspace_id: args.workspace_id || null,
         since_seq: args.since_seq ?? null,
         before_seq: args.before_seq ?? null,
@@ -2856,12 +2850,8 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
         kind: args.kind || null,
         pinned: args.pinned ?? null,
         query: args.query || null,
-        limit: fetchLimit,
+        limit: cappedLimit + 1,
       });
-      const visibleProbe = db.filterMessagesForViewer(
-        excluded.size ? probeMessages.filter((m) => !excluded.has(m.channel)) : probeMessages,
-        reader,
-      );
       const hasSinceSeq = args.since_seq != null && Number.isFinite(Number(args.since_seq));
       const hasMore = visibleProbe.length > cappedLimit;
       const messages = hasMore
@@ -3015,7 +3005,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
       const me = boundAgent || normalizeAgent(args.agent || effectiveDefault, aliases);
       if (!me) throw new Error('agent is required for hub_wait');
-      const targetChannel = args.channel ? normalizeChannel(args.channel) : null;
+      const targetChannel = args.channel && args.channel !== 'all' ? normalizeChannel(args.channel) : null;
       if (boundAgent) db.assertAgentAllowed(boundAgent, targetChannel);
       const since =
         args.since_seq != null
@@ -3027,6 +3017,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       const res = await waitForMessages({
         agent: me,
         since_seq: since,
+        after_channel_cursor: args.since_seq == null,
         channel: targetChannel,
         mentions_only: args.mentions_only !== false,
         timeoutMs: timeoutSec * 1000,

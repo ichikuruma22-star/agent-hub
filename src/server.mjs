@@ -1128,6 +1128,31 @@ export function createHubServer(options = {}) {
     }
   }
 
+  // Live wakes and catch-up reads follow the same visibility, roster and cursor rules.
+  function pendingForWaiter({ agent, since_seq, channel, mentions_only, after_channel_cursor }) {
+    const excluded = db.getAgentExcludedChannels(agent);
+    const messages = [];
+    let since = Number(since_seq) || 0;
+    while (messages.length < 50) {
+      const page = db.readMessages({
+        since_seq: since, channel, viewer: agent, exclude_channels: excluded,
+        delivered_for: mentions_only ? agent : null, after_channel_cursor, limit: 50,
+      });
+      for (const msg of page) {
+        if (msg.sender === agent) continue;
+        const direct = msg.mentions.includes(agent) || msg.to.includes(agent);
+        if (!db.isAgentAllowedInChannel(msg.channel, agent, {
+          isBroadcastAll: mentions_only && msg.meta?.mention_all === true && !direct,
+        })) continue;
+        messages.push(msg);
+        if (messages.length === 50) return messages;
+      }
+      if (page.length < 50) break;
+      since = page.at(-1).seq;
+    }
+    return messages;
+  }
+
   function notifyWaiters(msg) {
     let wokeAny = false;
     const wokenAgents = new Set();
@@ -1139,28 +1164,7 @@ export function createHubServer(options = {}) {
         wokeAny = true;
         wokenAgents.add(w.agent);
         autoWake?.markClaimed(w.agent, msg.seq, { channel: msg.channel, reason: 'hub_wait' });
-        const excluded = db.getAgentExcludedChannels(w.agent);
-        const pending = db.filterMessagesForViewer(
-          db
-            .readMessages({
-              since_seq: w.since_seq,
-              channel: w.channel,
-              delivered_for: w.mentions_only ? w.agent : null,
-              limit: 50,
-            })
-            .filter((m) => {
-              if (m.sender === w.agent || excluded.has(m.channel)) return false;
-              const chRow = db.getChannel(m.channel);
-              const wsId = chRow?.workspace_id || 'default';
-              const directHit = (m.mentions || []).includes(w.agent) || (m.to || []).includes(w.agent);
-              const isAll = m.meta?.mention_all === true;
-              return db.isAgentAllowedInChannel(m.channel, w.agent, {
-                workspaceId: wsId,
-                isBroadcastAll: isAll && !directHit,
-              });
-            }),
-          w.agent,
-        );
+        const pending = pendingForWaiter(w);
         w.resolve({
           woke: true,
           latest_seq: db.getLatestSeq(),
@@ -1175,35 +1179,14 @@ export function createHubServer(options = {}) {
     return wokenAgents;
   }
 
-  function waitForMessages({ agent, since_seq, channel = null, mentions_only = true, timeoutMs = 60000, signal = null }) {
+  function waitForMessages({ agent, since_seq, after_channel_cursor = false, channel = null, mentions_only = true, timeoutMs = 60000, signal = null }) {
     const normAgent = normalizeAgent(agent, config.aliases);
     db.assertAgentAllowed(normAgent, channel);
     db.touchAgent(normAgent, 'waiting');
     autoWake?.markClaimed(normAgent, db.getLatestSeq(), { channel, reason: 'hub_wait' });
     broadcastEvent('agents_updated', { agents: db.listAgents(getActiveWaiters()) });
 
-    const excluded = db.getAgentExcludedChannels(normAgent);
-    const existing = db.filterMessagesForViewer(
-      db
-        .readMessages({
-          since_seq,
-          channel,
-          delivered_for: mentions_only ? normAgent : null,
-          limit: 50,
-        })
-        .filter((m) => {
-          if (m.sender === normAgent || excluded.has(m.channel)) return false;
-          const chRow = db.getChannel(m.channel);
-          const wsId = chRow?.workspace_id || 'default';
-          const directHit = (m.mentions || []).includes(normAgent) || (m.to || []).includes(normAgent);
-          const isAll = m.meta?.mention_all === true;
-          return db.isAgentAllowedInChannel(m.channel, normAgent, {
-            workspaceId: wsId,
-            isBroadcastAll: isAll && !directHit,
-          });
-        }),
-      normAgent,
-    );
+    const existing = pendingForWaiter({ agent: normAgent, since_seq, channel, mentions_only, after_channel_cursor });
 
     if (existing.length > 0) {
       db.touchAgent(normAgent, 'online');
@@ -1239,6 +1222,7 @@ export function createHubServer(options = {}) {
       const waiter = {
         agent: normAgent,
         since_seq,
+        after_channel_cursor,
         channel,
         mentions_only,
         signal,
@@ -7674,6 +7658,7 @@ export function createHubServer(options = {}) {
       if (req.method === 'GET' && pathname === '/api/messages') {
         const readerAgent = boundAgent || urlObj.searchParams.get('agent') || '';
         const mentionsForParam = urlObj.searchParams.get('mentions_for') || null;
+        const markRead = urlObj.searchParams.get('mark_read') !== 'false';
         const data = await executeTool(
           runtime,
           'hub_read',
@@ -7689,15 +7674,17 @@ export function createHubServer(options = {}) {
             pinned: urlObj.searchParams.get('pinned') === 'true' ? true : null,
             query: urlObj.searchParams.get('query') || null,
             limit: urlObj.searchParams.has('limit') ? Number(urlObj.searchParams.get('limit')) : 60,
-            mark_read: urlObj.searchParams.get('mark_read') !== 'false',
+            mark_read: markRead,
           },
-          readerAgent,
+          // Older REST inbox clients identify their reader with mentions_for alone.
+          readerAgent || mentionsForParam || '',
           null,
           authCtx,
         );
         const claimTarget = normalizeAgent(readerAgent || '', config.aliases);
-        if (autoWake && claimTarget && claimTarget !== config.defaultHuman && Array.isArray(data?.messages) && data.messages.length > 0) {
-          autoWake.markClaimed(claimTarget, data.messages[data.messages.length - 1].seq, { reason: 'http_read' });
+        if (markRead && autoWake && claimTarget && claimTarget !== config.defaultHuman && Array.isArray(data?.messages) && data.messages.length > 0) {
+          const channel = urlObj.searchParams.get('channel');
+          autoWake.markClaimed(claimTarget, data.messages.at(-1).seq, { channel: channel === 'all' ? null : channel, reason: 'http_read' });
         }
         return sendJson(res, 200, data);
       }
@@ -8133,10 +8120,10 @@ export function createHubServer(options = {}) {
           ? requireBoundMatch(rawWaitAgent, 'agent')
           : normalizeAgent(rawWaitAgent, config.aliases);
         if (!agent) throw new HttpError(400, 'agent query parameter is required');
-        const since = urlObj.searchParams.has('since_seq')
-          ? Number(urlObj.searchParams.get('since_seq'))
-          : db.getCursor(agent);
-        const channel = urlObj.searchParams.get('channel') || null;
+        const rawChannel = urlObj.searchParams.get('channel');
+        const channel = rawChannel && rawChannel !== 'all' ? normalizeChannel(rawChannel) : null;
+        const explicitSince = urlObj.searchParams.has('since_seq');
+        const since = explicitSince ? Number(urlObj.searchParams.get('since_seq')) : channel ? db.getChannelCursor(agent, channel) : db.getCursor(agent);
         const mentionsOnly = urlObj.searchParams.get('mentions_only') !== 'false';
         const timeoutSec = Math.max(1, Math.min(Number(urlObj.searchParams.get('timeout') || 60), 120));
 
@@ -8148,15 +8135,17 @@ export function createHubServer(options = {}) {
         const resWait = await waitForMessages({
           agent,
           since_seq: since,
-          channel: channel ? normalizeChannel(channel) : null,
+          after_channel_cursor: !explicitSince,
+          channel,
           mentions_only: mentionsOnly,
           timeoutMs: timeoutSec * 1000,
           signal: ac.signal,
         });
         if (resWait.messages.length > 0) {
           const lastSeq = resWait.messages[resWait.messages.length - 1].seq;
-          db.setCursor(agent, lastSeq);
-          autoWake?.markClaimed(agent, lastSeq, { channel: channel ? normalizeChannel(channel) : null, reason: 'http_wait' });
+          if (channel) db.setChannelCursor(agent, channel, lastSeq);
+          else db.setCursor(agent, lastSeq);
+          autoWake?.markClaimed(agent, lastSeq, { channel, reason: 'http_wait' });
         }
         return sendJson(res, 200, resWait);
       }

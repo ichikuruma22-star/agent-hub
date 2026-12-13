@@ -201,3 +201,58 @@ test('A stdio process can keep a distinct handle over stateless HTTP', { timeout
     await exited;
   }
 });
+
+test('Room waits keep other rooms unread and skip full pages already read elsewhere', async (t) => {
+  const { hub, token, url, rpc } = await testServer(t);
+  const { db } = hub;
+  const agent = 'atlas-qa';
+  db.upsertAgent({ id: agent });
+  const send = (channel) => db.postMessage({ sender: 'human', channel, body: '@atlas-qa Please check' });
+  const first = send('release');
+  for (let i = 0; i < 60; i++) send('testing');
+  const rest = async (route) => {
+    const res = await fetch(url + '/api/' + route, { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const peek = await rest('messages?agent=atlas-qa&channel=testing&mark_read=false');
+  assert.equal(peek.messages.length, 60);
+  assert.equal(hub.autoWake.claimedSeq.has(agent), false);
+  const batch = await rest('wait?agent=atlas-qa&channel=testing&timeout=1');
+  assert.equal(batch.messages.length, 50);
+  assert.equal(db.getCursor(agent), 0);
+  assert.equal(db.getChannelCursor(agent, 'testing'), batch.messages.at(-1).seq);
+  const restOfBatch = await rpc('hub_wait', { agent, channel: 'testing', timeout_seconds: 1 });
+  assert.equal(restOfBatch.messages.length, 10);
+  const next = send('docs');
+  const all = await rpc('hub_wait', { agent, timeout_seconds: 1 });
+  assert.equal(all.you, agent);
+  assert.deepEqual(all.messages.map((m) => m.seq), [first.seq, next.seq]);
+  const replay = await rpc('hub_wait', { agent, since_seq: 0, timeout_seconds: 1 });
+  assert.equal(replay.messages.length, 50, 'an explicit since_seq requests a replay');
+  assert.equal(db.getCursor(agent), next.seq, 'replay cannot move the cursor backward');
+  for (let i = 0; i < 55; i++) db.postMessage({ sender: agent, body: 'My own reply' });
+  const newer = send('docs');
+  const chat = await rpc('hub_wait', { agent, mentions_only: false, timeout_seconds: 1 });
+  assert.deepEqual(chat.messages.map((m) => m.seq), [newer.seq]);
+});
+
+test('Room history and recent summaries apply visibility before pagination', async (t) => {
+  const { db, call } = room(t);
+  const agent = 'atlas-qa';
+  db.upsertAgent({ id: agent, metadata: { excluded_channels: ['elsewhere'] } });
+  const first = db.postMessage({ sender: 'human', body: 'First' });
+  for (let i = 0; i < 35; i++) {
+    db.postMessage({ channel: 'elsewhere', sender: 'human', body: 'Outside this room' });
+    const sealed = db.postMessage({ sender: 'writer', body: 'Sealed answer' });
+    db.db.prepare("UPDATE messages SET meta_json = json_set(meta_json, '$.blind_sealed', json('true')) WHERE seq = ?").run(sealed.seq);
+  }
+  const next = db.postMessage({ sender: 'human', body: 'Next' });
+  const page = await call('hub_read', { agent, since_seq: 0, limit: 1 });
+  assert.equal(page.messages[0].seq, first.seq);
+  assert.equal(page.has_more, true);
+  for (const name of ['hub_session_start', 'hub_overview']) {
+    const view = await call(name, { agent, recent_limit: 2 });
+    assert.deepEqual(view.recent_messages.map((m) => m.seq), [first.seq, next.seq]);
+  }
+});
