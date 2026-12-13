@@ -2026,24 +2026,59 @@ export class HubDB {
   completeChannelMergeBack(sourceName, { targetChannel, mergedSeq = null, archive = true } = {}) {
     if (!String(targetChannel || '').trim()) throw statusError(400, 'A merge target is required');
     return this.#withTx(() => {
-      const { src, target: dest } = this.#mergeChannels(sourceName, targetChannel);
-      const ch = src.name;
-      const target = dest.name;
-      const ts = nowIso();
-      if (archive) {
-        this._stmt(
-          'UPDATE channels SET merged_into = ?, merged_seq = ?, merged_at = ?, archived = 1 WHERE name = ?',
-        ).run(target, mergedSeq != null ? Number(mergedSeq) : null, ts, ch);
-        this._stmt(
-          'UPDATE channels SET parent_channel = ? WHERE workspace_id = ? AND parent_channel = ? AND archived = 0',
-        ).run(target, src.workspace_id, ch);
-      } else {
-        this._stmt(
-          'UPDATE channels SET merged_into = ?, merged_seq = ?, merged_at = ? WHERE name = ?',
-        ).run(target, mergedSeq != null ? Number(mergedSeq) : null, ts, ch);
-      }
-      return this.getChannel(ch);
+      const { src, target } = this.#mergeChannels(sourceName, targetChannel);
+      return this.#applyChannelMerge(src, target, mergedSeq, archive);
     });
+  }
+
+  mergeChannelBack(sourceName, {
+    targetChannel, workspaceId, summary, sender, archive = true, agent = '', meta = {}, activeWaiters,
+  } = {}) {
+    // Resolve the destination and check access under the same write lock as the recap.
+    const result = this.#withTx(() => {
+      const prep = this.prepareChannelMergeBack(sourceName, { targetChannel, workspaceId, summary });
+      const { source, target } = prep;
+      if (agent && agent !== 'system') {
+        for (const channel of [source.name, target.name]) {
+          this.assertAgentAllowed(agent, channel);
+          if (!this.isAgentAllowedInChannel(channel, agent)) {
+            throw statusError(403, `Agent @${agent} is not allowed in #${channel}`);
+          }
+        }
+      }
+      const label = source.display_name || source.name;
+      const message = this.#postMessage({
+        channel: target.name, sender, kind: 'handoff', subject: `Pulled back from #${label}`,
+        body: prep.summary, activeWaiters,
+        meta: {
+          ...meta, merged_from_channel: source.name, merged_from_label: label,
+          merged_message_count: prep.message_count, merged_source_last_seq: prep.last_seq,
+        },
+      }, { inTransaction: true });
+      const updated = this.#applyChannelMerge(source, target, message.seq, archive);
+      return { source: updated, target: target.name, message, summary: prep.summary };
+    });
+    this.#renewPostLeases(result.message.sender);
+    return result;
+  }
+
+  #applyChannelMerge(src, dest, mergedSeq, archive) {
+    const ch = src.name;
+    const target = dest.name;
+    const ts = nowIso();
+    if (archive) {
+      this._stmt(
+        'UPDATE channels SET merged_into = ?, merged_seq = ?, merged_at = ?, archived = 1 WHERE name = ?',
+      ).run(target, mergedSeq != null ? Number(mergedSeq) : null, ts, ch);
+      this._stmt(
+        'UPDATE channels SET parent_channel = ? WHERE workspace_id = ? AND parent_channel = ? AND archived = 0',
+      ).run(target, src.workspace_id, ch);
+    } else {
+      this._stmt(
+        'UPDATE channels SET merged_into = ?, merged_seq = ?, merged_at = ? WHERE name = ?',
+      ).run(target, mergedSeq != null ? Number(mergedSeq) : null, ts, ch);
+    }
+    return this.getChannel(ch);
   }
 
   tidyChannels({
@@ -2087,7 +2122,7 @@ export class HubDB {
       }
     };
 
-    // A recap has its own message transaction. Validate the shared destination
+    // Each merge has its own transaction. Validate the shared destination
     // before the first post, preserving implicit per-source parents for merges.
     apply('merge_back', merge_back_channels, 20, (name) => {
       if (!mergeBack) throw statusError(400, 'Merge-back handler is required');
@@ -2484,12 +2519,21 @@ export class HubDB {
     return r ? this.hydrateMessages([r], opts)[0] : null;
   }
 
-  postMessage({
+  postMessage(params) {
+    return this.#postMessage(params);
+  }
+
+  #renewPostLeases(from) {
+    if (from === 'system') return;
+    try { this.renewAgentLeases(from); } catch { /* never fail a committed post */ }
+  }
+
+  #postMessage({
     channel = 'general', sender = 'system', to = [], reply_to = null, kind = 'chat', subject = '', body = '',
     files = [], meta = {}, created_at = null, client = null, allowArchived = false,
     screenshot = null, screenshots = screenshot ? [screenshot] : [], ack_required = false,
     delivery_mode = 'steer', proposal_status = null, activeWaiters = new Set(), requireBlindRound = false,
-  }) {
+  }, { inTransaction = false } = {}) {
     const ch = normalizeChannel(channel);
     const from = normalizeAgent(sender, this.aliases) || 'system';
     const text = String(body ?? '').trim();
@@ -2515,7 +2559,8 @@ export class HubDB {
     let rawKnownAgents = this._stmt('SELECT id, status, last_seen, client, metadata_json FROM agents').all();
     let fromExistingRow = from !== 'system' ? rawKnownAgents.find((a) => a.id === from) || null : null;
     if (from !== 'system' && !fromExistingRow) {
-      this.touchAgent(from, 'online', client);
+      if (inTransaction) this.upsertAgent({ id: from, status: 'online', client });
+      else this.touchAgent(from, 'online', client);
       rawKnownAgents = this._stmt('SELECT id, status, last_seen, client, metadata_json FROM agents').all();
       fromExistingRow = rawKnownAgents.find((a) => a.id === from) || null;
     }
@@ -2606,7 +2651,7 @@ export class HubDB {
 
     const deliveredTo = [];
     let autoRevealed = false;
-    const seq = this.#withTx(() => {
+    const insert = () => {
       if (from !== 'system' && fromExistingRow) this.#touchExistingAgent(fromExistingRow, 'online', client);
       const isAiSender =
         from !== this.defaultHuman && from !== 'human' && from !== 'system' &&
@@ -2670,10 +2715,9 @@ export class HubDB {
         }
       }
       return newSeq;
-    });
-    if (from !== 'system' && fromExistingRow) {
-      try { this.renewAgentLeases(from); } catch { /* never fail postMessage */ }
-    }
+    };
+    const seq = inTransaction ? insert() : this.#withTx(insert);
+    if (!inTransaction && fromExistingRow) this.#renewPostLeases(from);
     if (seq && screenshots.length) {
       screenshots.forEach((item, index) => {
         try { this.cacheScreenshot(seq, index, item.mime, item.image); } catch { /* BLOB committed in SQLite */ }

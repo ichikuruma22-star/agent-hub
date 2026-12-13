@@ -1614,45 +1614,21 @@ const TOOL_HANDLERS = {
     enforceBoundIdentity(ctx.boundAgent, args.agent, 'agent', ctx.aliases);
     const includeArchived = Boolean(args.include_archived);
     if (args.merge_back) {
-      const prep = ctx.db.prepareChannelMergeBack(args.merge_back, {
+      if (typeof ctx.runtime.broadcastPostedMessage !== 'function') {
+        throw statusError(503, 'Merge-back delivery is unavailable');
+      }
+      const { source: merged, target, message } = ctx.db.mergeChannelBack(args.merge_back, {
         targetChannel: args.target_channel || '',
         summary: typeof args.summary === 'string' ? args.summary : '',
+        sender: ctx.caller, agent: ctx.caller, archive: args.keep_open !== true,
+        meta: scopedMeta(ctx.boundAgent), activeWaiters: ctx.getActiveWaiters(),
       });
-      ctx.assertCallerAllowed(prep.source.name);
-      ctx.assertCallerAllowed(prep.target.name);
-      if (ctx.caller && ctx.caller !== ctx.config.defaultHuman && ctx.caller !== 'system') {
-        if (!ctx.db.isAgentAllowedInChannel(prep.source.name, ctx.caller)) {
-          throw statusError(403, `Agent @${ctx.caller} is not allowed in #${prep.source.name}`);
-        }
-        if (!ctx.db.isAgentAllowedInChannel(prep.target.name, ctx.caller)) {
-          throw statusError(403, `Agent @${ctx.caller} is not allowed in #${prep.target.name}`);
-        }
-      }
-      const sourceLabel = prep.source.display_name || prep.source.name;
-      const posted = ctx.postAndBroadcast({
-        channel: prep.target.name,
-        sender: ctx.caller,
-        kind: 'handoff',
-        subject: `Pulled back from #${sourceLabel}`,
-        body: prep.summary,
-        wake: Boolean(args.wake),
-        meta: scopedMeta(ctx.boundAgent, {
-          merged_from_channel: prep.source.name,
-          merged_from_label: sourceLabel,
-          merged_message_count: prep.message_count,
-          merged_source_last_seq: prep.last_seq,
-        }),
-      });
-      const merged = ctx.db.completeChannelMergeBack(prep.source.name, {
-        targetChannel: prep.target.name,
-        mergedSeq: posted.message.seq,
-        archive: args.keep_open !== true,
-      });
+      ctx.runtime.broadcastPostedMessage(message, { wake: Boolean(args.wake) });
       if (merged?.archived) {
         ctx.runtime.autoWake?.cancelDisallowedPendingForChannel?.(merged.name, 'channel_archived');
       }
       ctx.runtime.broadcastEvent('channels_updated', { channels: ctx.db.listChannels({ includeArchived: true }) });
-      return { merged, target: prep.target.name, message: posted.message, channels: ctx.db.listChannels({ includeArchived }) };
+      return { merged, target, message, channels: ctx.db.listChannels({ includeArchived }) };
     }
     if (args.create) {
       ctx.assertCallerAllowed();
