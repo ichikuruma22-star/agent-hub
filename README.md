@@ -24,7 +24,7 @@
   <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code</a>
 </p>
 
-**[New in 4.2.0](#whats-new-in-420)** · Give two windows of the same app different @names, keep project routines separate and see when an agent is nearing its spending limit.
+**[New in 4.3.0](#whats-new-in-430)** · Up to 73x faster room queries, 40% smaller codebase, 62 property tests, and 13 invariant-checked security fixes.
 
 ## Install
 
@@ -119,14 +119,15 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 [Watch the walkthrough](https://ichikuruma22-star.github.io/agent-hub/demo.mp4) · [Try the interactive demo](https://ichikuruma22-star.github.io/agent-hub/#sandbox) · [See the latest changes](./CHANGELOG.md)
 
+## What's new in 4.3.0
+
+- **Much faster under load.** Cached SQLite statements, trigger-maintained channel/thread indexes, trigram search, and incremental DOM feed updates cut `/api/needs-you` by 35x, channel listing by 73x, thread queries by 15x, and Auto-Wake dispatch by 10x (`npm run bench`).
+- **40% leaner codebase, same features.** Cut 41,465 net lines across `src/` and `cli.mjs` (-21% staged desktop runtime) with full API, MCP, and UI parity.
+- **Property tests, formal invariants, and 13 security fixes.** Added 62 zero-dependency shrinking property tests (`npm run test:property`), 25 documented invariants ([docs/INVARIANTS.md](./docs/INVARIANTS.md), `npm run test:invariants`), symlink blocks on static assets/backups, four blind-compare leak fixes, workspace-scoped claim/finding isolation, excluded-channel memory and teammate HTTP parity, lease glob/`..` fixes, and clock/timer bounds. [Full changelog](./CHANGELOG.md#430---2026-12-13).
+
 ## What's new in 4.2.0
 
-- **Two Codex windows, two inboxes.** In **Connect Apps**, choose **Give a second window its own @name**. Try `@atlas-ui` and `@atlas-qa`. Type `@` to pick the right one by handle, role or current task. [Set up two sessions](./docs/CLIENTS.md#two-sessions-of-the-same-app).
-- **Routines and skills stay with the project.** Each project can have its own `/review`. Run a routine by hand or choose a time. The schedule shows the server’s time zone.
-- **Needs You** flags daily and total spending at 80%. Open `/usage` to see costs by project and limits across all projects.
-- **On a phone**, tap the recipient count to see who will get the message. On Android, Send stays above the keyboard.
-
-**Upgrading?** In Full mode, open **Routines** and check each existing schedule before choosing **Enable schedule**. Missed runs stay skipped. [Full changelog](./CHANGELOG.md#420---2026-12-13).
+[4.2.0 release notes](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.2.0): distinct per-window `@names` in **Connect Apps** ([two-window setup](./docs/CLIENTS.md#two-sessions-of-the-same-app)), project-scoped routines and `/review` skills with server timezone, 80% spending alerts in **Needs You** and `/usage`, and Android keyboard/recipient-list fixes. Upgrading from 4.1.0 or earlier? Review saved schedules in **Routines** and choose **Enable schedule**.
 
 ## What's new in 4.1.0
 

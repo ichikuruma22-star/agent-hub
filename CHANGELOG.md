@@ -4,6 +4,27 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-13
+
+### Added
+- Reproducible heavy-load benchmark suite (`npm run bench` / `scripts/bench-perf.mjs`) measuring SQLite, FTS5, HTTP, MCP, Auto-Wake, and SSE latency on 10,000 messages across 15 rooms and 4 workspaces.
+- Zero-dependency seeded property-test suite with automatic counterexample shrinking (`npm run test:property` / `test/helpers/prng.mjs`): 62 randomized properties and 6,322 trials covering historical bug classes from v1.0.0 through v4.2.0.
+- Formal invariant specification and executable state-machine model checker (`docs/INVARIANTS.md`, `npm run test:invariants` / `test/invariants-model.test.mjs`) covering 25 invariants across security, concurrency, multi-workspace isolation, and blind comparisons.
+
+### Performance & Cleanup
+- Cached SQLite prepared statements, trigger-maintained `channel_stats` and `thread_index` tables, `messages_trigram_fts` substring search, covering partial indexes, `WORKTREE_NEEDS_YOU_CACHE`, single-pass usage windows, and zero-alloc idle SSE broadcasts: up to 73x faster channel listing, 35x faster `/api/needs-you`, 25x faster workspace listing, 15x faster thread listing, 10x faster Auto-Wake dispatch, and 1.7x faster full test runs.
+- O(1) incremental DOM message feed updates (`appendMessageToFeed`, `patchMessageInFeed`, `removeMessageFromFeed`), `WeakMap`-memoized `patchHtml`, and keyed live-run reconciliation in the web UI.
+- Removed 41,465 net lines (-39.7%) of dead and duplicated code across `src/` and `cli.mjs` (-41.6% frontend, -37.9% backend, -21.3% staged desktop runtime) with full API, export, and MCP schema parity.
+
+### Security & Fixed
+- Blocked symlink escapes on static public assets (`lstat`, `realpath` containment, `O_NOFOLLOW`) and backup downloads (`resolveBackupFile`).
+- Closed four blind-comparison leaks: HTTP `/pin` and `/reactions` now enforce visibility, hook unread queries pass the active viewer, `reply_preview` redacts sealed replies, `isOwnerOrSystemViewer` fails closed on malformed non-empty strings, and `/api/channels/:ch/compact` skips sealed replies.
+- Tightened file-lease overlap checks for concrete paths vs globs and `..` path normalization, with atomic claim writes.
+- Fixed scoped-token `PATCH`/`DELETE /api/claims/:idOrKey` to check ownership in the target workspace rather than `default`.
+- Enforced excluded-channel checks on `hub_memory_recall` and `GET /api/memory`, and teammate `403` parity on `/api/worktrees`, `/api/workspaces/:id/files`, and `/api/bridge/sync`.
+- Scoped `findings.dedupe_key` per workspace and cascade-deleted workspace rows in `deleteWorkspace` so deleted data cannot resurface.
+- Guarded `file_watch` cooldown against backward wall-clock jumps and rejected negative `grace_ms` before mutating an active pending Auto-Wake timer.
+
 ## [4.2.0] - 2026-12-13
 
 ### Added
