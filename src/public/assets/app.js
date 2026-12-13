@@ -3055,7 +3055,8 @@ function renderMessages({ stickToBottom = false } = {}) {
     !m.pinned && !m.edited_at && !m.reply_count && !state.search.trim() &&
     !state.pinnedOnly && !state.mentionsOnly && (!state.kindFilter || state.kindFilter === 'all')
   ));
-  $('messageList').innerHTML = feed.length || !isFirstRunRoom() ? renderMessageFeed(feed, messageRenderState()) : '';
+  const welcomeOnly = !feed.length && isFirstRunRoom();
+  $('messageList').innerHTML = welcomeOnly ? '' : renderMessageFeed(feed, messageRenderState());
   renderPlaybookStrip();
   $('loadOlderWrap').classList.toggle('hidden', !state.hasMoreMessages || state.messages.length === 0);
   $('feedStats').textContent = `${feed.length} shown`;
@@ -3065,7 +3066,9 @@ function renderMessages({ stickToBottom = false } = {}) {
   if (state.findInThread?.open) applyFindInThreadHighlights({ scroll: false });
 
   if (nearBottom) {
-    pane.scrollTop = pane.scrollHeight;
+    // Reading an empty room starts at the heading, even on a short phone.
+    if (!welcomeOnly) pane.scrollTop = pane.scrollHeight;
+    else if (stickToBottom) pane.scrollTop = 0;
     state.unreadBelow = 0;
     $('jumpBottomBtn').classList.add('hidden');
   }
@@ -8336,7 +8339,10 @@ function connectSSE() {
 
     if (matchesCurrentFeedFilter(msg) && !state.messages.some((m) => m.seq === msg.seq)) {
       const pane = $('viewChat');
-      const nearBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+      // The first message replaces a potentially tall welcome card. Its
+      // scroll position never means someone is reading earlier messages.
+      const welcomeOnly = !$('messageList').childElementCount && !$('playbookStrip').classList.contains('hidden');
+      const nearBottom = welcomeOnly || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
       state.messages.push(msg);
       renderMessages({ stickToBottom: nearBottom });
       if (nearBottom && state.channel !== 'all' && msg.channel === state.channel) {
@@ -10449,6 +10455,9 @@ async function openOnboardingWizard({ refresh = true } = {}) {
 
 async function checkOnboardingAutoOpen() {
   if (isTeammateSession() || state.onboardingAutoChecked) return;
+  // The companion has just completed its own pairing flow. Leave desktop
+  // setup available in Settings without starting a second wizard here.
+  if (typeof window.__ahubChangeRoom === 'function') return;
   state.onboardingAutoChecked = true;
   try {
     const status = await getOnboardingStatus();
@@ -12632,9 +12641,8 @@ function bindEvents() {
     if (!state.messages.length) return;
     loadMessages({ beforeSeq: state.messages[0].seq, appendOlder: true });
   });
-  $('jumpBottomBtn').addEventListener('click', () => {
-    const pane = $('viewChat');
-    pane.scrollTop = pane.scrollHeight;
+  const chatPane = $('viewChat');
+  function markVisibleEndRead() {
     state.unreadBelow = 0;
     $('jumpBottomBtn').classList.add('hidden');
     if (state.channel !== 'all' && state.messages.length) {
@@ -12646,7 +12654,33 @@ function bindEvents() {
       }
     }
     updateDocumentTitle();
+  }
+  $('jumpBottomBtn').addEventListener('click', () => {
+    chatPane.scrollTop = chatPane.scrollHeight;
+    markVisibleEndRead();
   });
+  let previousHeight = chatPane.clientHeight;
+  const atEnd = (height) => chatPane.scrollHeight - chatPane.scrollTop - height <= 2;
+  chatPane.addEventListener('scroll', () => {
+    const height = chatPane.clientHeight;
+    if (state.view !== 'chat' || !height || !atEnd(height)) return;
+    previousHeight = height;
+    if (state.unreadBelow) markVisibleEndRead();
+  }, { passive: true });
+  function followChatResize() {
+    const height = chatPane.clientHeight;
+    if (height === previousHeight) return;
+    // Never move a reader who has scrolled up or is choosing a first prompt.
+    if (state.view === 'chat' && height > 0 && height < previousHeight && !state.unreadBelow &&
+        $('messageList').childElementCount && atEnd(previousHeight)) {
+      chatPane.scrollTop = chatPane.scrollHeight;
+    }
+    previousHeight = height;
+  }
+  // WebKit can hide the tabs and clamp scrollTop before updating 100dvh,
+  // coalescing both layouts into a single ResizeObserver notification.
+  window.addEventListener('resize', followChatResize);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(followChatResize).observe(chatPane);
 
   // Delegated message interactions (copy code, copy file/seq, copy msg, mention click, react, reply, thread, pin, edit, delete, jump)
   $('messageList').addEventListener('keydown', (e) => {

@@ -2010,6 +2010,7 @@ svg.icon {
 .modal-desc.tight { margin-top: 4px; }
 #authErr:empty { display: none; }
 [data-change-room] { min-height: 44px; }
+.settings-action-row:has([data-change-room]:not(.hidden)) button { min-height: 44px; }
 .auth-manual summary { color: var(--text-secondary); cursor: pointer; }
 .auth-manual form { display: grid; gap: 8px; margin-top: 10px; }
 
@@ -3961,7 +3962,8 @@ svg.icon {
     grid-template-rows: minmax(0, 1fr) auto;
   }
   .topbar {
-    padding-top: max(8px, env(safe-area-inset-top));
+    height: calc(48px + env(safe-area-inset-top, 0px));
+    padding-top: env(safe-area-inset-top, 0px);
   }
   .sidebar {
     padding-top: env(safe-area-inset-top);
@@ -7756,6 +7758,13 @@ svg.icon {
   }
 }
 
+/* Preserve room for messages when the keyboard reduces the available height. */
+@media (max-width: 780px) and (max-height: 440px) {
+  .app-shell:has(#msgInput:focus) :is(.mobile-bottom-nav, #roomParticipants) { display: none; }
+  .composer-wrap:has(#msgInput:focus) { padding-block: 6px; }
+  .composer-editor-shell #msgInput:focus { padding-block: 6px; max-height: clamp(44px, 20dvh, 74px); }
+}
+
 /* Mission Card inline Simple/Full footer & Playbook section groupings */
 .mission-mode-foot {
   display: flex;
@@ -10586,6 +10595,15 @@ body.is-resizing-panel {
   .topbar-right .desktop-topbar-tool, .topbar-right #relayModeBtn,
   .mobile-overflow-menu [data-mobile-proxy="splitViewBtn"] { display: none; }
   .mission-card { margin-top: 0; }
+}
+@media (max-width: 600px) {
+  .playbook-strip { margin-top: 0; }
+  .mission-card { padding: 12px; gap: 6px; }
+  .mission-title { font-size: 18px; }
+  .mission-action-row { padding: 8px 0; gap: 9px; }
+  .mission-mode-foot { padding-top: 4px; }
+  .mission-mode-foot .mono-meta { display: none; }
+  .mission-mode-link { min-height: 36px; text-align: left; }
 }
 .app-shell.right-is-wide .topbar {
   padding: 0 10px;
