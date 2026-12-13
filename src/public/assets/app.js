@@ -886,6 +886,13 @@ async function selectWorkspace(nextWsId, { load = true } = {}) {
 
   const valid = state.workspaces.some((w) => w.id === targetId && !w.archived) ? targetId : 'default';
   if (valid !== state.workspaceId) {
+    state.usageData = null;
+    state.usageWindows = null;
+    state.needsYou = null;
+    if ($('rosterSearch')) $('rosterSearch').value = '';
+    renderNeedsYouPill();
+    renderNeedsYouDrawerUI();
+    renderUsageTelemetry();
     $('changesDialog').close();
     $('threadsDialog').close();
     $('compareReviewDialog').close();
@@ -2082,8 +2089,9 @@ function renderUsageTelemetry() {
 
 async function loadUsageData() {
   try {
-    const wsQs = encodeURIComponent(state.workspaceId || 'default');
-    const data = await api(`/api/usage?workspace_id=${wsQs}`);
+    const wsId = state.workspaceId || 'default';
+    const data = await api(`/api/usage?workspace_id=${encodeURIComponent(wsId)}`);
+    if (wsId !== (state.workspaceId || 'default')) return null;
     if (data && typeof data === 'object') {
       state.usageData = data;
       renderUsageTelemetry();
@@ -3434,7 +3442,8 @@ function computeNeedsYouCount(data) {
     (Array.isArray(data.paused_agents) ? data.paused_agents.length : 0) +
     (Array.isArray(data.expiring_leases) ? data.expiring_leases.length : 0) +
     (Array.isArray(data.ready_blind_rounds) ? data.ready_blind_rounds.length : 0) +
-    (Array.isArray(data.unmerged_worktrees) ? data.unmerged_worktrees.length : 0)
+    (Array.isArray(data.unmerged_worktrees) ? data.unmerged_worktrees.length : 0) +
+    (Array.isArray(data.usage_alerts) ? data.usage_alerts.length : 0)
   );
 }
 
@@ -3493,7 +3502,9 @@ function renderNeedsYouDrawerUI() {
 async function loadUsageWindows() {
   if (isTeammateSession()) return null;
   try {
-    const data = await getUsageWindows({ workspace_id: state.workspaceId || 'default' });
+    const wsId = state.workspaceId || 'default';
+    const data = await getUsageWindows({ workspace_id: wsId });
+    if (wsId !== (state.workspaceId || 'default') || isTeammateSession()) return null;
     if (data && data.ok !== false) {
       state.usageWindows = data;
       renderNeedsYouDrawerUI();
@@ -3657,16 +3668,19 @@ async function loadNeedsYou() {
   const wsId = state.workspaceId || 'default';
   try {
     const data = await getNeedsYou({ workspace_id: wsId });
+    if (wsId !== (state.workspaceId || 'default') || isTeammateSession()) return;
     if (data && typeof data === 'object') {
       state.needsYou = data;
       if (Array.isArray(data.pending_relays)) {
         state.pendingRelays = data.pending_relays;
       } else {
         const relRes = await getPendingRelays({ workspace_id: wsId }).catch(() => null);
+        if (state.needsYou !== data) return;
         if (Array.isArray(relRes?.relays)) state.pendingRelays = relRes.relays;
       }
       if (!Array.isArray(data.computer_approvals)) {
         const compRes = await getComputerApprovals().catch(() => null);
+        if (state.needsYou !== data) return;
         if (Array.isArray(compRes?.approvals)) {
           state.needsYou = { ...data, computer_approvals: compRes.approvals };
         }
@@ -8698,6 +8712,7 @@ function connectSSE() {
 
   es.addEventListener('usage_updated', () => {
     loadUsageData().catch(() => {});
+    loadNeedsYou().catch(() => {});
     if ($('needsYouDrawer')?.open && !isTeammateSession()) {
       loadUsageWindows().catch(() => {});
     }

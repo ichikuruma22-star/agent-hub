@@ -1619,8 +1619,7 @@ export class RunnerManager {
     return { ok: true, paused: false };
   }
 
-  budgetSummary() {
-    const now = new Date();
+  budgetSummary(now = new Date()) {
     const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
     const rows = this.store.dailySpend(since);
     const byId = new Map(rows.map((r) => [r.agent_id, { spent_usd: Number(r.spent_usd || 0), runs: Number(r.runs || 0) }]));

@@ -9,6 +9,7 @@ All notable changes to Agent Hub are documented here.
 - Set up a second window in Connect Apps, then find it by handle, name, role, model or task in the mention picker and larger rosters. Tap the handle to address a draft.
 
 ### Fixed
+- `/usage` shows workspace spend alongside each agent’s daily and total limits across workspaces. Needs You now counts spending alerts and explains which limits reset at midnight UTC.
 - The setup wizard lets you choose agents who have joined the room. Blind comparisons stay blind when you edit, switch rooms or reload. Sending waits for two distinct recipients.
 - A slow response no longer clears a newer draft or opens the old comparison in a different room.
 - Mentions keep hyphenated names intact across chat, previews and delivery. Pasting a link, package path or code sample no longer pings someone named in it.

@@ -2979,6 +2979,35 @@ export function formatCompactSpend(usage) {
   return `${fmtSpendUsd(usd)} · ${fmtSpendTok(inTok + outTok)} tok`;
 }
 
+function renderAgentLimits(a, { details = false } = {}) {
+  const id = a?.agent_id || a?.id || 'agent';
+  const limits = [
+    ['Daily', a?.daily_budget_usd, a?.budget_today_cost_usd, a?.daily_budget_reached, a?.budget_pct],
+    ['Total', a?.max_budget_usd, a?.total_budget_cost_usd, a?.total_budget_reached || a?.budget_paused],
+  ];
+  return limits.map(([label, cap, spent, reached, reportedPct]) => {
+    if (!(cap > 0)) return '';
+    // Older servers and restricted views can supply the cap without a global total.
+    // A workspace subtotal cannot tell us how much of that cap is left.
+    const pct = reportedPct ?? (spent != null ? Math.floor((spent * 1000) / cap) / 10 : null);
+    const over = Boolean(reached || (reached == null && pct >= 100));
+    const format = (n) => n > 0 && Math.abs(Number(n) - Number(cap)) < 0.01
+      ? `$${Number(n).toFixed(6).replace(/(\.\d{2}\d*?)0+$/, '$1')}` : fmtSpendUsd(n);
+    const amount = spent == null ? format(cap) : `${format(spent)} / ${format(cap)}`;
+    const value = over ? 100 : Math.max(0, Math.min(99.9, pct));
+    const status = over ? `${label} cap reached` : pct == null ? '' : `${value}%`;
+    const remaining = details && !over && spent != null ? ` · ${fmtSpendUsd(cap - spent)} left` : '';
+    const style = over ? ' is-over' : value >= 80 ? ' is-warn' : '';
+    return `<div class="spend-budget-cell">
+      <div class="spend-budget-head">
+        <span class="mono-meta">${over ? '' : label + ' · '}${escHtml(amount)}</span>
+        ${status ? `<span class="mono-meta spend-limit-status${style}">${escHtml(status + remaining)}</span>` : ''}
+      </div>
+      ${pct == null ? '' : `<progress class="usage-meter-bar${style}" value="${value}" max="100" aria-label="${label} budget usage for @${escHtml(id)} across all workspaces"></progress>`}
+    </div>`;
+  }).join('');
+}
+
 export function renderSpendBreakdown(usage) {
   if (!usage || typeof usage !== 'object') {
     return `<div class="empty-state compact"><p class="mono-meta">No spend telemetry recorded yet.</p></div>`;
@@ -3003,8 +3032,8 @@ export function renderSpendBreakdown(usage) {
         <span class="mono-meta">${escHtml(fmtSpendTok(inTok))} in · ${escHtml(fmtSpendTok(outTok))} out</span>
       </div>
       <div class="usage-kpi">
-        <span class="mono-meta">Active Agents</span>
-        <strong>${byAgent.length}</strong>
+        <span class="mono-meta">Agents with turns</span>
+        <strong>${byAgent.filter((a) => Number(a.turns ?? a.runs) > 0).length}</strong>
         <span class="mono-meta">${byModel.length} ${byModel.length === 1 ? 'model' : 'models'}</span>
       </div>
     </div>
@@ -3019,25 +3048,12 @@ export function renderSpendBreakdown(usage) {
       const cost = Number(a.cost_usd ?? a.spent_usd ?? 0);
       const tok = Number(a.input_tokens || 0) + Number(a.output_tokens || 0);
       const count = Number(a.turns ?? a.runs ?? 0);
-      const cap = a.max_budget_usd != null ? Number(a.max_budget_usd) : a.daily_budget_usd != null ? Number(a.daily_budget_usd) : null;
-      const exceeded = Boolean(a.budget_paused || a.exceeded || (cap != null && cap > 0 && cost >= cap));
-      const pct = cap != null && cap > 0 ? Math.min(100, Math.round((cost / cap) * 100)) : 0;
-      const meterCls = exceeded ? 'is-exceeded' : pct >= 80 ? 'is-warn' : '';
-      const budgetCell =
-        cap != null && cap > 0
-          ? `<div class="spend-budget-cell">
-               <div class="spend-budget-head">
-                 <span class="mono-meta">${escHtml(`${fmtSpendUsd(cost)} / $${cap.toFixed(2)}`)}</span>
-                 ${exceeded ? '<span class="tag-pill sev-medium budget-paused-pill">Budget paused</span>' : `<span class="mono-meta">${pct}%</span>`}
-               </div>
-               <progress class="usage-meter ${meterCls}" value="${pct}" max="100" aria-label="Budget progress for @${escHtml(a.agent_id)}"></progress>
-             </div>`
-          : '<span class="mono-meta">No cap</span>';
+      const budgetCell = renderAgentLimits(a) || '<span class="mono-meta">No cap</span>';
       return `<tr>
         <td><strong>@${escHtml(a.agent_id)}</strong></td>
-        <td class="mono-meta spend-num">${count}</td>
-        <td class="mono-meta spend-num">${escHtml(fmtSpendTok(tok))}</td>
-        <td class="mono-meta spend-num"><strong>${escHtml(fmtSpendUsd(cost))}</strong></td>
+        <td class="mono-meta spend-num" data-label="Turns">${count}</td>
+        <td class="mono-meta spend-num" data-label="Tokens">${escHtml(fmtSpendTok(tok))}</td>
+        <td class="mono-meta spend-num" data-label="Spend"><strong>${escHtml(fmtSpendUsd(cost))}</strong></td>
         <td>${budgetCell}</td>
       </tr>`;
     })
@@ -3050,17 +3066,17 @@ export function renderSpendBreakdown(usage) {
       const count = Number(m.turns ?? 0);
       return `<tr>
         <td><code>${escHtml(m.model || 'default')}</code></td>
-        <td class="mono-meta">${escHtml(m.provider || '—')}</td>
-        <td class="mono-meta spend-num">${count}</td>
-        <td class="mono-meta spend-num">${escHtml(fmtSpendTok(tok))}</td>
-        <td class="mono-meta spend-num"><strong>${escHtml(fmtSpendUsd(cost))}</strong></td>
+        <td class="mono-meta" data-label="Provider">${escHtml(m.provider || '—')}</td>
+        <td class="mono-meta spend-num" data-label="Turns">${count}</td>
+        <td class="mono-meta spend-num" data-label="Tokens">${escHtml(fmtSpendTok(tok))}</td>
+        <td class="mono-meta spend-num" data-label="Spend"><strong>${escHtml(fmtSpendUsd(cost))}</strong></td>
       </tr>`;
     })
     .join('');
 
   const agentTable = byAgent.length
     ? `<section class="spend-section">
-         <h3 class="spend-section-title">Per-Agent Spend &amp; Budget Guard</h3>
+         <h3 class="spend-section-title">By agent · limits across all workspaces</h3>
          <div class="spend-table-wrap">
            <table class="spend-table">
              <thead>
@@ -3069,7 +3085,7 @@ export function renderSpendBreakdown(usage) {
                  <th scope="col" class="spend-num">Turns</th>
                  <th scope="col" class="spend-num">Tokens</th>
                  <th scope="col" class="spend-num">Spend</th>
-                 <th scope="col">Budget Cap</th>
+                 <th scope="col">Limits</th>
                </tr>
              </thead>
              <tbody>${agentRows}</tbody>
@@ -3080,7 +3096,7 @@ export function renderSpendBreakdown(usage) {
 
   const modelTable = byModel.length
     ? `<section class="spend-section">
-         <h3 class="spend-section-title">Per-Model Spend</h3>
+         <h3 class="spend-section-title">By model</h3>
          <div class="spend-table-wrap">
            <table class="spend-table">
              <thead>
@@ -4573,26 +4589,22 @@ export function renderNeedsYouDrawer(data = {}, { nowMs = Date.now(), drafts = n
       <div class="ny-section-list">${itemsHtml}</div>
     </details>`);
   }
-
   const resolvedWindows = usageWindows || data?.usage_windows || null;
-  let usageHtml = '';
-  if (resolvedWindows && typeof resolvedWindows === 'object') {
-    const winAlerts = Array.isArray(resolvedWindows.alerts) ? resolvedWindows.alerts : [];
-    const seen = new Set(winAlerts.map((a) => `${a?.agent_id || ''}|${a?.kind || ''}|${a?.message || ''}`));
-    const mergedAlerts = [...winAlerts];
-    for (const al of rawUsageAlerts) {
-      const key = `${al?.agent_id || ''}|${al?.kind || ''}|${al?.message || ''}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        mergedAlerts.push(al);
-      }
-    }
-    usageHtml = renderUsageWindowsSummary({ ...resolvedWindows, alerts: mergedAlerts }, { nowMs });
-  } else if (rawUsageAlerts.length) {
-    usageHtml = renderUsageWindowsSummary({ alerts: rawUsageAlerts }, { nowMs });
+  const winAlerts = Array.isArray(resolvedWindows?.alerts) ? resolvedWindows.alerts : [];
+  // Both endpoints report the same alerts. A fresh empty result must clear a stale warning.
+  const inboxAt = Date.parse(data?.usage_generated_at);
+  const windowsAt = Date.parse(resolvedWindows?.generated_at);
+  let alerts = rawUsageAlerts;
+  if (Number.isFinite(inboxAt) && Number.isFinite(windowsAt)) {
+    if (windowsAt >= inboxAt) alerts = winAlerts;
+  } else if (winAlerts.length) {
+    const seen = new Set(winAlerts.map((a) => `${a.agent_id}|${a.kind}`));
+    alerts = winAlerts.concat(rawUsageAlerts.filter((a) => !seen.has(`${a.agent_id}|${a.kind}`)));
   }
+  const usageHtml = renderUsageWindowsSummary({ ...resolvedWindows, alerts }, { nowMs });
 
   if (!sections.length) {
+    if (alerts.length) return usageHtml;
     return `<div class="empty-state compact ny-all-clear">
       <div class="ny-clear-icon" aria-hidden="true">${iconSvg('checkCircle')}</div>
       <h3>All clear</h3>
@@ -5003,17 +5015,17 @@ export function renderStarterParticipants(participants) {
   </fieldset>`;
 }
 
-function formatWindowResetLabel(iso, nowMs = Date.now(), fallback = 'Window idle') {
+function formatWindowResetLabel(iso, nowMs = Date.now(), fallback = 'Window idle', action = 'Resets') {
   if (!iso) return fallback;
   const ms = Date.parse(String(iso));
   if (Number.isNaN(ms)) return String(iso);
   const diffMs = ms - nowMs;
-  if (diffMs <= 0) return 'Resets now';
+  if (diffMs <= 0) return `${action} now`;
   const mins = Math.max(1, Math.ceil(diffMs / 60000));
-  if (mins < 60) return `Resets in ${mins}m`;
+  if (mins < 60) return `${action} in ${mins}m`;
   const hrs = Math.floor(mins / 60);
   const rem = mins % 60;
-  return rem > 0 ? `Resets in ${hrs}h ${rem}m` : `Resets in ${hrs}h`;
+  return rem > 0 ? `${action} in ${hrs}h ${rem}m` : `${action} in ${hrs}h`;
 }
 
 /**
@@ -5168,12 +5180,12 @@ export function renderUsageWindowsSummary(usageWindows = null, { nowMs = Date.no
     w5 || w24 || w7
       ? `<div class="usage-window-tiles">
           <div class="usage-window-tile">
-            <span class="usage-window-label">5h Rolling Window</span>
+            <span class="usage-window-label">Last 5 hours</span>
             <strong class="usage-window-val">${escHtml(fmtSpendUsd(w5?.cost_usd || 0))} · ${escHtml(fmtSpendTok(totalTokensFor(w5)))} tok</strong>
-            <span class="usage-window-meta mono-meta">${Number(w5?.runs || 0)} ${Number(w5?.runs || 0) === 1 ? 'run' : 'runs'} · ${escHtml(formatWindowResetLabel(w5?.resets_at, nowMs, 'Window idle'))}</span>
+            <span class="usage-window-meta mono-meta">${Number(w5?.runs || 0)} ${Number(w5?.runs || 0) === 1 ? 'run' : 'runs'} · ${escHtml(formatWindowResetLabel(w5?.resets_at, nowMs, 'Window idle', 'Oldest run leaves'))}</span>
           </div>
           <div class="usage-window-tile">
-            <span class="usage-window-label">24h Today</span>
+            <span class="usage-window-label">Today (UTC)</span>
             <strong class="usage-window-val">${escHtml(fmtSpendUsd(w24?.cost_usd || 0))} · ${escHtml(fmtSpendTok(totalTokensFor(w24)))} tok</strong>
             <span class="usage-window-meta mono-meta">${Number(w24?.runs || 0)} ${Number(w24?.runs || 0) === 1 ? 'run' : 'runs'} · ${escHtml(w24?.resets_at ? `${formatWindowResetLabel(w24.resets_at, nowMs, 'Resets 00:00 UTC')} (UTC)` : 'Resets 00:00 UTC')}</span>
           </div>
@@ -5192,11 +5204,11 @@ export function renderUsageWindowsSummary(usageWindows = null, { nowMs = Date.no
             const aid = String(al?.agent_id || al?.agent || '').trim();
             const kind = String(al?.kind || 'alert').trim();
             const msg = String(al?.message || '').trim();
-            const isOver = /pause|exceed|over|auth|100/i.test(kind);
+            const detail = aid && msg.startsWith(`@${aid} `) ? msg.slice(aid.length + 2) : msg;
+            const isOver = al?.severity === 'critical' || /pause|exceed|over|auth|100/i.test(kind);
             return `<li class="usage-window-alert ${isOver ? 'is-over' : 'is-warn'}">
               ${aid ? `<strong>@${escHtml(aid)}</strong>` : ''}
-              <span class="tag-pill usage-status-chip ${isOver ? 'is-over' : 'is-warn'}">${escHtml(kind.replace(/_/g, ' '))}</span>
-              <span class="usage-window-alert-msg">${escHtml(msg)}</span>
+              <span class="usage-window-alert-msg">${escHtml(detail)}</span>
             </li>`;
           })
           .join('')}
@@ -5208,38 +5220,21 @@ export function renderUsageWindowsSummary(usageWindows = null, { nowMs = Date.no
         ${agents
           .map((a) => {
             const aid = String(a?.id || a?.agent_id || 'agent');
-            const cap = Number(a?.daily_budget_usd || 0);
-            const hasCap = Number.isFinite(cap) && cap > 0;
-            const todayCost = Number(a?.today_cost_usd || 0);
-            const rawPct =
-              a?.budget_pct != null && Number.isFinite(Number(a.budget_pct))
-                ? Number(a.budget_pct)
-                : hasCap
-                  ? (todayCost / cap) * 100
-                  : 0;
-            const pct = Math.max(0, Math.round(rawPct));
-            const barValue = Math.min(100, pct);
-            const isOver = Boolean(a?.budget_paused || (hasCap && rawPct >= 100));
-            const isWarn = Boolean(!isOver && hasCap && rawPct >= 80);
-            const barCls = isOver ? 'usage-meter-bar is-over' : isWarn ? 'usage-meter-bar is-warn' : 'usage-meter-bar';
-
+            const limits = renderAgentLimits(a, { details: true });
+            const isOver = Boolean(a?.budget_paused || a?.total_budget_reached || a?.daily_budget_reached || a?.budget_pct >= 100);
+            const isWarn = !isOver && a?.budget_pct >= 80;
             const chips = [];
-            if (a?.budget_paused) chips.push('<span class="tag-pill usage-status-chip is-over">Budget paused</span>');
+            if (a?.budget_paused && !a?.max_budget_usd) chips.push('<span class="tag-pill usage-status-chip is-over">Budget paused</span>');
             if (a?.auth_paused) chips.push('<span class="tag-pill usage-status-chip is-over">Auth paused</span>');
             if (a?.circuit_open) chips.push('<span class="tag-pill usage-status-chip is-warn">Circuit open</span>');
-            if (hasCap && rawPct >= 80) {
-              chips.push(`<span class="tag-pill usage-status-chip ${isOver ? 'is-over' : 'is-warn'}">&gt;= 80%</span>`);
-            }
 
             const modelMeta = [a?.provider, a?.model].filter(Boolean).join(' · ');
-            const budgetMeta = hasCap
-              ? `${fmtSpendUsd(todayCost)} / $${cap.toFixed(2)} (${pct}%)`
-              : `${fmtSpendUsd(todayCost)} today · No daily cap`;
+            const budgetMeta = `${fmtSpendUsd(a?.today_cost_usd)} today${limits ? '' : ' · No cap'}`;
             const w5Tok = Number(a?.window_5h_tokens || 0);
             const w5Cost = Number(a?.window_5h_cost_usd || 0);
             const w5Meta =
               w5Tok > 0 || w5Cost > 0
-                ? `5h: ${fmtSpendTok(w5Tok)} tok · ${fmtSpendUsd(w5Cost)}${a?.window_5h_resets_at ? ` · ${formatWindowResetLabel(a.window_5h_resets_at, nowMs, '')}` : ''}`
+                ? `Last 5 hours · ${fmtSpendTok(w5Tok)} tok · ${fmtSpendUsd(w5Cost)}`
                 : '';
             const fallbacks = Array.isArray(a?.fallback_models) && a.fallback_models.length
               ? `fallbacks: ${a.fallback_models.join(', ')}`
@@ -5254,7 +5249,7 @@ export function renderUsageWindowsSummary(usageWindows = null, { nowMs = Date.no
                 </div>
                 <span class="mono-meta usage-window-agent-cost">${escHtml(budgetMeta)}</span>
               </div>
-              <progress class="${barCls}" value="${barValue}" max="100" aria-label="Daily budget usage for @${escHtml(aid)}"></progress>
+              ${limits}
               ${w5Meta || fallbacks ? `<div class="usage-window-agent-sub mono-meta">${escHtml([w5Meta, fallbacks].filter(Boolean).join(' · '))}</div>` : ''}
             </article>`;
           })
@@ -5264,10 +5259,11 @@ export function renderUsageWindowsSummary(usageWindows = null, { nowMs = Date.no
 
   return `<section class="usage-windows-summary" aria-label="Live Usage and Window Reset Tracker">
     <div class="usage-windows-head">
-      <span class="usage-windows-title">${iconSvg('dollar')}<span>Usage &amp; Window Resets</span></span>
+      <span class="usage-windows-title">${iconSvg('dollar')}<span>Usage and limits</span></span>
       ${alerts.length ? `<span class="tag-pill usage-status-chip is-warn">${alerts.length} ${alerts.length === 1 ? 'alert' : 'alerts'}</span>` : ''}
     </div>
     ${alertsHtml}
+    ${tilesHtml ? '<p class="usage-scope-note">Runs in this workspace. Limits apply across all workspaces. Provider quotas aren’t included.</p>' : ''}
     ${tilesHtml}
     ${agentsHtml}
   </section>`;

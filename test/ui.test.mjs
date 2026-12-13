@@ -52,6 +52,7 @@ import {
   renderScopedTokensList,
   renderScopesKanban,
   renderSoulProfileEditor,
+  renderSpendBreakdown,
   renderUsageWindowsSummary,
   renderVisualReplyCard,
   savePinnedChannels,
@@ -3913,6 +3914,43 @@ test('v3.8.0 renderOnboardingWizard renders detected/connected/unconnected tools
   assert.doesNotMatch(doneHtml, /\son[a-z]+=/i);
 });
 
+test('Usage separates workspace spend from daily and lifetime limits without inventing global totals', () => {
+  const html = renderSpendBreakdown({
+    turns: 1,
+    by_agent: [
+      { agent_id: 'pixel', cost_usd: 0.45, turns: 1, max_budget_usd: 20, total_budget_cost_usd: 20.25, total_budget_reached: true,
+        daily_budget_usd: 10, budget_today_cost_usd: 8.5, daily_budget_reached: false },
+      { agent_id: 'echo', cost_usd: 0, turns: 0 },
+      { agent_id: 'legacy', cost_usd: 17, max_budget_usd: 30 },
+    ],
+  });
+  assert.match(html, /Agents with turns<\/span>\s*<strong>1<\/strong>/);
+  assert.match(html, /\$0\.45/);
+  assert.match(html, /\$20\.25 \/ \$20\.00/);
+  assert.match(html, /Total cap reached/);
+  assert.match(html, /is-warn" value="85" max="100" aria-label="Daily budget usage for @pixel across all workspaces"/);
+  assert.match(html, /is-over" value="100" max="100" aria-label="Total budget usage for @pixel across all workspaces"/);
+  assert.equal((html.match(/<progress/g) || []).length, 2);
+  assert.doesNotMatch(html, /\$17\.00 \/ \$30\.00/);
+  const near = renderSpendBreakdown({ by_agent: [{ agent_id: 'a', total_budget_cost_usd: 9.999, max_budget_usd: 10 }] });
+  assert.match(near, /99\.9%/);
+  assert.match(near, /\$9\.999 \/ \$10\.00/);
+  assert.doesNotMatch(near, /cap reached|100%/);
+
+  const alert = { agent_id: 'pixel', kind: 'budget_high', message: '@pixel reached its daily cap.', severity: 'critical' };
+  const inbox = renderNeedsYouDrawer({ usage_alerts: [alert] }, { usageWindows: { alerts: [alert] } });
+  assert.doesNotMatch(inbox, /All clear/);
+  assert.match(inbox, /usage-window-alert is-over/);
+  assert.equal((inbox.match(/@pixel/g) || []).length, 1);
+  assert.doesNotMatch(renderNeedsYouDrawer({ usage_alerts: [alert] }), /All clear/);
+  const cleared = renderNeedsYouDrawer(
+    { usage_alerts: [], usage_generated_at: '2026-12-13T12:01:00Z' },
+    { usageWindows: { alerts: [alert], generated_at: '2026-12-13T12:00:00Z' } },
+  );
+  assert.match(cleared, /All clear/);
+  assert.doesNotMatch(cleared, /@pixel/);
+});
+
 test('v3.8.0 renderUsageWindowsSummary renders 5h/24h/7d tiles, strict-CSP <progress> meters, >= 80% / paused chips & XSS escaping', () => {
   const now = Date.parse('2026-12-10T12:00:00Z');
   const iso = (deltaMs) => new Date(now + deltaMs).toISOString();
@@ -3965,17 +4003,18 @@ test('v3.8.0 renderUsageWindowsSummary renders 5h/24h/7d tiles, strict-CSP <prog
     { nowMs: now },
   );
 
-  assert.match(html, /5h Rolling Window/);
+  assert.match(html, /Last 5 hours/);
   assert.match(html, /\$0\.42 · 16\.5k tok/);
-  assert.match(html, /Resets in 2h 15m/);
-  assert.match(html, /24h Today/);
+  assert.match(html, /Oldest run leaves in 2h 15m/);
+  assert.doesNotMatch(html, /Resets in 2h 15m/);
+  assert.match(html, /Today \(UTC\)/);
   assert.match(html, /\$1\.85 · 66\.0k tok/);
   assert.match(html, /Resets in 12h \(UTC\)/);
   assert.match(html, /7-Day Total/);
   assert.match(html, /\$8\.50 · 300\.0k tok/);
   assert.match(html, /<progress class="usage-meter-bar is-warn" value="85" max="100"/);
   assert.match(html, /<progress class="usage-meter-bar is-over" value="100" max="100"/);
-  assert.match(html, /&gt;= 80%/);
+  assert.match(html, /85%/);
   assert.match(html, /Budget paused/);
   assert.match(html, /Auth paused/);
   assert.match(html, /@codex-&lt;xss&gt;/);

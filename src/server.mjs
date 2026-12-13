@@ -2202,6 +2202,36 @@ export function createHubServer(options = {}) {
     return clean;
   }
 
+  // Both limits apply to the agent across workspaces. Use the same sources as
+  // the runner: daily runs since UTC midnight and lifetime turn costs.
+  function managedBudgets(managed, now) {
+    const daily = managed.some((m) => m.config?.dailyBudgetUsd > 0)
+      ? new Map(runner.budgetSummary(now).by_agent.map((row) => [row.agent_id, row]))
+      : new Map();
+    const limits = new Map();
+    for (const { config: cfg } of managed) {
+      const dailyCap = cfg.dailyBudgetUsd ?? null;
+      const totalCap = cfg.maxBudgetUsd ?? null;
+      const day = daily.get(cfg.id);
+      const spent = dailyCap > 0 ? day?.spent_usd ?? 0 : null;
+      const lifetime = totalCap > 0 ? db.getAgentTotalSpend(cfg.id).cost_usd : null;
+      limits.set(cfg.id, {
+        daily_budget_usd: dailyCap,
+        budget_today_cost_usd: spent,
+        daily_budget_reached: Boolean(day?.exceeded),
+        daily_remaining_usd: spent == null ? null : Math.max(0, Number((dailyCap - spent).toFixed(6))),
+        // Rounding up here could report the limit reached before enforcement.
+        budget_pct: spent == null ? null
+          : day?.exceeded ? Math.max(100, Math.floor((spent * 1000) / dailyCap) / 10)
+          : Math.min(99.9, Math.floor((spent * 1000) / dailyCap) / 10),
+        max_budget_usd: totalCap,
+        total_budget_cost_usd: lifetime,
+        total_budget_reached: lifetime != null && lifetime >= totalCap,
+      });
+    }
+    return limits;
+  }
+
   function computeUsageWindowsPayload({ workspaceId = null } = {}) {
     const cleanWs =
       workspaceId && String(workspaceId).trim() && String(workspaceId).trim().toLowerCase() !== 'all'
@@ -2336,6 +2366,7 @@ export function createHubServer(options = {}) {
     }
 
     const managedList = runner && typeof runner.listAgents === 'function' ? runner.listAgents() : [];
+    const budgets = managedBudgets(managedList, nowDate);
     const agents = [];
     const seenAgentIds = new Set();
 
@@ -2346,12 +2377,7 @@ export function createHubServer(options = {}) {
       if (!id) continue;
       seenAgentIds.add(id);
 
-      const dailyBudgetUsd = cfg.dailyBudgetUsd ?? null;
       const todayCostUsd = Number((byAgentToday.get(id)?.cost_usd || 0).toFixed(6));
-      const budgetPct =
-        dailyBudgetUsd != null && dailyBudgetUsd > 0
-          ? Number(((todayCostUsd / dailyBudgetUsd) * 100).toFixed(1))
-          : null;
 
       const w5 = byAgent5h.get(id);
       const w5OldestMs = w5 && w5.runs > 0 && w5.oldest_started_at ? Date.parse(w5.oldest_started_at) : NaN;
@@ -2361,9 +2387,8 @@ export function createHubServer(options = {}) {
         id,
         provider: cfg.provider || '',
         model: cfg.model || '',
-        daily_budget_usd: dailyBudgetUsd,
         today_cost_usd: todayCostUsd,
-        budget_pct: budgetPct,
+        ...budgets.get(id),
         window_5h_tokens: w5 ? w5.tokens_in + w5.tokens_out : 0,
         window_5h_cost_usd: Number((w5?.cost_usd || 0).toFixed(6)),
         window_5h_resets_at: w5ResetsAt,
@@ -2402,24 +2427,28 @@ export function createHubServer(options = {}) {
 
     const alerts = [];
     for (const a of agents) {
-      if (a.budget_paused) {
+      if (a.budget_paused || a.total_budget_reached) {
         alerts.push({
           agent_id: a.id,
           kind: 'budget_paused',
           severity: 'critical',
-          message: `@${a.id} is paused (daily budget cap reached)`,
+          message: `@${a.id} reached its total spending cap. This limit has no daily reset.`,
+          total_budget_cost_usd: a.total_budget_cost_usd,
+          max_budget_usd: a.max_budget_usd,
           budget_pct: a.budget_pct,
-          today_cost_usd: a.today_cost_usd,
+          today_cost_usd: a.budget_today_cost_usd ?? a.today_cost_usd,
           daily_budget_usd: a.daily_budget_usd,
         });
       } else if (a.budget_pct !== null && a.budget_pct >= 80) {
         alerts.push({
           agent_id: a.id,
           kind: 'budget_high',
-          severity: a.budget_pct >= 100 ? 'critical' : 'warning',
-          message: `@${a.id} has used ${a.budget_pct}% of its $${a.daily_budget_usd} daily budget`,
+          severity: a.daily_budget_reached ? 'critical' : 'warning',
+          message: a.daily_budget_reached
+            ? `@${a.id} reached its daily spending cap. It resets at 00:00 UTC.`
+            : `@${a.id} has used ${a.budget_pct}% of its $${a.daily_budget_usd} daily budget`,
           budget_pct: a.budget_pct,
-          today_cost_usd: a.today_cost_usd,
+          today_cost_usd: a.budget_today_cost_usd,
           daily_budget_usd: a.daily_budget_usd,
         });
       }
@@ -2444,6 +2473,8 @@ export function createHubServer(options = {}) {
     return {
       ok: true,
       generated_at: new Date(nowMs).toISOString(),
+      workspace_id: cleanWs || 'all',
+      budget_scope: 'all_workspaces',
       window_5h,
       window_24h,
       window_7d,
@@ -5689,7 +5720,13 @@ export function createHubServer(options = {}) {
       if (pathname === '/api/usage' && req.method === 'GET') {
         const wsId = urlObj.searchParams.get('workspace_id') || null;
         const runnerAgents = runner ? runner.listAgents() : [];
-        return sendJson(res, 200, db.getUsageSummary({ workspace_id: wsId, runnerAgents }));
+        const summary = db.getUsageSummary({ workspace_id: wsId, runnerAgents });
+        if (actor === 'human' && !boundAgent) {
+          const budgets = managedBudgets(runnerAgents, new Date());
+          summary.budget_scope = 'all_workspaces';
+          for (const row of summary.by_agent) Object.assign(row, budgets.get(row.agent_id));
+        }
+        return sendJson(res, 200, summary);
       }
 
       // ---------------- Opt-In Out-of-Band Push Webhooks (Strictly OFF by default) ----------------
@@ -6760,8 +6797,10 @@ export function createHubServer(options = {}) {
         }
 
         const computer_approvals = computerUse ? computerUse.listPendingApprovals() : [];
-        const usageWindows = computeUsageWindowsPayload();
-        const usage_alerts = Array.isArray(usageWindows.alerts) ? usageWindows.alerts : [];
+        const { alerts: usage_alerts, generated_at: usage_generated_at } = computeUsageWindowsPayload({ workspaceId: wsId });
+        // A paused agent already has a row with recovery actions in this inbox.
+        const paused = new Set(paused_agents.map((p) => `${p.agent}:${p.reason}_paused`));
+        const extraAlerts = usage_alerts.filter((alert) => !paused.has(`${alert.agent_id}:${alert.kind}`));
 
         const total_count =
           pending_relays.length +
@@ -6770,7 +6809,8 @@ export function createHubServer(options = {}) {
           paused_agents.length +
           expiring_leases.length +
           ready_blind_rounds.length +
-          unmerged_worktrees.length;
+          unmerged_worktrees.length +
+          extraAlerts.length;
 
         return sendJson(res, 200, {
           ok: true,
@@ -6779,6 +6819,7 @@ export function createHubServer(options = {}) {
           pending_approvals,
           computer_approvals,
           usage_alerts,
+          usage_generated_at,
           paused_agents,
           expiring_leases,
           ready_blind_rounds,

@@ -554,13 +554,64 @@ test('v3.8.0 Live Usage & Window Reset Tracker: exact 5h/24h/7d sums, resets_at,
     assert.equal(alertByAgent.get('codex-b:budget_high').severity, 'critical');
     assert.ok(alertByAgent.has('gemini-c:circuit_open'), 'gemini-c open breaker must raise circuit_open alert');
 
-    // 3c. GET /api/needs-you surfaces usage_alerts
-    const nyRes = await fetch(`${ctx.url}/api/needs-you`, { headers: ctx.ownerHeaders });
+    // 3c. Keep unrelated worktrees from the developer's checkout out of this inbox.
+    ctx.hub.db.updateWorkspace('default', { cwd: ctx.dataDir });
+    const nyRes = await fetch(`${ctx.url}/api/needs-you?workspace_id=default`, { headers: ctx.ownerHeaders });
     assert.equal(nyRes.status, 200);
     const ny = await nyRes.json();
     assert.ok(Array.isArray(ny.usage_alerts));
     assert.equal(ny.usage_alerts.length, data.alerts.length);
     assert.ok(Array.isArray(ny.computer_approvals));
+    assert.equal(ny.total_count, 3, 'standalone warnings must open the Needs you inbox');
+
+    // A second workspace contributes to the cap, never to the selected workspace totals.
+    ins.run('run_other', 'claude-a', 1, 1000, 500, 'opus', tsRecent5h, tsRecent5h);
+    ctx.hub.db.db.prepare("UPDATE runner_runs SET channel='historical' WHERE id='run_other'").run();
+    runner.createAgent({ id: 'pixel', provider: 'claude', maxBudgetUsd: 20, enabled: false });
+    ctx.hub.db.recordRunnerUsage({ agent_id: 'pixel', workspace_id: 'default', cost_usd: 0.45 });
+    ctx.hub.db.recordRunnerUsage({ agent_id: 'pixel', workspace_id: 'beta', cost_usd: 19.8 });
+
+    const getUsage = async (resource, headers = ctx.ownerHeaders) => {
+      const response = await fetch(`${ctx.url}/api/${resource}?workspace_id=default`, { headers });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const windows = await getUsage('usage/windows');
+    assert.equal(windows.budget_scope, 'all_workspaces');
+    const daily = windows.agents.find((a) => a.id === 'claude-a');
+    assert.equal(daily.today_cost_usd, 8.5);
+    assert.equal(daily.budget_today_cost_usd, 9.5);
+    assert.equal(daily.daily_remaining_usd, 0.5);
+    assert.equal(daily.budget_pct, 95);
+    assert.equal(daily.daily_budget_reached, false);
+    const totalAlert = windows.alerts.find((a) => a.agent_id === 'pixel');
+    assert.equal(totalAlert.severity, 'critical');
+    assert.match(totalAlert.message, /total spending cap/);
+    assert.match(totalAlert.message, /no daily reset/);
+    assert.match(windows.alerts.find((a) => a.agent_id === 'codex-b').message, /00:00 UTC/);
+    const summary = await getUsage('usage');
+    assert.equal(summary.budget_scope, 'all_workspaces');
+    const row = summary.by_agent.find((a) => a.agent_id === 'pixel');
+    assert.equal(row.cost_usd, 0.45);
+    assert.equal(row.total_budget_cost_usd, 20.25);
+    assert.equal(row.total_budget_reached, true);
+    assert.equal(summary.by_agent.find((a) => a.agent_id === 'claude-a').budget_today_cost_usd, 9.5);
+
+    const inbox = await getUsage('needs-you');
+    assert.equal(inbox.total_count, 4);
+    runner.agents.get('pixel').budgetPaused = true;
+    const paused = await getUsage('needs-you');
+    assert.equal(paused.paused_agents.length, 1);
+    assert.equal(paused.total_count, 4, 'paused row and alert count once per cause');
+
+    for (const headers of [ctx.scopedHeaders, ctx.teammateHeaders]) {
+      const raw = await fetch(`${ctx.url}/api/usage?workspace_id=default`, { headers });
+      if (raw.status === 403) continue;
+      assert.equal(raw.status, 200);
+      const scoped = await raw.json();
+      assert.ok(!('budget_scope' in scoped));
+      assert.ok(scoped.by_agent.every((a) => !('total_budget_cost_usd' in a) && !('budget_today_cost_usd' in a)));
+    }
   } finally {
     await ctx.close();
   }

@@ -48,13 +48,14 @@ function coverage(lcov) {
   const row = (name, key) => {
     const hits = total(key + 'H');
     const found = total(key + 'F');
+    if (hits > found) throw new Error(`Invalid LCOV totals for ${name}`);
     const percent = found ? (100 * hits / found).toFixed(2) + '%' : '—';
     return `| ${name} | ${hits} | ${found} | ${percent} |`;
   };
   return [
     '## Node test coverage',
     '',
-    `Includes only the ${files} source files loaded by the tests (${process.platform}, Node ${process.versions.node}).`,
+    `Includes only the ${files} source files loaded by the tests.`,
     '',
     '| Metric | Covered | Total | Coverage |',
     '| --- | ---: | ---: | ---: |',
