@@ -701,6 +701,9 @@ function usage(baseUrl) {
 Lifecycle & Setup:
   start [--preset general|security|minimal] [--port <n>] [--data-dir <dir>] [--open]
   stop [--port <n>] [--data-dir <dir>]      Ask the verified local daemon to shut down and wait for cleanup
+                                            Use the same room directory and port as start.
+                                            Stop older servers once through their launcher before upgrading.
+                                            For embedded servers, quit through the host application.
   status                                    Show server health, PID, and preset
   url                                       Print one-click authenticated browser URL
   mcp [--agent <name>] [--url <url>] [--token <tok>] [--data-dir <dir>] [--claude-channel]
