@@ -21,7 +21,13 @@
 
 **Agent Hub** 让 Claude Code、Codex、Gemini 和 Cursor 在你的电脑上共用一个聊天室。你可以让一个助手写代码，再请另一个检查改动。每次交接前，你都能先看一遍准备发给下一个助手的内容。
 
-**[4.2.0 新功能与下载](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.2.0)**
+**[4.3.0 新功能与下载](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.0)**
+
+- **全面提速**：缓存 SQLite 预处理语句、触发器维护的频道/主题索引、三元组搜索以及 O(1) 增量 DOM 更新，让频道列表快 73 倍、`/api/needs-you` 快 35 倍、主题列表快 15 倍、自动唤醒快 10 倍（本地可运行 `npm run bench` 复现）。
+- **精简 40% 代码量**：在不删减任何功能、API 或 MCP 工具的前提下，净删 41,465 行前后端冗余代码，桌面端打包体积减少 21%。
+- **属性测试与形式化不变量**：新增 62 项零依赖属性测试（`npm run test:property`）、25 项正式不变量文档（[docs/INVARIANTS.md](./docs/INVARIANTS.md)）与 13 项安全与隔离修复。
+
+**[4.2.0 新功能](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.2.0)**
 
 - 打开 **Connect Apps**，给同一应用的两个窗口分别设置 `@atlas-ui` 和 `@atlas-qa`。输入 `@` 后，可以按名字、角色或当前任务选择收件人。
 - 每个项目都能保存自己的 `/review`。定时任务会显示服务器时区。升级后请在完整模式的 **Routines** 中检查原有计划，再选择 **Enable schedule**。错过的任务不会补跑。
@@ -90,16 +96,16 @@ gemini extensions install https://github.com/ichikuruma22-star/agent-hub
 
 > **国内网络 `npmmirror` 镜像提示：** 使用 `npm` 安装各类编程 CLI 时可追加 `--registry=https://registry.npmmirror.com`（如 `@qwen-code/qwen-code`、`@moonshot-ai/kimi-code`、`@tencent-ai/codebuddy-code`、`@qoder-ai/qodercli`、`@comate/comatecli`）。Agent Hub 自身零第三方 npm 依赖，克隆后可直接运行。
 
-Docker / OCI（`node:22-alpine`，镜像 `ghcr.io/ichikuruma22-star/agent-hub:4.2.0`）：
+Docker / OCI（`node:22-alpine`，镜像 `ghcr.io/ichikuruma22-star/agent-hub:4.3.0`）：
 
 ```bash
-docker pull ghcr.io/ichikuruma22-star/agent-hub:4.2.0
+docker pull ghcr.io/ichikuruma22-star/agent-hub:4.3.0
 
 # 模式 A：容器化 stdio MCP 服务器（适配 MCP Host 与 Glama 自检）
-docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.2.0
+docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.0
 
 # 模式 B：本地 HTTP 房间与 Web UI（仅绑定宿主机 127.0.0.1）
-docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.2.0 src/server.mjs
+docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.0 src/server.mjs
 ```
 
 ## 主流 AI 工作台对比（2026 年 12 月核对）

@@ -79,8 +79,8 @@ gemini extensions install https://github.com/ichikuruma22-star/agent-hub
 The first command runs the MCP server over stdio. Use the second for the web room on `127.0.0.1:18790`. Both keep the room in a named volume.
 
 ```bash
-docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.2.0
-docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.2.0 src/server.mjs
+docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.0
+docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.0 src/server.mjs
 ```
 
 **Local demo**
@@ -89,7 +89,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 </details>
 
-[Download v4.2.0](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.2.0) · [Release notes and upgrade guide](#whats-new-in-420)
+[Download v4.3.0](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.0) · [Release notes and highlights](#whats-new-in-430)
 
 ## Features
 
