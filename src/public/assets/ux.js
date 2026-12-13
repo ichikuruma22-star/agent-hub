@@ -1,6 +1,5 @@
 // Pure daily-driver UX helpers (draft persistence, window title badges, textarea sizing,
 // ArrowUp last-message lookup, safe 2-step delete arming) — unit-testable under Node.
-
 import { mentionPattern, mentionText } from './mentions.js';
 
 export const DRAFTS_STORAGE_KEY = 'ahub_drafts_v1';
@@ -11,335 +10,184 @@ export const WORKSPACE_MODE_STORAGE_KEY = 'ahub_workspace_mode_v1';
 export const RIGHT_PANEL_WIDTH_STORAGE_KEY = 'ahub_right_panel_w_v1';
 export const SPLIT_MODE_STORAGE_KEY = 'ahub_split_mode_v1';
 export const DESKTOP_SHELL_SESSION_KEY = 'ahub_desktop_shell_v1';
+
 const MAX_SAVED_CHANNELS = 80;
 const MAX_DRAFT_LENGTH = 12000;
 const MAX_TRACKED_READ_CHANNELS = 160;
+const SPLIT_MODES = new Set(['off', 'diff', 'terminal', 'room']);
+const NON_WAKEABLE = new Set(['system', 'all', 'everyone', 'team', '*']);
+const LIVE_RUN_STATUSES = new Set(['running', 'queued', 'starting', 'awaiting_approval']);
+const WAKE_ACTIVE_PHASES = new Set(['grace', 'waking', 'failed']);
 
-/**
- * Resolve Workspace Mode ('simple' | 'full') with smart defaults:
- * - Explicit saved preference ('simple' or 'full') always wins.
- * - Security preset or returning v2.x developer storage keys default to 'full'.
- * - Fresh general installs default to 'simple'.
- */
+const low = (v) => String(v || '').trim().toLowerCase();
+const asArr = (v) => (Array.isArray(v) ? v : []);
+const isObj = (v) => Boolean(v && typeof v === 'object');
+const safe = (fn, fb = null) => { try { return fn(); } catch { return fb; } };
+const readStore = (s, key) => (typeof s?.getItem === 'function' ? safe(() => s.getItem(key)) : null);
+const writeStore = (s, key, val) => { if (typeof s?.setItem === 'function') safe(() => s.setItem(key, String(val))); };
+const persist = (s, key, val) => { writeStore(s, key, val); return val; };
+const readJson = (s, key, fb = null) => { const raw = readStore(s, key); return raw ? safe(() => JSON.parse(raw), fb) : fb; };
+const readPlainObj = (s, key) => { const p = readJson(s, key); return isObj(p) && !Array.isArray(p) ? p : null; };
+const writeJson = (s, key, val, empty = false) => {
+  if (typeof s?.setItem !== 'function') return;
+  safe(() => (empty && typeof s.removeItem === 'function' ? s.removeItem(key) : s.setItem(key, JSON.stringify(val))));
+};
+const putCapped = (obj, k, v, max) => {
+  delete obj[k];
+  obj[k] = v;
+  const keys = Object.keys(obj);
+  while (keys.length > max) delete obj[keys.shift()];
+};
+const hasEntry = (col, key) => (col instanceof Set ? col.has(key) : Array.isArray(col) ? col.includes(key) : false);
+const handleOf = (item) => String((isObj(item) ? (item.id ?? item.agent_id ?? item.agent ?? '') : item) || '').trim().replace(/^@/, '').toLowerCase();
+const normHandles = (arr) => (Array.isArray(arr) ? [...new Set(arr.map(handleOf).filter(Boolean))] : []);
+const channelOf = (ch, roster, reach) => String(ch || roster?.channel || reach?.channel_roster?.channel || '').trim();
+const pickRoster = (channelRoster, reachability, ch) => {
+  const ok = (r) => r && (!ch || !r.channel || r.channel === ch);
+  return ok(channelRoster) ? channelRoster : ok(reachability?.channel_roster) ? reachability.channel_roster : null;
+};
+
 export function loadWorkspaceMode(storage, { preset = 'general' } = {}) {
-  const hasGet = Boolean(storage && typeof storage.getItem === 'function');
-  if (hasGet) {
-    try {
-      const saved = String(storage.getItem(WORKSPACE_MODE_STORAGE_KEY) || '').trim().toLowerCase();
-      if (saved === 'simple' || saved === 'full') return saved;
-    } catch {
-      /* ignore storage errors */
-    }
-  }
-  if (String(preset || 'general').trim().toLowerCase() === 'security') return 'full';
-  if (hasGet) {
-    try {
-      const hasClaimsView = Boolean(storage.getItem('ahub_claims_view'));
-      const hasLastRead = Boolean(storage.getItem(LAST_READ_STORAGE_KEY));
-      if (hasClaimsView || hasLastRead) return 'full';
-    } catch {
-      /* ignore storage errors */
-    }
-  }
-  return 'simple';
+  const saved = low(readStore(storage, WORKSPACE_MODE_STORAGE_KEY));
+  if (saved === 'simple' || saved === 'full') return saved;
+  if (low(preset || 'general') === 'security') return 'full';
+  return readStore(storage, 'ahub_claims_view') || readStore(storage, LAST_READ_STORAGE_KEY) ? 'full' : 'simple';
 }
+export const saveWorkspaceMode = (storage, mode) =>
+  persist(storage, WORKSPACE_MODE_STORAGE_KEY, low(mode) === 'full' ? 'full' : 'simple');
 
-/**
- * Persist Workspace Mode ('simple' | 'full') safely to Web Storage.
- */
-export function saveWorkspaceMode(storage, mode) {
-  const next = String(mode || '').trim().toLowerCase() === 'full' ? 'full' : 'simple';
-  if (storage && typeof storage.setItem === 'function') {
-    try {
-      storage.setItem(WORKSPACE_MODE_STORAGE_KEY, next);
-    } catch {
-      /* ignore storage errors */
-    }
-  }
-  return next;
-}
-
-/**
- * Scope a channel storage key by workspace/session id so two sessions that both
- * contain a `#general` channel never overwrite each other's drafts, read cursors, or mute state.
- * The default workspace keeps bare channel keys for 100% backward compatibility.
- */
 export function scopeChannelKey(channel, workspaceId = 'default') {
   const ch = String(channel || '').trim();
   if (!ch) return '';
-  const ws = String(workspaceId || 'default').trim().toLowerCase() || 'default';
-  if (ws === 'default' || ch.startsWith('ws:') || ch.startsWith(`${ws}__`)) return ch;
-  return `ws:${ws}:${ch}`;
+  const ws = low(workspaceId) || 'default';
+  return ws === 'default' || ch.startsWith('ws:') || ch.startsWith(`${ws}__`) ? ch : `ws:${ws}:${ch}`;
 }
-
 export function loadActiveWorkspace(storage, fallback = 'default') {
-  if (!storage || typeof storage.getItem !== 'function') return fallback;
-  try {
-    const raw = String(storage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY) || '').trim().toLowerCase();
-    return raw && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(raw) ? raw : fallback;
-  } catch {
-    return fallback;
-  }
+  const raw = low(readStore(storage, ACTIVE_WORKSPACE_STORAGE_KEY));
+  return raw && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(raw) ? raw : fallback;
 }
-
-export function saveActiveWorkspace(storage, workspaceId) {
-  const ws = String(workspaceId || 'default').trim().toLowerCase() || 'default';
-  if (storage && typeof storage.setItem === 'function') {
-    try {
-      storage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, ws);
-    } catch {
-      /* ignore storage errors */
-    }
-  }
-  return ws;
-}
+export const saveActiveWorkspace = (storage, workspaceId) =>
+  persist(storage, ACTIVE_WORKSPACE_STORAGE_KEY, low(workspaceId) || 'default');
 
 export function getChannelDraft(drafts = {}, channel = '', workspaceId = 'default') {
   const key = scopeChannelKey(channel, workspaceId);
-  const value = key && drafts?.[key];
-  return typeof value === 'string' ? value : typeof value?.text === 'string' ? value.text : '';
+  const val = key && drafts?.[key];
+  return typeof val === 'string' ? val : typeof val?.text === 'string' ? val.text : '';
 }
-
-export function isBlindDraft(drafts, channel, workspaceId = 'default') {
-  return drafts?.[scopeChannelKey(channel, workspaceId)]?.blind === true;
-}
-
+export const isBlindDraft = (drafts, channel, workspaceId = 'default') =>
+  drafts?.[scopeChannelKey(channel, workspaceId)]?.blind === true;
 export function getLastRead(lastReadMap = {}, channel = '', workspaceId = 'default') {
   const key = scopeChannelKey(channel, workspaceId);
   return key ? Number(lastReadMap?.[key] || 0) : 0;
 }
-
 export function isChannelMuted(mutedSet, channel = '', workspaceId = 'default') {
   const key = scopeChannelKey(channel, workspaceId);
-  if (!key) return false;
-  if (mutedSet instanceof Set) return mutedSet.has(key);
-  if (Array.isArray(mutedSet)) return mutedSet.includes(key);
-  return false;
+  return Boolean(key && hasEntry(mutedSet, key));
 }
 
-/**
- * Format browser/desktop window title with live approval, attention, and unread counters.
- */
 export function formatWindowTitle({ hubName = 'Agent Hub', approvals = 0, unread = 0, attention = 0 } = {}) {
   const base = String(hubName || 'Agent Hub').trim() || 'Agent Hub';
   const ap = Math.max(0, Number(approvals) || 0);
-  const un = Math.max(0, Number(unread) || 0);
-  const att = Math.max(0, Number(attention) || 0);
-  if (att > 0 && ap === 0 && un === 0) return `(${att}) ${base}`;
-  const count = Math.max(un, att);
+  const count = Math.max(0, Number(unread) || 0, Number(attention) || 0);
   if (ap > 0 && count > 0) return `(!${ap} · ${count}) ${base}`;
   if (ap > 0) return `(!${ap}) ${base}`;
-  if (count > 0) return `(${count}) ${base}`;
-  return base;
+  return count > 0 ? `(${count}) ${base}` : base;
 }
 
-/**
- * Safely read the per-channel draft map from a Web Storage-like object.
- */
 export function loadDrafts(storage) {
-  if (!storage || typeof storage.getItem !== 'function') return {};
-  try {
-    const raw = storage.getItem(DRAFTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      const blind = v?.blind === true;
-      const text = blind ? v.text : v;
-      if (!k || typeof text !== 'string' || !text.trim()) continue;
-      const clipped = text.slice(0, MAX_DRAFT_LENGTH);
-      out[k] = blind ? { text: clipped, blind: true } : clipped;
-    }
-    return out;
-  } catch {
-    return {};
+  const out = {};
+  for (const [k, v] of Object.entries(readPlainObj(storage, DRAFTS_STORAGE_KEY) || {})) {
+    const blind = v?.blind === true;
+    const text = blind ? v.text : v;
+    if (!k || typeof text !== 'string' || !text.trim()) continue;
+    const clipped = text.slice(0, MAX_DRAFT_LENGTH);
+    out[k] = blind ? { text: clipped, blind: true } : clipped;
   }
+  return out;
 }
-
-/**
- * Persist or clear a channel's composer draft, returning the updated map.
- */
 export function saveChannelDraft(storage, channel, text, workspaceId = 'default', { blind = false } = {}) {
   const ch = scopeChannelKey(channel, workspaceId);
   const drafts = loadDrafts(storage);
   if (!ch) return drafts;
   const val = String(text ?? '');
   if (val.trim()) {
-    // Re-insert so most-recently-edited channels stay last when pruning.
-    delete drafts[ch];
     const clipped = val.slice(0, MAX_DRAFT_LENGTH);
-    drafts[ch] = blind ? { text: clipped, blind: true } : clipped;
-    const keys = Object.keys(drafts);
-    while (keys.length > MAX_SAVED_CHANNELS) {
-      delete drafts[keys.shift()];
-    }
+    putCapped(drafts, ch, blind ? { text: clipped, blind: true } : clipped, MAX_SAVED_CHANNELS);
   } else {
     delete drafts[ch];
   }
-  if (storage && typeof storage.setItem === 'function') {
-    try {
-      if (Object.keys(drafts).length === 0 && typeof storage.removeItem === 'function') {
-        storage.removeItem(DRAFTS_STORAGE_KEY);
-      } else {
-        storage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(drafts));
-      }
-    } catch {
-      /* storage quota or private mode */
-    }
-  }
+  writeJson(storage, DRAFTS_STORAGE_KEY, drafts, Object.keys(drafts).length === 0);
   return drafts;
 }
 
-/**
- * Compute an auto-growing textarea `rows` count (CSP-safe: no inline style mutations).
- */
 export function computeTextareaRows(text, { minRows = 2, maxRows = 8, charsPerLine = 72 } = {}) {
   const raw = String(text ?? '');
   if (!raw) return minRows;
-  const lines = raw.split('\n');
-  let visualRows = 0;
-  for (const line of lines) {
-    visualRows += Math.max(1, Math.ceil(line.length / charsPerLine));
-  }
-  return Math.min(maxRows, Math.max(minRows, visualRows));
+  const rows = raw.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / charsPerLine)), 0);
+  return Math.min(maxRows, Math.max(minRows, rows));
 }
-
-/**
- * Find the most recent editable message sent by `sender` in the visible message list
- * (powers Slack/Discord-style ArrowUp-in-empty-composer quick edit).
- */
 export function findLastEditableSeq(messages = [], sender = '') {
-  const who = String(sender || '').trim().toLowerCase();
+  const who = low(sender);
   if (!who || !Array.isArray(messages)) return null;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (!m || m.deleted_at) continue;
-    if (String(m.sender || '').toLowerCase() === who) return Number(m.seq);
+    if (m && !m.deleted_at && String(m.sender || '').toLowerCase() === who) return Number(m.seq);
   }
   return null;
 }
-
-/**
- * Check whether a message mentions `actor` (direct @mention, explicit `to`, or `@all`).
- */
 export function messageMentionsActor(msg, actor) {
-  const who = String(actor || '').trim().toLowerCase();
+  const who = low(actor);
   if (!msg || !who) return false;
   if (msg.meta?.mention_all) return true;
-  const mentions = Array.isArray(msg.mentions) ? msg.mentions : [];
-  const to = Array.isArray(msg.to) ? msg.to : [];
-  return [...mentions, ...to].some((id) => {
+  return [...asArr(msg.mentions), ...asArr(msg.to)].some((id) => {
     const norm = String(id || '').toLowerCase();
     return norm === who || norm === '*' || norm === 'all';
   });
 }
-
-/**
- * Parse a `#123` jump query typed into the Command Palette.
- */
 export function parseSeqJumpQuery(rawQuery) {
   const m = /^#\s*(\d{1,7})$/.exec(String(rawQuery || '').trim());
   return m ? Number(m[1]) : null;
 }
-
-/**
- * Return true when an event target is an interactive text-entry element where
- * single-key shortcuts (`?`, `/`) must not fire.
- */
 export function isEditableTarget(el) {
   if (!el) return false;
   const tag = String(el.tagName || '').toUpperCase();
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (el.isContentEditable) return true;
-  return false;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
 }
 
-/**
- * Load per-channel last-read seq map from Web Storage.
- */
 export function loadLastRead(storage) {
-  if (!storage || typeof storage.getItem !== 'function') return {};
-  try {
-    const raw = storage.getItem(LAST_READ_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      const n = Number(v);
-      if (typeof k === 'string' && k && Number.isFinite(n) && n > 0) {
-        out[k] = Math.floor(n);
-      }
-    }
-    return out;
-  } catch {
-    return {};
+  const out = {};
+  for (const [k, v] of Object.entries(readPlainObj(storage, LAST_READ_STORAGE_KEY) || {})) {
+    const n = Number(v);
+    if (k && Number.isFinite(n) && n > 0) out[k] = Math.floor(n);
   }
+  return out;
 }
-
-/**
- * Advance a channel's last-read seq cursor monotonically in Web Storage.
- */
 export function saveLastRead(storage, channel, seq, workspaceId = 'default') {
   const rawCh = String(channel || '').trim();
   const ch = scopeChannelKey(rawCh, workspaceId);
   const n = Math.floor(Number(seq) || 0);
   const map = loadLastRead(storage);
-  if (!ch || rawCh === 'all' || n <= 0) return map;
-  if ((map[ch] || 0) >= n) return map;
-  delete map[ch];
-  map[ch] = n;
-  const keys = Object.keys(map);
-  while (keys.length > MAX_TRACKED_READ_CHANNELS) {
-    delete map[keys.shift()];
-  }
-  if (storage && typeof storage.setItem === 'function') {
-    try {
-      storage.setItem(LAST_READ_STORAGE_KEY, JSON.stringify(map));
-    } catch {
-      /* ignore storage errors */
-    }
-  }
+  if (!ch || rawCh === 'all' || n <= 0 || (map[ch] || 0) >= n) return map;
+  putCapped(map, ch, n, MAX_TRACKED_READ_CHANNELS);
+  writeJson(storage, LAST_READ_STORAGE_KEY, map);
   return map;
 }
-
-/**
- * Return the seq of the first unread message in `messages` after `lastReadSeq`
- * authored by someone other than `currentActor`, or null if none.
- */
 export function findFirstUnreadSeq(messages = [], lastReadSeq = 0, currentActor = '') {
   const cursor = Math.floor(Number(lastReadSeq) || 0);
   if (cursor <= 0 || !Array.isArray(messages) || !messages.length) return null;
-  const me = String(currentActor || '').trim().toLowerCase();
-  for (const m of messages) {
-    if (!m || m.deleted_at) continue;
-    if (Number(m.seq) <= cursor) continue;
-    if (me && String(m.sender || '').toLowerCase() === me) continue;
-    return Number(m.seq);
-  }
-  return null;
+  const me = low(currentActor);
+  const hit = messages.find(
+    (m) => m && !m.deleted_at && Number(m.seq) > cursor && (!me || String(m.sender || '').toLowerCase() !== me),
+  );
+  return hit ? Number(hit.seq) : null;
 }
 
-/**
- * Load the set of muted channel names from Web Storage.
- */
 export function loadMutedChannels(storage) {
-  if (!storage || typeof storage.getItem !== 'function') return new Set();
-  try {
-    const raw = storage.getItem(MUTED_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()));
-  } catch {
-    return new Set();
-  }
+  const parsed = readJson(storage, MUTED_STORAGE_KEY);
+  return Array.isArray(parsed)
+    ? new Set(parsed.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()))
+    : new Set();
 }
-
-/**
- * Toggle mute state for a single channel and persist cleanly.
- */
 export function toggleMutedChannel(storage, channel, workspaceId = 'default') {
   const rawCh = String(channel || '').trim();
   const ch = scopeChannelKey(rawCh, workspaceId);
@@ -347,495 +195,223 @@ export function toggleMutedChannel(storage, channel, workspaceId = 'default') {
   if (!ch || rawCh === 'all') return muted;
   if (muted.has(ch)) muted.delete(ch);
   else muted.add(ch);
-  if (storage && typeof storage.setItem === 'function') {
-    try {
-      if (muted.size === 0 && typeof storage.removeItem === 'function') {
-        storage.removeItem(MUTED_STORAGE_KEY);
-      } else {
-        storage.setItem(MUTED_STORAGE_KEY, JSON.stringify([...muted].sort()));
-      }
-    } catch {
-      /* ignore storage errors */
-    }
-  }
+  writeJson(storage, MUTED_STORAGE_KEY, [...muted].sort(), muted.size === 0);
   return muted;
 }
-
-/**
- * Sum unread counts across unmuted channels only (muted rooms stay quiet in tab/all-channels badges).
- */
 export function countUnmutedUnread(unreadByChannel = {}, mutedChannels = new Set()) {
   let total = 0;
-  const isMuted = (ch) =>
-    mutedChannels instanceof Set
-      ? mutedChannels.has(ch)
-      : Array.isArray(mutedChannels)
-        ? mutedChannels.includes(ch)
-        : false;
   for (const [ch, count] of Object.entries(unreadByChannel || {})) {
-    if (isMuted(ch)) continue;
-    total += Math.max(0, Number(count) || 0);
+    if (!hasEntry(mutedChannels, ch)) total += Math.max(0, Number(count) || 0);
   }
   return total;
 }
 
-/**
- * Load/save drag-resized right panel width (`260..820px`) cleanly.
- */
 export function loadRightPanelWidth(storage, fallback = 296) {
-  if (!storage || typeof storage.getItem !== 'function') return fallback;
-  try {
-    const n = Number(storage.getItem(RIGHT_PANEL_WIDTH_STORAGE_KEY));
-    if (Number.isFinite(n) && n >= 260 && n <= 820) return Math.round(n);
-  } catch {
-    /* ignore */
-  }
-  return fallback;
+  const n = Number(readStore(storage, RIGHT_PANEL_WIDTH_STORAGE_KEY));
+  return Number.isFinite(n) && n >= 260 && n <= 820 ? Math.round(n) : fallback;
 }
-
-export function saveRightPanelWidth(storage, widthPx) {
-  const clamped = Math.max(260, Math.min(820, Math.round(Number(widthPx) || 296)));
-  if (storage && typeof storage.setItem === 'function') {
-    try {
-      storage.setItem(RIGHT_PANEL_WIDTH_STORAGE_KEY, String(clamped));
-    } catch {
-      /* ignore */
-    }
-  }
-  return clamped;
-}
-
-/**
- * Load/save 2-pane Split View mode (`off` | `diff` | `terminal` | `room`).
- */
+export const saveRightPanelWidth = (storage, widthPx) =>
+  persist(storage, RIGHT_PANEL_WIDTH_STORAGE_KEY, Math.max(260, Math.min(820, Math.round(Number(widthPx) || 296))));
 export function loadSplitMode(storage) {
-  if (!storage || typeof storage.getItem !== 'function') return 'off';
-  try {
-    const v = String(storage.getItem(SPLIT_MODE_STORAGE_KEY) || '').trim();
-    if (['off', 'diff', 'terminal', 'room'].includes(v)) return v;
-  } catch {
-    /* ignore */
-  }
-  return 'off';
+  const v = String(readStore(storage, SPLIT_MODE_STORAGE_KEY) || '').trim();
+  return SPLIT_MODES.has(v) ? v : 'off';
 }
+export const saveSplitMode = (storage, mode) =>
+  persist(storage, SPLIT_MODE_STORAGE_KEY, SPLIT_MODES.has(mode) ? mode : 'off');
 
-export function saveSplitMode(storage, mode) {
-  const next = ['off', 'diff', 'terminal', 'room'].includes(mode) ? mode : 'off';
-  if (storage && typeof storage.setItem === 'function') {
-    try {
-      storage.setItem(SPLIT_MODE_STORAGE_KEY, next);
-    } catch {
-      /* ignore */
-    }
-  }
-  return next;
-}
-
-/**
- * Detect Tauri / WebView2 Desktop shell reliably across reloads and redirects.
- * Persists `?desktop=1` or `AgentHubDesktop` UA into sessionStorage so reloads never register `/sw.js`.
- */
 export function isDesktopShell(win = typeof window !== 'undefined' ? window : null) {
   if (!win) return false;
-  let detected = Boolean(win.__TAURI_INTERNALS__ || win.__TAURI__);
-  try {
-    if (!detected && typeof win.navigator?.userAgent === 'string' && win.navigator.userAgent.includes('AgentHubDesktop')) {
-      detected = true;
-    }
-  } catch {
-    /* ignore */
-  }
-  try {
-    if (!detected && typeof win.location?.search === 'string') {
-      const params = new URLSearchParams(win.location.search);
-      if (params.get('desktop') === '1') detected = true;
-    }
-  } catch {
-    /* ignore */
-  }
-  try {
-    const ss = win.sessionStorage;
-    if (detected && ss && typeof ss.setItem === 'function') {
-      ss.setItem(DESKTOP_SHELL_SESSION_KEY, '1');
-    } else if (!detected && ss && typeof ss.getItem === 'function') {
-      if (ss.getItem(DESKTOP_SHELL_SESSION_KEY) === '1') detected = true;
-    }
-  } catch {
-    /* ignore */
-  }
+  let detected = Boolean(win.__TAURI_INTERNALS__ || win.__TAURI__)
+    || safe(() => typeof win.navigator?.userAgent === 'string' && win.navigator.userAgent.includes('AgentHubDesktop'), false)
+    || safe(() => typeof win.location?.search === 'string' && new URLSearchParams(win.location.search).get('desktop') === '1', false);
+  safe(() => {
+    if (detected) writeStore(win.sessionStorage, DESKTOP_SHELL_SESSION_KEY, '1');
+    else detected = readStore(win.sessionStorage, DESKTOP_SHELL_SESSION_KEY) === '1';
+  });
   return detected;
 }
 
-/**
- * Extract wakeable agent handles mentioned in a message.
- * A handle is wakeable if reachability knows it has a local CLI or managed runner
- * (even when Auto-Wake is off or its circuit breaker is open), or if a managed runner exists for it.
- */
 export function extractWakeableMentions(msg, { reachability = null, managed = {}, defaultHuman = 'human' } = {}) {
   if (!msg || msg.deleted_at) return [];
-  const senderLower = String(msg.sender || '').trim().toLowerCase();
-  const humanLower = String(defaultHuman || 'human').trim().toLowerCase();
-  const reachAgents = Array.isArray(reachability?.agents) ? reachability.agents : [];
-  const reachById = new Map(reachAgents.filter((a) => a?.id).map((a) => [String(a.id).toLowerCase(), a]));
-
-  const rawTargets = new Set();
-  for (const id of Array.isArray(msg.mentions) ? msg.mentions : []) {
-    const clean = String(id || '').trim().replace(/^@/, '').toLowerCase();
-    if (clean) rawTargets.add(clean);
+  const senderLow = low(msg.sender);
+  const humanLow = low(defaultHuman || 'human');
+  const reachById = new Map(asArr(reachability?.agents).filter((a) => a?.id).map((a) => [String(a.id).toLowerCase(), a]));
+  const rawTargets = new Set(normHandles([...asArr(msg.mentions), ...asArr(msg.to)]));
+  for (const m of mentionText(msg.body).matchAll(mentionPattern())) {
+    if (!(m[2] && /[a-z]/i.test(m[2])) && m[1]) rawTargets.add(m[1].toLowerCase());
   }
-  for (const id of Array.isArray(msg.to) ? msg.to : []) {
-    const clean = String(id || '').trim().replace(/^@/, '').toLowerCase();
-    if (clean) rawTargets.add(clean);
-  }
-  const stripped = mentionText(msg.body);
-  for (const m of stripped.matchAll(mentionPattern())) {
-    if (m[2] && /[a-z]/i.test(m[2])) continue; // use the resolved recipient from msg.mentions
-    const clean = String(m[1] || '').toLowerCase();
-    if (clean) rawTargets.add(clean);
-  }
-
   const out = [];
   for (const id of rawTargets) {
-    if (!id || id === senderLower || id === humanLower || id === 'system' || id === 'all' || id === 'everyone' || id === 'team' || id === '*') {
-      continue;
-    }
+    if (!id || id === senderLow || id === humanLow || NON_WAKEABLE.has(id)) continue;
     const reach = reachById.get(id) || null;
     if (reach?.named_external && !reach.auto_wake) continue;
-    const managedEntry = managed && typeof managed === 'object' ? managed[id] : null;
-    const wakeable = Boolean(
-      reach?.cli_id ||
-      reach?.managed_id ||
-      reach?.state === 'auto_wake' ||
-      (managedEntry && managedEntry.config?.enabled !== false),
-    );
-    if (wakeable) {
+    const mEntry = isObj(managed) ? managed[id] : null;
+    if (reach?.cli_id || reach?.managed_id || reach?.state === 'auto_wake' || (mEntry && mEntry.config?.enabled !== false)) {
       out.push(reach?.id || id);
     }
   }
   return out;
 }
 
-/**
- * Determine which wakeable @mentioned agents on a human message have not replied or started a run
- * after `nudgeDelayMs` (default 6s) and are not already showing an active wake chip.
- */
 export function findUnansweredWakeTargets(
   msg,
   {
-    messages = [],
-    liveRuns = [],
-    wakeStatusForSeq = null,
-    reachability = null,
-    channelRoster = null,
-    managed = {},
-    defaultHuman = 'human',
-    currentSender = '',
-    nowMs = Date.now(),
-    nudgeDelayMs = 6000,
-    maxAgeMs = 30 * 60 * 1000,
+    messages = [], liveRuns = [], wakeStatusForSeq = null, reachability = null,
+    channelRoster = null, managed = {}, defaultHuman = 'human', currentSender = '',
+    nowMs = Date.now(), nudgeDelayMs = 6000, maxAgeMs = 30 * 60 * 1000,
   } = {},
 ) {
   if (!msg || msg.deleted_at || !msg.seq) return [];
-  const senderLower = String(msg.sender || '').trim().toLowerCase();
-  const humanLower = String(defaultHuman || 'human').trim().toLowerCase();
-  const actorLower = String(currentSender || '').trim().toLowerCase();
-  // Only show the fallback Wake button on human-authored messages.
-  if (!senderLower || (senderLower !== humanLower && (!actorLower || senderLower !== actorLower))) return [];
-  if (['status', 'alert'].includes(String(msg.kind || '').toLowerCase())) return [];
+  const senderLow = low(msg.sender);
+  const humanLow = low(defaultHuman || 'human');
+  const actorLow = low(currentSender);
+  const kind = String(msg.kind || '').toLowerCase();
+  if (!senderLow || (senderLow !== humanLow && (!actorLow || senderLow !== actorLow)) || kind === 'status' || kind === 'alert') return [];
 
   const createdMs = Date.parse(msg.created_at || '');
-  if (Number.isNaN(createdMs)) return [];
   const ageMs = nowMs - createdMs;
-  if (ageMs < nudgeDelayMs || ageMs > maxAgeMs) return [];
+  if (Number.isNaN(createdMs) || ageMs < nudgeDelayMs || ageMs > maxAgeMs) return [];
 
   const targets = extractWakeableMentions(msg, { reachability, managed, defaultHuman });
   if (!targets.length) return [];
 
   const seqNum = Number(msg.seq);
   const channel = String(msg.channel || '');
-  const repliedAgents = new Set();
-  for (const other of Array.isArray(messages) ? messages : []) {
-    if (!other || other.deleted_at) continue;
-    if (channel && other.channel && other.channel !== channel) continue;
-    if (Number(other.seq) > seqNum || Number(other.reply_to) === seqNum) {
-      const s = String(other.sender || '').trim().toLowerCase();
-      if (s) repliedAgents.add(s);
-    }
-  }
+  const inCh = (item) => !channel || !item.channel || item.channel === channel;
+  const replied = new Set(
+    asArr(messages)
+      .filter((o) => o && !o.deleted_at && inCh(o) && (Number(o.seq) > seqNum || Number(o.reply_to) === seqNum))
+      .map((o) => low(o.sender)).filter(Boolean),
+  );
+  const running = new Set(
+    asArr(liveRuns)
+      .filter((r) => r?.agent && inCh(r) && LIVE_RUN_STATUSES.has(String(r.status || 'running').toLowerCase()))
+      .map((r) => low(r.agent)),
+  );
+  const wakeEntries = wakeStatusForSeq instanceof Map
+    ? [...wakeStatusForSeq.entries()] : isObj(wakeStatusForSeq) ? Object.entries(wakeStatusForSeq) : [];
+  const activeWake = new Set(
+    wakeEntries.filter(([, v]) => v && WAKE_ACTIVE_PHASES.has(String(v.phase || '').toLowerCase())).map(([k]) => String(k).toLowerCase()),
+  );
 
-  const runningAgents = new Set();
-  for (const run of Array.isArray(liveRuns) ? liveRuns : []) {
-    if (!run || !run.agent) continue;
-    if (channel && run.channel && run.channel !== channel) continue;
-    if (['running', 'queued', 'starting', 'awaiting_approval'].includes(String(run.status || 'running').toLowerCase())) {
-      runningAgents.add(String(run.agent).trim().toLowerCase());
-    }
-  }
-
-  const activeWakeSet = new Set();
-  if (wakeStatusForSeq instanceof Map) {
-    for (const [k, v] of wakeStatusForSeq.entries()) {
-      if (v && ['grace', 'waking', 'failed'].includes(String(v.phase || '').toLowerCase())) {
-        activeWakeSet.add(String(k).toLowerCase());
-      }
-    }
-  } else if (wakeStatusForSeq && typeof wakeStatusForSeq === 'object') {
-    for (const [k, v] of Object.entries(wakeStatusForSeq)) {
-      if (v && ['grace', 'waking', 'failed'].includes(String(v.phase || '').toLowerCase())) {
-        activeWakeSet.add(String(k).toLowerCase());
-      }
-    }
-  }
-
-  const effectiveRosterRaw =
-    channelRoster && (!channel || !channelRoster.channel || channelRoster.channel === channel)
-      ? channelRoster
-      : reachability?.channel_roster && (!channel || !reachability.channel_roster.channel || reachability.channel_roster.channel === channel)
-        ? reachability.channel_roster
-        : null;
-  const rosterRestricted = Boolean(effectiveRosterRaw?.restricted);
-
+  const effectiveRoster = pickRoster(channelRoster, reachability, channel);
+  const restricted = Boolean(effectiveRoster?.restricted);
   return targets.filter((id) => {
-    const low = String(id).toLowerCase();
-    if (repliedAgents.has(low) || runningAgents.has(low) || activeWakeSet.has(low)) return false;
-    if (effectiveRosterRaw || reachability) {
-      const mEntry = managed && typeof managed === 'object' ? managed[id] || managed[low] : null;
-      const mem = getAgentChannelMembership(id, {
-        channelRoster: effectiveRosterRaw,
-        reachability,
-        channel,
-        role: mEntry?.config?.role || '',
-      });
-      if (mem === 'kicked') return false;
-      if (rosterRestricted && mem !== 'member') return false;
-    }
-    return true;
+    const idLow = String(id).toLowerCase();
+    if (replied.has(idLow) || running.has(idLow) || activeWake.has(idLow)) return false;
+    if (!effectiveRoster && !reachability) return true;
+    const mEntry = isObj(managed) ? managed[id] || managed[idLow] : null;
+    const mem = getAgentChannelMembership(id, {
+      channelRoster: effectiveRoster, reachability, channel, role: mEntry?.config?.role || '',
+    });
+    return mem !== 'kicked' && (!restricted || mem === 'member');
   });
 }
 
-/**
- * Normalize a per-channel AI roster payload (from GET /api/channels/:ch/members,
- * SSE channel_members_updated / channel_roster_updated, or GET /api/agents/reachability?channel=).
- * Supports both legacy string[] and v3.0.3 enriched object[] entries in `available`.
- */
-export function normalizeChannelRoster(raw, fallbackChannel = '') {
-  const ch = String(raw?.channel || fallbackChannel || '').trim();
-  const normId = (item) => {
-    const val = item && typeof item === 'object' ? (item.id ?? item.agent_id ?? item.agent ?? '') : item;
-    return String(val || '').trim().replace(/^@/, '').toLowerCase();
-  };
-  const normList = (arr) => {
-    if (!Array.isArray(arr)) return [];
-    const seen = new Set();
-    const out = [];
-    for (const item of arr) {
-      const id = normId(item);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      out.push(id);
-    }
-    return out;
-  };
-  const extractAvailableDetails = (arr) => {
-    if (!Array.isArray(arr)) return null;
-    const byId = {};
-    for (const item of arr) {
-      if (!item || typeof item !== 'object') continue;
-      const id = normId(item);
+function extractAvailableDetails(avail, details, allowedIds) {
+  const byId = {};
+  if (Array.isArray(avail)) {
+    for (const item of avail) {
+      const id = isObj(item) ? handleOf(item) : '';
       if (!id || byId[id]) continue;
       byId[id] = {
-        id,
-        label: String(item.label || item.display_name || id),
-        state: String(item.state || ''),
-        membership: String(item.membership || 'default'),
-        online: typeof item.online === 'boolean' ? item.online : null,
-        status: String(item.status || ''),
-        external_app: Boolean(item.external_app),
-        managed: Boolean(item.managed),
-        auth_paused: Boolean(item.auth_paused),
-        last_seen: item.last_seen || null,
+        id, label: String(item.label || item.display_name || id), state: String(item.state || ''),
+        membership: String(item.membership || 'default'), online: typeof item.online === 'boolean' ? item.online : null,
+        status: String(item.status || ''), external_app: Boolean(item.external_app),
+        managed: Boolean(item.managed), auth_paused: Boolean(item.auth_paused), last_seen: item.last_seen || null,
       };
     }
-    return Object.keys(byId).length ? byId : null;
-  };
-  const availableIds = Array.isArray(raw?.available) ? normList(raw.available) : null;
-  let availableDetails = extractAvailableDetails(raw?.available);
-  if (!availableDetails && raw?.available_details && typeof raw.available_details === 'object') {
-    const allowed = availableIds ? new Set(availableIds) : null;
-    const carried = {};
-    for (const [k, v] of Object.entries(raw.available_details)) {
-      if (!v || typeof v !== 'object') continue;
-      const id = normId(k);
-      if (!id || (allowed && !allowed.has(id))) continue;
-      carried[id] = { ...v, id };
-    }
-    if (Object.keys(carried).length) availableDetails = carried;
+    if (Object.keys(byId).length) return byId;
   }
+  if (!isObj(details)) return null;
+  const allowed = allowedIds ? new Set(allowedIds) : null;
+  for (const [k, v] of Object.entries(details)) {
+    const id = isObj(v) ? handleOf(k) : '';
+    if (id && (!allowed || allowed.has(id))) byId[id] = { ...v, id };
+  }
+  return Object.keys(byId).length ? byId : null;
+}
+
+export function normalizeChannelRoster(raw, fallbackChannel = '') {
+  const available = Array.isArray(raw?.available) ? normHandles(raw.available) : null;
   const rawOffline = raw?.offline_count;
-  const offlineCount =
-    typeof rawOffline === 'number' && Number.isFinite(rawOffline) && rawOffline >= 0
-      ? Math.floor(rawOffline)
-      : null;
   return {
-    channel: ch,
+    channel: String(raw?.channel || fallbackChannel || '').trim(),
     workspace_id: String(raw?.workspace_id || '').trim() || 'default',
     restricted: Boolean(raw?.restricted),
-    members: normList(raw?.members),
-    kicked: normList(raw?.kicked),
-    effective_all: Array.isArray(raw?.effective_all) ? normList(raw.effective_all) : null,
-    available: availableIds,
-    available_details: availableDetails,
-    offline_count: offlineCount,
+    members: normHandles(raw?.members),
+    kicked: normHandles(raw?.kicked),
+    effective_all: Array.isArray(raw?.effective_all) ? normHandles(raw.effective_all) : null,
+    available,
+    available_details: extractAvailableDetails(raw?.available, raw?.available_details, available),
+    offline_count: typeof rawOffline === 'number' && Number.isFinite(rawOffline) && rawOffline >= 0 ? Math.floor(rawOffline) : null,
   };
 }
 
-/**
- * Resolve an agent's membership state ('kicked' | 'member' | 'default') in a channel.
- * Matches backend channel_members semantics (checking role alias when provided and legacy excluded_channels).
- */
 export function getAgentChannelMembership(
   agentId,
   { channelRoster = null, reachability = null, channel = '', agent = null, role = '' } = {},
 ) {
-  const low = String(agentId || '').trim().replace(/^@/, '').toLowerCase();
-  if (!low) return 'default';
-  const roleLow = String(role || agent?.metadata?.role || '').trim().toLowerCase();
-  const ch = String(channel || channelRoster?.channel || reachability?.channel_roster?.channel || '').trim();
-
-  const effectiveRaw =
-    channelRoster && (!ch || !channelRoster.channel || channelRoster.channel === ch)
-      ? channelRoster
-      : reachability?.channel_roster && (!ch || !reachability.channel_roster.channel || reachability.channel_roster.channel === ch)
-        ? reachability.channel_roster
-        : null;
-  const roster = effectiveRaw ? normalizeChannelRoster(effectiveRaw, ch) : null;
-
-  if (ch && Array.isArray(agent?.metadata?.excluded_channels) && agent.metadata.excluded_channels.includes(ch)) {
-    return 'kicked';
+  const idLow = handleOf(agentId);
+  if (!idLow) return 'default';
+  const roleLow = low(role || agent?.metadata?.role);
+  const ch = channelOf(channel, channelRoster, reachability);
+  if (ch && Array.isArray(agent?.metadata?.excluded_channels) && agent.metadata.excluded_channels.includes(ch)) return 'kicked';
+  const effectiveRaw = pickRoster(channelRoster, reachability, ch);
+  if (effectiveRaw) {
+    const roster = normalizeChannelRoster(effectiveRaw, ch);
+    if (roster.kicked.includes(idLow)) return 'kicked';
+    if (roster.members.includes(idLow)) return 'member';
+    return roleLow && roleLow !== idLow && roster.kicked.includes(roleLow) ? 'kicked' : 'default';
   }
-  if (roster) {
-    // Exact-ID overrides always win over role aliases (matches server & RunnerManager).
-    if (roster.kicked.includes(low)) return 'kicked';
-    if (roster.members.includes(low)) return 'member';
-    // Only inherit role-level kick when the instance has no explicit override;
-    // never auto-invite a separate managed instance via role alias under restricted=true.
-    if (roleLow && roleLow !== low && roster.kicked.includes(roleLow)) return 'kicked';
-    return 'default';
-  }
-  const reachAgents = Array.isArray(reachability?.agents) ? reachability.agents : [];
-  const reachEntry = reachAgents.find((r) => r?.id && String(r.id).toLowerCase() === low) || null;
-  if (reachEntry?.membership === 'kicked') return 'kicked';
-  if (reachEntry?.membership === 'member') return 'member';
-  return 'default';
+  const mem = asArr(reachability?.agents).find((r) => r?.id && String(r.id).toLowerCase() === idLow)?.membership;
+  return mem === 'kicked' || mem === 'member' ? mem : 'default';
 }
 
-/**
- * Determine whether an agent is active in a room under the active channel roster policy.
- * Cold local CLIs (detected via Auto-Wake but not connected/managed) only count as "in room"
- * once explicitly added, matching backend safe-@all enforcement.
- */
 export function isAgentInChannelRoom(
   agentId,
   { channelRoster = null, reachability = null, channel = '', agent = null, role = '', isColdCli = false } = {},
 ) {
-  const ch = String(channel || channelRoster?.channel || reachability?.channel_roster?.channel || '').trim();
-  const effectiveRaw =
-    channelRoster && (!ch || !channelRoster.channel || channelRoster.channel === ch)
-      ? channelRoster
-      : reachability?.channel_roster && (!ch || !reachability.channel_roster.channel || reachability.channel_roster.channel === ch)
-        ? reachability.channel_roster
-        : null;
-  const restricted = Boolean(effectiveRaw?.restricted);
-  const membership = getAgentChannelMembership(agentId, { channelRoster: effectiveRaw, reachability, channel: ch, agent, role });
-  if (membership === 'kicked') return false;
-  if (restricted) return membership === 'member';
-  if (isColdCli) return membership === 'member';
-  return true;
+  const ch = channelOf(channel, channelRoster, reachability);
+  const effectiveRaw = pickRoster(channelRoster, reachability, ch);
+  const mem = getAgentChannelMembership(agentId, { channelRoster: effectiveRaw, reachability, channel: ch, agent, role });
+  if (mem === 'kicked') return false;
+  return effectiveRaw?.restricted || isColdCli ? mem === 'member' : true;
 }
 
 export { SLASH_COMMANDS, matchSlashCommands, parseSlashCommand } from './slash.js';
 
-function normAgentList(arr) {
-  if (!Array.isArray(arr)) return [];
-  const seen = new Set();
-  const out = [];
-  for (const item of arr) {
-    const clean = String(item || '').trim().replace(/^@/, '').toLowerCase();
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    out.push(clean);
-  }
-  return out;
-}
-
-/**
- * Extract normalized Blind Compare round metadata from a prompt message, or null if not a blind round.
- */
 export function getBlindRound(msg) {
   const raw = msg?.meta?.blind_round;
-  if (!raw || typeof raw !== 'object') return null;
+  if (!isObj(raw)) return null;
   const id = String(raw.id || '').trim();
-  const targets = normAgentList(raw.targets);
+  const targets = normHandles(raw.targets);
   if (!id || targets.length < 2) return null;
-  const submitted = normAgentList(raw.submitted);
-  const status = String(raw.status || 'sealed').toLowerCase() === 'revealed' ? 'revealed' : 'sealed';
   return {
-    id,
-    targets,
-    submitted,
-    status,
-    created_at: raw.created_at || null,
-    revealed_at: raw.revealed_at || null,
-    revealed_by: raw.revealed_by || null,
+    id, targets, submitted: normHandles(raw.submitted),
+    status: String(raw.status || 'sealed').toLowerCase() === 'revealed' ? 'revealed' : 'sealed',
+    created_at: raw.created_at || null, revealed_at: raw.revealed_at || null, revealed_by: raw.revealed_by || null,
   };
 }
-
-/**
- * Return the ordered compare target list for either a blind compare round or a standard /compare prompt.
- */
-export function getCompareTargets(msg) {
-  const blind = getBlindRound(msg);
-  if (blind) return blind.targets;
-  const raw = msg?.meta?.compare?.agents;
-  return normAgentList(raw);
-}
-
-/**
- * Build the 1-click composer prompt to cross-check revealed blind answers.
- */
+export const getCompareTargets = (msg) => getBlindRound(msg)?.targets || normHandles(msg?.meta?.compare?.agents);
 export function buildBlindCrosscheckPrompt(targets = []) {
-  const rawList = Array.isArray(targets) ? targets : String(targets || '').split(',');
-  const list = normAgentList(rawList);
+  const list = normHandles(Array.isArray(targets) ? targets : String(targets || '').split(','));
   const lead = list.length ? `${list.map((t) => `@${t}`).join(' ')} ` : '';
   return `${lead}Compare the blind answers above, call out where you disagree, and check which reasoning holds.`;
 }
 
-/**
- * Reconcile a `blind_round_updated`, `blind_round_revealed`, or `/api/blind/:id/reveal` payload
- * into an existing message array without mutating entries in place.
- */
 export function mergeBlindRoundIntoMessages(messages = [], payload = {}, { revealed = false } = {}) {
-  const list = Array.isArray(messages) ? messages : [];
-  const prompt = payload?.prompt && Number(payload.prompt.seq) > 0 ? payload.prompt : null;
-  const replyList = Array.isArray(payload?.replies)
-    ? payload.replies.filter((r) => r && Number(r.seq) > 0)
-    : payload?.reply && Number(payload.reply.seq) > 0
-      ? [payload.reply]
-      : [];
+  const valid = (m) => Boolean(m && Number(m.seq) > 0);
+  const prompt = valid(payload?.prompt) ? payload.prompt : null;
+  const replyList = Array.isArray(payload?.replies) ? payload.replies.filter(valid) : valid(payload?.reply) ? [payload.reply] : [];
   const rawRound = payload?.round || prompt?.meta?.blind_round || null;
   const roundId = String(rawRound?.id || payload?.round_id || payload?.id || '').trim();
-  const isRevealed = Boolean(
-    revealed ||
-      payload?.revealed ||
-      String(rawRound?.status || '').toLowerCase() === 'revealed' ||
-      String(prompt?.meta?.blind_round?.status || '').toLowerCase() === 'revealed',
-  );
-  const bySeq = new Map();
-  if (prompt) bySeq.set(Number(prompt.seq), prompt);
-  for (const r of replyList) bySeq.set(Number(r.seq), r);
+  const isRev = (r) => String(r?.status || '').toLowerCase() === 'revealed';
+  const isRevealed = Boolean(revealed || payload?.revealed || isRev(rawRound) || isRev(prompt?.meta?.blind_round));
+  const bySeq = new Map([...(prompt ? [[Number(prompt.seq), prompt]] : []), ...replyList.map((r) => [Number(r.seq), r])]);
 
   let changed = false;
-  const next = list.map((m) => {
+  const next = asArr(messages).map((m) => {
     if (!m) return m;
     const seqNum = Number(m.seq);
     if (bySeq.has(seqNum)) {
@@ -848,90 +424,33 @@ export function mergeBlindRoundIntoMessages(messages = [], payload = {}, { revea
     }
     if (roundId && m.meta?.blind_round?.id === roundId) {
       changed = true;
-      const nextRound = {
-        ...m.meta.blind_round,
-        ...(rawRound && typeof rawRound === 'object' ? rawRound : {}),
-        ...(isRevealed ? { status: 'revealed' } : {}),
-      };
-      const nextReplyCount = Math.max(
-        Number(m.reply_count || 0),
-        replyList.length,
-        Array.isArray(nextRound.submitted) ? nextRound.submitted.length : 0,
-      );
-      return {
-        ...m,
-        reply_count: nextReplyCount,
-        meta: {
-          ...m.meta,
-          blind_round: nextRound,
-        },
-      };
+      const nextRound = { ...m.meta.blind_round, ...(isObj(rawRound) ? rawRound : {}), ...(isRevealed ? { status: 'revealed' } : {}) };
+      const replyCount = Math.max(Number(m.reply_count || 0), replyList.length, asArr(nextRound.submitted).length);
+      return { ...m, reply_count: replyCount, meta: { ...m.meta, blind_round: nextRound } };
     }
     if (roundId && isRevealed && m.meta?.blind_round_id === roundId && m.meta?.blind_sealed === true) {
       changed = true;
-      return {
-        ...m,
-        meta: {
-          ...m.meta,
-          blind_sealed: false,
-        },
-      };
+      return { ...m, meta: { ...m.meta, blind_sealed: false } };
     }
     return m;
   });
 
-  return {
-    messages: next,
-    changed,
-    roundId,
-    promptSeq: prompt ? Number(prompt.seq) : null,
-  };
+  return { messages: next, changed, roundId, promptSeq: prompt ? Number(prompt.seq) : null };
 }
 
-// Check the timestamp as well as the server flag. A lease can expire between refreshes.
-export function isActiveClaim(claim) {
-  return claim?.status === 'active' && !claim.expired && formatLeaseExpiry(claim.expires_at).tone !== 'expired';
-}
-
-/**
- * Format a file-lease expiry timestamp into a live countdown label + semantic tone.
- * - No expiry -> { text: 'No expiry', tone: 'neutral' }
- * - <= 0ms remaining -> { text: 'Expired', tone: 'expired' }
- * - < 15m remaining -> { text: 'Expires in <N>m', tone: 'soon' } (min 1m)
- * - < 60m remaining -> { text: 'Expires in <N>m', tone: 'ok' }
- * - >= 60m remaining -> { text: 'Expires in <H>h <M>m', tone: 'ok' } (or '<H>h' when M === 0)
- */
 export function formatLeaseExpiry(expiresAt, nowMs = Date.now()) {
-  if (expiresAt === null || expiresAt === undefined || expiresAt === '') {
-    return { text: 'No expiry', tone: 'neutral' };
-  }
-  const expMs =
-    typeof expiresAt === 'number'
-      ? expiresAt
-      : expiresAt instanceof Date
-        ? expiresAt.getTime()
-        : Date.parse(String(expiresAt).trim());
-  if (!Number.isFinite(expMs)) {
-    return { text: 'No expiry', tone: 'neutral' };
-  }
-  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
-  const diffMs = expMs - now;
-  if (diffMs <= 0) {
-    return { text: 'Expired', tone: 'expired' };
-  }
-  if (diffMs < 15 * 60000) {
-    const mins = Math.max(1, Math.floor(diffMs / 60000));
-    return { text: `Expires in ${mins}m`, tone: 'soon' };
-  }
-  if (diffMs < 60 * 60000) {
-    const mins = Math.floor(diffMs / 60000);
-    return { text: `Expires in ${mins}m`, tone: 'ok' };
-  }
-  const totalMins = Math.floor(diffMs / 60000);
-  const hours = Math.floor(totalMins / 60);
-  const remMins = totalMins % 60;
-  return {
-    text: remMins === 0 ? `Expires in ${hours}h` : `Expires in ${hours}h ${remMins}m`,
-    tone: 'ok',
-  };
+  if (expiresAt === null || expiresAt === undefined || expiresAt === '') return { text: 'No expiry', tone: 'neutral' };
+  const expMs = typeof expiresAt === 'number'
+    ? expiresAt : expiresAt instanceof Date ? expiresAt.getTime() : Date.parse(String(expiresAt).trim());
+  if (!Number.isFinite(expMs)) return { text: 'No expiry', tone: 'neutral' };
+  const diffMs = expMs - (Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
+  if (diffMs <= 0) return { text: 'Expired', tone: 'expired' };
+  const mins = Math.floor(diffMs / 60000);
+  if (diffMs < 15 * 60000) return { text: `Expires in ${Math.max(1, mins)}m`, tone: 'soon' };
+  if (diffMs < 60 * 60000) return { text: `Expires in ${mins}m`, tone: 'ok' };
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return { text: rem === 0 ? `Expires in ${hours}h` : `Expires in ${hours}h ${rem}m`, tone: 'ok' };
 }
+export const isActiveClaim = (claim) =>
+  claim?.status === 'active' && !claim.expired && formatLeaseExpiry(claim.expires_at).tone !== 'expired';

@@ -2,243 +2,204 @@
 // setup dialog (per-agent model / effort / speed / context / approval mode), and memory notes.
 import { api, showToast } from './api.js';
 import { iconSvg } from './icons.js';
-import { escHtml, renderMarkdown } from './markdown.js';
+import { escHtml as esc, renderMarkdown } from './markdown.js';
 import { agentHueClass, avatar, agentBadges, formatRelativeTime, renderRoomStage, renderStructuredToolCards } from './views.js';
 import { bindRecentFolders, refreshRecentFolders, rememberWorkingFolder } from './recent-folders.js';
 
 const $ = (id) => document.getElementById(id);
+const onEl = (id, ev, fn, opts) => $(id)?.addEventListener(ev, fn, opts);
+const show = (id, vis) => $(id)?.classList.toggle('hidden', !vis);
+const val = (id) => $(id)?.value ?? '';
+const trimVal = (id) => val(id).trim();
+const setVal = (id, v) => { const el = $(id); if (el) el.value = v; };
+const setChk = (id, v) => { const el = $(id); if (el) el.checked = Boolean(v); };
+const setVals = (pairs) => pairs.forEach(([id, v]) => setVal(id, v));
+const setChks = (pairs) => pairs.forEach(([id, v]) => setChk(id, v));
+const setVis = (pairs) => pairs.forEach(([id, v]) => show(id, v));
+const bindEvents = (list) => list.forEach(([id, ev, fn, opts]) => onEl(id, ev, fn, opts));
+const cleanHandle = (s) => String(s || '').trim().toLowerCase().replace(/^@/, '');
+const splitList = (s, re = /,/, strip = null) =>
+  String(s || '').split(re).map((x) => (strip ? x.trim().replace(strip, '') : x.trim())).filter(Boolean);
+const agentUrl = (id, tail = '') => `/api/runner/agents/${encodeURIComponent(id)}${tail}`;
+const jsonApi = (url, method, body) =>
+  api(url, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+const btnHtml = (cls, attrs, content) => `<button type="button" class="${cls}" ${attrs}>${content}</button>`;
+const optHtml = (v, label = '', sel = false) => `<option value="${esc(v)}"${sel ? ' selected' : ''}>${esc(label)}</option>`;
+const pill = (text, cls = '') => `<span class="tag-pill${cls ? ` ${cls}` : ''}">${esc(text)}</span>`;
+const metaSpan = (text, cls = '') => `<span class="mono-meta${cls ? ` ${cls}` : ''}">${esc(text)}</span>`;
+const detailsHtml = (cls, attrs, open, summary, body) =>
+  `<details class="${cls}"${attrs ? ` ${attrs}` : ''}${open ? ' open' : ''}><summary>${summary}</summary>${body}</details>`;
 
+const DISMISSED_KEY = 'ahub_recovery_dismissed';
 const MODE_LABELS = {
-  ask: 'Ask me first',
-  auto_safe: 'Auto-Safe',
-  'auto-edits': 'Auto-edit files',
-  auto: 'Provider decides',
-  plan: 'Plan first',
-  'read-only': 'Read-only',
-  yolo: 'Timed full auto',
+  ask: 'Ask me first', auto_safe: 'Auto-Safe', 'auto-edits': 'Auto-edit files',
+  auto: 'Provider decides', plan: 'Plan first', 'read-only': 'Read-only', yolo: 'Timed full auto',
 };
-const OPTION_LABELS = { '': "Tool's default", standard: 'Standard', fast: 'Fast', ultrafast: 'Ultrafast', default: "Model's default", '1m': 'Extended (1M tokens)', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+const OPTION_LABELS = {
+  '': "Tool's default", standard: 'Standard', fast: 'Fast', ultrafast: 'Ultrafast',
+  default: "Model's default", '1m': 'Extended (1M tokens)', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra',
+};
+const ERROR_KIND_LABEL = {
+  quota: 'Quota exhausted', rate_limit: 'Rate limited', auth: 'Login / auth error',
+  model_unavailable: 'Model unavailable', timeout: 'Timed out', process_crash: 'Process exited', unknown: 'Run failed',
+};
+const STRUCTURAL_EVENTS = new Set([
+  'run_started', 'run_finished', 'runners_updated', 'approval_requested', 'approval_resolved', 'runner_budget_exceeded',
+]);
+const PROVIDER_SHORT_NAMES = {
+  claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity (agy)', omp: 'Oh My Pi',
+  acp: 'ACP CLI', 'openai-compat': 'BYO / Local API', qwen: 'Qwen Code', kimi: 'Kimi Code',
+  codebuddy: 'CodeBuddy', qoder: 'Qoder CLI', iflow: 'iFlow CLI', grok: 'Grok CLI',
+};
+const LEGACY_PRESET_ALIASES = { moonshot: 'kimi', zhipu: 'glm' };
+const PRESET_GROUPS = [
+  ['frontier', 'Global Frontier'], ['china', 'Chinese Frontier'],
+  ['router', 'Routers & Fast Inference'], ['local', 'Local & Self-Hosted'], ['other', 'API Providers'],
+];
+const TRANSPORT_OPTS = {
+  codex: [['', 'App-server (interactive approvals)'], ['exec', 'Legacy exec (per-turn)']],
+  antigravity: [['', 'Auto (ACP for Ask, per-turn otherwise)'], ['acp', 'ACP (interactive approvals)'], ['per-turn', 'Per-turn stream-json']],
+};
+const ADV_KEYS = ['channels', 'baseUrl', 'apiKeyEnv', 'autocompact', 'dailyBudgetUsd', 'transport', 'worktree', 'readOnlyDirs', 'inheritUserMcp', 'noChannels'];
 
 const rs = {
-  enabled: false,
-  paused: false,
-  info: null, // providers + approval modes
-  liveModels: new Map(), // providerId -> { models: [{id, label, efforts, speeds, isDefault}], source, note }
-  modelLoadSeq: 0,
-  agents: [], // [{config, state}]
-  live: new Map(), // run_id -> run view
-  failedRuns: new Map(), // run_id -> failed run recovery card
-  approvals: new Map(), // id -> approval (pending only)
-  queues: new Map(), // agent_id -> queued turn items
-  editingId: null,
-  dirty: new Set(),
-  dirtyThinking: new Set(),
-  frame: 0,
-  ctx: null,
-  recovery: [],
-  openSteps: new Set(),
-  openThinking: new Set(),
-  openOutput: new Set(),
-  eventVersion: 0,
-  structuralVersion: 0,
-  loadedStream: null,
-  tick: 0,
+  enabled: false, paused: false, info: null, liveModels: new Map(), modelLoadSeq: 0,
+  agents: [], live: new Map(), failedRuns: new Map(), approvals: new Map(), queues: new Map(),
+  editingId: null, dirty: new Set(), dirtyThinking: new Set(), frame: 0, ctx: null,
+  recovery: [], openSteps: new Set(), openThinking: new Set(), openOutput: new Set(),
+  eventVersion: 0, structuralVersion: 0, loadedStream: null, tick: 0,
 };
+let probeVersion = 0;
+let handleTimer = 0;
+const indicatorMarkup = new WeakMap();
+const cardMeta = new WeakMap();
 
+const notifyRunnerChange = () => rs.ctx?.onRunnerStateChanged?.();
+const findAgent = (id) => rs.agents.find((a) => a.config.id === id) || null;
+const provider = (id) => rs.info?.providers.find((p) => p.id === id) || null;
+const defaultHuman = () => rs.ctx.state.publicConfig.defaultHuman;
+const knownAgents = () => rs.ctx.state.agents.map((a) => a.id);
+const sortedApprovals = () => [...rs.approvals.values()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+const isNearBottom = (pane, px = 160) => Boolean(pane && pane.scrollHeight - pane.scrollTop - pane.clientHeight < px);
+const inputStateKey = (n) => (n.dataset.denyNote ? `d:${n.dataset.denyNote}` : `q:${n.dataset.qaInput}:${n.dataset.qaQidx}`);
+
+function upsertAgent(saved) {
+  const idx = rs.agents.findIndex((a) => a.config.id === saved.config.id);
+  if (idx >= 0) rs.agents[idx] = saved;
+  else rs.agents.push(saved);
+}
+function clearFailedFor(agent, channel) {
+  for (const [fid, f] of rs.failedRuns) if (f.agent === agent && f.channel === channel) rs.failedRuns.delete(fid);
+}
 function loadDismissed() {
-  try {
-    return new Set(JSON.parse(localStorage.getItem('ahub_recovery_dismissed') || '[]'));
-  } catch {
-    return new Set();
-  }
+  try { return new Set(JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]')); } catch { return new Set(); }
 }
-
 function saveDismissed(set) {
-  try {
-    localStorage.setItem('ahub_recovery_dismissed', JSON.stringify([...set].slice(-200)));
-  } catch {
-    /* per-viewer convenience only */
-  }
+  try { localStorage.setItem(DISMISSED_KEY, JSON.stringify([...set].slice(-200))); } catch { /* viewer only */ }
 }
-
 function fmtElapsed(startIso) {
   const sec = Math.max(0, Math.floor((Date.now() - Date.parse(startIso)) / 1000));
   return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s`;
 }
-
-export function managedAgentStates() {
-  const map = Object.create(null);
-  for (const a of rs.agents) map[a.config.id] = a;
-  return map;
+async function runBtnAction(btn, fn) {
+  btn.disabled = true;
+  try { return await fn(); } catch (err) {
+    showToast(err.message, 'error');
+    if (btn.isConnected) btn.disabled = false;
+    return false;
+  }
 }
-
-export function runnerSnapshot() {
-  const queues = Object.create(null);
-  for (const [aid, items] of rs.queues) queues[aid] = items;
-  const live = [...rs.live.values()];
-  return {
-    enabled: rs.enabled,
-    paused: rs.paused,
-    info: rs.info,
-    agents: rs.agents,
-    live,
-    liveRuns: live,
-    failedRuns: [...rs.failedRuns.values()],
-    approvals: [...rs.approvals.values()],
-    queues,
-    recovery: rs.recovery,
-  };
+function refreshAgentsViews() {
+  updateAgentsBadge();
+  rs.ctx?.renderRoster?.();
+  if ($('agentsDialog')?.open) renderManagedList();
+  notifyRunnerChange();
 }
-
-export async function retryFailedRun(runId, { model = '', effort = '', persistModel = true, confirm = false } = {}) {
-  const res = await api(`/api/runner/runs/${encodeURIComponent(runId)}/retry`, {
-    method: 'POST',
-    body: JSON.stringify({
-      confirm: Boolean(confirm),
-      ...(model ? { model } : {}),
-      ...(effort ? { effort } : {}),
-      ...(persistModel ? { persistModel: true } : {}),
-    }),
-  });
-  rs.failedRuns.delete(runId);
-  renderLiveRuns();
+async function mutateQueue(agentId, req, fallback) {
+  const res = await req;
+  if (Array.isArray(res?.queue)) rs.queues.set(agentId, res.queue);
+  else if (fallback) rs.queues.set(agentId, fallback(rs.queues.get(agentId) || []));
   notifyRunnerChange();
   return res;
 }
 
-export function dismissFailedRun(runId) {
-  rs.failedRuns.delete(runId);
-  renderLiveRuns();
-  notifyRunnerChange();
-}
+// ---------------- Exported runner state & API actions ----------------
 
+export const managedAgentStates = () =>
+  Object.assign(Object.create(null), Object.fromEntries(rs.agents.map((a) => [a.config.id, a])));
+
+export function runnerSnapshot() {
+  const live = [...rs.live.values()];
+  return {
+    enabled: rs.enabled, paused: rs.paused, info: rs.info, agents: rs.agents,
+    live, liveRuns: live, failedRuns: [...rs.failedRuns.values()], approvals: [...rs.approvals.values()],
+    queues: Object.assign(Object.create(null), Object.fromEntries(rs.queues)), recovery: rs.recovery,
+  };
+}
+export async function retryFailedRun(runId, { model = '', effort = '', persistModel = true, confirm = false } = {}) {
+  const res = await jsonApi(`/api/runner/runs/${encodeURIComponent(runId)}/retry`, 'POST', {
+    confirm: Boolean(confirm), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(persistModel ? { persistModel: true } : {}),
+  });
+  dismissFailedRun(runId);
+  return res;
+}
+export function dismissFailedRun(runId) { rs.failedRuns.delete(runId); renderLiveRuns(); notifyRunnerChange(); }
 export async function fetchAgentQueue(agentId) {
   if (!agentId) return [];
   try {
-    const res = await api(`/api/runner/agents/${encodeURIComponent(agentId)}/queue`);
+    const res = await api(agentUrl(agentId, '/queue'));
     const list = Array.isArray(res?.queue) ? res.queue : [];
     rs.queues.set(agentId, list);
     notifyRunnerChange();
     return list;
-  } catch {
-    return rs.queues.get(agentId) || [];
-  }
+  } catch { return rs.queues.get(agentId) || []; }
 }
-
-export async function updateQueuedTurn(agentId, itemId, patch) {
-  const res = await api(`/api/runner/agents/${encodeURIComponent(agentId)}/queue/${encodeURIComponent(itemId)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  });
-  if (Array.isArray(res?.queue)) rs.queues.set(agentId, res.queue);
-  notifyRunnerChange();
-  return res;
-}
-
-export async function reorderAgentQueue(agentId, orderedIds) {
-  const res = await api(`/api/runner/agents/${encodeURIComponent(agentId)}/queue/reorder`, {
-    method: 'POST',
-    body: JSON.stringify({ order: orderedIds, ids: orderedIds }),
-  });
-  if (Array.isArray(res?.queue)) rs.queues.set(agentId, res.queue);
-  notifyRunnerChange();
-  return res;
-}
-
-export async function removeQueuedTurn(agentId, itemId) {
-  const res = await api(`/api/runner/agents/${encodeURIComponent(agentId)}/queue/${encodeURIComponent(itemId)}`, {
-    method: 'DELETE',
-  });
-  if (Array.isArray(res?.queue)) rs.queues.set(agentId, res.queue);
-  else rs.queues.set(agentId, (rs.queues.get(agentId) || []).filter((q) => String(q.id) !== String(itemId)));
-  notifyRunnerChange();
-  return res;
-}
-
-export async function setChannelOverrides(agentId, channel, overrides) {
-  const qs = channel ? `?channel=${encodeURIComponent(channel)}` : '';
-  return api(`/api/runner/agents/${encodeURIComponent(agentId)}/overrides${qs}`, {
-    method: 'PUT',
-    body: JSON.stringify({ channel, ...overrides }),
-  });
-}
-
-export async function compactAgentSession(agentId, channel = '') {
-  return api(`/api/runner/agents/${encodeURIComponent(agentId)}/compact`, {
-    method: 'POST',
-    body: JSON.stringify({ channel }),
-  });
-}
+export const updateQueuedTurn = (agentId, itemId, patch) =>
+  mutateQueue(agentId, jsonApi(agentUrl(agentId, `/queue/${encodeURIComponent(itemId)}`), 'PATCH', patch));
+export const reorderAgentQueue = (agentId, orderedIds) =>
+  mutateQueue(agentId, jsonApi(agentUrl(agentId, '/queue/reorder'), 'POST', { order: orderedIds, ids: orderedIds }));
+export const removeQueuedTurn = (agentId, itemId) =>
+  mutateQueue(agentId, jsonApi(agentUrl(agentId, `/queue/${encodeURIComponent(itemId)}`), 'DELETE'), (l) => l.filter((q) => String(q.id) !== String(itemId)));
+export const setChannelOverrides = (agentId, channel, overrides) =>
+  jsonApi(agentUrl(agentId, `/overrides${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`), 'PUT', { channel, ...overrides });
+export const compactAgentSession = (agentId, channel = '') => jsonApi(agentUrl(agentId, '/compact'), 'POST', { channel });
 
 export function getNextBlockedTarget(afterApprovalId = null) {
-  const pending = [...rs.approvals.values()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  const pending = sortedApprovals();
   if (pending.length) {
-    let idx = 0;
-    if (afterApprovalId) {
-      const cur = pending.findIndex((a) => a.id === afterApprovalId);
-      if (cur >= 0) idx = (cur + 1) % pending.length;
-    }
-    const target = pending[idx];
-    const run = rs.live.get(target.run_id);
-    return { kind: 'approval', id: target.id, agentId: target.agent_id, channel: run?.channel || target.channel || '' };
+    const cur = afterApprovalId ? pending.findIndex((a) => a.id === afterApprovalId) : -1;
+    const t = pending[cur >= 0 ? (cur + 1) % pending.length : 0];
+    return { kind: 'approval', id: t.id, agentId: t.agent_id, channel: rs.live.get(t.run_id)?.channel || t.channel || '' };
   }
-  const waitingRun = [...rs.live.values()].find((r) => r.status === 'awaiting_approval');
-  if (waitingRun) {
-    return { kind: 'run', id: waitingRun.run_id, agentId: waitingRun.agent, channel: waitingRun.channel || '' };
-  }
-  return null;
+  const w = [...rs.live.values()].find((r) => r.status === 'awaiting_approval');
+  return w ? { kind: 'run', id: w.run_id, agentId: w.agent, channel: w.channel || '' } : null;
 }
-
 export async function togglePauseRunners(pause, { interrupt = false } = {}) {
-  const endpoint = pause ? '/api/runner/pause' : '/api/runner/resume';
-  const res = await api(endpoint, { method: 'POST', body: JSON.stringify(pause ? { interrupt } : {}) });
+  const res = await jsonApi(pause ? '/api/runner/pause' : '/api/runner/resume', 'POST', pause ? { interrupt } : {});
   rs.paused = Boolean(res.paused);
   notifyRunnerChange();
   return res;
 }
-
-function notifyRunnerChange() {
-  rs.ctx?.onRunnerStateChanged?.();
-}
-
-export async function openAgentsModal(agentId = null, quickProvider = null) {
-  await openAgentsDialog(agentId, quickProvider);
-}
-
+export const openAgentsModal = (agentId = null, quickProvider = null) => openAgentsDialog(agentId, quickProvider);
 export async function patchManagedAgent(id, patch) {
-  const res = await api(`/api/runner/agents/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  });
-  const saved = res.agent;
-  const idx = rs.agents.findIndex((a) => a.config.id === saved.config.id);
-  if (idx >= 0) rs.agents[idx] = saved;
-  else rs.agents.push(saved);
+  const { agent } = await jsonApi(agentUrl(id), 'PATCH', patch);
+  upsertAgent(agent);
   updateAgentsBadge();
   rs.ctx?.renderRoster?.();
   notifyRunnerChange();
   rs.ctx?.afterAgentsChanged?.();
-  return saved;
+  return agent;
 }
-
 export async function resetManagedAgent(id) {
-  await api(`/api/runner/agents/${encodeURIComponent(id)}/reset`, { method: 'POST' });
-  const fresh = await api(`/api/runner/agents/${encodeURIComponent(id)}`).catch(() => null);
-  if (fresh?.agent) {
-    const idx = rs.agents.findIndex((a) => a.config.id === id);
-    if (idx >= 0) rs.agents[idx] = fresh.agent;
-  }
+  await jsonApi(agentUrl(id, '/reset'), 'POST');
+  const fresh = await api(agentUrl(id)).catch(() => null);
+  if (fresh?.agent) { const i = rs.agents.findIndex((a) => a.config.id === id); if (i >= 0) rs.agents[i] = fresh.agent; }
   notifyRunnerChange();
 }
-
-export async function interruptManagedAgent(id) {
-  await api(`/api/runner/agents/${encodeURIComponent(id)}/interrupt`, { method: 'POST' });
-  notifyRunnerChange();
-}
-
-export function jumpToApprovalById(approvalId) {
-  const target = approvalId ? rs.approvals.get(approvalId) : null;
-  if (!target) return jumpToFirstApproval();
+export async function interruptManagedAgent(id) { await jsonApi(agentUrl(id, '/interrupt'), 'POST'); notifyRunnerChange(); }
+export function jumpToApprovalById(approvalId = null) {
+  const target = (approvalId && rs.approvals.get(approvalId)) || sortedApprovals()[0];
+  if (!target) return;
   const run = rs.live.get(target.run_id);
   if (run) rs.ctx.openChannel(run.channel);
   requestAnimationFrame(() => {
@@ -248,155 +209,103 @@ export function jumpToApprovalById(approvalId) {
   });
 }
 
+// ---------------- Init, snapshot & restart recovery ----------------
+
 export function initRunners(ctx) {
   rs.ctx = ctx;
   bindDialog();
-  $('roomActivity').addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-view-run]');
-    if (!chip) return;
-    const card = $('liveRuns').querySelector(`[data-run-id="${CSS.escape(chip.dataset.viewRun)}"]`);
-    const target = card?.querySelector('.approval-card[data-approval-id]') || card;
-    if (!target) return;
-    target.tabIndex = -1;
-    target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: 'center', behavior: 'instant' });
-  });
-  $('liveRuns').addEventListener('click', onLiveClick);
-  $('liveRuns').addEventListener('keydown', (e) => {
-    const qaInp = e.target.closest?.('[data-qa-input]');
-    if (qaInp && e.key === 'Enter') {
+  const toggleSets = [['data-steps-run', 'stepsRun', rs.openSteps], ['data-thinking-run', 'thinkingRun', rs.openThinking], ['data-output-run', 'outputRun', rs.openOutput]];
+  bindEvents([
+    ['roomActivity', 'click', (e) => {
+      const chip = e.target.closest('[data-view-run]');
+      const card = chip && $('liveRuns').querySelector(`[data-run-id="${CSS.escape(chip.dataset.viewRun)}"]`);
+      const target = card?.querySelector('.approval-card[data-approval-id]') || card;
+      if (!target) return;
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }],
+    ['liveRuns', 'click', onLiveClick],
+    ['liveRuns', 'keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const qaInp = e.target.closest?.('[data-qa-input]');
+      const note = !qaInp && e.target.closest?.('[data-deny-note]');
+      if (!qaInp && !note) return;
       e.preventDefault();
-      const btn = qaInp.closest('[data-approval-id]')?.querySelector('[data-submit-qa]');
-      btn?.click();
-      return;
-    }
-    const note = e.target.closest?.('[data-deny-note]');
-    if (note && e.key === 'Enter') {
-      e.preventDefault();
-      const card = note.closest('[data-approval-id]');
-      const submitQa = card?.querySelector('[data-submit-qa]');
+      const submitQa = (qaInp || note).closest('[data-approval-id]')?.querySelector('[data-submit-qa]');
       if (submitQa) submitQa.click();
-      else decide(note.dataset.denyNote, 'deny', note.value.trim());
-    }
-  });
-  $('approvalsPill').addEventListener('click', jumpToFirstApproval);
-  $('recoveryBanner').addEventListener('click', onRecoveryClick);
-  $('liveRuns').addEventListener(
-    'toggle',
-    (e) => {
-      const d = e.target.closest?.('details[data-steps-run]');
-      if (d) {
-        if (d.open) rs.openSteps.add(d.dataset.stepsRun);
-        else rs.openSteps.delete(d.dataset.stepsRun);
-        return;
+      else if (note) decide(note.dataset.denyNote, 'deny', note.value.trim());
+    }],
+    ['liveRuns', 'toggle', (e) => {
+      for (const [attr, key, set] of toggleSets) {
+        const d = e.target.closest?.(`details[${attr}]`);
+        if (d) { set[d.open ? 'add' : 'delete'](d.dataset[key]); return; }
       }
-      const th = e.target.closest?.('details[data-thinking-run]');
-      if (th) {
-        if (th.open) rs.openThinking.add(th.dataset.thinkingRun);
-        else rs.openThinking.delete(th.dataset.thinkingRun);
-        return;
-      }
-      const out = e.target.closest?.('details[data-output-run]');
-      if (out) {
-        if (out.open) rs.openOutput.add(out.dataset.outputRun);
-        else rs.openOutput.delete(out.dataset.outputRun);
-      }
-    },
-    true,
-  );
-  $('acStarters').addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-starter]');
-    if (!chip) return;
-    const box = $('acSystem');
-    box.value = box.value.trim() ? `${box.value.trim()}\n${chip.dataset.starter}` : chip.dataset.starter;
-    box.focus();
-  });
+    }, true],
+    ['approvalsPill', 'click', () => jumpToApprovalById()],
+    ['recoveryBanner', 'click', onRecoveryClick],
+    ['acStarters', 'click', (e) => {
+      const chip = e.target.closest('[data-starter]');
+      if (!chip) return;
+      const box = $('acSystem');
+      box.value = box.value.trim() ? `${box.value.trim()}\n${chip.dataset.starter}` : chip.dataset.starter;
+      box.focus();
+    }],
+    ['agentsBtn', 'click', () => openAgentsDialog()],
+    ['rosterList', 'click', (e) => { const b = e.target.closest('[data-config-agent]'); if (b) openAgentsDialog(b.dataset.configAgent); }],
+  ]);
   rs.tick = setInterval(() => {
-    document.querySelectorAll('.run-elapsed[data-started]').forEach((el) => {
-      el.textContent = fmtElapsed(el.dataset.started);
-    });
+    document.querySelectorAll('.run-elapsed[data-started]').forEach((el) => { el.textContent = fmtElapsed(el.dataset.started); });
   }, 1000);
-  $('agentsBtn').addEventListener('click', () => openAgentsDialog());
-  $('rosterList').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-config-agent]');
-    if (btn) openAgentsDialog(btn.dataset.configAgent);
-  });
 }
 
 async function loadRunners(source) {
   if (source !== rs.ctx.state.es) return;
   rs.enabled = Boolean(rs.ctx.state.publicConfig.runnersEnabled);
-  $('agentsBtn').classList.toggle('hidden', !rs.enabled);
+  show('agentsBtn', rs.enabled);
   if (!rs.enabled) return;
   const version = rs.structuralVersion;
-  const [agents, live, approvals] = await Promise.all([
-    api('/api/runner/agents'),
-    api('/api/runner/live'),
-    api('/api/runner/approvals?status=pending'),
-  ]);
+  const [agents, live, approvals] = await Promise.all([api('/api/runner/agents'), api('/api/runner/live'), api('/api/runner/approvals?status=pending')]);
   if (source !== rs.ctx.state.es) return;
-  // A structural stream event (start/finish/approval/agents) can overtake these requests; ignore streaming text deltas so loadRunners never livelocks.
-  if (version !== rs.structuralVersion) {
-    setTimeout(() => refreshRunnerSnapshot(source), 600);
-    return;
-  }
+  if (version !== rs.structuralVersion) { setTimeout(() => refreshRunnerSnapshot(source), 600); return; }
   rs.agents = agents.agents || [];
   rs.paused = Boolean(agents.paused);
   rs.live = new Map((live.runs || []).map((r) => [r.run_id, r]));
   rs.approvals = new Map((approvals.approvals || []).map((a) => [a.id, a]));
   rs.loadedStream = source;
-  for (const run of rs.live.values()) {
-    run.approvals = (run.approvals || []).map((a) => rs.approvals.get(a.id) || a);
-  }
+  for (const run of rs.live.values()) run.approvals = (run.approvals || []).map((a) => rs.approvals.get(a.id) || a);
   updateAgentsBadge();
-  rs.ctx.renderRoster(); // managed badges and groups need the runner list
+  rs.ctx.renderRoster();
   renderLiveRuns();
   updateApprovalsPill();
   await loadRecovery();
-  if (!rs.info) {
-    loadProviders().then(() => notifyRunnerChange()).catch(() => {});
-  }
+  if (!rs.info) loadProviders().then(() => notifyRunnerChange()).catch(() => {});
   notifyRunnerChange();
 }
-
-// ---------------- Restart recovery ----------------
 
 async function loadRecovery() {
   try {
     const { runs } = await api('/api/runner/runs?limit=100');
     const dismissed = loadDismissed();
     rs.recovery = (runs || []).filter((r) => (r.status === 'not_started' || r.status === 'interrupted') && !dismissed.has(r.id));
-  } catch {
-    rs.recovery = [];
-  }
+  } catch { rs.recovery = []; }
   renderRecovery();
 }
 
 function renderRecovery() {
   const el = $('recoveryBanner');
-  if (!rs.recovery.length) {
-    el.classList.add('hidden');
-    el.innerHTML = '';
-    return;
-  }
+  if (!rs.recovery.length) { el.classList.add('hidden'); el.innerHTML = ''; return; }
   const n = rs.recovery.length;
-  const items = rs.recovery
-    .map((r) => {
-      const where = r.trigger_seq ? `<button type="button" class="tag-pill clickable" data-recovery-jump="${r.trigger_seq}">#${r.trigger_seq}</button>` : '';
-      const what =
-        r.status === 'not_started'
-          ? '<span>never started</span>'
-          : '<span class="recovery-warn">stopped mid-run, so it may already have changed files</span>';
-      const retry =
-        r.status === 'not_started'
-          ? `<button type="button" class="btn-primary btn-xs" data-recovery-retry="${escHtml(r.id)}">Retry now</button>`
-          : `<button type="button" class="btn-secondary btn-xs" data-recovery-retry="${escHtml(r.id)}" data-confirm="1">Retry anyway</button>`;
-      return `<li><strong>@${escHtml(r.agent_id)}</strong> in #${escHtml(r.channel)} ${where} ${what} ${retry}
-        <button type="button" class="ghost-icon-btn" data-recovery-dismiss="${escHtml(r.id)}" aria-label="Dismiss">${iconSvg('close')}</button></li>`;
-    })
-    .join('');
-  el.innerHTML = `<div class="recovery-head"><strong>The hub restarted while ${n} ${n === 1 ? 'request was' : 'requests were'} unfinished</strong>
-      <button type="button" class="btn-secondary btn-xs" data-recovery-dismiss-all="1">Dismiss all</button></div><ul>${items}</ul>`;
+  const items = rs.recovery.map((r) => {
+    const id = esc(r.id);
+    const where = r.trigger_seq ? btnHtml('tag-pill clickable', `data-recovery-jump="${r.trigger_seq}"`, `#${r.trigger_seq}`) : '';
+    const fresh = r.status === 'not_started';
+    const what = fresh ? '<span>never started</span>' : '<span class="recovery-warn">stopped mid-run, so it may already have changed files</span>';
+    const retry = btnHtml(`${fresh ? 'btn-primary' : 'btn-secondary'} btn-xs`, `data-recovery-retry="${id}"${fresh ? '' : ' data-confirm="1"'}`, fresh ? 'Retry now' : 'Retry anyway');
+    return `<li><strong>@${esc(r.agent_id)}</strong> in #${esc(r.channel)} ${where} ${what} ${retry} ${btnHtml('ghost-icon-btn', `data-recovery-dismiss="${id}" aria-label="Dismiss"`, iconSvg('close'))}</li>`;
+  }).join('');
+  el.innerHTML = `<div class="recovery-head"><strong>The hub restarted while ${n} ${n === 1 ? 'request was' : 'requests were'} unfinished</strong> `
+    + `${btnHtml('btn-secondary btn-xs', 'data-recovery-dismiss-all="1"', 'Dismiss all')}</div><ul>${items}</ul>`;
   el.classList.remove('hidden');
 }
 
@@ -416,284 +325,179 @@ async function onRecoveryClick(e) {
   if (!retry) return;
   const confirmNeeded = retry.dataset.confirm === '1';
   if (confirmNeeded && !window.confirm('This request was stopped mid-run and may already have changed files. Check its work first. Retry anyway?')) return;
-  retry.disabled = true;
-  try {
-    await api(`/api/runner/runs/${encodeURIComponent(retry.dataset.recoveryRetry)}/retry`, { method: 'POST', body: JSON.stringify({ confirm: confirmNeeded }) });
+  await runBtnAction(retry, async () => {
+    await jsonApi(`/api/runner/runs/${encodeURIComponent(retry.dataset.recoveryRetry)}/retry`, 'POST', { confirm: confirmNeeded });
     rs.recovery = rs.recovery.filter((r) => r.id !== retry.dataset.recoveryRetry);
     renderRecovery();
     showToast('Requeued', 'success', 1800);
-  } catch (err) {
-    showToast(err.message, 'error');
-    if (retry.isConnected) retry.disabled = false;
-  }
+  });
 }
 
 function refreshRunnerSnapshot(es) {
-  loadRunners(es).catch(() => {
-    if (es === rs.ctx.state.es && !$('authDialog').open) setTimeout(() => refreshRunnerSnapshot(es), 5000);
-  });
+  loadRunners(es).catch(() => { if (es === rs.ctx.state.es && !$('authDialog').open) setTimeout(() => refreshRunnerSnapshot(es), 5000); });
 }
+
+// ---------------- SSE event stream ----------------
+
+function mergeFileEdit(run, edit) {
+  if (!edit?.path) return;
+  const cur = run.diff_summary || { files: [], added: 0, deleted: 0 };
+  const files = [...(cur.files || []).filter((f) => f.path !== edit.path), { path: edit.path, added: Number(edit.added || 0), deleted: Number(edit.deleted || 0) }];
+  run.diff_summary = { ...cur, files, added: files.reduce((s, f) => s + Number(f.added || 0), 0), deleted: files.reduce((s, f) => s + Number(f.deleted || 0), 0) };
+}
+
+function upsertTimeline(run, findIdx, makePatch, makeFallback) {
+  const list = (run.timeline = Array.isArray(run.timeline) ? [...run.timeline] : []);
+  const idx = findIdx(list);
+  const patch = makePatch(list);
+  if (idx >= 0) list[idx] = { ...list[idx], ...patch };
+  else list.push(makeFallback ? makeFallback(list, patch) : patch);
+}
+
+const RUN_EVENT_HANDLERS = {
+  thinking_delta: (run, ev) => { run.thinking = (run.thinking || '') + String(ev.delta ?? ev.text ?? ''); scheduleFlush(rs.dirtyThinking, ev.run_id); return false; },
+  thinking: (run, ev) => { run.thinking = String(ev.text || ev.summary || run.thinking || ''); },
+  plan: (run, ev) => { run.plan = ev.plan || ev.steps || ev.text || ''; },
+  checkpoint: (run, ev) => { run.checkpoint = ev.ref || ev.checkpoint || ''; },
+  file_edit: (run, ev) => (ev.path ? (mergeFileEdit(run, ev), true) : false),
+  tool_start(run, ev) {
+    const idFor = (l) => ev.tool_id || ev.id || `${ev.name || 'tool'}_${ev.seq || l.length}`;
+    upsertTimeline(run, (l) => l.findIndex((t) => t.id === idFor(l)), (l) => ({
+      id: idFor(l), name: ev.name || ev.tool || 'tool', summary: ev.summary || ev.target || '',
+      input: ev.input, status: 'running', startedAt: ev.at || new Date().toISOString(),
+    }));
+  },
+  tool_end(run, ev) {
+    const id = ev.tool_id || ev.id || '';
+    upsertTimeline(
+      run,
+      (l) => (id ? l.findIndex((t) => t.id === id) : l.findLastIndex((t) => t.name === (ev.name || ev.tool) && t.status === 'running')),
+      () => ({ status: ev.ok === false || ev.error ? 'error' : 'done', durationMs: ev.durationMs ?? ev.duration_ms ?? null, output: ev.output ?? ev.error ?? '' }),
+      (l, patch) => ({ id: id || `t_${l.length}`, name: ev.name || ev.tool || 'tool', summary: ev.summary || '', ...patch }),
+    );
+    mergeFileEdit(run, ev.fileEdit);
+  },
+  usage_live(run, ev) {
+    run.usage_live = {
+      pct: ev.pct ?? (ev.contextWindow > 0 ? Math.round(((ev.contextUsed || 0) / ev.contextWindow) * 100) : null),
+      contextUsed: ev.contextUsed ?? ev.context_used ?? 0, contextWindow: ev.contextWindow ?? ev.context_window ?? 0, costUsd: ev.costUsd ?? ev.cost_usd ?? 0,
+    };
+    patchCard(ev.run_id);
+    notifyRunnerChange();
+    return false;
+  },
+};
 
 export function attachRunnerSSE(es) {
   es.addEventListener('ready', () => refreshRunnerSnapshot(es));
-  const STRUCTURAL_EVENTS = new Set([
-    'run_started',
-    'run_finished',
-    'runners_updated',
-    'approval_requested',
-    'approval_resolved',
-    'runner_budget_exceeded',
-  ]);
-  const on = (name, fn) =>
-    es.addEventListener(name, (ev) => {
-      try {
-        rs.eventVersion++;
-        if (STRUCTURAL_EVENTS.has(name)) rs.structuralVersion++;
-        fn(JSON.parse(ev.data));
-      } catch {
-        /* ignore malformed */
-      }
-    });
-  on('run_started', ({ run }) => {
-    // Clear any stale failed recovery banner for the same agent in this channel when a new turn starts
-    for (const [fid, f] of [...rs.failedRuns.entries()]) {
-      if (f.agent === run.agent && f.channel === run.channel) rs.failedRuns.delete(fid);
-    }
-    rs.live.set(run.run_id, { ...run, approvals: run.approvals || [], activity: run.activity || [] });
-    renderLiveRuns({ scroll: true });
-    notifyRunnerChange();
-  });
-  on('run_delta', ({ run_id, delta }) => {
-    const run = rs.live.get(run_id);
-    if (!run) return;
-    const wasEmpty = !run.text;
-    run.text = (run.text || '') + delta;
-    if (wasEmpty && run.text) renderRoomIndicators();
-    scheduleText(run_id);
-  });
-  on('run_activity', ({ run_id, activity }) => {
-    const run = rs.live.get(run_id);
-    if (!run) return;
-    run.activity = activity;
-    patchCard(run_id);
-    notifyRunnerChange();
-  });
-  on('run_diff', ({ run_id, files, added, deleted, truncated, source }) => {
-    const run = rs.live.get(run_id);
-    if (run) {
-      run.diff_summary = { files: files || [], added: Number(added || 0), deleted: Number(deleted || 0), truncated: Boolean(truncated), source };
-      patchCard(run_id);
-    }
-    notifyRunnerChange();
-  });
-  on('run_output', ({ run_id, chunk, truncated }) => {
-    const run = rs.live.get(run_id);
-    if (!run || !chunk) return;
-    run.output_tail = [...(run.output_tail || []), chunk].slice(-120);
-    run.output_truncated = Boolean(truncated);
-    patchCard(run_id);
-    notifyRunnerChange();
-  });
-  on('run_event', (ev) => {
-    const run = rs.live.get(ev.run_id);
-    if (!run) return;
-    const type = String(ev.type || '');
-    if (type === 'thinking_delta') {
-      run.thinking = (run.thinking || '') + String(ev.delta ?? ev.text ?? '');
-      scheduleThinking(ev.run_id);
-      return;
-    }
-    if (type === 'thinking') {
-      run.thinking = String(ev.text || ev.summary || run.thinking || '');
-      patchCard(ev.run_id);
-      return;
-    }
-    if (type === 'tool_start') {
-      run.timeline = Array.isArray(run.timeline) ? run.timeline.slice() : [];
-      const item = {
-        id: ev.tool_id || ev.id || `${ev.name || 'tool'}_${ev.seq || run.timeline.length}`,
-        name: ev.name || ev.tool || 'tool',
-        summary: ev.summary || ev.target || '',
-        input: ev.input,
-        status: 'running',
-        startedAt: ev.at || new Date().toISOString(),
-      };
-      const idx = run.timeline.findIndex((t) => t.id === item.id);
-      if (idx >= 0) run.timeline[idx] = { ...run.timeline[idx], ...item };
-      else run.timeline.push(item);
-      patchCard(ev.run_id);
-      return;
-    }
-    if (type === 'tool_end') {
-      run.timeline = Array.isArray(run.timeline) ? run.timeline.slice() : [];
-      const id = ev.tool_id || ev.id || '';
-      const idx = id
-        ? run.timeline.findIndex((t) => t.id === id)
-        : run.timeline.findLastIndex((t) => t.name === (ev.name || ev.tool) && t.status === 'running');
-      const patch = {
-        status: ev.ok === false || ev.error ? 'error' : 'done',
-        durationMs: ev.durationMs ?? ev.duration_ms ?? null,
-        output: ev.output ?? ev.error ?? '',
-      };
-      if (idx >= 0) run.timeline[idx] = { ...run.timeline[idx], ...patch };
-      else run.timeline.push({ id: id || `t_${run.timeline.length}`, name: ev.name || ev.tool || 'tool', summary: ev.summary || '', ...patch });
-      if (ev.fileEdit?.path) {
-        const cur = run.diff_summary || { files: [], added: 0, deleted: 0 };
-        const files = (cur.files || []).filter((f) => f.path !== ev.fileEdit.path);
-        files.push({ path: ev.fileEdit.path, added: Number(ev.fileEdit.added || 0), deleted: Number(ev.fileEdit.deleted || 0) });
-        run.diff_summary = {
-          ...cur,
-          files,
-          added: files.reduce((s, f) => s + Number(f.added || 0), 0),
-          deleted: files.reduce((s, f) => s + Number(f.deleted || 0), 0),
-        };
-      }
-      patchCard(ev.run_id);
-      return;
-    }
-    if (type === 'plan') {
-      run.plan = ev.plan || ev.steps || ev.text || '';
-      patchCard(ev.run_id);
-      return;
-    }
-    if (type === 'usage_live') {
-      run.usage_live = {
-        pct: ev.pct ?? (ev.contextWindow > 0 ? Math.round(((ev.contextUsed || 0) / ev.contextWindow) * 100) : null),
-        contextUsed: ev.contextUsed ?? ev.context_used ?? 0,
-        contextWindow: ev.contextWindow ?? ev.context_window ?? 0,
-        costUsd: ev.costUsd ?? ev.cost_usd ?? 0,
-      };
-      patchCard(ev.run_id);
-      notifyRunnerChange();
-      return;
-    }
-    if (type === 'file_edit' && ev.path) {
-      const cur = run.diff_summary || { files: [], added: 0, deleted: 0 };
-      const files = (cur.files || []).filter((f) => f.path !== ev.path);
-      files.push({ path: ev.path, added: Number(ev.added || 0), deleted: Number(ev.deleted || 0) });
-      run.diff_summary = {
-        ...cur,
-        files,
-        added: files.reduce((s, f) => s + Number(f.added || 0), 0),
-        deleted: files.reduce((s, f) => s + Number(f.deleted || 0), 0),
-      };
-      patchCard(ev.run_id);
-      return;
-    }
-    if (type === 'checkpoint') {
-      run.checkpoint = ev.ref || ev.checkpoint || '';
-      patchCard(ev.run_id);
-    }
-  });
-  on('run_queue', (ev) => {
-    const aid = ev?.agent_id || ev?.agent;
-    if (!aid) return;
-    rs.queues.set(aid, Array.isArray(ev.queue) ? ev.queue : []);
-    notifyRunnerChange();
-  });
-  on('run_status', ({ run_id, status }) => {
-    const run = rs.live.get(run_id);
-    if (!run) return;
-    run.status = status;
-    patchCard(run_id);
-    notifyRunnerChange();
-  });
-  on('approval_requested', ({ approval }) => {
-    rs.approvals.set(approval.id, approval);
+  const withLive = (runId, fn, alwaysNotify = false) => {
+    const run = rs.live.get(runId);
+    if (run && fn(run) !== false) { patchCard(runId); notifyRunnerChange(); }
+    else if (alwaysNotify) notifyRunnerChange();
+  };
+  const syncApproval = (approval, added) => {
+    if (added) rs.approvals.set(approval.id, approval);
+    else rs.approvals.delete(approval.id);
     const run = rs.live.get(approval.run_id);
     if (run) {
       const pane = $('viewChat');
-      const nearBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 200;
-      run.approvals = [...(run.approvals || []).filter((a) => a.id !== approval.id), approval];
-      run.status = 'awaiting_approval';
+      const nearBottom = added && isNearBottom(pane, 200);
+      run.approvals = added ? [...(run.approvals || []).filter((a) => a.id !== approval.id), approval] : (run.approvals || []).map((a) => (a.id === approval.id ? approval : a));
+      if (added) run.status = 'awaiting_approval';
       patchCard(approval.run_id);
       if (nearBottom) pane.scrollTop = pane.scrollHeight;
     }
     updateApprovalsPill();
-    notifyApproval(approval);
+    if (added && document.visibilityState === 'visible') showToast(`@${approval.agent_id} needs approval: ${approval.tool_name}`, 'info', 3200);
     notifyRunnerChange();
-  });
-  on('approval_resolved', ({ approval }) => {
-    rs.approvals.delete(approval.id);
-    const run = rs.live.get(approval.run_id);
-    if (run) {
-      run.approvals = (run.approvals || []).map((a) => (a.id === approval.id ? approval : a));
-      patchCard(approval.run_id);
-    }
-    updateApprovalsPill();
-    notifyRunnerChange();
-  });
-  on('run_finished', (payload) => {
-    const { run_id } = payload || {};
-    const prevRun = rs.live.get(run_id) || null;
-    rs.live.delete(run_id);
-    rs.openSteps.delete(run_id);
-    rs.openThinking.delete(run_id);
-    rs.openOutput.delete(run_id);
-    for (const [id, a] of rs.approvals) if (a.run_id === run_id) rs.approvals.delete(id);
-    if (payload?.status === 'error' && !payload?.fallback_retrying) {
-      // Keep only the latest failed recovery card per agent+channel so users can Switch Model & Retry in 1 click.
-      const agentId = payload.agent || prevRun?.agent || '';
-      const ch = payload.channel || prevRun?.channel || '';
-      for (const [fid, f] of [...rs.failedRuns.entries()]) {
-        if (f.agent === agentId && f.channel === ch) rs.failedRuns.delete(fid);
+  };
+  const handlers = {
+    run_started({ run }) {
+      clearFailedFor(run.agent, run.channel);
+      rs.live.set(run.run_id, { ...run, approvals: run.approvals || [], activity: run.activity || [] });
+      renderLiveRuns({ scroll: true });
+      notifyRunnerChange();
+    },
+    run_delta({ run_id, delta }) {
+      const run = rs.live.get(run_id);
+      if (!run) return;
+      const wasEmpty = !run.text;
+      run.text = (run.text || '') + delta;
+      if (wasEmpty && run.text) renderRoomIndicators();
+      scheduleFlush(rs.dirty, run_id);
+    },
+    run_activity: ({ run_id, activity }) => withLive(run_id, (r) => { r.activity = activity; }),
+    run_status: ({ run_id, status }) => withLive(run_id, (r) => { r.status = status; }),
+    run_output: ({ run_id, chunk, truncated }) => withLive(run_id, (r) => {
+      if (!chunk) return false;
+      r.output_tail = [...(r.output_tail || []), chunk].slice(-120);
+      r.output_truncated = Boolean(truncated);
+    }),
+    run_diff: ({ run_id, files, added, deleted, truncated, source }) => withLive(run_id, (r) => {
+      r.diff_summary = { files: files || [], added: Number(added || 0), deleted: Number(deleted || 0), truncated: Boolean(truncated), source };
+    }, true),
+    run_event(ev) {
+      const run = rs.live.get(ev.run_id);
+      const fn = run && RUN_EVENT_HANDLERS[String(ev.type || '')];
+      if (fn && fn(run, ev) !== false) patchCard(ev.run_id);
+    },
+    run_queue(ev) {
+      const aid = ev?.agent_id || ev?.agent;
+      if (aid) { rs.queues.set(aid, Array.isArray(ev.queue) ? ev.queue : []); notifyRunnerChange(); }
+    },
+    approval_requested: ({ approval }) => syncApproval(approval, true),
+    approval_resolved: ({ approval }) => syncApproval(approval, false),
+    run_finished(payload) {
+      const { run_id } = payload || {};
+      const prevRun = rs.live.get(run_id) || null;
+      for (const store of [rs.live, rs.openSteps, rs.openThinking, rs.openOutput]) store.delete(run_id);
+      for (const [id, a] of rs.approvals) if (a.run_id === run_id) rs.approvals.delete(id);
+      if (payload?.status === 'error' && !payload?.fallback_retrying) {
+        const [agent, channel] = [payload.agent || prevRun?.agent || '', payload.channel || prevRun?.channel || ''];
+        clearFailedFor(agent, channel);
+        rs.failedRuns.set(run_id, {
+          run_id, agent, channel, trigger_seq: payload.trigger_seq ?? prevRun?.trigger_seq ?? null,
+          model: payload.model || prevRun?.model || '', error: payload.error || 'Run failed',
+          error_kind: payload.error_kind || payload.recovery?.error_kind || 'unknown',
+          recovery: payload.recovery || null, finished_at: new Date().toISOString(),
+        });
+        if (rs.failedRuns.size > 8) rs.failedRuns.delete(rs.failedRuns.keys().next().value);
       }
-      rs.failedRuns.set(run_id, {
-        run_id,
-        agent: agentId,
-        channel: ch,
-        trigger_seq: payload.trigger_seq ?? prevRun?.trigger_seq ?? null,
-        model: payload.model || prevRun?.model || '',
-        error: payload.error || 'Run failed',
-        error_kind: payload.error_kind || payload.recovery?.error_kind || 'unknown',
-        recovery: payload.recovery || null,
-        finished_at: new Date().toISOString(),
-      });
-      if (rs.failedRuns.size > 8) {
-        const oldest = rs.failedRuns.keys().next().value;
-        rs.failedRuns.delete(oldest);
-      }
-    }
-    renderLiveRuns();
-    updateApprovalsPill();
-    notifyRunnerChange();
-  });
-  on('runners_updated', ({ agents, paused }) => {
-    rs.agents = agents || [];
-    if (paused !== undefined) rs.paused = Boolean(paused);
-    updateAgentsBadge();
-    rs.ctx.renderRoster();
-    if ($('agentsDialog').open) renderManagedList();
-    notifyRunnerChange();
-  });
-  on('runner_budget_exceeded', (payload) => {
-    const aid = payload?.agent_id || payload?.agent;
-    if (aid) {
-      const target = rs.agents.find((a) => a.config.id === aid);
-      if (target) {
-        target.state = { ...target.state, status: 'budget_paused', budget_paused: true };
-      }
-    }
-    updateAgentsBadge();
-    rs.ctx.renderRoster();
-    if ($('agentsDialog').open) renderManagedList();
-    rs.ctx.onBudgetExceeded?.(payload);
-    notifyRunnerChange();
-  });
+      renderLiveRuns();
+      updateApprovalsPill();
+      notifyRunnerChange();
+    },
+    runners_updated({ agents, paused }) {
+      rs.agents = agents || [];
+      if (paused !== undefined) rs.paused = Boolean(paused);
+      refreshAgentsViews();
+    },
+    runner_budget_exceeded(payload) {
+      const target = findAgent(payload?.agent_id || payload?.agent);
+      if (target) target.state = { ...target.state, status: 'budget_paused', budget_paused: true };
+      refreshAgentsViews();
+      rs.ctx.onBudgetExceeded?.(payload);
+    },
+  };
+  for (const [name, fn] of Object.entries(handlers)) {
+    es.addEventListener(name, (ev) => {
+      try { rs.eventVersion++; if (STRUCTURAL_EVENTS.has(name)) rs.structuralVersion++; fn(JSON.parse(ev.data)); } catch { /* ignore malformed */ }
+    });
+  }
 }
 
 // ---------------- Live run cards ----------------
 
 function visibleRuns() {
   const { state } = rs.ctx;
-  if (state.view !== 'chat') return [];
-  return [...rs.live.values()]
-    .filter((r) => state.channel === 'all' || r.channel === state.channel)
-    .sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
+  return state.view === 'chat'
+    ? [...rs.live.values()].filter((r) => state.channel === 'all' || r.channel === state.channel).sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)))
+    : [];
 }
-
-// Keep button nodes (and keyboard focus) in place when a stream event leaves the controls unchanged.
-const indicatorMarkup = new WeakMap();
+function visibleFailedRuns() {
+  const { state } = rs.ctx;
+  return state.view === 'chat' ? [...rs.failedRuns.values()].filter((r) => state.channel === 'all' || !r.channel || r.channel === state.channel) : [];
+}
 function updateIndicator(el, html, key) {
   if (indicatorMarkup.get(el) === html) return;
   const focused = el.contains(document.activeElement) ? document.activeElement.getAttribute(key) : null;
@@ -707,268 +511,207 @@ export function renderRoomIndicators() {
   const { state } = rs.ctx;
   const current = state.roomConnected && (!state.publicConfig.runnersEnabled || rs.loadedStream === state.es);
   const runs = current ? visibleRuns() : [];
-  const stage = current && state.view === 'chat' ? renderRoomStage(state, managedAgentStates(), runs) : '';
-  updateIndicator($('roomParticipants'), stage, 'data-insert-mention');
+  updateIndicator($('roomParticipants'), current && state.view === 'chat' ? renderRoomStage(state, managedAgentStates(), runs) : '', 'data-insert-mention');
   const chips = runs.map((r) => {
     const approval = r.approvals?.some((a) => a.status === 'pending');
     const step = r.activity?.findLast((a) => a.status === 'running');
     const label = approval ? 'Needs approval' : step ? step.name : r.text ? 'Writing a reply' : r.status === 'queued' ? 'Queued' : 'Working';
-    return `<button type="button" class="activity-chip ${agentHueClass(r.agent)}${approval ? ' needs-approval' : ''}" data-view-run="${escHtml(r.run_id)}" title="${approval ? 'View pending approval' : 'View live activity'}">
-      ${iconSvg(approval ? 'shield' : 'chat')}<strong>@${escHtml(r.agent)}</strong> <span>${escHtml(label)}</span>
-      <span class="run-elapsed" data-started="${escHtml(r.started_at)}"></span></button>`;
+    const body = `${iconSvg(approval ? 'shield' : 'chat')}<strong>@${esc(r.agent)}</strong> <span>${esc(label)}</span><span class="run-elapsed" data-started="${esc(r.started_at)}"></span>`;
+    return btnHtml(`activity-chip ${agentHueClass(r.agent)}${approval ? ' needs-approval' : ''}`, `data-view-run="${esc(r.run_id)}" title="${approval ? 'View pending approval' : 'View live activity'}"`, body);
   }).join('');
   updateIndicator($('roomActivity'), chips, 'data-view-run');
 }
 
-function visibleFailedRuns() {
-  const { state } = rs.ctx;
-  if (state.view !== 'chat') return [];
-  return [...rs.failedRuns.values()].filter((r) => state.channel === 'all' || !r.channel || r.channel === state.channel);
-}
-
-const ERROR_KIND_LABEL = {
-  quota: 'Quota exhausted',
-  rate_limit: 'Rate limited',
-  auth: 'Login / auth error',
-  model_unavailable: 'Model unavailable',
-  timeout: 'Timed out',
-  process_crash: 'Process exited',
-  unknown: 'Run failed',
-};
-
 function failedCardHtml(f) {
-  const hue = agentHueClass(f.agent);
-  const agentObj = rs.agents.find((a) => a.config.id === f.agent) || null;
+  const agentObj = findAgent(f.agent);
   const provId = agentObj?.config?.provider || '';
   const presetKey = provId === 'acp' && agentObj?.config?.preset ? agentObj.config.preset : provId;
-  const models = [];
-  const seen = new Set();
-  const pushModel = (id, label = '') => {
-    const clean = String(id || '').trim();
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    models.push({ id: clean, label: label || clean });
-  };
-  for (const m of f.recovery?.available_models || []) pushModel(typeof m === 'string' ? m : m?.id, typeof m === 'object' ? m.label : '');
-  for (const m of agentObj?.state?.available_models || []) pushModel(typeof m === 'string' ? m : m?.id, typeof m === 'object' ? m.label : '');
-  for (const m of getModelCatalogForProvider(presetKey)) pushModel(m.id, m.label);
-  for (const m of getModelCatalogForProvider(provId)) pushModel(m.id, m.label);
-  for (const m of agentObj?.config?.fallbackModels || []) pushModel(m, m);
-  if (f.model) pushModel(f.model, f.model);
-
-  const kindLabel = ERROR_KIND_LABEL[f.error_kind] || 'Run failed';
-  const summary = f.recovery?.summary || '';
-  const altModel = models.find((m) => m.id !== f.model)?.id || f.model || '';
-  const modelSelect =
-    models.length > 0
-      ? `<select class="kitchen-select failed-model-select" data-failed-model-select="${escHtml(f.run_id)}" aria-label="Switch model for @${escHtml(f.agent)}">
-           ${models.map((m) => `<option value="${escHtml(m.id)}"${m.id === altModel ? ' selected' : ''}>${escHtml(m.label)}${m.id === f.model ? ' (failed)' : ''}</option>`).join('')}
-         </select>`
-      : '';
-  const canRetry = f.recovery?.can_retry !== false && Boolean(f.trigger_seq);
-  const retryBtnLabel = models.length > 0 && altModel && altModel !== f.model ? 'Switch & Retry' : 'Retry';
-  const retryBtn = canRetry
-    ? `<button type="button" class="btn-primary btn-xs" data-failed-retry="${escHtml(f.run_id)}">${iconSvg('zap')}<span>${retryBtnLabel}</span></button>`
+  const modelMap = new Map();
+  for (const list of [f.recovery?.available_models, agentObj?.state?.available_models, getModelCatalogForProvider(presetKey), getModelCatalogForProvider(provId), agentObj?.config?.fallbackModels, f.model ? [f.model] : []]) {
+    for (const m of list || []) {
+      const id = String(typeof m === 'string' ? m : m?.id || '').trim();
+      if (id && !modelMap.has(id)) modelMap.set(id, (typeof m === 'object' && m?.label) || id);
+    }
+  }
+  const models = [...modelMap.entries()];
+  const altModel = models.find(([id]) => id !== f.model)?.[0] || f.model || '';
+  const runIdEsc = esc(f.run_id);
+  const modelSelect = models.length
+    ? `<select class="kitchen-select failed-model-select" data-failed-model-select="${runIdEsc}" aria-label="Switch model for @${esc(f.agent)}">${models.map(([id, label]) => optHtml(id, `${label}${id === f.model ? ' (failed)' : ''}`, id === altModel)).join('')}</select>`
     : '';
-  return `<article class="run-card run-card-failed ${hue}" data-failed-run-id="${escHtml(f.run_id)}" role="alert">
-    <div class="run-main">
-      <div class="msg-head">
-        <span class="msg-sender">@${escHtml(f.agent)}</span>
-        <span class="tag-pill sev-high">${escHtml(kindLabel)}</span>
-        ${f.model ? `<span class="mono-meta">${escHtml(f.model)}</span>` : ''}
-        ${f.trigger_seq ? `<button type="button" class="tag-pill clickable" data-jump-seq="${Number(f.trigger_seq)}">↳ #${Number(f.trigger_seq)}</button>` : ''}
-        <span class="flex-1"></span>
-        <button type="button" class="ghost-icon-btn" data-failed-dismiss="${escHtml(f.run_id)}" title="Dismiss" aria-label="Dismiss failure card">${iconSvg('close')}</button>
-      </div>
-      <div class="failed-run-error">${escHtml(String(f.error || '').slice(0, 420))}</div>
-      ${summary ? `<div class="mono-meta failed-run-hint">${escHtml(summary)}</div>` : ''}
-      <div class="failed-run-actions">
-        ${modelSelect}
-        ${retryBtn}
-        <button type="button" class="btn-secondary btn-xs" data-config-agent="${escHtml(f.agent)}">Edit Agent</button>
-      </div>
+  const canRetry = f.recovery?.can_retry !== false && Boolean(f.trigger_seq);
+  const retryLabel = models.length && altModel && altModel !== f.model ? 'Switch & Retry' : 'Retry';
+  return `<article class="run-card run-card-failed ${agentHueClass(f.agent)}" data-failed-run-id="${runIdEsc}" role="alert"><div class="run-main">
+    <div class="msg-head">
+      <span class="msg-sender">@${esc(f.agent)}</span>${pill(ERROR_KIND_LABEL[f.error_kind] || 'Run failed', 'sev-high')}
+      ${f.model ? metaSpan(f.model) : ''}${f.trigger_seq ? btnHtml('tag-pill clickable', `data-jump-seq="${Number(f.trigger_seq)}"`, `↳ #${Number(f.trigger_seq)}`) : ''}
+      <span class="flex-1"></span>${btnHtml('ghost-icon-btn', `data-failed-dismiss="${runIdEsc}" title="Dismiss" aria-label="Dismiss failure card"`, iconSvg('close'))}
     </div>
-  </article>`;
+    <div class="failed-run-error">${esc(String(f.error || '').slice(0, 420))}</div>
+    ${f.recovery?.summary ? `<div class="mono-meta failed-run-hint">${esc(f.recovery.summary)}</div>` : ''}
+    <div class="failed-run-actions">
+      ${modelSelect}${canRetry ? btnHtml('btn-primary btn-xs', `data-failed-retry="${runIdEsc}"`, `${iconSvg('zap')}<span>${retryLabel}</span>`) : ''}
+      ${btnHtml('btn-secondary btn-xs', `data-config-agent="${esc(f.agent)}"`, 'Edit Agent')}
+    </div>
+  </div></article>`;
+}
+
+function parseSingleNode(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  return tpl.content.firstElementChild;
+}
+
+function replaceCardNode(el, html) {
+  const next = parseSingleNode(html);
+  if (!next) return null;
+  const sel = '[data-deny-note], [data-qa-input]';
+  const values = new Map([...el.querySelectorAll(sel)].map((n) => [inputStateKey(n), n.value]));
+  const active = document.activeElement;
+  const focus = active && el.contains(active) && (active.dataset?.denyNote || active.dataset?.qaInput)
+    ? { key: inputStateKey(active), start: typeof active.selectionStart === 'number' ? active.selectionStart : null, end: typeof active.selectionEnd === 'number' ? active.selectionEnd : null }
+    : null;
+  const openIdx = [...el.querySelectorAll('details')].flatMap((d, i) => (d.open ? [i] : []));
+  el.replaceWith(next);
+  const freshDetails = next.querySelectorAll('details');
+  for (const idx of openIdx) if (freshDetails[idx]) freshDetails[idx].open = true;
+  next.querySelectorAll(sel).forEach((n) => {
+    const k = inputStateKey(n);
+    if (values.get(k)) n.value = values.get(k);
+    if (focus?.key !== k) return;
+    n.focus();
+    if (focus.start != null) try { n.setSelectionRange(focus.start, focus.end ?? focus.start); } catch { /* ignore */ }
+  });
+  return next;
 }
 
 export function renderLiveRuns({ scroll = false } = {}) {
   const el = $('liveRuns');
   if (!el) return;
-  const runs = visibleRuns();
-  const failed = visibleFailedRuns();
-  const pane = $('viewChat');
-  const nearBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 160;
-  el.innerHTML = runs.map(cardHtml).join('') + failed.map(failedCardHtml).join('');
+  const [runs, failed, pane, uiMode] = [visibleRuns(), visibleFailedRuns(), $('viewChat'), rs.ctx?.state?.uiMode || 'full'];
+  const nearBottom = isNearBottom(pane, 160);
+  if (!runs.length && !failed.length) {
+    el.replaceChildren();
+  } else {
+    const existing = new Map();
+    for (const c of el.children) {
+      const k = c.dataset.runId ? `r:${c.dataset.runId}` : c.dataset.failedRunId ? `f:${c.dataset.failedRunId}` : '';
+      if (k) existing.set(k, c);
+    }
+    const desired = [];
+    const mount = (k, isStale, getHtml, meta) => {
+      let node = existing.get(k);
+      if (!node) node = parseSingleNode(getHtml());
+      else if (isStale(cardMeta.get(node))) node = replaceCardNode(node, getHtml());
+      if (node) { cardMeta.set(node, meta); desired.push([k, node]); }
+    };
+    for (const r of runs) mount(`r:${r.run_id}`, (m) => !m || m.run !== r || m.uiMode !== uiMode, () => cardHtml(r), { run: r, uiMode });
+    for (const f of failed) { const html = failedCardHtml(f); mount(`f:${f.run_id}`, (m) => m?.html !== html, () => html, { html }); }
+    const keep = new Set(desired.map(([k]) => k));
+    for (const [k, node] of existing) if (!keep.has(k)) node.remove();
+    desired.forEach(([, node], idx) => { if (el.children[idx] !== node) el.insertBefore(node, el.children[idx] || null); });
+  }
   renderRoomIndicators();
   if (scroll && nearBottom) pane.scrollTop = pane.scrollHeight;
 }
 
-function knownAgents() {
-  return rs.ctx.state.agents.map((a) => a.id);
-}
-
-function statusPill(status) {
-  const label = { running: 'working', awaiting_approval: 'needs approval', queued: 'queued' }[status] || status;
-  const cls = status === 'awaiting_approval' ? 'presence-idle' : 'presence-working';
-  return `<span class="presence-pill ${cls}"><span class="p-dot" aria-hidden="true"></span><span>${escHtml(label)}</span></span>`;
-}
+const statusPill = (status) =>
+  `<span class="presence-pill ${status === 'awaiting_approval' ? 'presence-idle' : 'presence-working'}"><span class="p-dot" aria-hidden="true"></span><span>${esc({ running: 'working', awaiting_approval: 'needs approval', queued: 'queued' }[status] || status)}</span></span>`;
 
 function activityHtml(activity = [], runId = '') {
   if (!activity.length) return '';
-  const row = (a) => `<li class="run-act run-act-${escHtml(a.status)}">
-        <span class="run-act-dot" aria-hidden="true"></span>
-        <span class="run-act-name">${escHtml(a.name)}</span>
-        <span class="run-act-sum">${escHtml(a.summary || '')}</span>
-      </li>`;
-  const last = activity[activity.length - 1];
+  const row = (a) => `<li class="run-act run-act-${esc(a.status)}"><span class="run-act-dot" aria-hidden="true"></span><span class="run-act-name">${esc(a.name)}</span><span class="run-act-sum">${esc(a.summary || '')}</span></li>`;
   const earlier = activity.slice(0, -1).slice(-30);
   const fold = earlier.length
-    ? `<details class="run-steps" data-steps-run="${escHtml(runId)}" ${rs.openSteps.has(runId) ? 'open' : ''}><summary>${earlier.length} earlier ${earlier.length === 1 ? 'step' : 'steps'}</summary><ul class="run-activity">${earlier.map(row).join('')}</ul></details>`
+    ? detailsHtml('run-steps', `data-steps-run="${esc(runId)}"`, rs.openSteps.has(runId), `${earlier.length} earlier ${earlier.length === 1 ? 'step' : 'steps'}`, `<ul class="run-activity">${earlier.map(row).join('')}</ul>`)
     : '';
-  return `<div class="run-activity-wrap">${fold}<ul class="run-activity" aria-label="Current step">${row(last)}</ul></div>`;
+  return `<div class="run-activity-wrap">${fold}<ul class="run-activity" aria-label="Current step">${row(activity[activity.length - 1])}</ul></div>`;
+}
+
+function qaQuestionHtml(idEsc, q, qi) {
+  const opts = Array.isArray(q.options) ? q.options : [];
+  const optBtns = opts.length
+    ? `<div class="qa-options-row" data-qa-multi="${q.multiSelect ? '1' : '0'}">${opts.map((opt) => {
+        const label = typeof opt === 'string' ? opt : opt.label || opt.value || '';
+        const desc = typeof opt === 'object' && opt.description ? ` — ${opt.description}` : '';
+        return btnHtml('qa-opt-chip', `data-qa-pick="${idEsc}" data-qa-qidx="${qi}" data-qa-val="${esc(label)}" aria-pressed="false" title="${esc(label + desc)}"`, esc(label));
+      }).join('')}</div>`
+    : '';
+  return `<li class="qa-question-item" data-qa-item="${qi}"><div class="qa-question-text">${esc(String(q.question || q.prompt || q.header || `Question ${qi + 1}`))}</div>${optBtns}`
+    + `<input type="text" class="field-input compact qa-answer-input" data-qa-input="${idEsc}" data-qa-qidx="${qi}" data-qa-key="${esc(q.id || q.question || `q${qi}`)}" placeholder="Type answer or pick an option above…" maxlength="2000" /></li>`;
 }
 
 function approvalHtml(a) {
+  const idEsc = esc(a.id);
   if (a.status !== 'pending') {
     const verdict = a.status === 'allowed' ? 'Allowed' : a.status === 'denied' ? 'Denied' : 'Expired';
-    return `<div class="approval-card resolved approval-${escHtml(a.status)}">
-      <span class="approval-tool">${escHtml(a.tool_name)}</span>
-      <span class="approval-sum">${escHtml(a.summary || '')}</span>
-      <span class="tag-pill">${verdict}${a.decided_by ? ` · @${escHtml(a.decided_by)}` : ''}</span>
-    </div>`;
+    return `<div class="approval-card resolved approval-${esc(a.status)}"><span class="approval-tool">${esc(a.tool_name)}</span><span class="approval-sum">${esc(a.summary || '')}</span>${pill(`${verdict}${a.decided_by ? ` · @${a.decided_by}` : ''}`)}</div>`;
   }
   const isPlan = a.tool_name === 'ExitPlanMode';
   const isQuestion = a.tool_name === 'AskUserQuestion' || a.tool_name === 'requestUserInput';
-  let detail = '';
-  if (isPlan && a.input?.plan) {
-    detail = `<div class="approval-plan msg-body">${renderMarkdown(String(a.input.plan).slice(0, 12000), knownAgents())}</div>`;
-  } else if (isQuestion) {
-    const questions = Array.isArray(a.input?.questions) ? a.input.questions : [];
-    const qsHtml = questions
-      .map((q, qi) => {
-        const qText = String(q.question || q.prompt || q.header || `Question ${qi + 1}`);
-        const opts = Array.isArray(q.options) ? q.options : [];
-        const multi = Boolean(q.multiSelect);
-        const optBtns = opts.length
-          ? `<div class="qa-options-row" data-qa-multi="${multi ? '1' : '0'}">${opts
-              .map((opt) => {
-                const label = typeof opt === 'string' ? opt : opt.label || opt.value || '';
-                const desc = typeof opt === 'object' && opt.description ? ` — ${opt.description}` : '';
-                return `<button type="button" class="qa-opt-chip" data-qa-pick="${escHtml(a.id)}" data-qa-qidx="${qi}" data-qa-val="${escHtml(label)}" aria-pressed="false" title="${escHtml(label + desc)}">${escHtml(label)}</button>`;
-              })
-              .join('')}</div>`
-          : '';
-        return `<li class="qa-question-item" data-qa-item="${qi}">
-          <div class="qa-question-text">${escHtml(qText)}</div>
-          ${optBtns}
-          <input type="text" class="field-input compact qa-answer-input" data-qa-input="${escHtml(a.id)}" data-qa-qidx="${qi}" data-qa-key="${escHtml(q.id || q.question || `q${qi}`)}" placeholder="Type answer or pick an option above…" maxlength="2000" />
-        </li>`;
-      })
-      .join('');
-    detail = questions.length
-      ? `<ul class="approval-questions qa-interactive-list">${qsHtml}</ul>`
-      : `<p class="approval-hint">Type your answer below and press Submit.</p>`;
-  } else {
-    const input = JSON.stringify(a.input || {}, null, 2);
-    detail = `<details class="approval-input"><summary>Full input</summary><pre>${escHtml(input.slice(0, 6000))}</pre></details>`;
-  }
-  const title = isPlan
-    ? 'Approve this plan?'
+  const questions = isQuestion && Array.isArray(a.input?.questions) ? a.input.questions : [];
+  const detail = isPlan && a.input?.plan
+    ? `<div class="approval-plan msg-body">${renderMarkdown(String(a.input.plan).slice(0, 12000), knownAgents())}</div>`
     : isQuestion
-      ? 'The agent needs your input'
-      : a.protected
-        ? `Protected action: allow ${escHtml(a.tool_name)} once?`
-        : `Allow ${escHtml(a.tool_name)}?`;
+      ? (questions.length ? `<ul class="approval-questions qa-interactive-list">${questions.map((q, qi) => qaQuestionHtml(idEsc, q, qi)).join('')}</ul>` : '<p class="approval-hint">Type your answer below and press Submit.</p>')
+      : detailsHtml('approval-input', '', false, 'Full input', `<pre>${esc(JSON.stringify(a.input || {}, null, 2).slice(0, 6000))}</pre>`);
+  const title = isPlan ? 'Approve this plan?' : isQuestion ? 'The agent needs your input' : a.protected ? `Protected action: allow ${esc(a.tool_name)} once?` : `Allow ${esc(a.tool_name)}?`;
   const actionsHtml = isQuestion
     ? `<div class="approval-actions">
-        ${!(a.input?.questions || []).length ? `<input type="text" class="field-input compact flex-1" data-deny-note="${escHtml(a.id)}" placeholder="Your answer…" maxlength="2000" />` : '<span class="flex-1 mono-meta">Select options or type answers above</span>'}
-        <button type="button" class="btn-primary btn-xs" data-submit-qa="${escHtml(a.id)}">Submit answer</button>
-        <button type="button" class="btn-secondary btn-xs" data-approve="${escHtml(a.id)}" data-decision="deny">Dismiss</button>
+        ${!questions.length ? `<input type="text" class="field-input compact flex-1" data-deny-note="${idEsc}" placeholder="Your answer…" maxlength="2000" />` : metaSpan('Select options or type answers above', 'flex-1')}
+        ${btnHtml('btn-primary btn-xs', `data-submit-qa="${idEsc}"`, 'Submit answer')}${btnHtml('btn-secondary btn-xs', `data-approve="${idEsc}" data-decision="deny"`, 'Dismiss')}
       </div>`
     : `<div class="approval-actions">
-        <button type="button" class="btn-primary btn-xs" data-approve="${escHtml(a.id)}" data-decision="allow">${isPlan ? 'Approve plan' : 'Allow once'}</button>
-        ${a.can_always && !a.protected && !isPlan ? `<button type="button" class="btn-secondary btn-xs" data-approve="${escHtml(a.id)}" data-decision="allow_always" title="Allow this exact rule for the rest of this agent session">Always allow (session)</button>` : ''}
-        ${!a.protected && !isPlan ? `<button type="button" class="btn-secondary btn-xs" data-approve="${escHtml(a.id)}" data-decision="allow" data-save-rule="1" title="Allow and save a persistent Agent Hub rule for this exact command in this folder">Save rule</button>` : ''}
-        <input type="text" class="field-input compact flex-1" data-deny-note="${escHtml(a.id)}" placeholder="Optional: tell the agent what to do instead…" maxlength="2000" />
-        <button type="button" class="btn-danger btn-xs" data-approve="${escHtml(a.id)}" data-decision="deny">Deny</button>
+        ${btnHtml('btn-primary btn-xs', `data-approve="${idEsc}" data-decision="allow"`, isPlan ? 'Approve plan' : 'Allow once')}
+        ${a.can_always && !a.protected && !isPlan ? btnHtml('btn-secondary btn-xs', `data-approve="${idEsc}" data-decision="allow_always" title="Allow this exact rule for the rest of this agent session"`, 'Always allow (session)') : ''}
+        ${!a.protected && !isPlan ? btnHtml('btn-secondary btn-xs', `data-approve="${idEsc}" data-decision="allow" data-save-rule="1" title="Allow and save a persistent Agent Hub rule for this exact command in this folder"`, 'Save rule') : ''}
+        <input type="text" class="field-input compact flex-1" data-deny-note="${idEsc}" placeholder="Optional: tell the agent what to do instead…" maxlength="2000" />
+        ${btnHtml('btn-danger btn-xs', `data-approve="${idEsc}" data-decision="deny"`, 'Deny')}
       </div>`;
-  return `<div class="approval-card ${a.protected ? 'approval-protected' : ''}" data-approval-id="${escHtml(a.id)}">
-    <div class="approval-head">
-      ${iconSvg('shield')}
-      <strong>${title}</strong>
-      ${isPlan || isQuestion ? '' : `<code class="approval-sum">${escHtml(a.summary || '')}</code>`}
-    </div>
-    ${a.reason && !isPlan && !isQuestion ? `<p class="approval-reason">${escHtml(a.reason)}</p>` : ''}
-    ${detail}
-    ${actionsHtml}
+  return `<div class="approval-card ${a.protected ? 'approval-protected' : ''}" data-approval-id="${idEsc}">
+    <div class="approval-head">${iconSvg('shield')}<strong>${title}</strong>${isPlan || isQuestion ? '' : `<code class="approval-sum">${esc(a.summary || '')}</code>`}</div>
+    ${a.reason && !isPlan && !isQuestion ? `<p class="approval-reason">${esc(a.reason)}</p>` : ''}${detail}${actionsHtml}
   </div>`;
 }
 
 function liveDiffChipsHtml(diffSummary) {
-  const files = Array.isArray(diffSummary?.files) ? diffSummary.files : [];
-  if (!files.length) return '';
-  const chips = files
-    .slice(0, 12)
-    .map((f) => {
-      const fp = typeof f === 'string' ? f : f.path || '';
-      if (!fp) return '';
-      const add = Number(f.added ?? f.additions ?? 0);
-      const del = Number(f.deleted ?? f.deletions ?? 0);
-      const stat = f.untracked ? 'new' : `+${add} -${del}`;
-      return `<button type="button" class="diff-file-pill" data-open-diff-file="${escHtml(fp)}" title="Open ${escHtml(fp)} in Diff Drawer">${iconSvg('gitDiff')}<span>${escHtml(fp)}</span><span class="mono-meta">${escHtml(stat)}</span></button>`;
-    })
-    .join('');
+  const chips = (Array.isArray(diffSummary?.files) ? diffSummary.files : []).slice(0, 12).map((f) => {
+    const fp = typeof f === 'string' ? f : f.path || '';
+    if (!fp) return '';
+    const stat = f.untracked ? 'new' : `+${Number(f.added ?? f.additions ?? 0)} -${Number(f.deleted ?? f.deletions ?? 0)}`;
+    return btnHtml('diff-file-pill', `data-open-diff-file="${esc(fp)}" title="Open ${esc(fp)} in Diff Drawer"`, `${iconSvg('gitDiff')}<span>${esc(fp)}</span>${metaSpan(stat)}`);
+  }).join('');
   return chips ? `<div class="turn-diff-chips live-diff-chips" data-dev-only="1">${chips}</div>` : '';
 }
 
 function liveOutputHtml(run) {
   const chunks = Array.isArray(run.output_tail) ? run.output_tail : [];
-  if (!chunks.length) return '';
-  const preview = chunks
-    .slice(-40)
-    .map((c) => escHtml(String(c.text || '')))
-    .join('');
-  return `<details class="run-output-disclosure" data-output-run="${escHtml(run.run_id)}" data-dev-only="1"${rs.openOutput.has(run.run_id) ? ' open' : ''}>
-    <summary>${iconSvg('terminal')}<span>Command output (${chunks.length}${run.output_truncated ? '+' : ''})</span></summary>
-    <pre class="kitchen-term-code">${preview}</pre>
-  </details>`;
+  return chunks.length
+    ? detailsHtml('run-output-disclosure', `data-output-run="${esc(run.run_id)}" data-dev-only="1"`, rs.openOutput.has(run.run_id), `${iconSvg('terminal')}<span>Command output (${chunks.length}${run.output_truncated ? '+' : ''})</span>`, `<pre class="kitchen-term-code">${chunks.slice(-40).map((c) => esc(String(c.text || ''))).join('')}</pre>`)
+    : '';
 }
 
 function cardHtml(run) {
-  const hue = agentHueClass(run.agent);
-  const uiMode = rs.ctx?.state?.uiMode || 'full';
+  const [uiMode, runIdEsc] = [rs.ctx?.state?.uiMode || 'full', esc(run.run_id)];
   const metaParts = [run.provider, run.model || 'default model', MODE_LABELS[run.approvalMode] || run.approvalMode];
   if (run.usage_live?.pct != null) metaParts.push(`ctx ${Math.min(100, Math.max(0, Math.round(run.usage_live.pct)))}%`);
   if (run.usage_live?.costUsd >= 0.0001) metaParts.push(`$${Number(run.usage_live.costUsd).toFixed(run.usage_live.costUsd < 0.01 ? 4 : 2)}`);
-  const meta = metaParts.filter(Boolean).join(' · ');
-  const yolo = run.approvalMode === 'yolo' ? '<span class="tag-pill yolo-pill">YOLO</span>' : '';
-  const waiting = run.status === 'awaiting_approval' ? 'Waiting for your approval' : 'Thinking';
-  const text = run.text ? renderMarkdown(run.text, knownAgents()) : `<span class="run-thinking">${waiting}…</span>`;
+  const text = run.text ? renderMarkdown(run.text, knownAgents()) : `<span class="run-thinking">${run.status === 'awaiting_approval' ? 'Waiting for your approval' : 'Thinking'}…</span>`;
   const thinkingBlock = run.thinking
-    ? `<details class="turn-thinking" data-thinking-run="${escHtml(run.run_id)}"${rs.openThinking.has(run.run_id) ? ' open' : ''}><summary>${iconSvg('brain')}<span>${uiMode === 'simple' ? 'Show thinking' : 'Thinking'}</span></summary><div class="turn-thinking-body" data-thinking-body="${escHtml(run.run_id)}">${escHtml(String(run.thinking).slice(0, 8000))}</div></details>`
+    ? detailsHtml('turn-thinking', `data-thinking-run="${runIdEsc}"`, rs.openThinking.has(run.run_id), `${iconSvg('brain')}<span>${uiMode === 'simple' ? 'Show thinking' : 'Thinking'}</span>`, `<div class="turn-thinking-body" data-thinking-body="${runIdEsc}">${esc(String(run.thinking).slice(0, 8000))}</div>`)
     : '';
-  const toolsBlock = Array.isArray(run.timeline) && run.timeline.length
-    ? renderStructuredToolCards(run.timeline, { uiMode, open: rs.openSteps.has(run.run_id) })
-    : activityHtml(run.activity, run.run_id);
-  const diffBlock = liveDiffChipsHtml(run.diff_summary);
-  const outputBlock = liveOutputHtml(run);
-  return `<article class="run-card ${hue} ${run.status === 'awaiting_approval' ? 'needs-approval' : ''}" data-run-id="${escHtml(run.run_id)}">
-    <div class="msg-avatar-col">${avatar({ id: run.agent }, { provider: run.provider, preset: managedAgentStates()[run.agent]?.config.preset }, run.status === 'running' ? 'working' : run.status, rs.ctx.state.publicConfig.defaultHuman)}</div>
+  const toolsBlock = Array.isArray(run.timeline) && run.timeline.length ? renderStructuredToolCards(run.timeline, { uiMode, open: rs.openSteps.has(run.run_id) }) : activityHtml(run.activity, run.run_id);
+  return `<article class="run-card ${agentHueClass(run.agent)} ${run.status === 'awaiting_approval' ? 'needs-approval' : ''}" data-run-id="${runIdEsc}">
+    <div class="msg-avatar-col">${avatar({ id: run.agent }, { provider: run.provider, preset: findAgent(run.agent)?.config.preset }, run.status === 'running' ? 'working' : run.status, defaultHuman())}</div>
     <div class="run-main">
       <div class="msg-head">
-        <span class="msg-sender">@${escHtml(run.agent)}</span>
-        ${statusPill(run.status)}
-        <span class="run-elapsed mono-meta" data-started="${escHtml(run.started_at)}" title="Time since it started">${fmtElapsed(run.started_at)}</span>
-        ${yolo}
-        <span class="mono-meta">${escHtml(meta)}</span>
-        ${run.reply_to ? `<button type="button" class="tag-pill clickable" data-jump-seq="${run.reply_to}">↳ #${run.reply_to}</button>` : ''}
-        <span class="flex-1"></span>
-        <button type="button" class="btn-secondary btn-xs" data-stop-agent="${escHtml(run.agent)}" title="Interrupt this agent">${iconSvg('stop')}<span>Stop</span></button>
+        <span class="msg-sender">@${esc(run.agent)}</span>${statusPill(run.status)}
+        <span class="run-elapsed mono-meta" data-started="${esc(run.started_at)}" title="Time since it started">${fmtElapsed(run.started_at)}</span>
+        ${run.approvalMode === 'yolo' ? pill('YOLO', 'yolo-pill') : ''}${metaSpan(metaParts.filter(Boolean).join(' · '))}
+        ${run.reply_to ? btnHtml('tag-pill clickable', `data-jump-seq="${run.reply_to}"`, `↳ #${run.reply_to}`) : ''}
+        <span class="flex-1"></span>${btnHtml('btn-secondary btn-xs', `data-stop-agent="${esc(run.agent)}" title="Interrupt this agent"`, `${iconSvg('stop')}<span>Stop</span>`)}
       </div>
-      ${thinkingBlock}
-      ${toolsBlock}
-      ${diffBlock}
-      ${outputBlock}
+      ${thinkingBlock}${toolsBlock}${liveDiffChipsHtml(run.diff_summary)}${liveOutputHtml(run)}
       <div class="msg-body run-text">${text}</div>
       <div class="run-approvals">${(run.approvals || []).map(approvalHtml).join('')}</div>
     </div>
@@ -976,339 +719,160 @@ function cardHtml(run) {
 }
 
 function patchCard(runId) {
-  const run = rs.live.get(runId);
-  const el = document.querySelector(`.run-card[data-run-id="${CSS.escape(runId)}"]`);
+  const [run, el] = [rs.live.get(runId), document.querySelector(`.run-card[data-run-id="${CSS.escape(runId)}"]`)];
   if (!run || !el) return renderLiveRuns();
   renderRoomIndicators();
-  // Preserve half-typed deny notes, Q&A answers, cursor selection, and open details across re-renders.
-  const notes = {};
-  el.querySelectorAll('[data-deny-note]').forEach((n) => (notes[n.dataset.denyNote] = n.value));
-  const qaVals = {};
-  el.querySelectorAll('[data-qa-input]').forEach((n) => {
-    qaVals[`${n.dataset.qaInput}:${n.dataset.qaQidx}`] = n.value;
-  });
-  const active = document.activeElement;
-  const focusInfo =
-    active && el.contains(active)
-      ? {
-          denyNote: active.dataset?.denyNote || null,
-          qaKey: active.dataset?.qaInput ? `${active.dataset.qaInput}:${active.dataset.qaQidx}` : null,
-          selStart: typeof active.selectionStart === 'number' ? active.selectionStart : null,
-          selEnd: typeof active.selectionEnd === 'number' ? active.selectionEnd : null,
-        }
-      : null;
-  const openDetailIndices = [];
-  el.querySelectorAll('details').forEach((d, idx) => {
-    if (d.open) openDetailIndices.push(idx);
-  });
-  el.outerHTML = cardHtml(run);
-  const fresh = document.querySelector(`.run-card[data-run-id="${CSS.escape(runId)}"]`);
-  if (fresh && openDetailIndices.length) {
-    const freshDetails = fresh.querySelectorAll('details');
-    for (const idx of openDetailIndices) {
-      if (freshDetails[idx]) freshDetails[idx].open = true;
-    }
-  }
-  fresh?.querySelectorAll('[data-deny-note]').forEach((n) => {
-    if (notes[n.dataset.denyNote]) n.value = notes[n.dataset.denyNote];
-    if (focusInfo?.denyNote === n.dataset.denyNote) {
-      n.focus();
-      if (focusInfo.selStart != null) {
-        try { n.setSelectionRange(focusInfo.selStart, focusInfo.selEnd ?? focusInfo.selStart); } catch { /* ignore */ }
-      }
-    }
-  });
-  fresh?.querySelectorAll('[data-qa-input]').forEach((n) => {
-    const k = `${n.dataset.qaInput}:${n.dataset.qaQidx}`;
-    if (qaVals[k]) n.value = qaVals[k];
-    if (focusInfo?.qaKey === k) {
-      n.focus();
-      if (focusInfo.selStart != null) {
-        try { n.setSelectionRange(focusInfo.selStart, focusInfo.selEnd ?? focusInfo.selStart); } catch { /* ignore */ }
-      }
-    }
-  });
+  const next = replaceCardNode(el, cardHtml(run));
+  if (next) cardMeta.set(next, { run, uiMode: rs.ctx?.state?.uiMode || 'full' });
 }
 
-/**
- * Incremental block-level DOM patching so selecting/copying completed paragraphs mid-stream never resets selection.
- */
 function patchMarkdownBlocks(container, html) {
   if (!container) return;
   const tpl = document.createElement('template');
   tpl.innerHTML = html;
-  const nextNodes = Array.from(tpl.content.childNodes);
-  const curNodes = Array.from(container.childNodes);
+  const [nextNodes, curNodes] = [[...tpl.content.childNodes], [...container.childNodes]];
   let i = 0;
-  const minLen = Math.min(curNodes.length, nextNodes.length);
-  while (i < minLen) {
-    const a = curNodes[i];
-    const b = nextNodes[i];
-    const same =
-      a.nodeType === b.nodeType &&
-      (a.nodeType === 1 ? a.outerHTML === b.outerHTML : a.textContent === b.textContent);
-    if (!same) break;
+  while (i < curNodes.length && i < nextNodes.length) {
+    const [a, b] = [curNodes[i], nextNodes[i]];
+    if (a.nodeType !== b.nodeType || (a.nodeType === 1 ? a.outerHTML !== b.outerHTML : a.textContent !== b.textContent)) break;
     i++;
   }
-  // Remove stale trailing nodes from divergence point onward
-  while (container.childNodes.length > i) {
-    container.lastChild.remove();
-  }
-  // Append only changed/new trailing blocks
-  for (let j = i; j < nextNodes.length; j++) {
-    container.appendChild(nextNodes[j]);
-  }
+  while (container.childNodes.length > i) container.lastChild.remove();
+  for (let j = i; j < nextNodes.length; j++) container.appendChild(nextNodes[j]);
 }
 
 function flushStreamFrame() {
   rs.frame = 0;
   const pane = $('viewChat');
-  const nearBottom = pane ? pane.scrollHeight - pane.scrollTop - pane.clientHeight < 160 : false;
+  const nearBottom = isNearBottom(pane, 160);
   for (const id of rs.dirty) {
-    const run = rs.live.get(id);
-    const el = document.querySelector(`.run-card[data-run-id="${CSS.escape(id)}"] .run-text`);
+    const [run, el] = [rs.live.get(id), document.querySelector(`.run-card[data-run-id="${CSS.escape(id)}"] .run-text`)];
     if (run && el) patchMarkdownBlocks(el, renderMarkdown(run.text || '', knownAgents()));
   }
   rs.dirty.clear();
   for (const id of rs.dirtyThinking) {
-    const run = rs.live.get(id);
-    const body = document.querySelector(`[data-thinking-body="${CSS.escape(id)}"]`);
-    if (run && body) {
-      body.textContent = String(run.thinking || '').slice(0, 8000);
-    } else if (run) {
-      patchCard(id);
-    }
+    const [run, body] = [rs.live.get(id), document.querySelector(`[data-thinking-body="${CSS.escape(id)}"]`)];
+    if (run && body) body.textContent = String(run.thinking || '').slice(0, 8000);
+    else if (run) patchCard(id);
   }
   rs.dirtyThinking.clear();
   if (nearBottom && pane) pane.scrollTop = pane.scrollHeight;
 }
 
-function scheduleText(runId) {
-  rs.dirty.add(runId);
-  if (!rs.frame) rs.frame = requestAnimationFrame(flushStreamFrame);
-}
-
-function scheduleThinking(runId) {
-  rs.dirtyThinking.add(runId);
+function scheduleFlush(set, runId) {
+  set.add(runId);
   if (!rs.frame) rs.frame = requestAnimationFrame(flushStreamFrame);
 }
 
 async function decide(id, decision, message = '', { saveRule = false, updatedInput = null } = {}) {
   try {
-    const payload = {
-      decision,
-      message,
-      by: rs.ctx.state.currentSender || rs.ctx.state.publicConfig.defaultHuman,
-      ...(saveRule ? { save_rule: true } : {}),
-      ...(updatedInput ? { updatedInput } : {}),
-    };
-    const res = await api(`/api/runner/approvals/${encodeURIComponent(id)}`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
+    const res = await jsonApi(`/api/runner/approvals/${encodeURIComponent(id)}`, 'POST', {
+      decision, message, by: rs.ctx.state.currentSender || defaultHuman(),
+      ...(saveRule ? { save_rule: true } : {}), ...(updatedInput ? { updatedInput } : {}),
     });
     if (res?.saved_rule) showToast(`Allowed & saved hub rule (${res.saved_rule.pattern})`, 'success', 2600);
     return true;
-  } catch (err) {
-    showToast(err.message, 'error');
-    return false;
-  }
+  } catch (err) { showToast(err.message, 'error'); return false; }
+}
+async function decideBtn(btn, id, decision, message, opts) {
+  btn.disabled = true;
+  if (!(await decide(id, decision, message, opts)) && btn.isConnected) btn.disabled = false;
 }
 
 async function onLiveClick(e) {
-  const dismissFailed = e.target.closest('[data-failed-dismiss]');
-  if (dismissFailed) {
-    dismissFailedRun(dismissFailed.dataset.failedDismiss);
-    return;
-  }
-  const retryFailed = e.target.closest('[data-failed-retry]');
-  if (retryFailed) {
-    const runId = retryFailed.dataset.failedRetry;
-    const card = retryFailed.closest('[data-failed-run-id]');
-    const modelSel = card?.querySelector('[data-failed-model-select]');
-    const chosenModel = modelSel ? String(modelSel.value || '').trim() : '';
-    retryFailed.disabled = true;
-    try {
-      const res = await retryFailedRun(runId, { model: chosenModel, persistModel: Boolean(chosenModel) });
+  const el = e.target.closest(
+    '[data-failed-dismiss],[data-failed-retry],[data-config-agent],[data-open-diff-file],[data-qa-pick],[data-submit-qa],[data-approve],[data-stop-agent],[data-jump-seq]',
+  );
+  if (!el) return;
+  const d = el.dataset;
+  if (d.failedDismiss) return dismissFailedRun(d.failedDismiss);
+  if (d.configAgent) return openAgentsDialog(d.configAgent);
+  if (d.openDiffFile) return rs.ctx?.openDiffDrawer?.({ file: d.openDiffFile });
+  if (d.jumpSeq) return rs.ctx.jumpToMessage(Number(d.jumpSeq));
+  if (d.failedRetry) {
+    const chosenModel = String(el.closest('[data-failed-run-id]')?.querySelector('[data-failed-model-select]')?.value || '').trim();
+    return runBtnAction(el, async () => {
+      const res = await retryFailedRun(d.failedRetry, { model: chosenModel, persistModel: Boolean(chosenModel) });
       showToast(chosenModel ? `Switched to ${chosenModel} & retried` : `Retried @${res.agent || 'agent'}`, 'success', 2400);
-    } catch (err) {
-      showToast(err.message, 'error');
-      if (retryFailed.isConnected) retryFailed.disabled = false;
-    }
+    });
+  }
+  if (d.qaPick) {
+    const row = el.closest('.qa-options-row');
+    if (row?.dataset.qaMulti !== '1') row?.querySelectorAll('[data-qa-pick]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); b.classList.remove('active'); });
+    const next = el.getAttribute('aria-pressed') !== 'true';
+    el.setAttribute('aria-pressed', String(next));
+    el.classList.toggle('active', next);
+    const input = el.closest('.qa-question-item')?.querySelector('[data-qa-input]');
+    if (input) input.value = [...(row?.querySelectorAll('[data-qa-pick][aria-pressed="true"]') || [])].map((b) => b.dataset.qaVal).join(', ');
     return;
   }
-  const cfgBtn = e.target.closest('[data-config-agent]');
-  if (cfgBtn) {
-    openAgentsDialog(cfgBtn.dataset.configAgent);
-    return;
-  }
-  const diffFileBtn = e.target.closest('[data-open-diff-file]');
-  if (diffFileBtn) {
-    rs.ctx?.openDiffDrawer?.({ file: diffFileBtn.dataset.openDiffFile });
-    return;
-  }
-  const qaPick = e.target.closest('[data-qa-pick]');
-  if (qaPick) {
-    const row = qaPick.closest('.qa-options-row');
-    const multi = row?.dataset.qaMulti === '1';
-    const pressed = qaPick.getAttribute('aria-pressed') === 'true';
-    if (!multi) {
-      row?.querySelectorAll('[data-qa-pick]').forEach((b) => {
-        b.setAttribute('aria-pressed', 'false');
-        b.classList.remove('active');
-      });
-    }
-    const next = !pressed;
-    qaPick.setAttribute('aria-pressed', String(next));
-    qaPick.classList.toggle('active', next);
-    const item = qaPick.closest('.qa-question-item');
-    const input = item?.querySelector('[data-qa-input]');
-    if (input) {
-      const selected = [...(row?.querySelectorAll('[data-qa-pick][aria-pressed="true"]') || [])].map((b) => b.dataset.qaVal);
-      input.value = selected.join(', ');
-    }
-    return;
-  }
-  const submitQa = e.target.closest('[data-submit-qa]');
-  if (submitQa) {
-    const id = submitQa.dataset.submitQa;
-    const approval = rs.approvals.get(id);
-    const card = submitQa.closest('[data-approval-id]');
-    const answers = {};
+  if (d.submitQa) {
+    const [id, card] = [d.submitQa, el.closest('[data-approval-id]')];
     const inputs = card ? [...card.querySelectorAll('[data-qa-input]')] : [];
-    for (const inp of inputs) {
-      const key = inp.dataset.qaKey || `q${inp.dataset.qaQidx}`;
-      answers[key] = inp.value.trim();
-    }
+    const answers = Object.fromEntries(inputs.map((inp) => [inp.dataset.qaKey || `q${inp.dataset.qaQidx}`, inp.value.trim()]));
     const fallbackNote = card?.querySelector(`[data-deny-note="${CSS.escape(id)}"]`)?.value.trim() || '';
     if (!inputs.length && fallbackNote) answers.answer = fallbackNote;
-    submitQa.disabled = true;
-    const updatedInput = { ...(approval?.input || {}), answers };
-    const summaryText = Object.values(answers).filter(Boolean).join(' | ') || fallbackNote;
-    const ok = await decide(id, 'allow', summaryText, { updatedInput });
-    if (!ok && submitQa.isConnected) submitQa.disabled = false;
-    return;
-  }
-  const approve = e.target.closest('[data-approve]');
-  if (approve) {
-    const id = approve.dataset.approve;
-    const note = document.querySelector(`[data-deny-note="${CSS.escape(id)}"]`)?.value.trim() || '';
-    approve.disabled = true;
-    const ok = await decide(id, approve.dataset.decision, approve.dataset.decision === 'deny' ? note : '', {
-      saveRule: approve.dataset.saveRule === '1',
+    return decideBtn(el, id, 'allow', Object.values(answers).filter(Boolean).join(' | ') || fallbackNote, {
+      updatedInput: { ...(rs.approvals.get(id)?.input || {}), answers },
     });
-    if (!ok && approve.isConnected) approve.disabled = false; // let the owner try again
-    return;
   }
-  const stop = e.target.closest('[data-stop-agent]');
-  if (stop) {
-    stop.disabled = true;
-    try {
-      await api(`/api/runner/agents/${encodeURIComponent(stop.dataset.stopAgent)}/interrupt`, { method: 'POST' });
-      showToast(`Interrupting @${stop.dataset.stopAgent}…`, 'info', 1800);
-    } catch (err) {
-      showToast(err.message, 'error');
-      if (stop.isConnected) stop.disabled = false;
-    }
-    return;
+  if (d.approve) {
+    const note = document.querySelector(`[data-deny-note="${CSS.escape(d.approve)}"]`)?.value.trim() || '';
+    return decideBtn(el, d.approve, d.decision, d.decision === 'deny' ? note : '', { saveRule: d.saveRule === '1' });
   }
-  const jump = e.target.closest('[data-jump-seq]');
-  if (jump) rs.ctx.jumpToMessage(Number(jump.dataset.jumpSeq));
+  if (d.stopAgent) {
+    return runBtnAction(el, async () => {
+      await jsonApi(agentUrl(d.stopAgent, '/interrupt'), 'POST');
+      showToast(`Interrupting @${d.stopAgent}…`, 'info', 1800);
+    });
+  }
 }
 
 function updateApprovalsPill() {
   const n = rs.approvals.size;
-  $('approvalsPill').classList.toggle('hidden', n === 0);
+  show('approvalsPill', n > 0);
   $('approvalsPillText').textContent = `${n} ${n === 1 ? 'approval' : 'approvals'}`;
   rs.ctx?.updateDocumentTitle?.();
 }
-
-function jumpToFirstApproval() {
-  const first = [...rs.approvals.values()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))[0];
-  if (!first) return;
-  const run = rs.live.get(first.run_id);
-  if (run) rs.ctx.openChannel(run.channel);
-  requestAnimationFrame(() => {
-    const el = document.querySelector(`[data-approval-id="${CSS.escape(first.id)}"]`);
-    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    el?.querySelector('button')?.focus();
-  });
-}
-
-function notifyApproval(a) {
-  if (document.visibilityState === 'visible') {
-    showToast(`@${a.agent_id} needs approval: ${a.tool_name}`, 'info', 3200);
-  }
-}
-
 function updateAgentsBadge() {
   const busy = rs.agents.filter((a) => a.state.status === 'running' || a.state.status === 'awaiting_approval').length;
   $('agentsBtnCount').textContent = String(busy);
-  $('agentsBtnCount').classList.toggle('hidden', busy === 0);
+  show('agentsBtnCount', busy > 0);
 }
 
-// ---------------- Agents dialog ----------------
+// ---------------- Agents dialog & BYO panel ----------------
 
 async function loadProviders(refresh = false) {
-  rs.info = await api(`/api/runner/providers${refresh ? '?refresh=true' : ''}`);
-  try {
-    rs.presets = await api(`/api/runner/presets${refresh ? '?refresh=true' : ''}`);
-  } catch {
-    rs.presets = { presets: [], acpPresets: [], cliPresets: [], terms: {} };
-  }
+  const qs = refresh ? '?refresh=true' : '';
+  rs.info = await api(`/api/runner/providers${qs}`);
+  rs.presets = await api(`/api/runner/presets${qs}`).catch(() => ({ presets: [], acpPresets: [], cliPresets: [], terms: {} }));
   return rs.info;
 }
 
-// ---------- Accounts & terms, and the BYO model panel ----------
-
 function renderTermsBox(pid) {
   const t = rs.presets?.terms?.[pid];
-  if (!t) {
-    $('acTermsBox').innerHTML = '';
-    return;
+  if (!t) { $('acTermsBox').innerHTML = ''; return; }
+  const lines = [`<span class="terms-ok">${esc(t.signIn)}</span>`];
+  const block = findAgent(rs.editingId)?.state?.terms?.block || (pid === 'antigravity' && !['cloud-project', 'enterprise'].includes(val('acAgyAccount')) ? t.forbidden[0] : '');
+  if (block) lines.push(`<span class="terms-block">Will not start: ${esc(block)}</span>`);
+  for (const w of t.warnings || []) lines.push(`<span class="terms-warn">${esc(w)}</span>`);
+  if (t.sources?.length) {
+    const lbl = (u) => { const x = new URL(u); const tail = x.pathname.split('/').filter(Boolean).pop() || ''; return `${x.host}${tail ? `/…/${tail}` : ''}`; };
+    lines.push(`<span>Terms: ${t.sources.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(lbl(u))}</a>`).join(' · ')}</span>`);
   }
-  const lines = [`<span class="terms-ok">${escHtml(t.signIn)}</span>`];
-  const agent = rs.agents.find((a) => a.config.id === rs.editingId);
-  const block = agent?.state?.terms?.block || (pid === 'antigravity' && !['cloud-project', 'enterprise'].includes($('acAgyAccount').value) ? t.forbidden[0] : '');
-  if (block) lines.push(`<span class="terms-block">Will not start: ${escHtml(block)}</span>`);
-  for (const w of t.warnings || []) lines.push(`<span class="terms-warn">${escHtml(w)}</span>`);
-  const linkLabel = (u) => {
-    const x = new URL(u);
-    const tail = x.pathname.split('/').filter(Boolean).pop() || '';
-    return `${x.host}${tail ? `/…/${tail}` : ''}`;
-  };
-  if (t.sources?.length) lines.push(`<span>Terms: ${t.sources.map((u) => `<a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer">${escHtml(linkLabel(u))}</a>`).join(' · ')}</span>`);
-  const summaryLabel = block ? 'Action required: sign-in & terms' : 'Sign-in & plan terms';
-  $('acTermsBox').innerHTML = `<details class="terms-disclosure${block ? ' has-block' : ''}"${block ? ' open' : ''}><summary>${escHtml(summaryLabel)}</summary><div class="terms-disclosure-body">${lines.join('')}</div></details>`;
+  $('acTermsBox').innerHTML = detailsHtml(`terms-disclosure${block ? ' has-block' : ''}`, '', Boolean(block), esc(block ? 'Action required: sign-in & terms' : 'Sign-in & plan terms'), `<div class="terms-disclosure-body">${lines.join('')}</div>`);
 }
 
-const LEGACY_PRESET_ALIASES = { moonshot: 'kimi', zhipu: 'glm' };
-const PRESET_GROUPS = [
-  { id: 'frontier', label: 'Global Frontier' },
-  { id: 'china', label: 'Chinese Frontier' },
-  { id: 'router', label: 'Routers & Fast Inference' },
-  { id: 'local', label: 'Local & Self-Hosted' },
-  { id: 'other', label: 'API Providers' },
-];
-
-function presetFor(id) {
-  const clean = LEGACY_PRESET_ALIASES[id] || id;
-  return (rs.presets?.presets || []).find((p) => p.id === clean) || null;
-}
-
-function presetGroupOf(p) {
-  const g = String(p?.group || '').toLowerCase();
-  if (g === 'frontier' || g === 'china' || g === 'router' || g === 'local') return g;
-  if (p?.isLocal === true) return 'local';
-  return 'other';
-}
+const presetFor = (id) => (rs.presets?.presets || []).find((p) => p.id === (LEGACY_PRESET_ALIASES[id] || id)) || null;
+const presetGroupOf = (p) => { const g = String(p?.group || '').toLowerCase(); return g === 'frontier' || g === 'china' || g === 'router' || g === 'local' ? g : p?.isLocal === true ? 'local' : 'other'; };
 
 function syncByoCapBadge() {
   const badge = $('acByoCapBadge');
   if (!badge) return;
-  const enabled = Boolean($('acHubTools')?.checked);
-  badge.textContent = enabled ? 'Hub tools' : 'Chat only';
-  badge.className = `tag-pill ${enabled ? 'hub-tools-pill' : 'chat-only-pill'}`;
-  badge.title = enabled
+  const on = Boolean($('acHubTools')?.checked);
+  badge.textContent = on ? 'Hub tools' : 'Chat only';
+  badge.className = `tag-pill ${on ? 'hub-tools-pill' : 'chat-only-pill'}`;
+  badge.title = on
     ? 'Autonomous in-process Agent Hub MCP tools enabled (room read/post, claims, ledger, memory).'
     : 'Chat-only mode (Hub MCP tools disabled). Enable Hub tools to call room, scope, ledger, and memory tools.';
 }
@@ -1319,34 +883,19 @@ function renderPresetTiles(selected) {
   const query = String(rs.presetFilter || '').trim().toLowerCase();
   const terms = query ? query.split(/\s+/).filter(Boolean) : [];
   const filtered = terms.length
-    ? presets.filter((p) => {
-        const hay = `${p.id || ''} ${p.label || ''} ${p.group || ''} ${p.region || ''} ${p.note || ''} ${p.baseUrl || ''} ${(p.models || []).join(' ')} ${p.defaultModel || ''}`.toLowerCase();
-        return terms.every((t) => hay.includes(t));
-      })
+    ? presets.filter((p) => terms.every((t) => `${p.id || ''} ${p.label || ''} ${p.group || ''} ${p.region || ''} ${p.note || ''} ${p.baseUrl || ''} ${(p.models || []).join(' ')} ${p.defaultModel || ''}`.toLowerCase().includes(t)))
     : presets;
-
-  const tile = (p) => {
-    const regionTag = p.region === 'china' ? '<span class="preset-region">CN</span>' : '';
-    return `<button type="button" class="preset-tile" data-preset="${escHtml(p.id)}" aria-pressed="${p.id === cleanSelected}" title="${escHtml(p.note || p.baseUrl || p.label)}"><span>${escHtml(p.label)}</span>${regionTag}</button>`;
-  };
-  const renderGroup = (label, items) =>
-    items.length
-      ? `<fieldset class="preset-group"><legend>${escHtml(label)} <span class="mono-meta">${items.length}</span></legend><div class="preset-group-grid">${items.map(tile).join('')}</div></fieldset>`
-      : '';
-
-  const buckets = new Map(PRESET_GROUPS.map((g) => [g.id, []]));
-  for (const p of filtered) {
-    const key = presetGroupOf(p);
-    (buckets.get(key) || buckets.get('other')).push(p);
-  }
-  const hasCustom = presets.some((p) => p.id === 'custom');
-  const groupsHtml = PRESET_GROUPS.map((g) => renderGroup(g.label, buckets.get(g.id) || [])).join('');
-  const fallbackCustom = !hasCustom && !terms.length ? `<div class="preset-group-grid">${tile({ id: '', label: 'Custom endpoint' })}</div>` : '';
-  const emptyHtml =
-    terms.length && !filtered.length
-      ? `<div class="preset-empty mono-meta"><span>No providers match "${escHtml(query)}".</span> <button type="button" class="btn-secondary btn-xs" data-clear-preset-filter="1">Clear filter</button></div>`
-      : '';
-
+  const tile = (p) => btnHtml('preset-tile', `data-preset="${esc(p.id)}" aria-pressed="${p.id === cleanSelected}" title="${esc(p.note || p.baseUrl || p.label)}"`, `<span>${esc(p.label)}</span>${p.region === 'china' ? '<span class="preset-region">CN</span>' : ''}`);
+  const buckets = new Map(PRESET_GROUPS.map(([id]) => [id, []]));
+  for (const p of filtered) (buckets.get(presetGroupOf(p)) || buckets.get('other')).push(p);
+  const groupsHtml = PRESET_GROUPS.map(([id, label]) => {
+    const items = buckets.get(id) || [];
+    return items.length ? `<fieldset class="preset-group"><legend>${esc(label)} ${metaSpan(items.length)}</legend><div class="preset-group-grid">${items.map(tile).join('')}</div></fieldset>` : '';
+  }).join('');
+  const fallbackCustom = !presets.some((p) => p.id === 'custom') && !terms.length ? `<div class="preset-group-grid">${tile({ id: '', label: 'Custom endpoint' })}</div>` : '';
+  const emptyHtml = terms.length && !filtered.length
+    ? `<div class="preset-empty mono-meta"><span>No providers match "${esc(query)}".</span> ${btnHtml('btn-secondary btn-xs', 'data-clear-preset-filter="1"', 'Clear filter')}</div>`
+    : '';
   const gallery = $('acPresetTiles');
   const restoreFocus = gallery.contains(document.activeElement);
   gallery.innerHTML = groupsHtml + fallbackCustom + emptyHtml;
@@ -1358,8 +907,7 @@ function presetCommandLine(p) {
   if (typeof p.commandLine === 'string' && p.commandLine.trim()) return p.commandLine.trim();
   if (Array.isArray(p.fullCommand) && p.fullCommand.length) return p.fullCommand.join(' ');
   if (Array.isArray(p.command)) return p.command.join(' ');
-  const args = Array.isArray(p.args) ? p.args.filter((a) => a && a !== '<prompt>') : [];
-  return [p.command || p.cmd, ...args].filter(Boolean).join(' ');
+  return [p.command || p.cmd, ...(Array.isArray(p.args) ? p.args.filter((a) => a && a !== '<prompt>') : [])].filter(Boolean).join(' ');
 }
 
 function isCliPresetDetected(p) {
@@ -1368,46 +916,25 @@ function isCliPresetDetected(p) {
   if (p.detected && typeof p.detected === 'object' && 'found' in p.detected) return Boolean(p.detected.found);
   if (typeof p.installed === 'boolean') return p.installed;
   const cmd = String(Array.isArray(p.command) ? p.command[0] : p.command || '').toLowerCase();
-  if (!cmd) return false;
   const provId = p.provider && p.provider !== 'acp' ? p.provider : '';
-  return (rs.info?.providers || []).some(
-    (prov) => prov.detected?.found && ((provId && prov.id === provId) || String(prov.command || '').toLowerCase() === cmd),
-  );
+  return Boolean(cmd) && (rs.info?.providers || []).some((prov) => prov.detected?.found && ((provId && prov.id === provId) || String(prov.command || '').toLowerCase() === cmd));
 }
 
 function renderAcpPresetChips() {
-  const box = $('acAcpPresetBox');
-  const chipsEl = $('acAcpPresetChips');
-  const noteEl = $('acAcpPresetNote');
+  const [box, chipsEl, noteEl] = [$('acAcpPresetBox'), $('acAcpPresetChips'), $('acAcpPresetNote')];
   if (!box || !chipsEl) return;
-  const acpList = Array.isArray(rs.presets?.acpPresets) ? rs.presets.acpPresets : [];
-  const cliList = Array.isArray(rs.presets?.cliPresets) ? rs.presets.cliPresets : [];
-  if (!acpList.length && !cliList.length) {
-    box.classList.add('hidden');
-    chipsEl.innerHTML = '';
-    if (noteEl) noteEl.textContent = '';
-    return;
-  }
-  const currentCmd = $('acCommand')?.value?.trim() || '';
-  const chipHtml = (p, kind) => {
-    const cmdLine = presetCommandLine(p);
-    const active = Boolean(currentCmd && cmdLine && currentCmd === cmdLine);
-    const detected = isCliPresetDetected(p);
-    const tip = [p.vendor ? `${p.label} (${p.vendor})` : p.label, cmdLine, p.note, p.install ? `Install: ${p.install}` : ''].filter(Boolean).join(' · ');
-    return `<button type="button" class="acp-preset-chip${detected ? ' is-detected' : ''}" data-acp-preset-kind="${escHtml(kind)}" data-acp-preset-id="${escHtml(p.id)}" aria-pressed="${active}" title="${escHtml(tip)}">
-      ${detected ? '<span class="acp-preset-dot" aria-hidden="true"></span>' : ''}
-      <span>${escHtml(p.label)}</span>
-    </button>`;
-  };
-  const acpGroup = acpList.length
-    ? `<div class="acp-preset-group"><span class="acp-preset-group-label">ACP v1 CLIs</span><div class="acp-preset-row">${acpList.map((p) => chipHtml(p, 'acp')).join('')}</div></div>`
+  const [acpList, cliList] = [Array.isArray(rs.presets?.acpPresets) ? rs.presets.acpPresets : [], Array.isArray(rs.presets?.cliPresets) ? rs.presets.cliPresets : []];
+  if (!acpList.length && !cliList.length) { box.classList.add('hidden'); chipsEl.innerHTML = ''; if (noteEl) noteEl.textContent = ''; return; }
+  const currentCmd = trimVal('acCommand');
+  const groupHtml = (list, label, kind) => list.length
+    ? `<div class="acp-preset-group"><span class="acp-preset-group-label">${label}</span><div class="acp-preset-row">${list.map((p) => {
+        const [cmdLine, detected] = [presetCommandLine(p), isCliPresetDetected(p)];
+        const tip = [p.vendor ? `${p.label} (${p.vendor})` : p.label, cmdLine, p.note, p.install ? `Install: ${p.install}` : ''].filter(Boolean).join(' · ');
+        return btnHtml(`acp-preset-chip${detected ? ' is-detected' : ''}`, `data-acp-preset-kind="${esc(kind)}" data-acp-preset-id="${esc(p.id)}" aria-pressed="${Boolean(currentCmd && cmdLine && currentCmd === cmdLine)}" title="${esc(tip)}"`, `${detected ? '<span class="acp-preset-dot" aria-hidden="true"></span>' : ''}<span>${esc(p.label)}</span>`);
+      }).join('')}</div></div>`
     : '';
-  const cliGroup = cliList.length
-    ? `<div class="acp-preset-group"><span class="acp-preset-group-label">Native Headless CLIs</span><div class="acp-preset-row">${cliList.map((p) => chipHtml(p, 'cli')).join('')}</div></div>`
-    : '';
-  chipsEl.innerHTML = acpGroup + cliGroup;
+  chipsEl.innerHTML = groupHtml(acpList, 'ACP v1 CLIs', 'acp') + groupHtml(cliList, 'Native Headless CLIs', 'cli');
   box.classList.remove('hidden');
-
   if (noteEl) {
     const matched = [...acpList, ...cliList].find((p) => presetCommandLine(p) === currentCmd);
     noteEl.textContent = matched
@@ -1416,39 +943,30 @@ function renderAcpPresetChips() {
   }
 }
 
-let probeVersion = 0;
-
-function resetProviderTest() {
-  ++probeVersion;
-  const result = $('acTestResult');
-  result.textContent = '';
-  result.className = 'test-result';
-}
+function resetProviderTest() { ++probeVersion; const r = $('acTestResult'); r.textContent = ''; r.className = 'test-result'; }
 
 function applyPreset(id, cfg = {}) {
   resetProviderTest();
-  $('acKeyValue').value = '';
-  $('acKeyEnv').value = cfg.apiKeyEnv || '';
   const p = presetFor(id);
   const cleanId = p?.id || '';
   renderPresetTiles(cleanId);
-  const urls = p?.baseUrl ? [{ label: p.label, baseUrl: p.baseUrl }, ...(p.altBaseUrls || [])] : [...(p?.altBaseUrls || [])];
-  const current = cfg.baseUrl || p?.baseUrl || (cleanId === 'custom' ? '' : $('acBaseUrl').value);
-  const opts = urls.map((u) => `<option value="${escHtml(u.baseUrl)}">${escHtml(u.label)} · ${escHtml(u.baseUrl)}</option>`);
-  if (current && !urls.some((u) => u.baseUrl === current)) opts.push(`<option value="${escHtml(current)}">${escHtml(current)}</option>`);
+  const urls = [...(p?.baseUrl ? [{ label: p.label, baseUrl: p.baseUrl }] : []), ...(p?.altBaseUrls || [])];
+  const current = cfg.baseUrl || p?.baseUrl || (cleanId === 'custom' ? '' : val('acBaseUrl'));
+  const opts = urls.map((u) => optHtml(u.baseUrl, `${u.label} · ${u.baseUrl}`));
+  if (current && !urls.some((u) => u.baseUrl === current)) opts.push(optHtml(current, current));
   opts.push('<option value="__custom">Other URL…</option>');
   $('acBaseAlt').innerHTML = opts.join('');
-  $('acBaseAlt').value = current || '__custom';
-  $('acBaseUrl').value = current || '';
-  $('acBaseUrlWrap').classList.toggle('hidden', $('acBaseAlt').value !== '__custom' && Boolean(p?.baseUrl));
-  const models = [...new Set([p?.defaultModel, ...(p?.models || [])].filter(Boolean))];
-  $('acModelList').innerHTML = models.map((m) => `<option value="${escHtml(m)}"></option>`).join('');
-  if (!cfg.model && models.length && !$('acModel').value) $('acModel').value = p?.defaultModel || models[0];
-  $('acPresetNote').textContent = [p?.note, p?.baseUrl ? `Models checked ${rs.presets?.checked || 'recently'}; Detect models asks the server for its current list.` : 'Any OpenAI-compatible endpoint: base URL ending in /v1 (or the provider\'s equivalent).'].filter(Boolean).join(' ');
   const isLocal = p?.group === 'local' || p?.isLocal === true;
-  const keyMode = cfg.apiKeyRef ? 'keychain' : cfg.apiKeyEnv ? 'env' : isLocal ? 'none' : 'keychain';
-  $('acKeyMode').value = keyMode;
-  $('acKeyName').value = cfg.apiKeyRef ? cfg.apiKeyRef.slice(9) : (p?.id && p.id !== 'custom' ? p.id : '');
+  setVals([
+    ['acKeyValue', ''], ['acKeyEnv', cfg.apiKeyEnv || ''], ['acBaseAlt', current || '__custom'], ['acBaseUrl', current || ''],
+    ['acKeyMode', cfg.apiKeyRef ? 'keychain' : cfg.apiKeyEnv ? 'env' : isLocal ? 'none' : 'keychain'],
+    ['acKeyName', cfg.apiKeyRef ? cfg.apiKeyRef.slice(9) : p?.id && p.id !== 'custom' ? p.id : ''],
+  ]);
+  show('acBaseUrlWrap', val('acBaseAlt') === '__custom' || !p?.baseUrl);
+  const models = [...new Set([p?.defaultModel, ...(p?.models || [])].filter(Boolean))];
+  $('acModelList').innerHTML = models.map((m) => optHtml(m)).join('');
+  if (!cfg.model && models.length && !val('acModel')) setVal('acModel', p?.defaultModel || models[0]);
+  $('acPresetNote').textContent = [p?.note, p?.baseUrl ? `Models checked ${rs.presets?.checked || 'recently'}; Detect models asks the server for its current list.` : "Any OpenAI-compatible endpoint: base URL ending in /v1 (or the provider's equivalent)."].filter(Boolean).join(' ');
   const keyEnv = p?.keyEnv || p?.envKey || '';
   if (!cfg.apiKeyEnv && keyEnv) $('acKeyEnv').placeholder = keyEnv;
   rs.preset = cleanId;
@@ -1457,190 +975,108 @@ function applyPreset(id, cfg = {}) {
 }
 
 function syncKeyMode() {
-  const mode = $('acKeyMode').value;
-  $('acKeychainRow').classList.toggle('hidden', mode !== 'keychain');
-  $('acKeyEnvWrap').classList.toggle('hidden', mode !== 'env');
-  const known = (rs.keys || []).some((k) => k.name === $('acKeyName').value.trim());
-  $('acKeyHint').textContent =
-    mode === 'keychain'
-      ? known
-        ? `Key "${$('acKeyName').value.trim()}" is saved in ${rs.presets?.keyStore || 'the keychain'}. Paste a new one to replace it.`
-        : `Paste the key and press Save key. It goes to ${rs.presets?.keyStore || 'the OS keychain'} and is never shown again.`
-      : mode === 'env'
-        ? 'Name of an environment variable set before Agent Hub starts.'
-        : 'Local servers usually need no key.';
+  const mode = val('acKeyMode');
+  setVis([['acKeychainRow', mode === 'keychain'], ['acKeyEnvWrap', mode === 'env']]);
+  const keyName = trimVal('acKeyName');
+  const known = (rs.keys || []).some((k) => k.name === keyName);
+  $('acKeyHint').textContent = mode === 'keychain'
+    ? known
+      ? `Key "${keyName}" is saved in ${rs.presets?.keyStore || 'the keychain'}. Paste a new one to replace it.`
+      : `Paste the key and press Save key. It goes to ${rs.presets?.keyStore || 'the OS keychain'} and is never shown again.`
+    : mode === 'env' ? 'Name of an environment variable set before Agent Hub starts.' : 'Local servers usually need no key.';
 }
-
-async function loadKeys() {
-  try {
-    rs.keys = (await api('/api/runner/keys')).keys || [];
-  } catch {
-    rs.keys = [];
-  }
-}
-
+const loadKeys = () => api('/api/runner/keys').then((r) => { rs.keys = r.keys || []; }).catch(() => { rs.keys = []; });
 function byoKeyFields() {
-  const mode = $('acKeyMode').value;
-  if (mode === 'keychain') return { apiKeyRef: `keychain:${$('acKeyName').value.trim()}`, apiKeyEnv: '' };
-  if (mode === 'env') return { apiKeyEnv: $('acKeyEnv').value.trim(), apiKeyRef: '' };
-  return { apiKeyEnv: '', apiKeyRef: '' };
+  const mode = val('acKeyMode');
+  return mode === 'keychain' ? { apiKeyRef: `keychain:${trimVal('acKeyName')}`, apiKeyEnv: '' }
+    : mode === 'env' ? { apiKeyEnv: trimVal('acKeyEnv'), apiKeyRef: '' }
+      : { apiKeyEnv: '', apiKeyRef: '' };
 }
 
 function bindByo() {
-  for (const id of ['acBaseUrl', 'acModel', 'acKeyName', 'acKeyValue', 'acKeyEnv']) {
-    $(id).addEventListener('input', resetProviderTest);
-  }
-  $('agentsDialog').addEventListener('close', () => {
-    $('acKeyValue').value = '';
-    rs.presetFilter = '';
-    if ($('acPresetSearch')) $('acPresetSearch').value = '';
-    resetProviderTest();
-  });
-  $('acPresetSearch')?.addEventListener('input', (e) => {
-    rs.presetFilter = e.target.value || '';
-    renderPresetTiles(rs.preset || '');
-  });
-  $('acPresetTiles').addEventListener('click', (e) => {
-    if (e.target.closest('[data-clear-preset-filter]')) {
-      rs.presetFilter = '';
-      if ($('acPresetSearch')) {
-        $('acPresetSearch').value = '';
-        $('acPresetSearch').focus();
-      }
-      renderPresetTiles(rs.preset || '');
-      return;
-    }
-    const t = e.target.closest('[data-preset]');
-    if (!t) return;
-    if (t.dataset.preset === rs.preset && t.dataset.preset !== 'custom') return;
-    const prevPreset = presetFor(rs.preset);
-    const nextPreset = presetFor(t.dataset.preset);
-    const prevModel = $('acModel').value.trim();
-    const prevKnownModels = new Set([prevPreset?.defaultModel, ...(prevPreset?.models || [])].filter(Boolean));
-    const nextModels = [...new Set([nextPreset?.defaultModel, ...(nextPreset?.models || [])].filter(Boolean))];
-    const nextIsLocalOrCustom =
-      nextPreset?.group === 'local' ||
-      nextPreset?.isLocal === true ||
-      nextPreset?.id === 'custom' ||
-      !nextModels.length;
-    if (nextIsLocalOrCustom) {
-      // Preserve user-entered model names when clicking local/custom presets like Ollama / LM Studio / llama.cpp.
-      if (!prevModel && nextPreset?.defaultModel) $('acModel').value = nextPreset.defaultModel;
-      else if (prevModel && prevKnownModels.has(prevModel) && nextPreset?.defaultModel) $('acModel').value = nextPreset.defaultModel;
-    } else if (!prevModel || prevKnownModels.has(prevModel)) {
-      $('acModel').value = '';
-    }
-    applyPreset(t.dataset.preset, {});
-  });
-  $('acHubTools')?.addEventListener('change', () => {
-    syncByoCapBadge();
-  });
-  $('acCommand')?.addEventListener('input', () => {
-    if ($('acProvider')?.value === 'acp') renderAcpPresetChips();
-  });
-  $('acAcpPresetChips')?.addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-acp-preset-id]');
-    if (!chip) return;
-    const kind = chip.dataset.acpPresetKind;
-    const id = chip.dataset.acpPresetId;
-    const list = kind === 'cli' ? (rs.presets?.cliPresets || []) : (rs.presets?.acpPresets || []);
-    const p = list.find((item) => item.id === id);
-    if (!p) return;
-    if (kind === 'cli' && p.provider && p.provider !== 'acp' && provider(p.provider) && !rs.editingId) {
-      $('acProvider').value = p.provider;
-      $('acModel').value = '';
-      applyProviderToForm(p.provider, {});
-      showToast(`Selected ${p.label} native CLI runner`, 'info', 2200);
-      return;
-    }
-    const cmdLine = presetCommandLine(p);
-    if (cmdLine) $('acCommand').value = cmdLine;
-    if (p.envKey && !$('acKeyEnv').value) $('acKeyEnv').placeholder = p.envKey;
-    renderAcpPresetChips();
-    $('acCommand').focus();
-  });
-  $('acBaseAlt').addEventListener('change', () => {
-    resetProviderTest();
-    const v = $('acBaseAlt').value;
-    $('acBaseUrlWrap').classList.toggle('hidden', v !== '__custom');
-    if (v !== '__custom') $('acBaseUrl').value = v;
-    else $('acBaseUrl').focus();
-  });
-  $('acKeyMode').addEventListener('change', () => {
-    resetProviderTest();
-    $('acKeyValue').value = '';
-    syncKeyMode();
-  });
-  $('acKeyName').addEventListener('input', syncKeyMode);
-  $('acAgyAccount').addEventListener('change', () => renderTermsBox($('acProvider').value));
-  $('acSaveKey').addEventListener('click', async () => {
-    resetProviderTest();
-    const preset = rs.preset;
-    const name = $('acKeyName').value.trim();
-    const value = $('acKeyValue').value;
-    if (!name || !value) {
-      $('acKeyHint').textContent = 'Give the key a name and paste the key.';
-      return;
-    }
-    try {
-      await api(`/api/runner/keys/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify({ value, provider: rs.preset || 'custom' }) });
-      if (rs.preset === preset && $('acKeyName').value.trim() === name && $('acKeyValue').value === value) {
-        $('acKeyValue').value = '';
-        resetProviderTest();
-      }
-      await loadKeys();
-      syncKeyMode();
-      showToast(`Key "${name}" saved to ${rs.presets?.keyStore || 'the keychain'}`, 'success');
-    } catch (err) {
-      $('acKeyHint').textContent = err.message;
-    }
-  });
   const probe = async (kind) => {
     const version = ++probeVersion;
     const out = $('acTestResult');
-    out.className = 'test-result';
-    if ($('acKeyMode').value === 'keychain' && $('acKeyValue').value) {
-      out.textContent = 'Save the new key before testing this connection.';
-      return;
-    }
-    out.textContent = kind === 'test' ? 'Testing…' : 'Asking for models…';
+    const setRes = (cls, msg) => { out.className = cls ? `test-result ${cls}` : 'test-result'; out.textContent = msg; };
+    if (val('acKeyMode') === 'keychain' && val('acKeyValue')) return setRes('', 'Save the new key before testing this connection.');
+    setRes('', kind === 'test' ? 'Testing…' : 'Asking for models…');
     try {
-      const body = { baseUrl: $('acBaseUrl').value.trim(), model: $('acModel').value.trim(), ...byoKeyFields() };
+      const body = { baseUrl: trimVal('acBaseUrl'), model: trimVal('acModel'), ...byoKeyFields() };
       if (!body.apiKeyRef) delete body.apiKeyRef;
       if (!body.apiKeyEnv) delete body.apiKeyEnv;
-      const r = await api(`/api/runner/providers/${kind === 'test' ? 'test' : 'models'}`, { method: 'POST', body: JSON.stringify(body) });
+      const r = await jsonApi(`/api/runner/providers/${kind}`, 'POST', body);
       if (version !== probeVersion) return;
       if (kind === 'models') {
-        if (r.models?.length) {
-          $('acModelList').innerHTML = r.models.map((m) => `<option value="${escHtml(m)}"></option>`).join('');
-          out.className = 'test-result ok';
-          out.textContent = `${r.models.length} models found: pick one in Model.`;
-        } else {
-          out.className = 'test-result bad';
-          out.textContent = `No model list: ${r.error || 'empty'}. Type the model id.`;
-        }
-        return;
-      }
-      if (r.ok) {
-        out.className = 'test-result ok';
-        const capText = $('acHubTools')?.checked ? 'Hub tools enabled' : 'chat only';
-        out.textContent = `Connected: the model replied "${r.reply}" in ${r.ms} ms (${capText}).`;
+        const ok = Boolean(r.models?.length);
+        if (ok) $('acModelList').innerHTML = r.models.map((m) => optHtml(m)).join('');
+        setRes(ok ? 'ok' : 'bad', ok ? `${r.models.length} models found: pick one in Model.` : `No model list: ${r.error || 'empty'}. Type the model id.`);
       } else {
-        out.className = 'test-result bad';
-        out.textContent = `${r.blocked ? 'Not allowed' : 'Failed'}: ${r.error}`;
+        setRes(r.ok ? 'ok' : 'bad', r.ok ? `Connected: the model replied "${r.reply}" in ${r.ms} ms (${$('acHubTools')?.checked ? 'Hub tools enabled' : 'chat only'}).` : `${r.blocked ? 'Not allowed' : 'Failed'}: ${r.error}`);
       }
-    } catch (err) {
-      if (version !== probeVersion) return;
-      out.className = 'test-result bad';
-      out.textContent = err.message;
-    }
+    } catch (err) { if (version === probeVersion) setRes('bad', err.message); }
   };
-  $('acTestConn').addEventListener('click', () => probe('test'));
-  $('acDetectModels').addEventListener('click', () => probe('models'));
-}
 
-function provider(id) {
-  return rs.info?.providers.find((p) => p.id === id) || null;
+  for (const id of ['acBaseUrl', 'acModel', 'acKeyName', 'acKeyValue', 'acKeyEnv']) onEl(id, 'input', resetProviderTest);
+  bindEvents([
+    ['agentsDialog', 'close', () => { setVals([['acKeyValue', ''], ['acPresetSearch', '']]); rs.presetFilter = ''; resetProviderTest(); }],
+    ['acPresetSearch', 'input', (e) => { rs.presetFilter = e.target.value || ''; renderPresetTiles(rs.preset || ''); }],
+    ['acPresetTiles', 'click', (e) => {
+      if (e.target.closest('[data-clear-preset-filter]')) {
+        rs.presetFilter = ''; setVal('acPresetSearch', ''); $('acPresetSearch')?.focus(); return renderPresetTiles(rs.preset || '');
+      }
+      const t = e.target.closest('[data-preset]');
+      if (!t || (t.dataset.preset === rs.preset && t.dataset.preset !== 'custom')) return;
+      const [prev, next, prevModel] = [presetFor(rs.preset), presetFor(t.dataset.preset), trimVal('acModel')];
+      const prevKnown = new Set([prev?.defaultModel, ...(prev?.models || [])].filter(Boolean));
+      const nextModels = [...new Set([next?.defaultModel, ...(next?.models || [])].filter(Boolean))];
+      const localOrCustom = next?.group === 'local' || next?.isLocal === true || next?.id === 'custom' || !nextModels.length;
+      if (localOrCustom) { if ((!prevModel || prevKnown.has(prevModel)) && next?.defaultModel) setVal('acModel', next.defaultModel); }
+      else if (!prevModel || prevKnown.has(prevModel)) setVal('acModel', '');
+      applyPreset(t.dataset.preset, {});
+    }],
+    ['acHubTools', 'change', syncByoCapBadge],
+    ['acCommand', 'input', () => { if (val('acProvider') === 'acp') renderAcpPresetChips(); }],
+    ['acAcpPresetChips', 'click', (e) => {
+      const chip = e.target.closest('[data-acp-preset-id]');
+      if (!chip) return;
+      const kind = chip.dataset.acpPresetKind;
+      const p = (kind === 'cli' ? rs.presets?.cliPresets : rs.presets?.acpPresets)?.find((item) => item.id === chip.dataset.acpPresetId);
+      if (!p) return;
+      if (kind === 'cli' && p.provider && p.provider !== 'acp' && provider(p.provider) && !rs.editingId) {
+        setVals([['acProvider', p.provider], ['acModel', '']]);
+        applyProviderToForm(p.provider, {});
+        return showToast(`Selected ${p.label} native CLI runner`, 'info', 2200);
+      }
+      const cmdLine = presetCommandLine(p);
+      if (cmdLine) setVal('acCommand', cmdLine);
+      if (p.envKey && !val('acKeyEnv')) $('acKeyEnv').placeholder = p.envKey;
+      renderAcpPresetChips();
+      $('acCommand').focus();
+    }],
+    ['acBaseAlt', 'change', () => {
+      resetProviderTest();
+      const v = val('acBaseAlt');
+      show('acBaseUrlWrap', v === '__custom');
+      if (v !== '__custom') setVal('acBaseUrl', v); else $('acBaseUrl').focus();
+    }],
+    ['acKeyMode', 'change', () => { resetProviderTest(); setVal('acKeyValue', ''); syncKeyMode(); }],
+    ['acKeyName', 'input', syncKeyMode],
+    ['acAgyAccount', 'change', () => renderTermsBox(val('acProvider'))],
+    ['acSaveKey', 'click', async () => {
+      resetProviderTest();
+      const [preset, name, value] = [rs.preset, trimVal('acKeyName'), val('acKeyValue')];
+      if (!name || !value) { $('acKeyHint').textContent = 'Give the key a name and paste the key.'; return; }
+      try {
+        await jsonApi(`/api/runner/keys/${encodeURIComponent(name)}`, 'PUT', { value, provider: rs.preset || 'custom' });
+        if (rs.preset === preset && trimVal('acKeyName') === name && val('acKeyValue') === value) { setVal('acKeyValue', ''); resetProviderTest(); }
+        await loadKeys();
+        syncKeyMode();
+        showToast(`Key "${name}" saved to ${rs.presets?.keyStore || 'the keychain'}`, 'success');
+      } catch (err) { $('acKeyHint').textContent = err.message; }
+    }],
+    ['acTestConn', 'click', () => probe('test')],
+    ['acDetectModels', 'click', () => probe('models')],
+  ]);
 }
 
 async function openAgentsDialog(agentId = null, quickProvider = null) {
@@ -1650,203 +1086,105 @@ async function openAgentsDialog(agentId = null, quickProvider = null) {
   $('agentsDialog').showModal();
   try {
     rs.ctx?.refreshUsageTelemetry?.();
-    if (!rs.info) {
-      $('providerStrip').innerHTML = '<span class="mono-meta">Detecting installed AI tools…</span>';
-      await loadProviders();
-    }
+    if (!rs.info) { $('providerStrip').innerHTML = metaSpan('Detecting installed AI tools…'); await loadProviders(); }
     await loadKeys();
     renderProviderStrip();
     renderManagedList();
-    if (quickProvider) {
-      fillForm(null, quickProvider);
-    } else {
-      const existing = agentId ? rs.agents.find((a) => a.config.id === agentId) : rs.agents[0];
-      fillForm(existing ? existing.config : null);
-    }
-    $('newAgentBtn').disabled = false;
-    $('agentConfigForm').inert = false;
-  } catch (err) {
-    $('providerStrip').innerHTML = `<span class="form-error">${escHtml(err.message)}</span>`;
-    $('newAgentBtn').disabled = false;
-    $('agentConfigForm').inert = false;
-  }
+    fillForm(quickProvider ? null : (agentId ? findAgent(agentId) : rs.agents[0])?.config || null, quickProvider);
+  } catch (err) { $('providerStrip').innerHTML = `<span class="form-error">${esc(err.message)}</span>`; }
+  finally { $('newAgentBtn').disabled = false; $('agentConfigForm').inert = false; }
 }
 
 function renderProviderStrip() {
-  const shortNames = {
-    claude: 'Claude Code',
-    codex: 'Codex CLI',
-    antigravity: 'Antigravity (agy)',
-    omp: 'Oh My Pi',
-    acp: 'ACP CLI',
-    'openai-compat': 'BYO / Local API',
-    qwen: 'Qwen Code',
-    kimi: 'Kimi Code',
-    codebuddy: 'CodeBuddy',
-    qoder: 'Qoder CLI',
-    iflow: 'iFlow CLI',
-    grok: 'Grok CLI',
-  };
-  const chips = rs.info.providers
-    .filter((p) => !p.command || p.detected?.found)
-    .map((p) => {
-      const d = p.detected || {};
-      const state = !p.command ? 'byo' : d.found ? 'found' : 'missing';
-      const ver = d.version ? d.version.replace(/\(.*\)/, '').trim() : '';
-      const tip = [p.label, ver, p.notes].filter(Boolean).join(' · ');
-      return `<button type="button" class="provider-pill provider-${state}" data-quick-provider="${escHtml(p.id)}" title="${escHtml(tip)}">
-        <span class="provider-pill-dot" aria-hidden="true"></span>
-        <span>${escHtml(shortNames[p.id] || p.label)}</span>
-      </button>`;
-    })
-    .join('');
-  $('providerStrip').innerHTML = `<span class="provider-strip-label mono-meta">Quick add</span>${chips}<button type="button" class="ghost-icon-btn" data-refresh-providers="1" title="Detect installed tools again" aria-label="Detect installed tools again">${iconSvg('refresh')}</button>`;
+  const chips = rs.info.providers.filter((p) => !p.command || p.detected?.found).map((p) => {
+    const d = p.detected || {};
+    const state = !p.command ? 'byo' : d.found ? 'found' : 'missing';
+    const tip = [p.label, d.version ? d.version.replace(/\(.*\)/, '').trim() : '', p.notes].filter(Boolean).join(' · ');
+    return btnHtml(`provider-pill provider-${state}`, `data-quick-provider="${esc(p.id)}" title="${esc(tip)}"`, `<span class="provider-pill-dot" aria-hidden="true"></span><span>${esc(PROVIDER_SHORT_NAMES[p.id] || p.label)}</span>`);
+  }).join('');
+  $('providerStrip').innerHTML = `${metaSpan('Quick add', 'provider-strip-label')}${chips}${btnHtml('ghost-icon-btn', 'data-refresh-providers="1" title="Detect installed tools again" aria-label="Detect installed tools again"', iconSvg('refresh'))}`;
 }
+
+const yoloLeft = (c) => (c.approvalMode === 'yolo' && c.yoloExpiresAt ? ` (${Math.max(0, Math.round((Date.parse(c.yoloExpiresAt) - Date.now()) / 60000))} min left)` : '');
 
 function renderManagedList() {
   const list = $('managedAgentList');
-  if (!rs.agents.length) {
-    list.innerHTML = `<div class="empty-state compact"><p>No agents yet. Pick a detected tool above to add one in one click.</p></div>`;
-    return;
-  }
-  list.innerHTML = rs.agents
-    .map(({ config: c, state: s }) => {
-      const active = c.id === rs.editingId;
-      const isBudgetPaused = s.status === 'budget_paused' || Boolean(s.budget_paused);
-      const statusBadge = isBudgetPaused
-        ? '<span class="tag-pill sev-medium budget-paused-pill">Budget paused</span>'
-        : `<span class="tag-pill">${escHtml(s.status === 'awaiting_approval' ? 'approval' : s.status)}</span>`;
-      const capMeta = c.maxBudgetUsd > 0 ? ` · $${Number(c.maxBudgetUsd).toFixed(2)} cap` : '';
-      return `<button type="button" class="managed-row ${agentHueClass(c.id)} ${active ? 'active' : ''}" data-edit-agent="${escHtml(c.id)}">
-        ${avatar({ id: c.id }, c, isBudgetPaused ? 'budget_paused' : s.status === 'running' ? 'working' : s.status, rs.ctx.state.publicConfig.defaultHuman)}
-        <span class="managed-row-main">
-          <span class="managed-row-title">@${escHtml(c.id)} <span class="mono-meta">role @${escHtml(c.role)} · ${escHtml(provider(c.provider)?.label || c.provider)}</span></span>
-          <span class="agent-origins">${agentBadges({ id: c.id }, c, rs.ctx.state.publicConfig.defaultHuman)}</span>
-          <span class="mono-meta">${escHtml(c.model || 'default')}${c.effort ? ` · ${escHtml(c.effort)}` : ''} · ${escHtml(MODE_LABELS[c.approvalMode] || c.approvalMode)}${yoloLeft(c)}${capMeta}${s.queue ? ` · ${s.queue} queued` : ''}</span>
-        </span>
-        ${s.terms?.block ? '<span class="terms-flag" title="Blocked by the provider\'s terms; open to see why">blocked</span>' : ''}
-        ${statusBadge}
-      </button>`;
-    })
-    .join('');
+  if (!rs.agents.length) { list.innerHTML = '<div class="empty-state compact"><p>No agents yet. Pick a detected tool above to add one in one click.</p></div>'; return; }
+  const human = defaultHuman();
+  list.innerHTML = rs.agents.map(({ config: c, state: s }) => {
+    const isBudgetPaused = s.status === 'budget_paused' || Boolean(s.budget_paused);
+    const statusBadge = isBudgetPaused ? pill('Budget paused', 'sev-medium budget-paused-pill') : pill(s.status === 'awaiting_approval' ? 'approval' : s.status);
+    const capMeta = c.maxBudgetUsd > 0 ? ` · $${Number(c.maxBudgetUsd).toFixed(2)} cap` : '';
+    const subMeta = `${c.model || 'default'}${c.effort ? ` · ${c.effort}` : ''} · ${MODE_LABELS[c.approvalMode] || c.approvalMode}${yoloLeft(c)}${capMeta}${s.queue ? ` · ${s.queue} queued` : ''}`;
+    return btnHtml(
+      `managed-row ${agentHueClass(c.id)} ${c.id === rs.editingId ? 'active' : ''}`, `data-edit-agent="${esc(c.id)}"`,
+      `${avatar({ id: c.id }, c, isBudgetPaused ? 'budget_paused' : s.status === 'running' ? 'working' : s.status, human)}`
+      + `<span class="managed-row-main"><span class="managed-row-title">@${esc(c.id)} ${metaSpan(`role @${c.role} · ${provider(c.provider)?.label || c.provider}`)}</span>`
+      + `<span class="agent-origins">${agentBadges({ id: c.id }, c, human)}</span>${metaSpan(subMeta)}</span>`
+      + `${s.terms?.block ? '<span class="terms-flag" title="Blocked by the provider\'s terms; open to see why">blocked</span>' : ''}${statusBadge}`,
+    );
+  }).join('');
 }
 
-function yoloLeft(c) {
-  if (c.approvalMode !== 'yolo' || !c.yoloExpiresAt) return '';
-  const mins = Math.max(0, Math.round((Date.parse(c.yoloExpiresAt) - Date.now()) / 60000));
-  return ` (${mins} min left)`;
-}
-
-let handleTimer = 0;
 async function checkHandleField() {
   const hint = $('acIdHint');
-  const handle = $('acId').value.trim().toLowerCase().replace(/^@/, '');
-  if (rs.editingId || !handle) {
-    hint.textContent = '';
-    hint.className = 'field-hint mono-meta';
-    return null;
-  }
+  const handle = cleanHandle(val('acId'));
+  if (rs.editingId || !handle) { hint.textContent = ''; hint.className = 'field-hint mono-meta'; return null; }
   try {
-    const r = await api(`/api/runner/handles/${encodeURIComponent(handle)}?base=${encodeURIComponent($('acRole').value.trim() || handle)}`);
+    const r = await api(`/api/runner/handles/${encodeURIComponent(handle)}?base=${encodeURIComponent(trimVal('acRole') || handle)}`);
     hint.textContent = r.free ? `@${r.handle} is free` : `${r.detail}. Try @${r.suggestion}`;
     hint.className = `field-hint mono-meta ${r.free ? 'hint-ok' : 'hint-bad'}`;
-    // A retired name can be reused explicitly, always with a fresh identity.
-    $('acReclaimWrap').classList.toggle('hidden', r.kind !== 'retired');
-    if (r.kind !== 'retired') $('acReclaim').checked = false;
+    show('acReclaimWrap', r.kind === 'retired');
+    if (r.kind !== 'retired') setChk('acReclaim', false);
     return r;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 function setOptions(select, values, current, wrapId = null) {
   select.disabled = values.length <= 1;
-  select.replaceChildren(...values.map((value) => {
-    const label = OPTION_LABELS[value] ?? value.charAt(0).toUpperCase() + value.slice(1);
-    return new Option(select.disabled ? `${label} (fixed)` : label, value);
+  select.replaceChildren(...values.map((v) => {
+    const label = OPTION_LABELS[v] ?? v.charAt(0).toUpperCase() + v.slice(1);
+    return new Option(select.disabled ? `${label} (fixed)` : label, v);
   }));
   select.value = values.includes(current) ? current : values[0];
-  if (wrapId && $(wrapId)) $(wrapId).classList.toggle('hidden', values.length <= 1);
+  if (wrapId) show(wrapId, values.length > 1);
 }
 
 function getModelCatalogForProvider(pid) {
   const live = rs.liveModels.get(pid);
-  if (live && Array.isArray(live.models) && live.models.length) return live.models;
-  const p = provider(pid);
-  return (p?.models || []).filter(Boolean).map((id) => ({ id, label: id }));
+  return live?.models?.length ? live.models : (provider(pid)?.models || []).filter(Boolean).map((id) => ({ id, label: id }));
 }
 
 function syncModelOptionsUI(pid, currentModel, cfg = {}, { preserveCustom = false } = {}) {
   const p = provider(pid);
   if (!p) return;
-  const sel = $('acModelSelect');
-  const inp = $('acModel');
-  const listEl = $('acModelList');
-  const hint = $('acModelHint');
-  const refreshBtn = $('acRefreshCliModels');
-  const isByo = pid === 'openai-compat';
+  const [sel, inp, hint, isByo, live] = [$('acModelSelect'), $('acModel'), $('acModelHint'), pid === 'openai-compat', rs.liveModels.get(pid)];
   const catalog = isByo ? [] : getModelCatalogForProvider(pid);
-  const live = rs.liveModels.get(pid);
+  show('acRefreshCliModels', Boolean(p.supportsLiveModels));
+  $('acModelList').innerHTML = catalog.map((m) => `<option value="${esc(m.id)}" label="${esc(m.label || m.id)}"></option>`).join('');
 
-  if (refreshBtn) refreshBtn.classList.toggle('hidden', !p.supportsLiveModels);
-
-  // Always keep datalist populated for keyboard users
-  listEl.innerHTML = catalog
-    .map((m) => `<option value="${escHtml(m.id)}" label="${escHtml(m.label || m.id)}"></option>`)
-    .join('');
-
+  const cur = String(currentModel ?? inp.value ?? '').trim();
   if (sel && !isByo && catalog.length > 0) {
-    const opts = [new Option("Tool's default", '')];
-    for (const m of catalog) {
-      const text = m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id;
-      opts.push(new Option(`${text}${m.isDefault ? ' · default' : ''}`, m.id));
-    }
-    opts.push(new Option('Custom model ID…', '__custom'));
-    sel.replaceChildren(...opts);
+    sel.replaceChildren(
+      new Option("Tool's default", ''),
+      ...catalog.map((m) => new Option(`${m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id}${m.isDefault ? ' · default' : ''}`, m.id)),
+      new Option('Custom model ID…', '__custom'),
+    );
     sel.classList.remove('hidden');
-    const cur = String(currentModel ?? inp.value ?? '').trim();
-    if (preserveCustom) {
-      sel.value = '__custom';
-      inp.classList.remove('hidden');
-    } else if (!cur) {
-      sel.value = '';
-      inp.classList.add('hidden');
-    } else if (catalog.some((m) => m.id === cur)) {
-      sel.value = cur;
-      inp.classList.add('hidden');
-    } else {
-      sel.value = '__custom';
-      inp.classList.remove('hidden');
-    }
-  } else if (sel) {
-    sel.classList.add('hidden');
-    inp.classList.remove('hidden');
-  }
+    const isCustom = preserveCustom || (Boolean(cur) && !catalog.some((m) => m.id === cur));
+    sel.value = isCustom ? '__custom' : cur;
+    inp.classList.toggle('hidden', !isCustom);
+  } else if (sel) { sel.classList.add('hidden'); inp.classList.remove('hidden'); }
 
-  // Dynamically narrow Reasoning Effort & Speed to what the selected model actually supports (#1433)
-  const selectedId = String(currentModel ?? inp.value ?? '').trim();
-  const modelMeta = catalog.find((m) => m.id === selectedId) || null;
-  const effOpts = modelMeta?.efforts?.length ? ['', ...modelMeta.efforts] : p.efforts;
-  const spdOpts = modelMeta?.speeds?.length ? modelMeta.speeds : p.speeds;
-  const curEffort = $('acEffort').value || cfg.effort || '';
-  const curSpeed = $('acSpeed').value || cfg.speed || 'standard';
-  setOptions($('acEffort'), effOpts, curEffort, 'acEffortWrap');
-  setOptions($('acSpeed'), spdOpts, curSpeed, 'acSpeedWrap');
-
+  const modelMeta = catalog.find((m) => m.id === cur) || null;
+  setOptions($('acEffort'), modelMeta?.efforts?.length ? ['', ...modelMeta.efforts] : p.efforts, val('acEffort') || cfg.effort || '', 'acEffortWrap');
+  setOptions($('acSpeed'), modelMeta?.speeds?.length ? modelMeta.speeds : p.speeds, val('acSpeed') || cfg.speed || 'standard', 'acSpeedWrap');
   if (hint) {
-    if (isByo) {
-      hint.textContent = '';
-    } else if (live?.source === 'cli' && catalog.length) {
-      hint.textContent = modelMeta?.description
-        ? `${modelMeta.description} (${catalog.length} live CLI models)`
-        : `${catalog.length} live models loaded from ${p.command || pid}`;
-    } else if (p.supportsLiveModels && !live) {
-      hint.textContent = `Loading live models from ${p.command || pid}…`;
-    } else if (live?.error) {
-      hint.textContent = `Could not query live models (${live.error}). Type a model ID or leave blank for Tool's default.`;
-    } else {
-      hint.textContent = `Leave on "Tool's default" to automatically follow the latest default model.`;
-    }
+    hint.textContent = isByo ? ''
+      : live?.source === 'cli' && catalog.length ? (modelMeta?.description ? `${modelMeta.description} (${catalog.length} live CLI models)` : `${catalog.length} live models loaded from ${p.command || pid}`)
+        : p.supportsLiveModels && !live ? `Loading live models from ${p.command || pid}…`
+          : live?.error ? `Could not query live models (${live.error}). Type a model ID or leave blank for Tool's default.`
+            : `Leave on "Tool's default" to automatically follow the latest default model.`;
   }
 }
 
@@ -1857,396 +1195,230 @@ async function fetchLiveCliModels(pid, { refresh = false, cfg = {} } = {}) {
   if ($('acModelHint') && refresh) $('acModelHint').textContent = `Refreshing live models from ${p.command || pid}…`;
   try {
     const res = await api(`/api/runner/providers/${encodeURIComponent(pid)}/models${refresh ? '?refresh=true' : ''}`);
-    if (seq !== rs.modelLoadSeq || $('acProvider').value !== pid) return;
+    if (seq !== rs.modelLoadSeq || val('acProvider') !== pid) return;
     rs.liveModels.set(pid, res);
-    syncModelOptionsUI(pid, $('acModel').value, cfg);
   } catch (err) {
-    if (seq !== rs.modelLoadSeq || $('acProvider').value !== pid) return;
+    if (seq !== rs.modelLoadSeq || val('acProvider') !== pid) return;
     rs.liveModels.set(pid, { ok: false, models: [], source: 'preset', error: err.message });
-    syncModelOptionsUI(pid, $('acModel').value, cfg);
   }
+  syncModelOptionsUI(pid, val('acModel'), cfg);
 }
 
 function applyProviderToForm(pid, cfg = {}) {
   const p = provider(pid);
   if (!p) return;
   resetProviderTest();
-  $('acKeyValue').value = '';
-  $('acKeyName').value = '';
-  $('acKeyMode').value = 'none';
-  $('acKeyEnv').value = cfg.apiKeyEnv || '';
-  $('acBaseUrl').value = cfg.baseUrl || '';
+  setVals([['acKeyValue', ''], ['acKeyName', ''], ['acKeyMode', 'none'], ['acKeyEnv', cfg.apiKeyEnv || ''], ['acBaseUrl', cfg.baseUrl || '']]);
   setOptions($('acEffort'), p.efforts, cfg.effort ?? '', 'acEffortWrap');
   setOptions($('acSpeed'), p.speeds, cfg.speed ?? 'standard', 'acSpeedWrap');
   setOptions($('acContext'), p.contexts, cfg.context ?? 'default', 'acContextWrap');
   syncModelOptionsUI(pid, cfg.model ?? '', cfg);
-  if (p.supportsLiveModels && !rs.liveModels.has(pid)) {
-    fetchLiveCliModels(pid, { refresh: false, cfg });
-  }
-  const preferredDefault = rs.ctx?.state?.publicConfig?.defaultApprovalMode;
-  const fallbackMode = preferredDefault && p.approvalModes.includes(preferredDefault) ? preferredDefault : p.approvalModes[0];
-  const mode = p.approvalModes.includes(cfg.approvalMode) ? cfg.approvalMode : fallbackMode;
-  $('acApprovalModes').innerHTML = p.approvalModes
-    .map(
-      (m) => `<label class="mode-option ${m === 'yolo' ? 'mode-danger' : ''}">
-        <input type="radio" name="acMode" value="${escHtml(m)}" ${m === mode ? 'checked' : ''} />
-        <span class="mode-title">${escHtml(MODE_LABELS[m] || m)}</span>
-        <span class="mode-desc">${escHtml(rs.info.approvalModes[m] || '')}</span>
-      </label>`,
-    )
-    .join('');
-  const isClaude = pid === 'claude';
-  const isByo = pid === 'openai-compat';
-  const isOmp = pid === 'omp';
-  const isAcp = pid === 'acp';
-  $('acAutocompactWrap').classList.toggle('hidden', !isClaude);
-  $('acAutoPlanWrap').classList.toggle('hidden', !p.approvalModes.includes('plan') || !isClaude);
-  const mcpCapable = isClaude || pid === 'codex' || pid === 'antigravity' || isOmp || isAcp || isByo || Boolean(p.command);
-  $('acHubToolsWrap').classList.toggle('hidden', !mcpCapable);
-  const hubToolsWrap = $('acHubToolsWrap');
-  const byoActions = $('acByoBox')?.querySelector('.byo-actions');
-  const advCheckGrid = $('acAdvanced')?.querySelector('.check-grid');
-  if (hubToolsWrap && isByo && byoActions) {
-    byoActions.before(hubToolsWrap);
-  } else if (hubToolsWrap && advCheckGrid) {
-    advCheckGrid.prepend(hubToolsWrap);
-  }
-  $('acUserMcpWrap').classList.toggle('hidden', !(isClaude || pid === 'codex' || pid === 'antigravity' || isAcp || isOmp));
-  $('acWorktreeWrap').classList.toggle('hidden', isByo);
-  $('acReadOnlyDirsWrap').classList.toggle('hidden', isByo);
-  $('acCommandWrap').classList.toggle('hidden', !isAcp);
+  if (p.supportsLiveModels && !rs.liveModels.has(pid)) fetchLiveCliModels(pid, { refresh: false, cfg });
+
+  const preferred = rs.ctx?.state?.publicConfig?.defaultApprovalMode;
+  const mode = p.approvalModes.includes(cfg.approvalMode) ? cfg.approvalMode : (preferred && p.approvalModes.includes(preferred) ? preferred : p.approvalModes[0]);
+  $('acApprovalModes').innerHTML = p.approvalModes.map((m) =>
+    `<label class="mode-option ${m === 'yolo' ? 'mode-danger' : ''}"><input type="radio" name="acMode" value="${esc(m)}" ${m === mode ? 'checked' : ''} />`
+    + `<span class="mode-title">${esc(MODE_LABELS[m] || m)}</span><span class="mode-desc">${esc(rs.info.approvalModes[m] || '')}</span></label>`,
+  ).join('');
+
+  const [isClaude, isByo, isOmp, isAcp] = ['claude', 'openai-compat', 'omp', 'acp'].map((k) => pid === k);
+  const userMcp = isClaude || pid === 'codex' || pid === 'antigravity' || isAcp || isOmp;
+  const showEndpoint = isByo || isClaude || isOmp || isAcp;
+  const transportOpts = TRANSPORT_OPTS[pid] || [];
+  setVis([
+    ['acAutocompactWrap', isClaude], ['acAutoPlanWrap', isClaude && p.approvalModes.includes('plan')],
+    ['acHubToolsWrap', userMcp || isByo || Boolean(p.command)], ['acUserMcpWrap', userMcp],
+    ['acWorktreeWrap', !isByo], ['acReadOnlyDirsWrap', !isByo], ['acCommandWrap', isAcp],
+    ['acTransportWrap', Boolean(transportOpts.length)], ['acBaseUrlWrap', showEndpoint],
+    ['acKeyEnvWrap', showEndpoint], ['acByoBox', isByo], ['acAgyAccountWrap', pid === 'antigravity'],
+  ]);
+
+  const [hubToolsWrap, byoActions, advCheckGrid] = [$('acHubToolsWrap'), $('acByoBox')?.querySelector('.byo-actions'), $('acAdvanced')?.querySelector('.check-grid')];
+  if (hubToolsWrap && isByo && byoActions) byoActions.before(hubToolsWrap);
+  else if (hubToolsWrap && advCheckGrid) advCheckGrid.prepend(hubToolsWrap);
+
   $('acCommand').required = isAcp;
-  if (isAcp) renderAcpPresetChips();
-  else $('acAcpPresetBox')?.classList.add('hidden');
-  const transportOpts = pid === 'codex'
-    ? [['', 'App-server (interactive approvals)'], ['exec', 'Legacy exec (per-turn)']]
-    : pid === 'antigravity'
-      ? [['', 'Auto (ACP for Ask, per-turn otherwise)'], ['acp', 'ACP (interactive approvals)'], ['per-turn', 'Per-turn stream-json']]
-      : [];
-  $('acTransportWrap').classList.toggle('hidden', !transportOpts.length);
+  if (isAcp) renderAcpPresetChips(); else show('acAcpPresetBox', false);
   if (transportOpts.length) {
     $('acTransport').replaceChildren(...transportOpts.map(([v, l]) => new Option(l, v)));
-    $('acTransport').value = transportOpts.some(([v]) => v === (cfg.transport || '')) ? (cfg.transport || '') : '';
+    setVal('acTransport', transportOpts.some(([v]) => v === (cfg.transport || '')) ? cfg.transport || '' : '');
   }
-  const showEndpoint = isByo || isClaude || isOmp || isAcp;
-  $('acBaseUrlWrap').classList.toggle('hidden', !showEndpoint);
-  $('acKeyEnvWrap').classList.toggle('hidden', !showEndpoint);
   $('acBaseUrl').placeholder = isByo ? 'https://openrouter.ai/api/v1' : isOmp ? 'Optional: local Ollama/LM Studio URL' : 'Optional: custom gateway URL';
   $('acKeyEnv').placeholder = isByo ? 'OPENROUTER_API_KEY' : isOmp ? 'Required unless local base URL (e.g. OPENAI_API_KEY)' : 'Optional: env var holding the key';
-  // BYO models: endpoint and key move into the Model provider panel; others keep them under Advanced.
-  $('acByoBox').classList.toggle('hidden', !isByo);
-  const home = isByo ? $('acByoFields') : $('acAdvancedGrid');
-  home.append($('acBaseUrlWrap'), $('acKeyEnvWrap'));
+  (isByo ? $('acByoFields') : $('acAdvancedGrid')).append($('acBaseUrlWrap'), $('acKeyEnvWrap'));
   if (isByo) applyPreset(cfg.preset ?? rs.preset ?? 'deepseek', cfg);
   syncByoCapBadge();
-  $('acAgyAccountWrap').classList.toggle('hidden', pid !== 'antigravity');
-  if (pid === 'antigravity') $('acAgyAccount').value = cfg.agyAccount || '';
+  if (pid === 'antigravity') setVal('acAgyAccount', cfg.agyAccount || '');
   renderTermsBox(pid);
   updateYoloVisibility(cfg.approvalMode);
 }
 
 function updateYoloVisibility(prevMode) {
-  const selected = document.querySelector('input[name="acMode"]:checked')?.value;
-  const needConfirm = selected === 'yolo' && prevMode !== 'yolo';
-  $('acYoloWrap').classList.toggle('hidden', !needConfirm);
-  if (!needConfirm) $('acYoloConfirm').checked = false;
+  const needConfirm = document.querySelector('input[name="acMode"]:checked')?.value === 'yolo' && prevMode !== 'yolo';
+  show('acYoloWrap', needConfirm);
+  if (!needConfirm) setChk('acYoloConfirm', false);
 }
 
 function fillForm(cfg, quickProvider = null) {
   rs.editingId = cfg?.id || null;
   rs.presetFilter = '';
-  if ($('acPresetSearch')) $('acPresetSearch').value = '';
   const pid = cfg?.provider || quickProvider || 'claude';
-  const p = provider(pid);
-  const role = cfg?.role || p?.defaultRole || pid;
-  $('acRole').value = role;
-  $('acId').value = cfg?.id || `${role}-1`;
-  $('acId').disabled = Boolean(cfg);
+  const role = cfg?.role || provider(pid)?.defaultRole || pid;
+  $('acProvider').innerHTML = rs.info.providers.map((p) => optHtml(p.id, p.label)).join('');
+  setVals([
+    ['acPresetSearch', ''], ['acRole', role], ['acId', cfg?.id || `${role}-1`],
+    ['acName', cfg?.display_name && cfg.display_name !== cfg.id ? cfg.display_name : ''], ['acProvider', pid],
+    ['acModel', cfg?.model || ''], ['acFallbackModels', (cfg?.fallbackModels || []).join(', ')],
+    ['acAutocompact', cfg?.autocompact || ''], ['acCommand', Array.isArray(cfg?.command) ? cfg.command.join(' ') : ''],
+    ['acDailyBudget', cfg?.dailyBudgetUsd ?? ''], ['acMaxBudget', cfg?.maxBudgetUsd ?? ''], ['acCwd', cfg?.cwd || ''],
+    ['acChannels', (cfg?.channels || []).join(', ')], ['acTrigger', cfg?.trigger || 'mention'],
+    ['acBaseUrl', cfg?.baseUrl || ''], ['acKeyEnv', cfg?.apiKeyEnv || ''], ['acSystem', cfg?.systemPrompt || ''],
+    ['acReadOnlyDirs', (cfg?.readOnlyDirs || []).join('\n')],
+  ]);
+  setChks([
+    ['acNoChannels', cfg?.noChannels], ['acHubTools', cfg ? cfg.hubTools !== false : true], ['acUserMcp', cfg?.inheritUserMcp],
+    ['acWorktree', cfg?.worktree], ['acEnabled', cfg ? cfg.enabled !== false : true], ['acAutoPlan', cfg?.autoAcceptPlan],
+  ]);
+  $('acId').disabled = $('acProvider').disabled = Boolean(cfg);
   if (!cfg) {
-    // Ask the server for a handle nobody holds (managed or connected), e.g. claude-1, claude-2…
-    checkHandleField().then((r) => {
-      if (r && !r.free && r.kind !== 'retired' && r.suggestion) {
-        $('acId').value = r.suggestion;
-        checkHandleField();
-      }
-    });
-  } else {
-    $('acIdHint').textContent = `instance ${cfg.uid || ''}`;
-    $('acIdHint').className = 'field-hint mono-meta';
-  }
-  $('acName').value = cfg?.display_name && cfg.display_name !== cfg.id ? cfg.display_name : '';
-  $('acProvider').innerHTML = rs.info.providers.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.label)}</option>`).join('');
-  $('acProvider').value = pid;
-  $('acProvider').disabled = Boolean(cfg);
-  $('acModel').value = cfg?.model || '';
-  if ($('acFallbackModels')) $('acFallbackModels').value = (cfg?.fallbackModels || []).join(', ');
-  $('acAutocompact').value = cfg?.autocompact || '';
-  $('acCommand').value = Array.isArray(cfg?.command) ? cfg.command.join(' ') : '';
-  $('acDailyBudget').value = cfg?.dailyBudgetUsd ?? '';
-  if ($('acMaxBudget')) $('acMaxBudget').value = cfg?.maxBudgetUsd ?? '';
-  $('acCwd').value = cfg?.cwd || '';
+    checkHandleField().then((r) => { if (r && !r.free && r.kind !== 'retired' && r.suggestion) { setVal('acId', r.suggestion); checkHandleField(); } });
+  } else { $('acIdHint').textContent = `instance ${cfg.uid || ''}`; $('acIdHint').className = 'field-hint mono-meta'; }
   refreshRecentFolders();
-  $('acChannels').value = (cfg?.channels || []).join(', ');
-  $('acNoChannels').checked = Boolean(cfg?.noChannels);
-  $('acNoChannelsWrap').classList.toggle('hidden', !cfg?.noChannels);
+  show('acNoChannelsWrap', Boolean(cfg?.noChannels));
   $('acChannels').placeholder = cfg?.noChannels ? 'No channels: listens nowhere' : 'All channels';
-  $('acTrigger').value = cfg?.trigger || 'mention';
-  $('acBaseUrl').value = cfg?.baseUrl || '';
-  $('acKeyEnv').value = cfg?.apiKeyEnv || '';
-  $('acSystem').value = cfg?.systemPrompt || '';
   if ($('acPromptDrawer')) $('acPromptDrawer').open = Boolean(cfg?.systemPrompt?.trim());
-  $('acHubTools').checked = cfg ? cfg.hubTools !== false : true;
-  $('acUserMcp').checked = Boolean(cfg?.inheritUserMcp);
-  $('acWorktree').checked = Boolean(cfg?.worktree);
-  $('acReadOnlyDirs').value = (cfg?.readOnlyDirs || []).join('\n');
-  $('acEnabled').checked = cfg ? cfg.enabled !== false : true;
-  $('acAutoPlan').checked = Boolean(cfg?.autoAcceptPlan);
   applyProviderToForm(pid, cfg || {});
   $('acAdvanced').open = Boolean(
-    pid === 'omp' ||
-      (cfg &&
-        (cfg.channels?.length ||
-          cfg.trigger !== 'mention' ||
-          cfg.baseUrl ||
-          cfg.apiKeyEnv ||
-          cfg.autocompact ||
-          cfg.dailyBudgetUsd ||
-          cfg.transport ||
-          cfg.worktree ||
-          cfg.readOnlyDirs?.length ||
-          cfg.inheritUserMcp ||
-          cfg.noChannels ||
-          cfg.hubTools === false ||
-          (cfg.role && cfg.role !== provider(cfg.provider)?.defaultRole))),
+    pid === 'omp' || (cfg && (cfg.trigger !== 'mention' || cfg.hubTools === false || (cfg.role && cfg.role !== provider(cfg.provider)?.defaultRole) || ADV_KEYS.some((k) => (Array.isArray(cfg[k]) ? cfg[k].length : cfg[k])))),
   );
   $('acSaveBtn').textContent = cfg ? 'Save changes' : 'Create agent';
-  $('acDeleteBtn').classList.toggle('hidden', !cfg);
-  $('acResetBtn').classList.toggle('hidden', !cfg);
-  $('acMemorySection').classList.toggle('hidden', !cfg);
+  setVis([['acDeleteBtn', Boolean(cfg)], ['acResetBtn', Boolean(cfg)], ['acMemorySection', Boolean(cfg)]]);
   $('acError').textContent = '';
   renderManagedList();
   if (cfg) loadMemory(cfg.id);
 }
 
 function readForm() {
-  const pid = $('acProvider').value;
+  const pid = val('acProvider');
+  const isByo = pid === 'openai-compat';
   const body = {
-    id: $('acId').value.trim().toLowerCase().replace(/^@/, ''),
-    role: $('acRole').value.trim().toLowerCase().replace(/^@/, ''),
-    display_name: $('acName').value.trim(),
-    provider: pid,
-    model: $('acModel').value.trim(),
-    effort: $('acEffort').value,
-    speed: $('acSpeed').value,
-    context: $('acContext').value,
-    approvalMode: document.querySelector('input[name="acMode"]:checked')?.value,
-    autoAcceptPlan: $('acAutoPlan').checked,
-    cwd: $('acCwd').value.trim(),
-    channels: $('acChannels').value.split(',').map((s) => s.trim().replace(/^#/, '')).filter(Boolean),
+    id: cleanHandle(val('acId')), role: cleanHandle(val('acRole')), display_name: trimVal('acName'),
+    provider: pid, model: trimVal('acModel'), effort: val('acEffort'), speed: val('acSpeed'), context: val('acContext'),
+    approvalMode: document.querySelector('input[name="acMode"]:checked')?.value, autoAcceptPlan: $('acAutoPlan').checked,
+    cwd: trimVal('acCwd'), channels: splitList(val('acChannels'), /,/, /^#/),
     noChannels: !$('acNoChannelsWrap').classList.contains('hidden') && $('acNoChannels').checked,
-    trigger: $('acTrigger').value,
-    systemPrompt: $('acSystem').value,
-    hubTools: $('acHubTools').checked,
-    inheritUserMcp: $('acUserMcp').checked,
-    worktree: pid !== 'openai-compat' && $('acWorktree').checked,
-    readOnlyDirs: pid !== 'openai-compat' ? $('acReadOnlyDirs').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [],
-    enabled: $('acEnabled').checked,
-    baseUrl: $('acBaseUrl').value.trim(),
-    apiKeyEnv: $('acKeyEnv').value.trim(),
+    trigger: val('acTrigger'), systemPrompt: val('acSystem'), hubTools: $('acHubTools').checked, inheritUserMcp: $('acUserMcp').checked,
+    worktree: !isByo && $('acWorktree').checked, readOnlyDirs: isByo ? [] : splitList(val('acReadOnlyDirs'), /\r?\n/),
+    enabled: $('acEnabled').checked, baseUrl: trimVal('acBaseUrl'), apiKeyEnv: trimVal('acKeyEnv'),
+    dailyBudgetUsd: val('acDailyBudget') ? Number(val('acDailyBudget')) : null,
   };
-  if (pid === 'openai-compat') {
-    Object.assign(body, byoKeyFields(), {
-      preset: rs.preset || '',
-      fallbackModels: ($('acFallbackModels')?.value || '').split(',').map((s) => s.trim()).filter(Boolean),
-    });
-  }
-  else if (rs.agents.some(a => a.config.id === rs.editingId && a.config.provider !== pid)) body.apiKeyRef = '';
-  if (pid === 'antigravity') body.agyAccount = $('acAgyAccount').value;
-  if (pid === 'claude') body.autocompact = $('acAutocompact').value ? Number($('acAutocompact').value) : null;
-  if (pid === 'acp') {
-    const parts = $('acCommand').value.trim().split(/\s+/).filter(Boolean);
-    if (parts.length) body.command = parts;
-  }
-  if (!$('acTransportWrap').classList.contains('hidden')) body.transport = $('acTransport').value;
-  body.dailyBudgetUsd = $('acDailyBudget').value ? Number($('acDailyBudget').value) : null;
-  if ($('acMaxBudget')) body.maxBudgetUsd = $('acMaxBudget').value ? Number($('acMaxBudget').value) : null;
+  if (isByo) Object.assign(body, byoKeyFields(), { preset: rs.preset || '', fallbackModels: splitList(val('acFallbackModels')) });
+  else if (rs.agents.some((a) => a.config.id === rs.editingId && a.config.provider !== pid)) body.apiKeyRef = '';
+  if (pid === 'antigravity') body.agyAccount = val('acAgyAccount');
+  if (pid === 'claude') body.autocompact = val('acAutocompact') ? Number(val('acAutocompact')) : null;
+  if (pid === 'acp') { const parts = splitList(val('acCommand'), /\s+/); if (parts.length) body.command = parts; }
+  if (!$('acTransportWrap').classList.contains('hidden')) body.transport = val('acTransport');
+  if ($('acMaxBudget')) body.maxBudgetUsd = val('acMaxBudget') ? Number(val('acMaxBudget')) : null;
   if (!rs.editingId && $('acReclaim').checked) body.reclaim = true;
-  if ($('acYoloConfirm').checked) {
-    body.confirmYolo = true;
-    body.yoloMinutes = Number($('acYoloMinutes').value) || 60;
-  }
+  if ($('acYoloConfirm').checked) { body.confirmYolo = true; body.yoloMinutes = Number(val('acYoloMinutes')) || 60; }
   return body;
 }
 
 async function saveForm(e) {
   e.preventDefault();
   $('acError').textContent = '';
-  const body = readForm();
-  const editing = rs.editingId;
+  const [body, editing] = [readForm(), rs.editingId];
   if (body.approvalMode === 'yolo' && !$('acYoloWrap').classList.contains('hidden') && !body.confirmYolo) {
     $('acError').textContent = 'Tick the yolo confirmation to save this mode.';
     return;
   }
   try {
-    const res = editing
-      ? await api(`/api/runner/agents/${encodeURIComponent(editing)}`, { method: 'PATCH', body: JSON.stringify(body) })
-      : await api('/api/runner/agents', { method: 'POST', body: JSON.stringify(body) });
-    const saved = res.agent;
-    const idx = rs.agents.findIndex((a) => a.config.id === saved.config.id);
-    if (idx >= 0) rs.agents[idx] = saved;
-    else rs.agents.push(saved);
+    const { agent: saved } = editing ? await jsonApi(agentUrl(editing), 'PATCH', body) : await jsonApi('/api/runner/agents', 'POST', body);
+    upsertAgent(saved);
     showToast(editing ? `Saved @${saved.config.id}` : `@${saved.config.id} is ready. Mention it in any channel.`, 'success');
-    if (res.agent.warning) showToast(res.agent.warning, 'info', 6000);
+    if (saved.warning) showToast(saved.warning, 'info', 6000);
     fillForm(saved.config);
     rememberWorkingFolder(saved.config.cwd);
     rs.ctx.afterAgentsChanged();
   } catch (err) {
     $('acError').textContent = err.message;
-    if (err.data?.suggestion && !editing) {
-      $('acId').value = err.data.suggestion;
-      checkHandleField();
-    }
+    if (err.data?.suggestion && !editing) { setVal('acId', err.data.suggestion); checkHandleField(); }
   }
 }
 
 async function loadMemory(id) {
   try {
-    const { memory } = await api(`/api/runner/agents/${encodeURIComponent(id)}/memory`);
+    const { memory } = await api(agentUrl(id, '/memory'));
     $('acMemoryList').innerHTML = memory.length
-      ? memory
-          .map(
-            (m) => `<li class="memory-item">
-              <span class="memory-text">${m.scope === 'shared' ? '<span class="tag-pill">shared</span> ' : ''}${escHtml(m.content)}</span>
-              <span class="mono-meta">${escHtml(formatRelativeTime(m.created_at))}${m.source ? ` · ${escHtml(m.source)}` : ''}</span>
-              <button type="button" class="ghost-icon-btn" data-del-memory="${m.id}" aria-label="Delete note">${iconSvg('trash')}</button>
-            </li>`,
-          )
-          .join('')
+      ? memory.map((m) => `<li class="memory-item"><span class="memory-text">${m.scope === 'shared' ? `${pill('shared')} ` : ''}${esc(m.content)}</span>`
+          + `${metaSpan(`${formatRelativeTime(m.created_at)}${m.source ? ` · ${m.source}` : ''}`)}${btnHtml('ghost-icon-btn', `data-del-memory="${m.id}" aria-label="Delete note"`, iconSvg('trash'))}</li>`).join('')
       : '<li class="mono-meta">No notes yet. Agents with hub tools can also save their own.</li>';
-  } catch (err) {
-    $('acMemoryList').innerHTML = `<li class="form-error">${escHtml(err.message)}</li>`;
-  }
+  } catch (err) { $('acMemoryList').innerHTML = `<li class="form-error">${esc(err.message)}</li>`; }
 }
+
+const runFormAction = (fn) => Promise.resolve().then(fn).catch((err) => { $('acError').textContent = err.message; });
 
 function bindDialog() {
   bindRecentFolders();
   bindByo();
-  $('closeAgentsBtn').addEventListener('click', () => $('agentsDialog').close());
-  $('agentsSpendBadge')?.addEventListener('click', () => {
-    const panel = $('agentsSpendPanel');
-    if (panel) {
-      panel.open = !panel.open;
-      if (panel.open) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-  });
-  $('agentConfigForm').addEventListener('submit', saveForm);
-  $('acProvider').addEventListener('change', () => {
-    $('acModel').value = ''; // a model id belongs to one tool
-    applyProviderToForm($('acProvider').value, {});
-  });
-  $('acModelSelect')?.addEventListener('change', () => {
-    const val = $('acModelSelect').value;
-    const pid = $('acProvider').value;
-    if (val === '__custom') {
-      $('acModel').classList.remove('hidden');
-      syncModelOptionsUI(pid, $('acModel').value, {}, { preserveCustom: true });
-      $('acModel').focus();
-    } else {
-      $('acModel').value = val;
-      $('acModel').classList.add('hidden');
-      syncModelOptionsUI(pid, $('acModel').value, {});
-    }
-  });
-  $('acModel')?.addEventListener('input', () => {
-    const pid = $('acProvider').value;
-    if (pid !== 'openai-compat') {
-      syncModelOptionsUI(pid, $('acModel').value, {}, { preserveCustom: $('acModelSelect')?.value === '__custom' });
-    }
-  });
-  $('acRefreshCliModels')?.addEventListener('click', () => {
-    fetchLiveCliModels($('acProvider').value, { refresh: true, cfg: {} });
-  });
-  const debouncedCheck = () => {
-    clearTimeout(handleTimer);
-    handleTimer = setTimeout(checkHandleField, 250);
-  };
-  $('acId').addEventListener('input', debouncedCheck);
-  $('acRole').addEventListener('input', debouncedCheck);
-  $('acApprovalModes').addEventListener('change', () => {
-    const cfg = rs.agents.find((a) => a.config.id === rs.editingId)?.config;
-    updateYoloVisibility(cfg?.approvalMode);
-  });
-  $('newAgentBtn').addEventListener('click', () => fillForm(null));
-  $('managedAgentList').addEventListener('click', (e) => {
-    const row = e.target.closest('[data-edit-agent]');
-    if (!row) return;
-    const found = rs.agents.find((a) => a.config.id === row.dataset.editAgent);
-    if (found) fillForm(found.config);
-  });
-  $('providerStrip').addEventListener('click', async (e) => {
-    if (e.target.closest('[data-refresh-providers]')) {
-      $('providerStrip').innerHTML = '<span class="mono-meta">Detecting…</span>';
-      await loadProviders(true);
-      renderProviderStrip();
-      if ($('acProvider')?.value === 'acp') renderAcpPresetChips();
-      return;
-    }
-    const chip = e.target.closest('[data-quick-provider]');
-    if (chip) {
-      fillForm(null, chip.dataset.quickProvider);
-      if (chip.dataset.quickProvider === 'acp') $('acCommand')?.focus();
-      else if (chip.dataset.quickProvider === 'openai-compat') $('acPresetSearch')?.focus();
-      else $('acModel')?.focus();
-    }
-  });
-  $('acDeleteBtn').addEventListener('click', async () => {
-    const id = rs.editingId;
-    if (!id || !window.confirm(`Delete managed agent @${id}? Its messages stay in the room.`)) return;
-    try {
-      await api(`/api/runner/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const debouncedCheck = () => { clearTimeout(handleTimer); handleTimer = setTimeout(checkHandleField, 250); };
+  const onEditClick = (id, fn) => [id, 'click', (e) => { if (rs.editingId) runFormAction(() => fn(rs.editingId, e)); }];
+  bindEvents([
+    ['closeAgentsBtn', 'click', () => $('agentsDialog').close()],
+    ['agentsSpendBadge', 'click', () => { const p = $('agentsSpendPanel'); if (p && (p.open = !p.open)) p.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }],
+    ['agentConfigForm', 'submit', saveForm],
+    ['acProvider', 'change', () => { setVal('acModel', ''); applyProviderToForm(val('acProvider'), {}); }],
+    ['acModelSelect', 'change', () => {
+      const selected = val('acModelSelect');
+      const isCustom = selected === '__custom';
+      if (!isCustom) setVal('acModel', selected);
+      show('acModel', isCustom);
+      syncModelOptionsUI(val('acProvider'), val('acModel'), {}, isCustom ? { preserveCustom: true } : {});
+      if (isCustom) $('acModel').focus();
+    }],
+    ['acModel', 'input', () => { const pid = val('acProvider'); if (pid !== 'openai-compat') syncModelOptionsUI(pid, val('acModel'), {}, { preserveCustom: val('acModelSelect') === '__custom' }); }],
+    ['acRefreshCliModels', 'click', () => fetchLiveCliModels(val('acProvider'), { refresh: true, cfg: {} })],
+    ['acId', 'input', debouncedCheck],
+    ['acRole', 'input', debouncedCheck],
+    ['acApprovalModes', 'change', () => updateYoloVisibility(findAgent(rs.editingId)?.config?.approvalMode)],
+    ['newAgentBtn', 'click', () => fillForm(null)],
+    ['managedAgentList', 'click', (e) => { const f = findAgent(e.target.closest('[data-edit-agent]')?.dataset.editAgent); if (f) fillForm(f.config); }],
+    ['providerStrip', 'click', async (e) => {
+      if (e.target.closest('[data-refresh-providers]')) {
+        $('providerStrip').innerHTML = metaSpan('Detecting…');
+        await loadProviders(true);
+        renderProviderStrip();
+        if (val('acProvider') === 'acp') renderAcpPresetChips();
+        return;
+      }
+      const qp = e.target.closest('[data-quick-provider]')?.dataset.quickProvider;
+      if (!qp) return;
+      fillForm(null, qp);
+      $(qp === 'acp' ? 'acCommand' : qp === 'openai-compat' ? 'acPresetSearch' : 'acModel')?.focus();
+    }],
+    onEditClick('acDeleteBtn', async (id) => {
+      if (!window.confirm(`Delete managed agent @${id}? Its messages stay in the room.`)) return;
+      await jsonApi(agentUrl(id), 'DELETE');
       rs.agents = rs.agents.filter((a) => a.config.id !== id);
       fillForm(rs.agents[0]?.config || null);
       rs.ctx.afterAgentsChanged();
-    } catch (err) {
-      $('acError').textContent = err.message;
-    }
-  });
-  $('acResetBtn').addEventListener('click', async () => {
-    const id = rs.editingId;
-    if (!id) return;
-    try {
-      await api(`/api/runner/agents/${encodeURIComponent(id)}/reset`, { method: 'POST' });
+    }),
+    onEditClick('acResetBtn', async (id) => {
+      await jsonApi(agentUrl(id, '/reset'), 'POST');
       showToast(`@${id} will start a fresh conversation next time`, 'success');
-    } catch (err) {
-      $('acError').textContent = err.message;
-    }
-  });
-  $('acMemoryAddBtn').addEventListener('click', async () => {
-    const id = rs.editingId;
-    const content = $('acMemoryInput').value.trim();
-    if (!id || !content) return;
-    try {
-      await api(`/api/runner/agents/${encodeURIComponent(id)}/memory`, { method: 'POST', body: JSON.stringify({ content, scope: $('acMemoryScope').value }) });
-      $('acMemoryInput').value = '';
+    }),
+    onEditClick('acMemoryAddBtn', async (id) => {
+      const content = trimVal('acMemoryInput');
+      if (!content) return;
+      await jsonApi(agentUrl(id, '/memory'), 'POST', { content, scope: val('acMemoryScope') });
+      setVal('acMemoryInput', '');
       loadMemory(id);
-    } catch (err) {
-      $('acError').textContent = err.message;
-    }
-  });
-  $('acMemoryInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      $('acMemoryAddBtn').click();
-    }
-  });
-  $('acMemoryList').addEventListener('click', async (e) => {
-    const del = e.target.closest('[data-del-memory]');
-    if (!del || !rs.editingId) return;
-    try {
-      await api(`/api/runner/memory/${del.dataset.delMemory}`, { method: 'DELETE' });
-      loadMemory(rs.editingId);
-    } catch (err) {
-      $('acError').textContent = err.message;
-    }
-  });
+    }),
+    ['acMemoryInput', 'keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('acMemoryAddBtn').click(); } }],
+    onEditClick('acMemoryList', async (id, e) => {
+      const del = e.target.closest('[data-del-memory]');
+      if (del) { await jsonApi(`/api/runner/memory/${del.dataset.delMemory}`, 'DELETE'); loadMemory(id); }
+    }),
+  ]);
 }
