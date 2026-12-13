@@ -8621,6 +8621,7 @@ export function createHubServer(options = {}) {
           }
           bridge.start();
           if (options.automationsAutoStart !== false) {
+            automationEngine.start();
             void automationEngine?.reload().catch(() => {});
           }
           telegramBridge?.start();
