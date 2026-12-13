@@ -24,7 +24,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { LOCAL_CLI_CATALOG, resolveCliSpec } from '../src/auto-wake.mjs';
+import { AutoWakeEngine, LOCAL_CLI_CATALOG, resolveCliSpec } from '../src/auto-wake.mjs';
+import { DEFAULT_ALIASES } from '../src/config.mjs';
+import { HubDB } from '../src/db.mjs';
 import { createHubServer } from '../src/server.mjs';
 import { applyHooksConfig, getHooksStatus } from '../src/setup-clients.mjs';
 
@@ -770,6 +772,42 @@ test('A read in one room does not cancel or merge a pending wake in another room
 // ---------------------------------------------------------------------------
 // 5. P3 Claude Code & Antigravity Loopback HTTP Hooks (with Stop anti-loop cap)
 // ---------------------------------------------------------------------------
+
+for (const agent of ['claude', 'gemini']) {
+  test(`Truncated hook context leaves omitted mentions unread for ${agent}`, (t) => {
+    const db = new HubDB(':memory:', { aliases: DEFAULT_ALIASES });
+    const dataDir = makeTempDir();
+    const engine = new AutoWakeEngine({ db, config: { dataDir, aliases: DEFAULT_ALIASES }, enabled: false });
+    t.after(() => {
+      engine.close();
+      db.close();
+      rmSafe(dataDir);
+    });
+    const hook = () => agent === 'claude'
+      ? engine.handleClaudeHook({ hook_event_name: 'UserPromptSubmit', session_id: 'batch' }).hookSpecificOutput?.additionalContext
+      : engine.handleAntigravityHook({ hook_event_name: 'PreInvocation', session_id: 'batch' }).reason;
+    const all = Array.from({ length: 20 }, (_, i) =>
+      db.postMessage({ channel: i < 10 ? 'first' : 'second', sender: 'human', to: [agent], body: 'Item ' + i + ' ' + 'x'.repeat(600) }),
+    );
+
+    let seen = 0;
+    while (seen < all.length) {
+      const context = hook();
+      const shown = [...context.matchAll(/^- #(\d+) /gm)].map((match) => Number(match[1]));
+      assert.ok(shown.length > 0);
+      if (!seen) assert.ok(shown.length < all.length, 'fixture must overflow the hook context');
+      assert.deepEqual(shown, all.slice(seen, seen + shown.length).map((m) => m.seq));
+      seen += shown.length;
+      const last = all[seen - 1];
+      assert.equal(db.getCursor(agent), last.seq);
+      assert.equal(engine.claimedSeq.get(agent), last.seq);
+      assert.ok(context.length <= 6000);
+      assert.ok(context.includes(`channel="${last.channel}", reply_to=${last.seq})`));
+      assert.deepEqual(db.readUnreadMentions(agent).map((m) => m.seq), all.slice(seen).map((m) => m.seq));
+    }
+    assert.equal(hook(), undefined);
+  });
+}
 
 test('v3.0.1 P3 Claude Code & Antigravity HTTP hooks: loopback-only, <2ms, subagent skip, Stop <2 cap', async () => {
   const ctx = await startWakeTestHub({ detectedClis: ['claude', 'agy'], autoWakeGraceMs: 300 });

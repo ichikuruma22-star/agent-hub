@@ -2210,6 +2210,7 @@ export class AutoWakeEngine {
     const header = `[Agent Hub] ${messages.length} unread @mention${messages.length === 1 ? '' : 's'} for @${agentId}:`;
     const lines = [header];
     let chars = header.length;
+    let last;
     for (const m of messages) {
       const subj = m.subject ? ` (${m.subject})` : '';
       const snippet = String(m.body || '').replace(/\s+/g, ' ').trim().slice(0, 600);
@@ -2219,11 +2220,12 @@ export class AutoWakeEngine {
         break;
       }
       lines.push(line);
+      last = m;
       chars += line.length + 1;
     }
-    const last = messages[messages.length - 1];
+    if (!last) return null;
     lines.push(`Reply via hub_post(channel="${last.channel}", reply_to=${last.seq}).`);
-    return lines.join('\n');
+    return { context: lines.join('\n'), lastSeq: last.seq };
   }
 
   #queryUnreadMentionsForHook(agentIds, sinceSeq) {
@@ -2457,7 +2459,9 @@ export class AutoWakeEngine {
       return {};
     }
 
-    const maxSeq = unread[unread.length - 1].seq;
+    const batch = this.#formatHookMentions(agentId, unread);
+    if (!batch) return {};
+    const maxSeq = batch.lastSeq;
 
     // Atomically advance watermark before returning (cap session maps at 500 entries)
     const setCapped = (map, k, v) => {
@@ -2497,7 +2501,7 @@ export class AutoWakeEngine {
     return {
       hookSpecificOutput: {
         hookEventName,
-        additionalContext: this.#formatHookMentions(agentId, unread),
+        additionalContext: batch.context,
       },
     };
   }
@@ -2534,7 +2538,9 @@ export class AutoWakeEngine {
       return {};
     }
 
-    const maxSeq = unread[unread.length - 1].seq;
+    const batch = this.#formatHookMentions(agentId, unread);
+    if (!batch) return {};
+    const maxSeq = batch.lastSeq;
 
     const setCapped = (map, k, v) => {
       if (map.has(k)) map.delete(k);
@@ -2572,7 +2578,7 @@ export class AutoWakeEngine {
 
     return {
       decision: 'continue',
-      reason: this.#formatHookMentions(agentId, unread),
+      reason: batch.context,
     };
   }
 
