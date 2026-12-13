@@ -4,6 +4,11 @@ import crypto from 'node:crypto';
 import { nowIso } from '../config.mjs';
 import { buildSafeFtsQuery } from '../db.mjs';
 
+// Allow a full plan (40 items, including JSON escapes) and bound larger event records.
+// Approval input must be complete for review and rule matching. Use the HTTP body budget.
+const MAX_EVENT_BYTES = 128 * 1024;
+const MAX_APPROVAL_BYTES = 2 * 1024 * 1024;
+
 function parse(s, fallback) {
   try {
     return s ? JSON.parse(s) : fallback;
@@ -368,9 +373,12 @@ export class RunnerStore {
 
   appendRunEvent(runId, seq, type, payload = {}) {
     try {
+      const json = JSON.stringify(payload || {});
+      const bytes = Buffer.byteLength(json);
+      const stored = bytes <= MAX_EVENT_BYTES ? json : JSON.stringify({ payload_omitted: true, payload_bytes: bytes });
       this.db
         .prepare('INSERT INTO runner_turn_events (run_id, seq, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(String(runId), Number(seq || 0), String(type || 'event').slice(0, 64), JSON.stringify(payload || {}).slice(0, 16000), nowIso());
+        .run(String(runId), Number(seq || 0), String(type || 'event').slice(0, 64), stored, nowIso());
     } catch {
       /* ignore write errors on closed db */
     }
@@ -386,7 +394,7 @@ export class RunnerStore {
     return rows.map((r) => ({
       seq: Number(r.seq || 0),
       type: r.type,
-      ...parse(r.payload_json, {}),
+      ...parse(r.payload_json, { payload_invalid: true }),
       created_at: r.created_at,
     }));
   }
@@ -490,12 +498,14 @@ export class RunnerStore {
   // ---------------- Approvals ----------------
 
   createApproval({ id, run_id, agent_id, instance_uid = '', reply_seq, tool_name, summary, input, reason, can_always, protectedAction = false }) {
+    const json = JSON.stringify(input || {});
+    if (Buffer.byteLength(json) > MAX_APPROVAL_BYTES) return null;
     this.db
       .prepare(`
         INSERT INTO runner_approvals (id, run_id, agent_id, instance_uid, reply_seq, tool_name, summary, input_json, reason, can_always, protected, status, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
       `)
-      .run(id, run_id, agent_id, instance_uid, reply_seq ?? null, tool_name, summary || '', JSON.stringify(input || {}).slice(0, 20000), reason || '', can_always ? 1 : 0, protectedAction ? 1 : 0, nowIso());
+      .run(id, run_id, agent_id, instance_uid, reply_seq ?? null, tool_name, summary || '', json, reason || '', can_always ? 1 : 0, protectedAction ? 1 : 0, nowIso());
     return this.getApproval(id);
   }
 
@@ -687,7 +697,7 @@ function hydrateApproval(r) {
     reply_seq: r.reply_seq,
     tool_name: r.tool_name,
     summary: r.summary,
-    input: parse(r.input_json, {}),
+    input: parse(r.input_json, { input_invalid: true }),
     reason: r.reason,
     can_always: Boolean(r.can_always),
     protected: Boolean(r.protected),

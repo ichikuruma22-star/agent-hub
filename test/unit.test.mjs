@@ -19,6 +19,56 @@ import { RunnerStore } from '../src/runners/store.mjs';
 import { planUserMcp, readAgyServerMap, readCodexMcp, readOpenCodeMcp } from '../src/runners/user-mcp.mjs';
 import { createHubServer, isMainModule, stripWindowsVerbatimPrefix } from '../src/server.mjs';
 
+test('Existing schedules wait for owner review while new and explicitly resumed schedules keep working', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-cron-upgrade-'));
+  const file = path.join(dir, 'room.sqlite');
+  let db = new HubDB(file);
+  t.after(() => {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const old = { name: 'Old schedule', trigger_type: 'cron', cron_expr: '* * * * *', prompt: 'Daily note' };
+  db.createAutomation({ ...old, id: 'paused', enabled: false });
+  db.createAutomation({ ...old, id: 'note' });
+  db.createAutomation({ ...old, id: 'script', action_type: 'command', command: 'test-fixture' });
+  db.createAutomation({ ...old, id: 'watch', trigger_type: 'file_watch' });
+  // Recreate the schema used before the server started the scheduler.
+  db.db.exec('ALTER TABLE automations DROP COLUMN schedule_confirmed');
+  db.close();
+  db = new HubDB(file);
+  const enabled = () => db.listAutomations({ enabledOnly: true }).map((r) => r.id).sort();
+  assert.deepEqual(enabled(), ['watch']);
+  assert.equal(db.getAutomation('paused').schedule_review_required, false);
+  assert.equal(db.getAutomation('paused').enabled, false);
+  assert.equal(db.getAutomation('script').command, 'test-fixture');
+  assert.equal(db.getAutomation('script').schedule_review_required, true);
+  assert.equal(db.updateAutomation('note', { name: 'Renamed' }).enabled, false);
+  assert.throws(() => db.updateAutomation('script', { enabled: 'false' }), /enabled must/);
+  assert.throws(() => db.createAutomation({ ...old, enabled: 'false' }), /enabled must/);
+  const { createAutomationEngine } = await import('../src/automations.mjs');
+  const dispatched = [];
+  const engine = createAutomationEngine({
+    autoStart: false,
+    listAutomations: () => db.listAutomations(),
+    onDispatch: (row) => { dispatched.push(row.id); },
+    runCommand: (command) => { dispatched.push(command); return { ok: true }; },
+  });
+  t.after(() => engine.shutdown());
+  const clock = new Date(2026, 0, 1, 12, 0);
+  await engine.tick(clock);
+  assert.deepEqual(dispatched, []);
+  assert.equal(db.updateAutomation('note', { enabled: true }).schedule_review_required, false);
+  db.createAutomation({ ...old, id: 'new' });
+  db.close();
+  db = new HubDB(file);
+  assert.deepEqual(enabled(), ['new', 'note', 'watch']);
+  assert.equal(db.getAutomation('script').enabled, false);
+  await engine.tick(new Date(clock.getTime() + 60_000));
+  assert.deepEqual(dispatched.sort(), ['new', 'note']);
+  assert.equal(db.updateAutomation('script', { enabled: 0 }).schedule_review_required, false);
+  assert.equal(db.getAutomation('script').enabled, false);
+});
+
 test('Room ownership prevents a competing server from recovering active work', async (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-owner-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
@@ -52,6 +102,12 @@ test('Room ownership prevents a competing server from recovering active work', a
     assert.equal(store.getRun(queued.id).status, 'queued');
     assert.equal(store.getApproval('pending').status, 'pending');
     assert.match(child.stderr, /room is already in use/i);
+    const cli = spawnSync(process.execPath, ['--no-warnings', fileURLToPath(entry)], {
+      cwd: dataDir, encoding: 'utf8', timeout: 10000, env: { ...process.env, AGENT_HUB_DATA_DIR: dataDir },
+    });
+    assert.equal(cli.status, 1, cli.stderr);
+    assert.match(cli.stderr, /Open the running room/);
+    assert.doesNotMatch(cli.stderr, /SQLITE_BUSY|ERR_SQLITE|at createHubServer/);
   } finally {
     await hub.close();
   }
@@ -62,6 +118,43 @@ test('Room ownership prevents a competing server from recovering active work', a
   } finally {
     await restarted.close();
   }
+});
+
+test('Runner JSON round-trips long approval inputs and escaped plan events', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const store = new RunnerStore(db);
+  const run = store.createRun({ agent_id: 'reader', channel: 'general' });
+  const request = { id: 'review', agent_id: run.agent_id, run_id: run.id, tool_name: 'exec_command' };
+  const input = { command: 'review ' + '📄'.repeat(10500), cwd: 'project', args: ['a', 'b'] };
+  store.createApproval({ ...request, input });
+  const items = Array.from({ length: 40 }, () => ({ content: '"'.repeat(300), status: 'pending' }));
+  store.appendRunEvent(run.id, 1, 'plan', { items });
+
+  assert.equal(db.db.prepare('SELECT json_valid(input_json) AS valid FROM runner_approvals').get().valid, 1);
+  assert.equal(db.db.prepare('SELECT json_valid(payload_json) AS valid FROM runner_turn_events').get().valid, 1);
+  assert.deepEqual(store.getApproval(request.id).input, input);
+  assert.deepEqual(store.getRunEvents(run.id)[0].items, items);
+});
+
+test('Runner JSON bounds oversized records and identifies legacy malformed JSON', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const store = new RunnerStore(db);
+  const run = store.createRun({ agent_id: 'reader', channel: 'general' });
+  const request = { id: 'review', agent_id: run.agent_id, run_id: run.id, tool_name: 'review' };
+  const oversized = { text: '📄'.repeat(512 * 1024) };
+  assert.equal(store.createApproval({ ...request, input: oversized }), null);
+  assert.equal(store.listApprovals().length, 0);
+  store.appendRunEvent(run.id, 1, 'tool_end', oversized);
+  const [event] = store.getRunEvents(run.id);
+  assert.equal(event.payload_omitted, true);
+  assert.equal(event.payload_bytes, Buffer.byteLength(JSON.stringify(oversized)));
+
+  store.createApproval({ ...request, input: {} });
+  db.db.exec("UPDATE runner_approvals SET input_json = '{'; UPDATE runner_turn_events SET payload_json = '{'");
+  assert.equal(store.getApproval(request.id).input.input_invalid, true);
+  assert.equal(store.getRunEvents(run.id)[0].payload_invalid, true);
 });
 
 test('channel deletion exports the same messages it removes while another writer is active', (t) => {

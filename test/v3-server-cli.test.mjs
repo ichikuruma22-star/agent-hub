@@ -786,6 +786,33 @@ test('v3.0 Self-improving skills, USER.md/MEMORY.md profiles (caps + disk sync) 
 // 7. Automations: Cron Validation, No-Agent Script Routine, Webhook & Hooks
 // ---------------------------------------------------------------------------
 
+test('Server cron starts on listen, respects opt-out and stops on close', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.UTC(2026, 0, 1) });
+  for (const enabled of [true, false]) {
+    const dataDir = makeTempDir();
+    const hub = createHubServer({
+      dataDir, rootDir: dataDir, port: 0, host: '127.0.0.1', token: 'test-cron',
+      seed: false, runnersEnabled: false, autoWakeEnabled: false, bridgeEnabled: false,
+      ...(enabled ? {} : { automationsAutoStart: false }),
+    });
+    const active = () => hub.automationEngine.getStatus().cronActive;
+    try {
+      hub.db.createAutomation({ name: 'Minute check', trigger_type: 'cron', cron_expr: '* * * * *', prompt: 'Check' });
+      assert.equal(active(), false);
+      await hub.listen();
+      assert.equal(active(), enabled);
+      t.mock.timers.tick(60100);
+      await new Promise((resolve) => setImmediate(resolve));
+      const scheduled = hub.db.readMessages().filter((m) => m.meta.trigger === 'cron');
+      assert.equal(scheduled.length, enabled ? 1 : 0);
+    } finally {
+      await hub.close();
+      rmSafe(dataDir);
+    }
+    assert.equal(active(), false);
+  }
+});
+
 test('v3.0 Automations: cron validation, No-Agent zero-LLM script routine, webhook & on_proposal hook', async () => {
   const ctx = await startTestHub();
   try {

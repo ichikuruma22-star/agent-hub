@@ -657,7 +657,15 @@ test('Bug #1 (updatedInput), Bug #3 (paths[] drift), auto_safe & plan mode gatin
             s.emit('permission', payload);
           });
 
-        if (text.includes('ASK_USER_Q')) {
+        if (text.includes('OVERSIZED_APPROVAL')) {
+          const dec = await askPerm({
+            requestId: 'req_large',
+            toolName: 'AskUserQuestion',
+            input: { questions: [{ question: 'x'.repeat(2 * 1024 * 1024) }] },
+            summary: 'Large question',
+          });
+          s.emit('text', { delta: `LARGE=${dec.behavior}:${dec.message}` });
+        } else if (text.includes('ASK_USER_Q')) {
           const dec = await askPerm({
             requestId: 'req_q1',
             toolName: 'AskUserQuestion',
@@ -797,6 +805,11 @@ test('Bug #1 (updatedInput), Bug #3 (paths[] drift), auto_safe & plan mode gatin
     });
     const finPlan = await sse.waitFor((e) => e.event === 'run_finished' && e.data.message_seq > finOut.data.message_seq, 8000);
     assert.match(hub.db.getMessage(finPlan.data.message_seq).body, /PLAN_EDIT=deny:.*plan mode is read-only/);
+
+    await owner('POST', '/api/messages', { channel: 'general', sender: 'human', body: '@polbot OVERSIZED_APPROVAL' });
+    const finLarge = await sse.waitFor((e) => e.event === 'run_finished' && e.data.message_seq > finPlan.data.message_seq, 8000);
+    assert.match(hub.db.getMessage(finLarge.data.message_seq).body, /LARGE=deny:Approval input exceeds/);
+    assert.equal(runner.store.listApprovals({ status: 'pending' }).length, 0);
 
     // Also verify CodexAppServerSession requestUserInput forwards updatedInput cleanly
     const cxUnit = new CodexAppServerSession({
