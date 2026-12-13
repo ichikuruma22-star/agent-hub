@@ -327,7 +327,9 @@ test('v3.8.0 Onboarding Wizard: status, connect-all with .bak backups & lock gua
     assert.equal(st.hooksAvailable.claudeCode, true);
     assert.equal(st.hooksAvailable.cursor, true);
     assert.ok(Array.isArray(st.starterPrompts) && st.starterPrompts.length >= 3);
+    assert.ok(st.starterPrompts.some((sp) => !sp.blind && !sp.minAgents), 'a single participant can try the room');
     for (const sp of st.starterPrompts) {
+      assert.doesNotMatch(sp.prompt, /@/, 'recipients come from the live roster');
       assert.equal(typeof sp.id, 'string');
       assert.equal(typeof sp.label, 'string');
       assert.equal(typeof sp.prompt, 'string');

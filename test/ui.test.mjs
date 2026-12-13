@@ -1,7 +1,8 @@
 // Browser-module logic run under Node: the "Will notify" preview and the recent-folders picker.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderNotifyBar, resolveRecipients } from '../src/public/assets/recipients.js';
+import { blindDraftPlan, renderNotifyBar, resolveRecipients } from '../src/public/assets/recipients.js';
+import { ONBOARDING_STARTERS, starterDraft, starterParticipants } from '../src/public/assets/starters.js';
 import { renderMarkdown } from '../src/public/assets/markdown.js';
 import { agentContext, mentionAtCursor, rankMentions, sessionInstructions, suggestWindowHandle } from '../src/public/assets/mentions.js';
 import { buildFeedbackDraft, feedbackEnvironment } from '../src/public/assets/feedback.js';
@@ -43,6 +44,7 @@ import {
   renderMissionCard,
   renderNeedsYouDrawer,
   renderOnboardingWizard,
+  renderStarterParticipants,
   renderPlaybookCards,
   renderPromptQueueStrip,
   renderRoomStage,
@@ -118,6 +120,7 @@ import {
   formatWindowTitle,
   getBlindRound,
   getChannelDraft,
+  isBlindDraft,
   getCompareTargets,
   getLastRead,
   isChannelMuted,
@@ -390,6 +393,23 @@ function room({ disabled = false, channels = [] } = {}) {
     channel: 'general',
   };
 }
+
+test('a blind comparison needs distinct, deliberate recipients and never recruits a background listener', () => {
+  const ctx = room();
+  ctx.managed.astra.config.trigger = 'channel';
+  const single = resolveRecipients('@codex @codex check this', ctx);
+  assert.deepEqual(single.recipients.map((r) => r.id), ['codex', 'astra']);
+  assert.deepEqual(blindDraftPlan(single).ids, ['codex']);
+  assert.match(blindDraftPlan(single).hint, /one more AI/);
+  const pair = resolveRecipients('@codex @ops-bot check this', ctx);
+  assert.deepEqual(blindDraftPlan(pair), { ids: ['codex', 'ops-bot'], hint: '' });
+  const group = resolveRecipients('@all compare', ctx);
+  assert.deepEqual(blindDraftPlan(group).ids.sort(), ['astra', 'codex', 'ops-bot']);
+  const restricted = resolveRecipients('@codex @ops-bot check this', {
+    ...ctx, channelRoster: { restricted: true, members: ['codex'], kicked: ['ops-bot'] },
+  });
+  assert.match(blindDraftPlan(restricted).hint, /missing AI/);
+});
 
 test('preview: a disabled managed agent reaches its inbox but starts no run', () => {
   const r = resolveRecipients('please check @astra', room({ disabled: true }));
@@ -1018,6 +1038,23 @@ test('Phase 5C: Mobile bottom nav, PWA companion markup, and strict CSP complian
   assert.doesNotMatch(html, /\son[a-z]+=/i, 'index.html must contain zero inline event handlers');
   assert.match(sw, /isDynamicPath/);
   assert.match(sw, /ahub-shell-/);
+});
+
+test('draft storage preserves blind mode across reloads without changing ordinary drafts or other workspaces', () => {
+  const memory = new Map();
+  const storage = { getItem: (key) => memory.get(key), setItem: (key, val) => memory.set(key, val), removeItem: (key) => memory.delete(key) };
+  saveChannelDraft(storage, 'general', '@atlas Work in progress', 'default', { blind: true });
+  saveChannelDraft(storage, 'general', '@atlas Ordinary', 'other');
+  const loaded = loadDrafts(storage);
+  assert.equal(isBlindDraft(loaded, 'general'), true);
+  assert.equal(getChannelDraft(loaded, 'general'), '@atlas Work in progress');
+  assert.equal(getChannelDraft(loaded, 'general', 'other'), '@atlas Ordinary');
+  assert.equal(isBlindDraft(loaded, 'general', 'other'), false);
+  assert.equal(isBlindDraft(loaded, 'other'), false);
+  saveChannelDraft(storage, 'general', 'Regular');
+  assert.equal(isBlindDraft(loadDrafts(storage), 'general'), false);
+  saveChannelDraft(storage, 'general', '', 'default', { blind: true });
+  assert.equal(getChannelDraft(loadDrafts(storage), 'general'), '');
 });
 
 test('Phase 6B: Human daily-driver UX helpers (window title, drafts, auto-rows, ArrowUp edit, @mentions, #seq jump)', () => {
@@ -3770,6 +3807,32 @@ test('v3.7.0 API helpers (all 9 endpoints), index.html strict CSP, app.js canvas
   }
 });
 
+test('starter drafts use selected room participants, preserve exact handles and reject stale choices', () => {
+  const agentRow = (id, extra = {}) => ({ agent: agent(id, { role: 'A&B' }), ...extra });
+  const activeInRoomAgents = [
+    agentRow('atlas', { reach: { inbox_only: true } }), agentRow('atlas-qa'), agentRow('me'),
+    agentRow('sleepy', { authPaused: true }),
+    agentRow('unconfigured', { managed: inst('unconfigured', 'qa', { noChannels: true }) }),
+    agentRow('elsewhere', { managed: inst('elsewhere', 'qa', { channels: ['other'] }) }),
+    agentRow('disabled', { managed: inst('disabled', 'qa', { enabled: false }) }),
+  ];
+  const participants = starterParticipants({ activeInRoomAgents }, { sender: 'me', channel: 'general' });
+  assert.deepEqual(participants.map((a) => a.id), ['atlas', 'atlas-qa']);
+  const html = renderStarterParticipants(participants);
+  assert.match(html, /value="atlas-qa"/);
+  assert.match(html, /A&amp;B · inbox/);
+  assert.doesNotMatch(html, / checked/);
+  assert.match(renderStarterParticipants([]), /No AIs have joined/);
+  assert.match(starterDraft('Compare', ['atlas'], participants, 2).error, /at least two/);
+  assert.match(starterDraft('Compare', ['atlas', 'atlas'], participants, 2).error, /at least two/);
+  assert.match(starterDraft('Compare', ['atlas', 'gone'], participants, 2).error, /room changed/);
+  for (const prompt of ONBOARDING_STARTERS) {
+    assert.doesNotMatch(prompt.prompt, /@/);
+    const draft = starterDraft(prompt.prompt, ['atlas-qa', 'atlas'], participants, 2);
+    assert.equal(draft.text, '@atlas-qa @atlas ' + prompt.prompt);
+  }
+});
+
 test('v3.8.0 renderOnboardingWizard renders detected/connected/unconnected tools, lock-guard checkbox, 1-click setup, starter prompts, XSS escaping & strict CSP', () => {
   // 1. Default detected tools + lock guards checked + starter prompts + XSS payloads
   const wizardHtml = renderOnboardingWizard(
@@ -3842,6 +3905,8 @@ test('v3.8.0 renderOnboardingWizard renders detected/connected/unconnected tools
     },
   );
   assert.match(doneHtml, /onboarding-result-box is-success/);
+  assert.match(doneHtml, /Restart the apps you configured/);
+  assert.match(doneHtml, /data-onboarding-starter-blind="1" data-min-agents="2" disabled/);
   assert.match(doneHtml, /Connected 1 tool &amp; enabled &lt;lock&gt; guard/);
   assert.match(doneHtml, /1 connected · 1 lock guard · 1 \.bak backup/);
   assert.doesNotMatch(doneHtml, /\sstyle=/i);

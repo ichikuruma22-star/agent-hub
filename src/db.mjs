@@ -2565,6 +2565,7 @@ export class HubDB {
     delivery_mode = 'steer',
     proposal_status = null,
     activeWaiters = new Set(),
+    requireBlindRound = false,
   }) {
     const ch = normalizeChannel(channel);
     const from = normalizeAgent(sender, this.aliases) || 'system';
@@ -2666,7 +2667,7 @@ export class HubDB {
     let replyToNum = reply_to != null && Number.isFinite(Number(reply_to)) ? Number(reply_to) : null;
 
     const requestedBlindRoundId = typeof meta?.blind_round_id === 'string' ? meta.blind_round_id.trim() : '';
-    const isBlindRequest = meta?.blind_compare === true || meta?.blind === true;
+    const isBlindRequest = requireBlindRound || meta?.blind_compare === true || meta?.blind === true;
     const metaObj = { ...meta, delivery_checked: true };
     delete metaObj.blind_sealed;
     delete metaObj.blind_round;
@@ -2681,6 +2682,11 @@ export class HubDB {
         if (norm && !excludedTargets.has(norm) && !blindTargets.includes(norm)) {
           blindTargets.push(norm);
         }
+      }
+      // Older clients accept a regular post for a single target. The composer
+      // explicitly asks for a sealed round, including after alias resolution.
+      if (requireBlindRound && blindTargets.length < 2) {
+        throw statusError(422, 'Blind comparison needs two different agents. Check their handles and try again.');
       }
       if (blindTargets.length >= 2) {
         metaObj.blind_round = {

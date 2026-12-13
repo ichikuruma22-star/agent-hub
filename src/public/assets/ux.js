@@ -96,7 +96,12 @@ export function saveActiveWorkspace(storage, workspaceId) {
 
 export function getChannelDraft(drafts = {}, channel = '', workspaceId = 'default') {
   const key = scopeChannelKey(channel, workspaceId);
-  return key && typeof drafts?.[key] === 'string' ? drafts[key] : '';
+  const value = key && drafts?.[key];
+  return typeof value === 'string' ? value : typeof value?.text === 'string' ? value.text : '';
+}
+
+export function isBlindDraft(drafts, channel, workspaceId = 'default') {
+  return drafts?.[scopeChannelKey(channel, workspaceId)]?.blind === true;
 }
 
 export function getLastRead(lastReadMap = {}, channel = '', workspaceId = 'default') {
@@ -140,9 +145,11 @@ export function loadDrafts(storage) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const out = {};
     for (const [k, v] of Object.entries(parsed)) {
-      if (typeof k === 'string' && k && typeof v === 'string' && v.trim()) {
-        out[k] = v.slice(0, MAX_DRAFT_LENGTH);
-      }
+      const blind = v?.blind === true;
+      const text = blind ? v.text : v;
+      if (!k || typeof text !== 'string' || !text.trim()) continue;
+      const clipped = text.slice(0, MAX_DRAFT_LENGTH);
+      out[k] = blind ? { text: clipped, blind: true } : clipped;
     }
     return out;
   } catch {
@@ -153,7 +160,7 @@ export function loadDrafts(storage) {
 /**
  * Persist or clear a channel's composer draft, returning the updated map.
  */
-export function saveChannelDraft(storage, channel, text, workspaceId = 'default') {
+export function saveChannelDraft(storage, channel, text, workspaceId = 'default', { blind = false } = {}) {
   const ch = scopeChannelKey(channel, workspaceId);
   const drafts = loadDrafts(storage);
   if (!ch) return drafts;
@@ -161,7 +168,8 @@ export function saveChannelDraft(storage, channel, text, workspaceId = 'default'
   if (val.trim()) {
     // Re-insert so most-recently-edited channels stay last when pruning.
     delete drafts[ch];
-    drafts[ch] = val.slice(0, MAX_DRAFT_LENGTH);
+    const clipped = val.slice(0, MAX_DRAFT_LENGTH);
+    drafts[ch] = blind ? { text: clipped, blind: true } : clipped;
     const keys = Object.keys(drafts);
     while (keys.length > MAX_SAVED_CHANNELS) {
       delete drafts[keys.shift()];

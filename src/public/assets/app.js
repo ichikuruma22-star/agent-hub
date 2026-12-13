@@ -139,6 +139,7 @@ import {
   renderMissionCard,
   renderNeedsYouDrawer,
   renderOnboardingWizard,
+  renderStarterParticipants,
   renderPlaybookCards,
   renderPromptQueueStrip,
   renderRosterList,
@@ -171,7 +172,8 @@ import {
   togglePauseRunners,
   updateQueuedTurn,
 } from './runners.js';
-import { renderNotifyBar, resolveRecipients } from './recipients.js';
+import { blindDraftPlan, renderNotifyBar, resolveRecipients } from './recipients.js';
+import { starterDraft, starterParticipants } from './starters.js';
 import {
   WORKSPACE_MODE_STORAGE_KEY,
   buildBlindCrosscheckPrompt,
@@ -183,6 +185,7 @@ import {
   getAgentChannelMembership,
   getBlindRound,
   getChannelDraft,
+  isBlindDraft,
   getCompareTargets,
   getLastRead,
   isChannelMuted,
@@ -385,6 +388,7 @@ const state = {
   lastBlockedId: null,
   offlineGraceTimer: null,
   blindCompose: false,
+  blindNeedsAgents: false,
   // v3.4.0 Needs You, Controlled Relay Gate & GitHub Issues/PRs state
   needsYou: null,
   pendingRelays: [],
@@ -1173,7 +1177,7 @@ function syncArchivedComposer() {
   const ch = state.view === 'chat' && state.channel !== 'all' ? state.channels.find((c) => c.name === state.channel) : null;
   const archived = Boolean(ch?.archived);
   $('msgInput').disabled = archived;
-  $('sendBtn').disabled = archived || sendingMessage;
+  $('sendBtn').disabled = archived || sendingMessage || state.blindNeedsAgents;
   if ($('voiceDictateBtn')) $('voiceDictateBtn').disabled = archived;
   if (archived && state.voice.active) stopVoiceDictation();
   let note = document.getElementById('archivedNote');
@@ -1711,7 +1715,7 @@ function syncComposerRows(el = $('msgInput'), minRows = 2, maxRows = 8) {
 function persistCurrentDraft(channel = composerChannel()) {
   if (!channel) return;
   const hadDraft = Boolean(getChannelDraft(state.drafts, channel, state.workspaceId));
-  state.drafts = saveChannelDraft(window.localStorage, channel, $('msgInput').value, state.workspaceId);
+  state.drafts = saveChannelDraft(window.localStorage, channel, $('msgInput').value, state.workspaceId, { blind: state.blindCompose });
   const hasDraft = Boolean(getChannelDraft(state.drafts, channel, state.workspaceId));
   if (hadDraft !== hasDraft) renderChannels();
 }
@@ -1720,6 +1724,7 @@ function restoreChannelDraft(channel = composerChannel()) {
   const box = $('msgInput');
   if (!box) return;
   box.value = getChannelDraft(state.drafts, channel, state.workspaceId);
+  state.blindCompose = isBlindDraft(state.drafts, channel, state.workspaceId);
   syncComposerRows(box, 2, 8);
   updateNotifyBar();
   renderKitchenBarUI();
@@ -2974,6 +2979,7 @@ function renderRoster() {
   }
   syncAutoWakeRailControls();
   syncRoomRosterControls();
+  if ($('onboardingDialog')?.open) syncStarterParticipants(buckets);
   renderRoomIndicators();
   updateNotifyBar();
   const activeCount = buckets.activeInRoomCount;
@@ -6556,11 +6562,6 @@ function renderFileAttachmentsDraft() {
   el.classList.remove('hidden');
 }
 
-function clearFileAttachments() {
-  state.fileAttachments = [];
-  renderFileAttachmentsDraft();
-}
-
 async function attachAnyFiles(fileList, target = 'room') {
   const files = Array.from(fileList || []);
   if (!files.length) return;
@@ -7499,7 +7500,7 @@ function renderThreadDrawer() {
     const toolbarLabel = blindRound
       ? blindRound.status === 'revealed'
         ? `Blind compare · ${compareTargets.length} independent answers`
-        : `Blind compare · ${compareTargets.length} models (sealed)`
+        : `Blind compare · ${compareTargets.length} agents (sealed)`
       : `Comparing ${compareTargets.length} agents side by side`;
     const canReview = reviewAnswers(state.threadData).length >= 2;
     const toolbar = `<div class="compare-toolbar">
@@ -9088,6 +9089,7 @@ async function executeSlashCommand(parsed) {
   }
   if (parsed.command === 'blind' || (parsed.command === 'compare' && (parsed.blind || state.blindCompose))) {
     const ch = composerChannel();
+    const workspace = state.workspaceId;
     const mentionLine = parsed.agents.map((a) => `@${a}`).join(' ');
     const posted = await api('/api/messages', {
       method: 'POST',
@@ -9095,6 +9097,7 @@ async function executeSlashCommand(parsed) {
         channel: ch,
         sender: $('senderSelect').value,
         to: parsed.agents,
+        require_blind_round: true,
         kind: 'chat',
         subject: `Blind Compare: ${parsed.agents.map((a) => `@${a}`).join(' vs ')}`,
         body: `${mentionLine}\n\n${parsed.value}`,
@@ -9105,7 +9108,6 @@ async function executeSlashCommand(parsed) {
         wake: true,
       }),
     });
-    state.blindCompose = false;
     const seq = Number(posted?.message?.seq || 0);
     if (posted?.delivery && seq) {
       state.deliveryBySeq.set(seq, posted.delivery);
@@ -9116,7 +9118,7 @@ async function executeSlashCommand(parsed) {
       'success',
       3800,
     );
-    if (seq) {
+    if (seq && ch === composerChannel() && workspace === state.workspaceId) {
       state.threadCompareMode = 'grid';
       openThread(seq);
     }
@@ -9198,7 +9200,29 @@ async function sendCurrentMessage() {
   const draft = screenshotDrafts.room;
   if (draft?.items.some((item) => !item.url)) return showToast('Wait for the image previews before sending.', 'info');
   if (state.fileAttachments.some((f) => f.uploading)) return showToast('Wait for file uploads to finish before sending.', 'info');
-  let rawBody = $('msgInput').value.trim();
+  const draftText = $('msgInput').value;
+  const draftWorkspace = state.workspaceId;
+  const draftBlind = state.blindCompose;
+  const channel = composerChannel();
+  const sameRoom = () => draftWorkspace === state.workspaceId && channel === composerChannel();
+  const sameDraft = () => sameRoom() && $('msgInput').value === draftText && state.blindCompose === draftBlind;
+  const clearSubmittedDraft = () => {
+    if (sameDraft()) {
+      state.blindCompose = false;
+      $('msgInput').value = '';
+      syncComposerRows($('msgInput'), 2, 8);
+      persistCurrentDraft(channel);
+      return true;
+    }
+    // A reply can arrive after a room switch or after editing the next draft.
+    const saved = loadDrafts(window.localStorage);
+    if (!sameRoom() && getChannelDraft(saved, channel, draftWorkspace) === draftText && isBlindDraft(saved, channel, draftWorkspace) === draftBlind) {
+      state.drafts = saveChannelDraft(window.localStorage, channel, '', draftWorkspace);
+      renderChannels();
+    }
+    return false;
+  };
+  let rawBody = draftText.trim();
   const chips = state.diffChips.slice();
   const attachedFiles = state.fileAttachments.filter((f) => f.id);
   if (!rawBody && !draft && !chips.length && !attachedFiles.length) return;
@@ -9215,10 +9239,7 @@ async function sendCurrentMessage() {
     if (parsed) {
       try {
         const ok = await executeSlashCommand(parsed);
-        if (ok) {
-          $('msgInput').value = '';
-          syncComposerRows($('msgInput'), 2, 8);
-          persistCurrentDraft(composerChannel());
+        if (ok && clearSubmittedDraft()) {
           hideMentionPopup();
           updateNotifyBar();
           renderKitchenBarUI();
@@ -9245,7 +9266,6 @@ async function sendCurrentMessage() {
     }
   }
 
-  const channel = state.channel === 'all' ? $('postChannelSelect').value || defaultChannelForWorkspace() : state.channel;
   const typedFiles = $('filesInput')
     .value.split(',')
     .map((s) => s.trim())
@@ -9272,32 +9292,13 @@ async function sendCurrentMessage() {
     ? { ...(isPlanOn ? { planMode: true, approvalMode: 'plan' } : {}), ...(chWt?.worktree_path ? { worktreeCwd: chWt.worktree_path } : {}) }
     : undefined;
 
-  let blindTargets = [];
-  if (state.blindCompose) {
-    const snapForBlind = runnerSnapshot();
-    const resolvedBlind = resolveRecipients(body, {
-      agents: state.agents,
-      managed: managedAgentStates(),
-      aliases: state.publicConfig.aliases || {},
-      defaultHuman: state.publicConfig.defaultHuman || 'human',
-      sender: $('senderSelect').value,
-      channel,
-      channelLabel: channelLabel(channel),
-      reachability: state.reachability,
-      channelRoster: activeChannelRoster(channel),
-      runnersPaused: Boolean(snapForBlind?.paused),
-      deliveryMode,
-      liveRuns: Array.isArray(snapForBlind?.liveRuns)
-        ? snapForBlind.liveRuns
-        : Array.isArray(snapForBlind?.live)
-          ? snapForBlind.live
-          : [],
-    });
-    blindTargets = resolvedBlind.recipients
-      .filter((r) => !r.blockedInChannel && r.id && r.id !== state.publicConfig.defaultHuman)
-      .map((r) => r.id);
+  const blind = draftBlind ? blindDraftPlan(composerRecipients(body), state.publicConfig.defaultHuman) : null;
+  if (blind?.hint) {
+    hideMentionPopup();
+    updateNotifyBar();
+    $('msgInput').focus();
+    return;
   }
-  const sendAsBlind = Boolean(state.blindCompose && blindTargets.length >= 2);
 
   sendingMessage = true;
   $('sendBtn').disabled = true;
@@ -9315,15 +9316,14 @@ async function sendCurrentMessage() {
         body,
         ack_required: ackRequired,
         delivery_mode: deliveryMode,
-        ...(sendAsBlind ? { to: blindTargets, meta: { compare: true, blind_compare: true } } : {}),
+        ...(blind ? { to: blind.ids, require_blind_round: true, meta: { compare: true, blind_compare: true } } : {}),
         ...(attachedFiles.length ? { attachments: attachedFiles.map((a) => ({ id: a.id, filename: a.filename, mime: a.mime, size: a.size })) } : {}),
         ...(overrides ? { overrides } : {}),
         ...screenshotPayload(draft),
         wake: true,
       }),
     });
-    state.blindCompose = false;
-    if (sendAsBlind && posted?.message?.seq) {
+    if (sameDraft() && blind && posted?.message?.seq) {
       state.threadCompareMode = 'grid';
       openThread(posted.message.seq);
     }
@@ -9341,21 +9341,17 @@ async function sendCurrentMessage() {
       }
     }
     if (draft && screenshotDrafts.room === draft) clearScreenshot('room');
-    if (attachedFiles.length) clearFileAttachments();
+    if (attachedFiles.length) {
+      state.fileAttachments = state.fileAttachments.filter((entry) => !attachedFiles.includes(entry));
+      renderFileAttachmentsDraft();
+    }
     if (chips.length) {
-      state.diffChips = [];
+      state.diffChips = state.diffChips.filter((chip) => !chips.includes(chip));
       renderDiffChipsBar();
     }
+    if (!clearSubmittedDraft()) return;
     if ($('reqAckToggle')) $('reqAckToggle').checked = false;
     if ($('deliveryModeSelect')) $('deliveryModeSelect').value = 'steer';
-    if (channel !== composerChannel() || $('msgInput').value.trim() !== rawBody) {
-      state.drafts = saveChannelDraft(window.localStorage, channel, '', state.workspaceId);
-      renderChannels();
-      return;
-    }
-    $('msgInput').value = '';
-    syncComposerRows($('msgInput'), 2, 8);
-    persistCurrentDraft(channel);
     $('subjectInput').value = '';
     updateNotifyBar();
     renderKitchenBarUI();
@@ -9377,18 +9373,15 @@ function composerChannel() {
   return state.channel === 'all' ? $('postChannelSelect').value || defaultChannelForWorkspace() : state.channel;
 }
 
-/** Who the current draft will reach, with one-click fixes for handles that reach nobody. */
-function updateNotifyBar() {
-  const bar = $('notifyBar');
-  if (!bar) return;
+function composerRecipients(body) {
   const ch = composerChannel();
   const snap = runnerSnapshot();
-  const result = resolveRecipients($('msgInput').value, {
+  return resolveRecipients([$('subjectInput').value, body].filter(Boolean).join('\n'), {
     agents: state.agents,
     managed: managedAgentStates(),
     aliases: state.publicConfig.aliases || {},
     defaultHuman: state.publicConfig.defaultHuman || 'human',
-    sender: state.currentSender,
+    sender: $('senderSelect').value || state.currentSender,
     channel: ch,
     channelLabel: channelLabel(ch),
     reachability: state.reachability,
@@ -9397,28 +9390,36 @@ function updateNotifyBar() {
     deliveryMode: $('deliveryModeSelect')?.value === 'queue' ? 'queue' : 'steer',
     liveRuns: Array.isArray(snap?.liveRuns) ? snap.liveRuns : Array.isArray(snap?.live) ? snap.live : [],
   });
+}
+
+/** The preview and the submitted draft share one recipient calculation. */
+function updateNotifyBar() {
+  const bar = $('notifyBar');
+  if (!bar) return;
   const rawDraft = $('msgInput').value;
+  const result = composerRecipients(rawDraft);
   const draftTrim = rawDraft.trim();
   const isSlashBlind =
     /^\/(?:blind\b|compare\s+(?:--blind|-b)\b)/i.test(draftTrim) ||
     /^\/compare\s+(?:@[a-z0-9_-]+\s+)+(?:--blind|-b)\b/i.test(draftTrim);
-  const eligibleBlindTargets = result.recipients.filter(
-    (r) => !r.blockedInChannel && r.id && r.id !== state.publicConfig.defaultHuman,
-  );
-  if (!isSlashBlind && eligibleBlindTargets.length < 2 && state.blindCompose) {
-    state.blindCompose = false;
-  }
+  const plan = blindDraftPlan(result, state.publicConfig.defaultHuman);
+  const missingForBlind = Boolean(state.blindCompose && !isSlashBlind && plan.hint);
   const blindControlHtml = isSlashBlind
     ? `<span class="notify-blind-pill is-active" title="Answers stay sealed until every mentioned AI submits">${iconSvg('eyeOff')}<span>Blind · sealed until all submit</span></span>`
-    : eligibleBlindTargets.length >= 2
+    : state.blindCompose || !plan.hint
       ? `<button type="button" class="notify-blind-toggle${state.blindCompose ? ' is-active' : ''}" data-toggle-blind-compose="1" aria-pressed="${state.blindCompose ? 'true' : 'false'}" title="Seal answers until every mentioned AI submits (prevents anchoring)">${iconSvg('eyeOff')}<span>${state.blindCompose ? 'Blind ON' : 'Blind mode'}</span></button>`
       : '';
-  const html = renderNotifyBar(result, { uiMode: state.uiMode }) + blindControlHtml;
+  const blindHint = missingForBlind
+    ? `<span class="notify-blind-hint" role="status">${escHtml(plan.hint)}</span>`
+    : '';
+  const html = renderNotifyBar(result, { uiMode: state.uiMode }) + blindControlHtml + blindHint;
   bar.innerHTML = html;
+  state.blindNeedsAgents = missingForBlind;
+  $('sendBtn').disabled = missingForBlind || $('msgInput').disabled || sendingMessage;
   bar.classList.toggle('hidden', !html || state.popupMode === 'mention');
   const hasBlocked = result.recipients.some((r) => r.blockedInChannel);
   const emptyAll = Boolean(result.everyone && (!result.everyoneTargets || result.everyoneTargets.length === 0));
-  bar.classList.toggle('has-problem', result.problems.length > 0 || hasBlocked || emptyAll);
+  bar.classList.toggle('has-problem', missingForBlind || result.problems.length > 0 || hasBlocked || emptyAll);
 }
 
 function setComposerOptionsOpen(open) {
@@ -10285,14 +10286,59 @@ function openConnectDialog() {
 
 // ---------------- v3.8.0: 30-Second First-Run Wizard & Push-to-Talk Voice Dictation ----------------
 
+function selectedStarterIds() {
+  return Array.from(document.querySelectorAll('#starterParticipants input:checked'), (box) => box.value);
+}
+
+function roomStarterParticipants(buckets) {
+  const channel = composerChannel();
+  const active = buckets || computeRoomRosterBuckets(state.agents, managedAgentStates(), state.publicConfig.defaultHuman, {
+    reachability: state.reachability, channel, channelRoster: activeChannelRoster(channel),
+  });
+  return starterParticipants(active, { channel, sender: state.currentSender, paused: runnerSnapshot()?.paused });
+}
+
+function syncStarterParticipants(buckets, selected = selectedStarterIds()) {
+  const slot = $('starterParticipants');
+  if (!slot) return;
+  const participants = roomStarterParticipants(buckets);
+  const signature = JSON.stringify(participants);
+  if (slot.dataset.signature !== signature) {
+    const focused = slot.contains(document.activeElement) ? document.activeElement.value : '';
+    slot.dataset.signature = signature;
+    slot.innerHTML = renderStarterParticipants(participants);
+    for (const box of slot.querySelectorAll('input')) {
+      box.checked = selected.includes(box.value);
+      if (box.value === focused) box.focus({ preventScroll: true });
+    }
+  }
+  const count = selectedStarterIds().length;
+  const grid = $('onboardingBody').querySelector('.onboarding-starter-grid');
+  grid.classList.toggle('hidden', participants.length === 0);
+  for (const btn of grid.querySelectorAll('button')) {
+    btn.disabled = state.onboardingConnecting || count < Number(btn.dataset.minAgents);
+  }
+  const hint = $('starterRecipientHint');
+  if (hint) {
+    const next = count === 0 ? 'Choose who should receive your draft.'
+      : count < 2 ? 'Ready to check the connection. Select a second AI for the other drafts.'
+      : `${count} selected. Pick a draft to edit before sending.`;
+    if (hint.textContent !== next) hint.textContent = next;
+  }
+}
+
 function renderOnboardingWizardUI() {
   const body = $('onboardingBody');
   if (!body) return;
+  const selected = selectedStarterIds();
+  const wasOpen = body.querySelector('.onboarding-prompts')?.open;
   body.innerHTML = renderOnboardingWizard(state.onboarding || {}, {
     connecting: Boolean(state.onboardingConnecting),
     connectResult: state.onboardingResult,
     includeLockGuards: state.onboardingIncludeLockGuards !== false,
   });
+  if (wasOpen) body.querySelector('.onboarding-prompts').open = true;
+  syncStarterParticipants(null, selected);
 }
 
 async function openOnboardingWizard({ refresh = true } = {}) {
@@ -10374,11 +10420,21 @@ async function handleOnboardingDismiss() {
 }
 
 function bindOnboardingWizardEvents() {
+  $('onboardingBody')?.addEventListener('toggle', (e) => {
+    if (e.target.matches('.onboarding-prompts') && e.target.open && window.innerWidth <= 600 &&
+        e.target.querySelector('summary') === document.activeElement) {
+      e.target.scrollIntoView({ block: 'start' });
+    }
+  }, true);
   $('closeOnboardingBtn')?.addEventListener('click', () => $('onboardingDialog')?.close());
   $('onboardingDialog')?.addEventListener('click', (e) => {
     if (e.target === $('onboardingDialog')) $('onboardingDialog').close();
   });
   $('onboardingBody')?.addEventListener('change', (e) => {
+    if (e.target.name === 'starterRecipient') {
+      syncStarterParticipants();
+      return;
+    }
     const cb = e.target.closest('#onboardingLockGuardsCheck');
     if (cb) {
       state.onboardingIncludeLockGuards = Boolean(cb.checked);
@@ -10404,17 +10460,23 @@ function bindOnboardingWizardEvents() {
     if (starterBtn) {
       const prompt = String(starterBtn.dataset.onboardingStarterPrompt || '').trim();
       const isBlind = starterBtn.dataset.onboardingStarterBlind === '1';
-      await handleOnboardingDismiss();
-      switchView('chat');
-      const box = $('msgInput') || $('msgBody');
-      if (box) {
-        state.blindCompose = isBlind;
-        box.value = prompt;
-        box.dispatchEvent(new Event('input', { bubbles: true }));
-        box.focus();
-        box.setSelectionRange(box.value.length, box.value.length);
+      const result = starterDraft(prompt, selectedStarterIds(), roomStarterParticipants(), Number(starterBtn.dataset.minAgents));
+      if (result.error) {
+        syncStarterParticipants();
+        if ($('starterRecipientHint')) $('starterRecipientHint').textContent = result.error;
+        return;
       }
-      showToast('Starter prompt ready — press Enter to send', 'success', 2800);
+      const box = $('msgInput');
+      if (box.disabled) return showToast('Open a writable room first.', 'info');
+      if (box.value.trim() && !window.confirm('Replace the current message draft with this starter?')) return;
+      switchView('chat');
+      state.blindCompose = isBlind;
+      box.value = result.text;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      await handleOnboardingDismiss();
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+      showToast(isBlind ? 'Blind comparison ready to edit' : 'Draft ready to edit', 'success', 2400);
     }
   });
 }
@@ -13127,6 +13189,7 @@ function bindEvents() {
     $('msgInput').focus();
   });
   $('postChannelSelect').addEventListener('change', clearScreenshotForOtherChannel);
+  $('subjectInput').addEventListener('input', updateNotifyBar);
   $('msgInput').addEventListener('input', () => {
     state.mentionIdx = 0;
     syncComposerRows($('msgInput'), 2, 8);
@@ -13138,7 +13201,8 @@ function bindEvents() {
   $('postChannelSelect').addEventListener('change', () => {
     state.rosterAddSectionOpen = false;
     state.rosterOfflineSectionOpen = false;
-    updateNotifyBar();
+    $('rosterSearch').value = '';
+    restoreChannelDraft(composerChannel());
     loadReachability().catch(() => {});
     loadChannelMembers().catch(() => {});
   });
@@ -13691,6 +13755,7 @@ function bindEvents() {
     const blindToggleBtn = e.target.closest('[data-toggle-blind-compose]');
     if (blindToggleBtn) {
       state.blindCompose = !state.blindCompose;
+      persistCurrentDraft();
       updateNotifyBar();
       $('msgInput')?.focus();
       return;

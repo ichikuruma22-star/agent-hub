@@ -316,6 +316,9 @@ export function resolveRecipients(
     problems.push({ token: `@${m[1]}${star ? '*' : ''}`, message: `@${m[1]} isn't anyone here, so it notifies nobody`, fix: fix ? `@${fix}` : null });
   }
 
+  // Only deliberate mentions belong in the sealed comparison. A listener
+  // may see a room post without being one of the requested reviewers.
+  const directRecipients = [...recipients.values()];
   // Human-only channel listeners start a run on the owner's own posts in their channels.
   if (sender === defaultHuman) {
     for (const inst of Object.values(managed)) {
@@ -380,6 +383,7 @@ export function resolveRecipients(
 
   return {
     recipients: [...recipients.values()],
+    directRecipients,
     problems,
     everyone,
     everyoneRuns,
@@ -388,6 +392,15 @@ export function resolveRecipients(
     channelLabel: displayChannel,
     restricted,
   };
+}
+
+export function blindDraftPlan(result, defaultHuman = 'human') {
+  const requested = [...result.directRecipients, ...result.everyoneTargets];
+  const ids = [...new Set(requested.filter((r) => !r.blockedInChannel && r.id && r.id !== defaultHuman).map((r) => r.id))];
+  let hint = '';
+  if (requested.some((r) => r.blockedInChannel)) hint = 'Add the missing AI to this room or remove its mention.';
+  else if (ids.length < 2) hint = ids.length ? 'Mention one more AI to compare answers.' : 'Mention two AIs to compare answers.';
+  return { ids, hint };
 }
 
 function reachabilityPresentation(r) {

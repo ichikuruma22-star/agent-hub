@@ -95,6 +95,7 @@ import {
 import { Keychain, KEY_NAME_RE } from './runners/keychain.mjs';
 import { prepareHandoff, RunnerManager } from './runners/manager.mjs';
 import { prReviewMessage } from './public/assets/pr-review.js';
+import { ONBOARDING_STARTERS } from './public/assets/starters.js';
 import { ACP_PRESETS, CLI_PRESETS, MODEL_PRESETS } from './runners/presets.mjs';
 import { redactSecrets } from './runners/schema.mjs';
 import { createTerminalManager, detectPresets } from './terminal.mjs';
@@ -2105,33 +2106,6 @@ export function createHubServer(options = {}) {
       /* non-fatal */
     }
   }
-
-  const ONBOARDING_STARTER_PROMPTS = Object.freeze([
-    Object.freeze({
-      id: 'blind-review',
-      label: 'Blind Compare Architecture Review',
-      prompt: 'Compare two approaches to implement the next feature in this repo and highlight top risks before editing code.',
-      blind: true,
-    }),
-    Object.freeze({
-      id: 'parallel-split',
-      label: 'Parallel Backend + Frontend Split',
-      prompt: 'Split the task into non-overlapping backend and frontend scopes, claim glob file leases with hub_claim, and build in parallel.',
-      blind: false,
-    }),
-    Object.freeze({
-      id: 'bug-audit',
-      label: 'Blind Security & Bug Audit',
-      prompt: 'Independently audit the API routes, auth boundaries, and edge cases in this repository and report concrete findings.',
-      blind: true,
-    }),
-    Object.freeze({
-      id: 'test-hardening',
-      label: 'Test Coverage & Edge Cases',
-      prompt: 'Identify missing unit or integration test cases, claim test files with hub_claim, and add reliable regression tests.',
-      blind: false,
-    }),
-  ]);
 
   const DESKTOP_CLIENT_INVENTORY_MAP = Object.freeze({
     'claude code cli': 'claude',
@@ -6129,7 +6103,7 @@ export function createHubServer(options = {}) {
               claudeCode: hooksStatus.clients?.['claude-code'] || null,
               cursor: hooksStatus.clients?.cursor || null,
             },
-            starterPrompts: ONBOARDING_STARTER_PROMPTS,
+            starterPrompts: ONBOARDING_STARTERS,
           });
         }
 
@@ -7884,6 +7858,7 @@ export function createHubServer(options = {}) {
             ...(cleanBlindRoundId ? { blind_round_id: cleanBlindRoundId } : {}),
           },
           to: body.to || [],
+          requireBlindRound: body.require_blind_round === true,
           reply_to: body.reply_to ?? null,
           kind: body.kind || 'chat',
           subject: body.subject || '',

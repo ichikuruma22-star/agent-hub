@@ -2,6 +2,7 @@ import { iconSvg } from './icons.js';
 import { MAX_SCREENSHOTS, screenshotUrl } from './chat-images.js';
 import { escHtml, renderMarkdown } from './markdown.js';
 import { agentContext } from './mentions.js';
+import { ONBOARDING_STARTERS } from './starters.js';
 import {
   findUnansweredWakeTargets,
   formatLeaseExpiry,
@@ -4987,26 +4988,20 @@ export function renderBrowserInspectorPane(browserState = {}, opts = {}) {
    v3.8.0: 30-Second First-Run Wizard & Live Usage / Window Reset Tracker
    ========================================================================== */
 
-const DEFAULT_ONBOARDING_STARTERS = [
-  {
-    id: 'blind-diff',
-    label: 'Blind-compare my last diff with @claude and @codex',
-    prompt: '/blind @claude @codex Review my last diff independently for bugs, security risks, and edge cases.',
-    blind: true,
-  },
-  {
-    id: 'parallel-split',
-    label: 'Split a feature in parallel with file-lock guards',
-    prompt: '@claude @codex Split this task in parallel: claim non-overlapping file globs via hub_claim before editing, then share test results.',
-    blind: false,
-  },
-  {
-    id: 'second-opinion',
-    label: 'Ask two AIs for a side-by-side second opinion',
-    prompt: '/compare @claude @codex Compare trade-offs and recommend the cleanest minimal approach for: ',
-    blind: false,
-  },
-];
+export function renderStarterParticipants(participants) {
+  if (!participants.length) {
+    return '<p class="onboarding-step-sub">No AIs have joined this room yet. Choose an app above, reopen it and ask it to join Agent Hub.</p>';
+  }
+  return `<fieldset class="starter-recipients">
+    <legend>Who should reply?</legend>
+    <div class="starter-choices">${participants.map(({ id, role, inboxOnly }) =>
+      `<label class="starter-agent">
+        <input type="checkbox" name="starterRecipient" value="${escHtml(id)}" />
+        <span><strong>@${escHtml(id)}</strong>${role ? ` ${escHtml(role)}` : ''}${inboxOnly ? ' · inbox' : ''}</span>
+      </label>`).join('')}</div>
+    <p class="onboarding-step-sub" id="starterRecipientHint" role="status">Select one AI to check your connection, or two to compare their answers.</p>
+  </fieldset>`;
+}
 
 function formatWindowResetLabel(iso, nowMs = Date.now(), fallback = 'Window idle') {
   if (!iso) return fallback;
@@ -5060,7 +5055,7 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
           })
           .join('')}
       </div>`
-    : '<p class="onboarding-empty-note">No tools detected yet. Choose an app to see how to connect it.</p>';
+    : '<p class="onboarding-empty-note">No local apps detected on this computer. Choose an app to see setup instructions.</p>';
 
   const setupMetaText = unconnectedCount > 0
     ? 'Connect all updates supported apps and backs up their settings first.'
@@ -5090,6 +5085,7 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
           <strong>${escHtml(summary)}</strong>
         </div>
         ${detailParts.length ? `<span class="mono-meta">${escHtml(detailParts.join(' · '))}</span>` : ''}
+        ${connectedList.length || hooksList.length ? '<span>Restart the apps you configured, then ask each one to join Agent Hub.</span>' : ''}
       </div>`;
     } else {
       resultBoxHtml = `<div class="onboarding-result-box is-error" role="alert">
@@ -5101,17 +5097,18 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
   const starters =
     Array.isArray(st.starterPrompts) && st.starterPrompts.length
       ? st.starterPrompts
-      : DEFAULT_ONBOARDING_STARTERS;
+      : ONBOARDING_STARTERS;
 
   const starterCardsHtml = starters
     .map((sp) => {
       const label = String(sp?.label || sp?.title || sp?.id || 'Try starter prompt');
       const prompt = String(sp?.prompt || '').trim();
       const isBlind = Boolean(sp?.blind);
-      return `<button type="button" class="onboarding-starter-card" data-onboarding-starter-prompt="${escHtml(prompt)}" data-onboarding-starter-blind="${isBlind ? '1' : '0'}">
+      const minAgents = isBlind || sp?.minAgents === 2 ? 2 : 1;
+      return `<button type="button" class="onboarding-starter-card" data-onboarding-starter-prompt="${escHtml(prompt)}" data-onboarding-starter-blind="${isBlind ? '1' : '0'}" data-min-agents="${minAgents}" disabled>
         <span class="onboarding-starter-head">
           <strong class="onboarding-starter-label">${escHtml(label)}</strong>
-          ${isBlind ? `<span class="tag-pill tag-blind-sealed">${iconSvg('eyeOff')}<span>Blind</span></span>` : '<span class="tag-pill">1-Click</span>'}
+          ${isBlind ? `<span class="tag-pill tag-blind-sealed">${iconSvg('eyeOff')}<span>Blind · 2+</span></span>` : `<span class="tag-pill">${minAgents}+ AI</span>`}
         </span>
         ${prompt ? `<span class="onboarding-starter-preview mono-meta">${escHtml(prompt)}</span>` : ''}
       </button>`;
@@ -5142,8 +5139,8 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
     </footer>
     <details class="onboarding-prompts"${connectResult?.ok ? ' open' : ''}>
       <summary>Try a starter prompt</summary>
-      <p class="onboarding-step-sub">Choose a draft to edit before sending.</p>
-      <div class="onboarding-starter-grid">${starterCardsHtml}</div>
+      <div id="starterParticipants"></div>
+      <div class="onboarding-starter-grid hidden">${starterCardsHtml}</div>
     </details>
   </div>`;
 }

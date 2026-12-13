@@ -243,6 +243,14 @@ test('1-3: Blind Compare full lifecycle — creation, sealing, anti-anchoring is
     assert.equal(singleRes.status, 201);
     assert.equal(singleRes.json.message.meta?.blind_round, undefined);
 
+    // The interactive composer opts out of falling back to a regular message.
+    const strictRes = await owner('POST', '/api/messages', {
+      channel: 'general', to: ['claude', 'CLAUDE'], body: '@claude Do not post as a regular message',
+      require_blind_round: true, meta: { blind_compare: true },
+    });
+    assert.equal(strictRes.status, 422);
+    assert.match(strictRes.json.error, /two different agents/);
+
     // Start a live hub_wait for @codex BEFORE @claude submits (mentions_only: false!)
     // to verify @claude's sealed reply (even mentioning @codex!) does NOT wake @codex.
     const codexWaitPromise = executeTool(
