@@ -1374,6 +1374,17 @@ function openTidyChannelsDialog() {
   $('tidyChannelsDialog').showModal();
 }
 
+function showTidyResult(res, count, message) {
+  const skipped = res.skipped || [];
+  if (skipped.length) {
+    const first = skipped[0];
+    const total = skipped.reduce((sum, item) => sum + (item.count || 1), 0);
+    const detail = first.source ? `#${first.source} — ${first.reason}` : first.reason;
+    setText('tidyDlgErr', `Skipped ${total}. ${detail}`);
+  }
+  if (count) showToast(message, skipped.length ? 'info' : 'success');
+}
+
 function bindTidyChannelsDialog() {
   bindDialog('tidyChannelsDialog', 'closeTidyChannelsBtn');
   delegate('tidyChannelsBody', {
@@ -1415,7 +1426,8 @@ function bindTidyChannelsDialog() {
         renderChannels();
         updateHeader();
         renderTidyModalContent();
-        showToast(`Moved ${res.moved_to_temp?.length || 0} channels under #${channelLabel(targetParent)}`, 'success');
+        const n = res.moved_to_temp?.length || 0;
+        showTidyResult(res, n, `Moved ${n} channels under #${channelLabel(targetParent)}`);
       });
     },
     '#tidyPullBackBtn': async (btn) => {
@@ -1430,13 +1442,14 @@ function bindTidyChannelsDialog() {
         });
         if (Array.isArray(res.channels)) state.channels = res.channels;
         else await refreshChannels();
-        if (selected.includes(state.channel)) state.channel = targetParent;
+        const current = res.merged_back?.find((item) => item.source === state.channel);
+        if (current) state.channel = current.target;
         renderChannels();
         updateHeader();
         await loadMessages();
         renderTidyModalContent();
         const n = res.merged_back?.length || 0;
-        showToast(`Pulled ${n} ${n === 1 ? 'channel' : 'channels'} back into #${channelLabel(targetParent)}`, 'success');
+        showTidyResult(res, n, `Pulled ${n} ${n === 1 ? 'channel' : 'channels'} back into #${channelLabel(targetParent)}`);
       });
     },
     '#tidyArchiveSelBtn': async (btn) => {
@@ -1454,7 +1467,8 @@ function bindTidyChannelsDialog() {
         renderChannels();
         updateHeader();
         renderTidyModalContent();
-        showToast(`Archived ${res.archived?.length || 0} channels`, 'success');
+        const n = res.archived?.length || 0;
+        showTidyResult(res, n, `Archived ${n} channels`);
       });
     },
   });
