@@ -2099,6 +2099,48 @@ function createOwnedHubServer(options, config, roomLock) {
     broadcastEvent('channels_updated', { channels });
     return channels;
   };
+  const mergeBackChannel = (sourceName, {
+    targetChannel = '', summary = '', sender = config.defaultHuman,
+    archive = true, wake = false, actor = 'human', boundAgent = '',
+  } = {}) => {
+    const prep = db.prepareChannelMergeBack(sourceName, { targetChannel, summary });
+    if (boundAgent) {
+      db.assertAgentAllowed(boundAgent, prep.source.name);
+      db.assertAgentAllowed(boundAgent, prep.target.name);
+      if (!db.isAgentAllowedInChannel(prep.source.name, boundAgent)) {
+        throw new HttpError(403, `Agent @${boundAgent} is not allowed in #${prep.source.name}`);
+      }
+      if (!db.isAgentAllowedInChannel(prep.target.name, boundAgent)) {
+        throw new HttpError(403, `Agent @${boundAgent} is not allowed in #${prep.target.name}`);
+      }
+    }
+    const sourceLabel = prep.source.display_name || prep.source.name;
+    const posted = postAndBroadcast({
+      channel: prep.target.name,
+      sender,
+      kind: 'handoff',
+      subject: `Pulled back from #${sourceLabel}`,
+      body: prep.summary,
+      wake: Boolean(wake),
+      meta: {
+        actor,
+        merged_from_channel: prep.source.name,
+        merged_from_label: sourceLabel,
+        merged_message_count: prep.message_count,
+        merged_source_last_seq: prep.last_seq,
+        ...(boundAgent ? { bound_agent: boundAgent } : {}),
+      },
+    });
+    const updatedSource = db.completeChannelMergeBack(prep.source.name, {
+      targetChannel: prep.target.name,
+      mergedSeq: posted.message.seq,
+      archive: Boolean(archive),
+    });
+    if (updatedSource?.archived) {
+      autoWake?.cancelDisallowedPendingForChannel?.(updatedSource.name, 'channel_archived');
+    }
+    return { source: updatedSource, target: prep.target.name, message: posted.message, summary: prep.summary };
+  };
   const broadcastWorkspaces = () => {
     const workspaces = db.listWorkspaces({ includeArchived: true });
     broadcastEvent('workspaces_updated', { workspaces });
@@ -4414,7 +4456,18 @@ function createOwnedHubServer(options, config, roomLock) {
       const lookupName = wsId !== 'default' && !rawNorm.startsWith(`${wsId}__`) ? `${wsId}__${rawNorm}`.slice(0, 64) : rawNorm;
       const prior = db.getChannel(lookupName);
       if (prior?.archived) throw new HttpError(409, `#${prior.display_name || prior.name} exists and is archived. Unarchive it instead.`);
-      const ch = db.ensureChannel(body.name, body.topic || '', c.boundAgent || body.created_by || config.defaultHuman, { workspace_id: wsId });
+      const rawKind = body.kind !== undefined && body.kind !== '' ? String(body.kind).trim().toLowerCase() : '';
+      const kind = rawKind || (body.parent_channel ? 'temp' : c.boundAgent ? 'temp' : 'main');
+      let parentChannel = body.parent_channel ? String(body.parent_channel).trim() : '';
+      if (!parentChannel && kind === 'temp' && c.boundAgent) {
+        const defGen = db.defaultGeneralChannelName(wsId);
+        if (defGen !== lookupName && db.getChannel(defGen)) parentChannel = defGen;
+      }
+      const ch = db.ensureChannel(body.name, body.topic || '', c.boundAgent || body.created_by || config.defaultHuman, {
+        workspace_id: wsId,
+        kind,
+        parent_channel: parentChannel,
+      });
       if (Array.isArray(body.agents) && body.agents.length && runner) {
         c.requireOwner(ownerWeb('choosing listening agents'));
         for (const id of body.agents) {
@@ -4426,6 +4479,35 @@ function createOwnedHubServer(options, config, roomLock) {
       }
       return c.created({ channel: ch, channels: broadcastChannels() });
     },
+    'POST /api/channels/tidy': withOwner(ownerApi('Tidying channels'), async (c) => {
+      const body = await readJsonObject(c.req, { optional: true });
+      const wsId = body.workspace_id ? String(body.workspace_id).trim().toLowerCase() : 'default';
+      const parentChannel = body.parent_channel ? String(body.parent_channel).trim() : '';
+      const mergedBack = [];
+      const toMerge = Array.isArray(body.merge_back_channels) ? body.merge_back_channels.slice(0, 20) : [];
+      for (const rawName of toMerge) {
+        const name = String(rawName || '').trim();
+        if (!name) continue;
+        try {
+          const res = mergeBackChannel(name, {
+            targetChannel: parentChannel,
+            sender: config.defaultHuman,
+            archive: body.archive !== false,
+            wake: false,
+            actor: c.actor === 'human' ? 'human' : 'api',
+          });
+          mergedBack.push({ source: res.source?.name || name, target: res.target, seq: res.message?.seq || null });
+        } catch { /* skip missing or protected channel */ }
+      }
+      const tidy = db.tidyChannels({
+        workspace_id: wsId,
+        archive_empty: Boolean(body.archive_empty),
+        move_to_temp: Array.isArray(body.move_to_temp) ? body.move_to_temp : [],
+        archive_channels: Array.isArray(body.archive_channels) ? body.archive_channels : [],
+        parent_channel: parentChannel,
+      });
+      return { ok: true, ...tidy, merged_back: mergedBack, channels: broadcastChannels() };
+    }),
 
     'GET /api/threads': withOwner('Only the owner can browse threads across rooms', (c) => {
       const before = c.sp.has('before') ? Number(c.sp.get('before')) : null;
@@ -5115,11 +5197,34 @@ function createOwnedHubServer(options, config, roomLock) {
       broadcastChannels();
       return { ok: true, channel: updated, relay_mode: updated.relay_mode };
     })],
+    ['POST', /^\/api\/channels\/([^/]+)\/merge-back$/, async (c, m) => {
+      const sourceCh = requireChannel(m[1]);
+      const body = await readJsonObject(c.req, { optional: true });
+      const isTeammate = c.actor === 'teammate';
+      const sender = isTeammate
+        ? c.boundAgent
+        : c.boundAgent
+          ? c.requireBoundMatch(body.sender || body.from, 'sender')
+          : normalizeAgent(body.sender || body.from || config.defaultHuman, config.aliases);
+      const res = mergeBackChannel(sourceCh.name, {
+        targetChannel: body.target_channel || body.target || '',
+        summary: typeof body.summary === 'string' ? body.summary : '',
+        sender,
+        archive: body.archive !== false && body.keep_open !== true,
+        wake: body.wake === true,
+        actor: isTeammate ? 'teammate' : c.boundAgent ? 'agent' : c.actor === 'human' ? 'human' : 'api',
+        boundAgent: c.boundAgent || '',
+      });
+      return { ok: true, ...res, channels: broadcastChannels() };
+    }],
     ['PATCH', /^\/api\/channels\/([^/]+)$/, async (c, m) => {
       let current = requireChannel(m[1]);
       const body = await readJsonBody(c.req);
       if (body.archived !== undefined && Boolean(body.archived) !== Boolean(current.archived)) {
         c.requireOwner(ownerApi(`${body.archived ? 'Archiving' : 'Unarchiving'} a channel`));
+      }
+      if (body.kind !== undefined || body.parent_channel !== undefined) {
+        c.requireOwner(ownerApi('Reorganizing a channel'));
       }
       if (body.name !== undefined && String(body.name).replace(/^#/, '') !== current.name) {
         c.requireOwner(ownerApi('Renaming a channel'));
@@ -5129,7 +5234,15 @@ function createOwnedHubServer(options, config, roomLock) {
         broadcastEvent('channel_renamed', { from, to: current.name });
       }
       if (db.isDefaultGeneralChannel(current) && body.archived) throw new HttpError(400, 'Cannot archive the default #general channel');
-      return { channel: db.updateChannel(current.name, { topic: body.topic, archived: body.archived }), channels: broadcastChannels() };
+      return {
+        channel: db.updateChannel(current.name, {
+          topic: body.topic,
+          archived: body.archived,
+          kind: body.kind,
+          parent_channel: body.parent_channel,
+        }),
+        channels: broadcastChannels(),
+      };
     }],
     ['DELETE', /^\/api\/channels\/([^/]+)$/, withOwner(ownerApi('Deleting a channel'), (_c, m) => {
       const chName = decodeParam(m[1], 'Malformed channel name');

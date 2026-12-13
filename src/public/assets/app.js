@@ -148,6 +148,8 @@ import {
   renderScopesKanban,
   renderSoulProfileEditor,
   renderSpendBreakdown,
+  renderSubthreadBanner,
+  renderTidyChannelsBody,
   renderWorktreesList,
   savePinnedChannels,
   stripMarkdownForSpeech,
@@ -586,6 +588,9 @@ const state = {
   requestedInitialChannel: '',
   pinnedChannels: loadPinnedChannels(window.localStorage),
   pinnedGroupOpen: true,
+  tempGroupOpen: false,
+  quietGroupOpen: false,
+  subthreadsOpen: new Map(),
 };
 
 const recentlyRevealedBlindIds = new Set();
@@ -760,7 +765,7 @@ const isTeammateSession = () => String(currentActor()?.role || '').toLowerCase()
 function syncActorSession() {
   const actor = currentActor();
   const isTeammate = isTeammateSession();
-  for (const id of ['threadsBtn', 'changesBtn', 'settingsBtn', 'sidebarSettingsBtn', 'connectAppsBtn', 'inspectorToggleBtn', 'mobileBrowserBtn']) {
+  for (const id of ['threadsBtn', 'changesBtn', 'settingsBtn', 'sidebarSettingsBtn', 'connectAppsBtn', 'inspectorToggleBtn', 'mobileBrowserBtn', 'tidyChannelsBtn']) {
     setHidden(id, isTeammate);
   }
   $('browserDrawerBtn')?.classList.toggle('hidden', isTeammate);
@@ -1125,6 +1130,25 @@ function updateHeader() {
   syncArchivedComposer();
   syncRelayModeBtn();
   renderInlineRelayBannerUI();
+  renderSubthreadBarUI();
+}
+
+function renderSubthreadBarUI() {
+  const bar = $('subthreadBar');
+  if (!bar) return;
+  const ch = state.view === 'chat' && state.channel !== 'all' ? state.channels.find((c) => c.name === state.channel) : null;
+  const html = ch ? renderSubthreadBanner(ch, workspaceChannels()) : '';
+  bar.classList.toggle('hidden', !html);
+  patchHtml('subthreadBar', html);
+}
+
+function populateParentChannelSelect(selectEl, { excludeName = '', selectedValue = '' } = {}) {
+  if (!selectEl) return;
+  const defGen = defaultChannelForWorkspace();
+  const candidates = workspaceChannels().filter((c) => !c.archived && c.name !== excludeName && c.kind !== 'temp');
+  const list = candidates.length ? candidates : workspaceChannels().filter((c) => !c.archived && c.name !== excludeName);
+  const chosen = selectedValue && list.some((c) => c.name === selectedValue) ? selectedValue : defGen;
+  selectEl.innerHTML = list.map((c) => `<option value="${escHtml(c.name)}"${c.name === chosen ? ' selected' : ''}>#${escHtml(channelLabel(c))}</option>`).join('');
 }
 
 function syncArchivedComposer() {
@@ -1157,6 +1181,11 @@ function openChannelDialog(name, focusField = null) {
   $('chDlgName').value = chDlg.label;
   $('chDlgName').disabled = isGeneral;
   $('chDlgTopic').value = ch.topic || '';
+  const isTemp = ch.kind === 'temp' && !isGeneral;
+  setHidden('chDlgTierRow', isGeneral);
+  if ($('chDlgKind')) $('chDlgKind').value = isTemp ? 'temp' : 'main';
+  setHidden('chDlgParentWrap', !isTemp);
+  if (!isGeneral) populateParentChannelSelect($('chDlgParent'), { excludeName: ch.name, selectedValue: ch.parent_channel || defaultChannelForWorkspace() });
   setText('chDlgInfo', `${ch.message_count || 0} messages${ch.archived ? ' · archived (read-only)' : ''}${isGeneral ? ' · #general cannot be renamed, archived or deleted' : ''}`);
   setText('chDlgArchive', ch.archived ? 'Unarchive' : 'Archive…');
   setHidden('chDlgArchive', isGeneral);
@@ -1206,6 +1235,7 @@ async function refreshChannels() {
 function bindChannelDialog() {
   onClick('chDlgCancel', () => $('channelDialog').close());
   onClick('chDlgBack', () => { setHidden('chDlgConfirm', true); setHidden('chDlgMain', false); });
+  on('chDlgKind', 'change', () => setHidden('chDlgParentWrap', $('chDlgKind')?.value !== 'temp'));
   onClick('chDlgDelete', () => showChannelConfirm('delete'));
   on('chDlgTypeName', 'input', () => {
     const typed = $('chDlgTypeName').value.trim();
@@ -1257,6 +1287,13 @@ function bindChannelDialog() {
       body.name = newName;
     }
     if ($('chDlgTopic').value.trim() !== (ch.topic || '')) body.topic = $('chDlgTopic').value.trim();
+    if (!isDefaultGeneral(ch) && $('chDlgKind')) {
+      const nextKind = $('chDlgKind').value === 'temp' ? 'temp' : 'main';
+      const curKind = ch.kind === 'temp' ? 'temp' : 'main';
+      const nextParent = nextKind === 'temp' ? ($('chDlgParent')?.value || '') : '';
+      if (nextKind !== curKind) body.kind = nextKind;
+      if (nextParent !== (ch.parent_channel || '')) body.parent_channel = nextParent;
+    }
     if (!Object.keys(body).length) return $('channelDialog').close();
     try {
       const res = await channelRequest('PATCH', body);
@@ -1266,10 +1303,160 @@ function bindChannelDialog() {
       await refreshChannels();
       renderChannels();
       updateHeader();
-      showToast(body.name ? `#${chDlg.label} renamed to #${channelLabel(res.channel)}` : 'Topic saved', 'success');
+      showToast(body.name ? `#${chDlg.label} renamed to #${channelLabel(res.channel)}` : 'Channel updated', 'success');
     } catch (err) {
       setText('chDlgErr', err.message);
     }
+  });
+}
+
+// ---------- Pull Back to Main & Tidy Channels ----------
+let mergeBackSourceName = '';
+
+function openMergeBackDialog(sourceName) {
+  const ch = state.channels.find((c) => c.name === sourceName);
+  if (!ch || isDefaultGeneral(ch)) return;
+  mergeBackSourceName = ch.name;
+  const srcLabel = channelLabel(ch);
+  const defGen = defaultChannelForWorkspace();
+  const preferredTarget = ch.parent_channel && state.channels.some((c) => c.name === ch.parent_channel && !c.archived)
+    ? ch.parent_channel
+    : defGen;
+  setText('mergeDlgTitle', `Pull #${srcLabel} back to main`);
+  setText('mergeDlgDesc', `Post a concise recap from #${srcLabel} (${ch.message_count || 0} msgs) into the destination channel so it stays searchable without cluttering your sidebar.`);
+  populateParentChannelSelect($('mergeTargetSelect'), { excludeName: ch.name, selectedValue: preferredTarget });
+  $('mergeSummaryInput').value = '';
+  $('mergeArchiveCheck').checked = true;
+  setText('mergeDlgErr', '');
+  $('mergeBackDialog').showModal();
+  $('mergeSummaryInput').focus();
+}
+
+function bindMergeBackDialog() {
+  bindDialog('mergeBackDialog', 'closeMergeBackBtn', 'cancelMergeBackBtn');
+  on('mergeBackForm', 'submit', async (e) => {
+    e.preventDefault();
+    if (!mergeBackSourceName) return;
+    const btn = $('confirmMergeBackBtn');
+    setText('mergeDlgErr', '');
+    await withBtnBusy(btn, 'Pulling back…', async () => {
+      try {
+        const targetChannel = $('mergeTargetSelect').value || defaultChannelForWorkspace();
+        const archive = Boolean($('mergeArchiveCheck').checked);
+        const res = await postJson(`/api/channels/${encodeURIComponent(mergeBackSourceName)}/merge-back`, {
+          target_channel: targetChannel,
+          summary: $('mergeSummaryInput').value.trim(),
+          archive,
+        });
+        $('mergeBackDialog').close();
+        if (Array.isArray(res.channels)) state.channels = res.channels;
+        else await refreshChannels();
+        renderChannels();
+        const dest = res.target || targetChannel;
+        const seq = res.message?.seq;
+        if (seq) await jumpToMessageInChannel(seq, dest);
+        else selectChannel(dest);
+        showToast(`Pulled #${channelLabel(mergeBackSourceName)} back into #${channelLabel(dest)}`, 'success');
+      } catch (err) {
+        setText('mergeDlgErr', err.message || 'Could not pull channel back');
+      }
+    });
+  });
+}
+
+function renderTidyModalContent() {
+  patchHtml('tidyChannelsBody', renderTidyChannelsBody(state.channels, state.workspaceId || 'default'));
+  setText('tidyDlgErr', '');
+}
+
+function openTidyChannelsDialog() {
+  renderTidyModalContent();
+  $('tidyChannelsDialog').showModal();
+}
+
+function bindTidyChannelsDialog() {
+  bindDialog('tidyChannelsDialog', 'closeTidyChannelsBtn');
+  delegate('tidyChannelsBody', {
+    '[data-tidy-select]': (btn) => {
+      const mode = btn.dataset.tidySelect;
+      const checks = [...$('tidyChannelsBody').querySelectorAll('.tidy-ch-check')];
+      for (const box of checks) {
+        if (mode === 'all') box.checked = true;
+        else if (mode === 'none') box.checked = false;
+        else {
+          const ch = state.channels.find((c) => c.name === box.value);
+          box.checked = Boolean(ch && ch.kind !== 'temp' && Number(ch.message_count || 0) <= 20);
+        }
+      }
+    },
+    '#tidyArchiveEmptyBtn': async (btn) => {
+      await withBtnBusy(btn, 'Archiving…', async () => {
+        const res = await postJson('/api/channels/tidy', { workspace_id: state.workspaceId || 'default', archive_empty: true });
+        if (Array.isArray(res.channels)) state.channels = res.channels;
+        else await refreshChannels();
+        renderChannels();
+        renderTidyModalContent();
+        const n = res.archived_empty?.length || 0;
+        showToast(n ? `Archived ${n} empty ${n === 1 ? 'channel' : 'channels'}` : 'No empty channels to archive', 'success');
+      });
+    },
+    '#tidyMoveTempBtn': async (btn) => {
+      const selected = [...$('tidyChannelsBody').querySelectorAll('.tidy-ch-check:checked')].map((i) => i.value);
+      if (!selected.length) return setText('tidyDlgErr', 'Select at least one channel first.');
+      const targetParent = $('tidyTargetParent')?.value || defaultChannelForWorkspace();
+      await withBtnBusy(btn, 'Moving…', async () => {
+        const res = await postJson('/api/channels/tidy', {
+          workspace_id: state.workspaceId || 'default',
+          move_to_temp: selected,
+          parent_channel: targetParent,
+        });
+        if (Array.isArray(res.channels)) state.channels = res.channels;
+        else await refreshChannels();
+        renderChannels();
+        updateHeader();
+        renderTidyModalContent();
+        showToast(`Moved ${res.moved_to_temp?.length || 0} channels under #${channelLabel(targetParent)}`, 'success');
+      });
+    },
+    '#tidyPullBackBtn': async (btn) => {
+      const selected = [...$('tidyChannelsBody').querySelectorAll('.tidy-ch-check:checked')].map((i) => i.value);
+      if (!selected.length) return setText('tidyDlgErr', 'Select at least one channel first.');
+      const targetParent = $('tidyTargetParent')?.value || defaultChannelForWorkspace();
+      await withBtnBusy(btn, 'Pulling back…', async () => {
+        const res = await postJson('/api/channels/tidy', {
+          workspace_id: state.workspaceId || 'default',
+          merge_back_channels: selected,
+          parent_channel: targetParent,
+        });
+        if (Array.isArray(res.channels)) state.channels = res.channels;
+        else await refreshChannels();
+        if (selected.includes(state.channel)) state.channel = targetParent;
+        renderChannels();
+        updateHeader();
+        await loadMessages();
+        renderTidyModalContent();
+        const n = res.merged_back?.length || 0;
+        showToast(`Pulled ${n} ${n === 1 ? 'channel' : 'channels'} back into #${channelLabel(targetParent)}`, 'success');
+      });
+    },
+    '#tidyArchiveSelBtn': async (btn) => {
+      const selected = [...$('tidyChannelsBody').querySelectorAll('.tidy-ch-check:checked')].map((i) => i.value);
+      if (!selected.length) return setText('tidyDlgErr', 'Select at least one channel first.');
+      const targetParent = $('tidyTargetParent')?.value || defaultChannelForWorkspace();
+      await withBtnBusy(btn, 'Archiving…', async () => {
+        const res = await postJson('/api/channels/tidy', {
+          workspace_id: state.workspaceId || 'default',
+          archive_channels: selected,
+          parent_channel: targetParent,
+        });
+        if (Array.isArray(res.channels)) state.channels = res.channels;
+        else await refreshChannels();
+        renderChannels();
+        updateHeader();
+        renderTidyModalContent();
+        showToast(`Archived ${res.archived?.length || 0} channels`, 'success');
+      });
+    },
   });
 }
 
@@ -1492,9 +1679,16 @@ function bindMemoryDialog() {
   });
 }
 
-function openNewChannelForm() {
-  setText('newChHeading', `New conversation in ${currentWorkspace().name}`);
+function openNewChannelForm({ kind = 'main', parentChannel = '' } = {}) {
+  const isTemp = kind === 'temp';
+  setText('newChHeading', isTemp ? `New temp sub-thread in ${currentWorkspace().name}` : `New conversation in ${currentWorkspace().name}`);
   setHidden('newChannelForm', false);
+  if ($('newChKind')) $('newChKind').value = isTemp ? 'temp' : 'main';
+  setHidden('newChParent', !isTemp);
+  const activeCh = state.channels.find((c) => c.name === state.channel && !c.archived && c.kind !== 'temp');
+  populateParentChannelSelect($('newChParent'), {
+    selectedValue: parentChannel || activeCh?.name || defaultChannelForWorkspace(),
+  });
   const restricted = Object.values(managedAgentStates()).filter((a) => a.config.channels?.length);
   $('newChAgents').innerHTML = restricted.length
     ? `<span>Also listens here:</span>${restricted.map((a) => `<label><input type="checkbox" value="${escHtml(a.config.id)}" /> @${escHtml(a.config.id)}</label>`).join('')}`
@@ -7620,6 +7814,11 @@ function buildPaletteItems(query) {
     ] : []),
     ...workspaceChannels().map((c) => ({ group: 'Channels', icon: c.archived ? 'archive' : 'chat', label: `#${channelLabel(c)}${c.archived ? ' (archived)' : ''}`, meta: `${c.message_count || 0} msgs`, keywords: `channel room ${c.topic || ''}`, run: () => selectChannel(c.name) })),
     { group: 'Channels', icon: 'plus', label: `New conversation in ${currentWorkspace().name}`, keywords: 'create channel room', run: () => openNewChannelForm() },
+    { group: 'Channels', icon: 'gitBranch', label: 'Start temp sub-thread…', keywords: 'subthread temp branch scratchpad channel', run: () => openNewChannelForm({ kind: 'temp' }) },
+    ...(!isTeammate ? [{ group: 'Channels', icon: 'sparkles', label: 'Tidy channels & sub-threads', keywords: 'tidy cleanup empty archive temp clutter organize sidebar', run: () => openTidyChannelsDialog() }] : []),
+    ...(state.channel !== 'all' && !isDefaultGeneral(state.channels.find((c) => c.name === state.channel))
+      ? [{ group: 'Channels', icon: 'gitMerge', label: `Pull #${channelLabel(state.channel)} back to main…`, keywords: 'merge pull back summarize close temp subthread', run: () => openMergeBackDialog(state.channel) }]
+      : []),
     { group: 'Channels', icon: 'externalLink', label: 'Pop Out Current Room in New Window', meta: 'popout', keywords: 'popout pop out room channel window multi monitor cockpit', run: () => openPopoutChannelWindow() },
     ...(state.channel !== 'all' ? [{ group: 'Channels', icon: 'sliders', label: `Manage #${channelLabel(state.channel)} (rename / archive / delete)`, keywords: 'channel settings rename archive', run: () => openChannelDialog(state.channel) }] : []),
     ...activeWorktrees.map((wt) => {
@@ -8175,6 +8374,12 @@ function bindEvents() {
   on('channelList', 'toggle', (e) => {
     if (e.target.id === 'archivedChannels') { state.archivedOpen = e.target.open; resetHtmlCache('channelList'); }
     else if (e.target.id === 'pinnedChannels') { state.pinnedGroupOpen = e.target.open; resetHtmlCache('channelList'); }
+    else if (e.target.id === 'tempChannels') { state.tempGroupOpen = e.target.open; resetHtmlCache('channelList'); }
+    else if (e.target.id === 'quietChannels') { state.quietGroupOpen = e.target.open; resetHtmlCache('channelList'); }
+    else if (e.target.dataset?.subthreadsOf) {
+      state.subthreadsOpen.set(e.target.dataset.subthreadsOf, e.target.open);
+      resetHtmlCache('channelList');
+    }
   }, true);
   bindChannelMenu($('channelList'), {
     getChannel: (name) => state.channels.find((c) => c.name === name),
@@ -8186,6 +8391,19 @@ function bindEvents() {
       if (state.channel === name) { state.unreadDividerSeq = null; renderMessages({ stickToBottom: false }); }
       renderChannels();
       showToast(`Marked #${channelLabel(name)} as read`, 'info', 1800);
+    },
+    onStartSubthread: (name) => openNewChannelForm({ kind: 'temp', parentChannel: name }),
+    onMergeBack: (name) => openMergeBackDialog(name),
+    onToggleKind: async (name, ch) => {
+      const nextKind = ch?.kind === 'temp' ? 'main' : 'temp';
+      const body = nextKind === 'temp' ? { kind: 'temp', parent_channel: defaultChannelForWorkspace() } : { kind: 'main', parent_channel: '' };
+      await withToast(async () => {
+        await patchJson(`/api/channels/${encodeURIComponent(name)}`, body);
+        await refreshChannels();
+        renderChannels();
+        updateHeader();
+        showToast(nextKind === 'main' ? `Promoted #${channelLabel(name)} to main channel` : `Moved #${channelLabel(name)} to temp sub-thread`, 'success');
+      });
     },
     onToggleMute(name) {
       state.mutedChannels = toggleMutedChannel(window.localStorage, name, state.workspaceId);
@@ -8263,17 +8481,40 @@ function bindEvents() {
   bindSettingsDialog();
   bindWorkspaceDialog();
   bindChannelDialog();
+  bindMergeBackDialog();
+  bindTidyChannelsDialog();
   bindMemoryDialog();
 
-  // New channel inline popover
+  delegate('subthreadBar', {
+    '[data-subthread-jump-seq]': (b) => jumpToMessageInChannel(Number(b.dataset.subthreadJumpSeq), b.dataset.subthreadJumpCh || state.channel),
+    '[data-subthread-jump-ch]': (b) => selectChannel(b.dataset.subthreadJumpCh),
+    '[data-open-merge-back]': (b) => openMergeBackDialog(b.dataset.openMergeBack),
+    '[data-promote-channel]': async (b) => {
+      const name = b.dataset.promoteChannel;
+      await withToast(async () => {
+        await patchJson(`/api/channels/${encodeURIComponent(name)}`, { kind: 'main', parent_channel: '' });
+        await refreshChannels();
+        renderChannels();
+        updateHeader();
+        showToast(`Promoted #${channelLabel(name)} to main channel`, 'success');
+      });
+    },
+  });
+
+  // New channel inline popover & Tidy channels
+  onClick('tidyChannelsBtn', openTidyChannelsDialog);
+  on('newChKind', 'change', () => setHidden('newChParent', $('newChKind')?.value !== 'temp'));
   onClick('newChannelBtn', () => $('newChannelForm').classList.contains('hidden') ? openNewChannelForm() : setHidden('newChannelForm', true));
   onClick('cancelChBtn', () => setHidden('newChannelForm', true));
   onClick('saveChBtn', async () => {
     const name = $('newChName').value.trim();
     if (!name) return;
     await withToast(async () => {
+      const kind = $('newChKind')?.value === 'temp' ? 'temp' : 'main';
+      const parentChannel = kind === 'temp' ? ($('newChParent')?.value || defaultChannelForWorkspace()) : '';
       const res = await postJson('/api/channels', {
         name, topic: $('newChTopic').value.trim(), workspace_id: state.workspaceId || 'default',
+        kind, parent_channel: parentChannel || undefined,
         created_by: state.currentSender, agents: [...document.querySelectorAll('#newChAgents input:checked')].map((i) => i.value),
       });
       $('newChName').value = $('newChTopic').value = '';
@@ -8282,7 +8523,7 @@ function bindEvents() {
       await loadOverview();
       switchView('chat');
       await loadMessages();
-      showToast(`Channel #${channelLabel(res.channel)} ready`, 'success');
+      showToast(`${kind === 'temp' ? 'Temp sub-thread' : 'Channel'} #${channelLabel(res.channel)} ready`, 'success');
     });
   });
 

@@ -7,9 +7,17 @@ export function buildChannelMenuItems(channel, { unread = 0, muted = false, call
   const wsId = isObj && channel.workspace_id ? String(channel.workspace_id) : 'default';
   const isGeneral = name === 'general' || (wsId !== 'default' && name === `${wsId}__general`);
   const archived = Boolean(isObj && channel.archived);
+  const isTemp = Boolean(isObj && channel.kind === 'temp' && !isGeneral);
+  const rawParent = isObj && channel.parent_channel ? String(channel.parent_channel) : '';
+  const parentLabel = rawParent
+    ? (wsId !== 'default' && rawParent.startsWith(`${wsId}__`) ? rawParent.slice(wsId.length + 2) : rawParent)
+    : 'general';
 
   const items = [
     [unread > 0 && callbacks.onMarkRead, 'mark-read', 'Mark as read', callbacks.onMarkRead],
+    [!archived && !isTemp && callbacks.onStartSubthread, 'start-subthread', 'Start sub-thread…', callbacks.onStartSubthread],
+    [!isGeneral && !archived && callbacks.onMergeBack, 'merge-back', `Pull back to #${parentLabel}…`, callbacks.onMergeBack],
+    [!isGeneral && !archived && callbacks.onToggleKind, isTemp ? 'promote-main' : 'move-temp', isTemp ? 'Promote to main' : 'Move to temp sub-thread', callbacks.onToggleKind],
     [callbacks.onToggleMute, muted ? 'unmute' : 'mute', muted ? 'Unmute notifications' : 'Mute channel', callbacks.onToggleMute],
     [!isGeneral && callbacks.onRename, 'rename', 'Rename channel…', callbacks.onRename],
     [callbacks.onEditTopic, 'topic', 'Edit topic…', callbacks.onEditTopic],

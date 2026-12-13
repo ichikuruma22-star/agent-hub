@@ -249,15 +249,22 @@ export const MCP_TOOLS = [
     'id display_name status focus last_seen',
     { outputExtra: IDENTITY_OUT },
   ),
-  toolDef('hub_channels', 'List or Create Channels', RW_IDEM,
-    'List all channels, or create/update a channel when `create` is provided.',
+  toolDef('hub_channels', 'List, Create, or Pull Back Channels', RW_IDEM,
+    'List channels, create a channel/temp sub-thread (`create`), or pull a temp/sub-thread channel back into its parent/main channel (`merge_back`). Prefer `kind: "temp"` with `parent_channel` (defaults to "general") for side investigations/scratchpads, then call `merge_back` with a concise `summary` when done so conclusions land in the main channel and the temp room auto-archives cleanly.',
     {
       agent: CALLER_AGENT,
-      create: strProp('Optional channel name to create (e.g. backend, frontend, auth).'),
+      create: strProp('Optional channel name to create (e.g. auth-debug, desktop-check).'),
       topic: strProp('Optional channel topic when creating or updating.'),
+      kind: enumProp(['main', 'temp'], 'Channel tier when creating: "temp" for ephemeral sub-threads/scratchpads (default for AI-created rooms), or "main" for permanent top-level channels.'),
+      parent_channel: strProp('Optional parent channel for a temp sub-thread (defaults to "general" for temp rooms).'),
+      merge_back: strProp('Optional temp/sub-thread channel name to pull back into its parent (or target_channel) and auto-archive.'),
+      target_channel: strProp('Optional destination main channel when using merge_back (defaults to parent_channel or general).'),
+      summary: strProp('Optional concise summary/conclusions to post in the main channel when using merge_back (auto-generated if omitted).'),
+      keep_open: boolProp('Keep the source channel open instead of archiving it after merge_back (default: false).'),
+      wake: boolProp('Whether to wake @mentioned agents on the merge_back recap message (default: false).'),
       include_archived: boolProp('Include archived channels (default: false).'),
     },
-    'created:obj channels:arr',
+    'created:obj merged:obj message:obj channels:arr',
   ),
   toolDef('hub_post', 'Post Channel Message', RW_ACT,
     'Post a message to a shared channel. Any @mentions (e.g. @claude, @codex, @gemini, @all) or `to` targets wake long-polling agents instantaneously (and optionally trigger the file-bus bridge or webhook if configured).',
@@ -1606,12 +1613,63 @@ const TOOL_HANDLERS = {
   hub_channels(ctx, args) {
     enforceBoundIdentity(ctx.boundAgent, args.agent, 'agent', ctx.aliases);
     const includeArchived = Boolean(args.include_archived);
+    if (args.merge_back) {
+      const prep = ctx.db.prepareChannelMergeBack(args.merge_back, {
+        targetChannel: args.target_channel || '',
+        summary: typeof args.summary === 'string' ? args.summary : '',
+      });
+      ctx.assertCallerAllowed(prep.source.name);
+      ctx.assertCallerAllowed(prep.target.name);
+      if (ctx.caller && ctx.caller !== ctx.config.defaultHuman && ctx.caller !== 'system') {
+        if (!ctx.db.isAgentAllowedInChannel(prep.source.name, ctx.caller)) {
+          throw statusError(403, `Agent @${ctx.caller} is not allowed in #${prep.source.name}`);
+        }
+        if (!ctx.db.isAgentAllowedInChannel(prep.target.name, ctx.caller)) {
+          throw statusError(403, `Agent @${ctx.caller} is not allowed in #${prep.target.name}`);
+        }
+      }
+      const sourceLabel = prep.source.display_name || prep.source.name;
+      const posted = ctx.postAndBroadcast({
+        channel: prep.target.name,
+        sender: ctx.caller,
+        kind: 'handoff',
+        subject: `Pulled back from #${sourceLabel}`,
+        body: prep.summary,
+        wake: Boolean(args.wake),
+        meta: scopedMeta(ctx.boundAgent, {
+          merged_from_channel: prep.source.name,
+          merged_from_label: sourceLabel,
+          merged_message_count: prep.message_count,
+          merged_source_last_seq: prep.last_seq,
+        }),
+      });
+      const merged = ctx.db.completeChannelMergeBack(prep.source.name, {
+        targetChannel: prep.target.name,
+        mergedSeq: posted.message.seq,
+        archive: args.keep_open !== true,
+      });
+      if (merged?.archived) {
+        ctx.runtime.autoWake?.cancelDisallowedPendingForChannel?.(merged.name, 'channel_archived');
+      }
+      ctx.runtime.broadcastEvent('channels_updated', { channels: ctx.db.listChannels({ includeArchived: true }) });
+      return { merged, target: prep.target.name, message: posted.message, channels: ctx.db.listChannels({ includeArchived }) };
+    }
     if (args.create) {
       ctx.assertCallerAllowed();
-      const ch = ctx.db.ensureChannel(args.create, args.topic || '', ctx.caller);
-      const channels = ctx.db.listChannels({ includeArchived });
-      ctx.runtime.broadcastEvent('channels_updated', { channels });
-      return { created: ch, channels };
+      const rawKind = typeof args.kind === 'string' && args.kind.trim() ? args.kind.trim().toLowerCase() : '';
+      const isHumanCaller = ctx.caller === ctx.config.defaultHuman || ctx.caller === 'system';
+      const kind = rawKind || (args.parent_channel ? 'temp' : isHumanCaller ? 'main' : 'temp');
+      let parentChannel = typeof args.parent_channel === 'string' ? args.parent_channel.trim() : '';
+      if (!parentChannel && kind === 'temp') {
+        const cleanCreate = normalizeChannel(args.create);
+        if (cleanCreate !== 'general' && ctx.db.getChannel('general')) parentChannel = 'general';
+      }
+      const ch = ctx.db.ensureChannel(args.create, args.topic || '', ctx.caller, {
+        kind,
+        parent_channel: parentChannel,
+      });
+      ctx.runtime.broadcastEvent('channels_updated', { channels: ctx.db.listChannels({ includeArchived: true }) });
+      return { created: ch, channels: ctx.db.listChannels({ includeArchived }) };
     }
     return { channels: ctx.db.listChannels({ includeArchived }) };
   },

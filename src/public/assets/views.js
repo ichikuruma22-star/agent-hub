@@ -84,6 +84,69 @@ const ATTN_TITLES = {
   error: 'Error or budget cap reached',
 };
 
+const QUIET_NEW_GRACE_MS = 5 * 60 * 1000;
+
+function isQuietEmptyChannel(c, { state, wsId, attnMap, hasChildren }) {
+  if (!c || c.archived || isGeneralChannel(c) || c.kind === 'temp' || hasChildren) return false;
+  if (Number(c.message_count || 0) > 0) return false;
+  if (state.view === 'chat' && state.channel === c.name) return false;
+  if ((state.unreadByChannel?.[c.name] || 0) > 0) return false;
+  if (getChannelDraft(state.drafts, c.name, wsId).trim()) return false;
+  if (mapGet(attnMap, c.name)) return false;
+  if (c.created_at) {
+    const createdMs = Date.parse(c.created_at);
+    if (Number.isFinite(createdMs) && Date.now() - createdMs < QUIET_NEW_GRACE_MS) return false;
+  }
+  return true;
+}
+
+export function partitionSidebarChannels(wsChannels, state = {}) {
+  const wsId = state.workspaceId || 'default';
+  const pinnedSet = toSet(state.pinnedChannels);
+  const attnMap = state.channelAttention || {};
+  const { pinned, unpinned, archived } = partitionChannelsByPinned(wsChannels, pinnedSet);
+  const general = pinned.filter(isGeneralChannel);
+  const customPinned = pinned.filter((c) => !isGeneralChannel(c));
+
+  const activeByName = new Map();
+  for (const c of [...general, ...customPinned, ...unpinned]) activeByName.set(c.name, c);
+
+  // Build parent -> child sub-thread buckets for unpinned channels whose parent is an active channel.
+  const childrenByParent = new Map();
+  const childNames = new Set();
+  for (const c of unpinned) {
+    const pName = String(c.parent_channel || '').trim();
+    if (!pName || pName === c.name || !activeByName.has(pName)) continue;
+    // Avoid nesting under another nested temp child; attach to nearest top-level ancestor.
+    let topParent = pName;
+    const seen = new Set([c.name]);
+    for (let hops = 0; hops < 8; hops++) {
+      const parentObj = activeByName.get(topParent);
+      if (!parentObj) break;
+      const up = String(parentObj.parent_channel || '').trim();
+      if (!up || seen.has(up) || !activeByName.has(up)) break;
+      seen.add(topParent);
+      topParent = up;
+    }
+    if (!childrenByParent.has(topParent)) childrenByParent.set(topParent, []);
+    childrenByParent.get(topParent).push(c);
+    childNames.add(c.name);
+  }
+
+  const mainActive = [];
+  const standaloneTemp = [];
+  const quietEmpty = [];
+  for (const c of unpinned) {
+    if (childNames.has(c.name)) continue;
+    const hasChildren = (childrenByParent.get(c.name)?.length || 0) > 0;
+    if (c.kind === 'temp') standaloneTemp.push(c);
+    else if (isQuietEmptyChannel(c, { state, wsId, attnMap, hasChildren })) quietEmpty.push(c);
+    else mainActive.push(c);
+  }
+
+  return { general, customPinned, mainActive, standaloneTemp, quietEmpty, childrenByParent, archived };
+}
+
 export function renderChannelList(state) {
   const wsId = state.workspaceId || 'default';
   const wsChannels = (state.channels || []).filter((c) => (c.workspace_id || 'default') === wsId);
@@ -106,45 +169,199 @@ export function renderChannelList(state) {
 
   const attnMap = state.channelAttention || {};
   const wtMap = state.channelWorktrees || {};
-  const pinnedSet = toSet(state.pinnedChannels);
 
-  const row = (c, isPinned = false) => {
+  const row = (c, { isPinned = false, isSubthread = false } = {}) => {
     const isActive = state.view === 'chat' && state.channel === c.name;
-    const unread = state.unreadByChannel[c.name] || 0;
+    const unread = state.unreadByChannel?.[c.name] || 0;
     const hasDraft = Boolean(getChannelDraft(state.drafts, c.name, wsId).trim());
     const isMuted = isChannelMuted(mutedSet, c.name, wsId);
     const label = c.display_name || c.name;
     const attn = mapGet(attnMap, c.name);
     const chWt = mapGet(wtMap, c.name);
-    return `<div class="channel-row${c.archived ? ' archived' : ''}${isMuted ? ' is-muted' : ''}${isPinned ? ' is-pinned' : ''}${attn ? ` has-attn-${escHtml(attn)}` : ''}">
-      <button type="button" class="channel-btn ${isActive ? 'active' : ''}" data-ch="${escHtml(c.name)}" title="${escHtml(c.topic || label)}${isMuted ? ' (muted)' : ''}">
+    const isTemp = c.kind === 'temp' && !isGeneralChannel(c);
+    const prefix = isSubthread ? '<span class="channel-prefix channel-sub-prefix" aria-hidden="true">↳</span>'
+      : isTemp ? `<span class="channel-prefix channel-temp-prefix" aria-hidden="true">${iconSvg('gitBranch')}</span>`
+      : '<span class="channel-prefix">#</span>';
+    const mergedTag = c.archived && c.merged_into
+      ? `<span class="channel-merged-tag" title="Pulled back into #${escHtml(c.merged_into)}">merged</span>`
+      : '';
+    return `<div class="channel-row${c.archived ? ' archived' : ''}${isMuted ? ' is-muted' : ''}${isPinned ? ' is-pinned' : ''}${isTemp ? ' is-temp' : ''}${isSubthread ? ' is-subthread' : ''}${attn ? ` has-attn-${escHtml(attn)}` : ''}">
+      <button type="button" class="channel-btn ${isActive ? 'active' : ''}" data-ch="${escHtml(c.name)}" title="${escHtml(c.topic || label)}${isTemp ? ' (temp sub-thread)' : ''}${isMuted ? ' (muted)' : ''}">
         <span class="channel-name-wrap">
           ${attn && ATTN_TITLES[attn] ? `<span class="attn-ring attn-${escHtml(attn)}" title="${escHtml(ATTN_TITLES[attn])}" aria-label="${escHtml(ATTN_TITLES[attn])}"></span>` : ''}
-          <span class="channel-prefix">#</span><span class="channel-label">${escHtml(label)}</span>
+          ${prefix}<span class="channel-label">${escHtml(label)}</span>
           ${isPinned && !isGeneralChannel(c) ? `<span class="channel-pin-mark" title="Pinned room" aria-label="Pinned">${iconSvg('pin')}</span>` : ''}
+          ${mergedTag}
           ${chWt?.branch ? `<span class="channel-wt-tag mono-meta" data-dev-only="1" title="Bound worktree: ${escHtml(chWt.branch)}">${iconSvg('gitBranch')}<span>${escHtml(chWt.branch)}</span></span>` : ''}
           ${hasDraft ? '<span class="channel-draft-dot" title="Unsent draft" aria-label="Unsent draft"></span>' : ''}
           ${isMuted ? '<span class="channel-muted-tag" title="Channel muted (direct @mentions still notify)" aria-label="Muted">muted</span>' : ''}
         </span>
         <span class="channel-meta">${unread > 0 && !isActive ? `<span class="channel-unread">${unread}</span>` : ''}<span class="channel-count">${c.message_count || 0}</span></span>
       </button>
-      <button type="button" class="channel-more" data-ch-menu="${escHtml(c.name)}" aria-label="Channel settings for #${escHtml(label)}" title="Pin, mute, rename, archive or delete">⋯</button>
+      <button type="button" class="channel-more" data-ch-menu="${escHtml(c.name)}" aria-label="Channel settings for #${escHtml(label)}" title="Sub-thread, pull back, pin, mute, rename or archive">⋯</button>
     </div>`;
   };
 
-  const { pinned, unpinned, archived } = partitionChannelsByPinned(wsChannels, pinnedSet);
-  const generalRows = pinned.filter(isGeneralChannel);
-  const customPinned = pinned.filter((c) => !isGeneralChannel(c));
+  const { general, customPinned, mainActive, standaloneTemp, quietEmpty, childrenByParent, archived } = partitionSidebarChannels(wsChannels, state);
+
+  const subOpenMap = state.subthreadsOpen instanceof Map ? state.subthreadsOpen : new Map(Object.entries(state.subthreadsOpen || {}));
+  const renderWithChildren = (c, opts = {}) => {
+    const kids = childrenByParent.get(c.name) || [];
+    if (!kids.length) return row(c, opts);
+    const hasActiveKid = state.view === 'chat' && kids.some((k) => k.name === state.channel);
+    const subUnread = kids.reduce((s, k) => s + (isChannelMuted(mutedSet, k.name, wsId) ? 0 : (state.unreadByChannel?.[k.name] || 0)), 0);
+    const explicit = subOpenMap.has(c.name) ? subOpenMap.get(c.name) : null;
+    const isOpen = explicit !== null ? Boolean(explicit) : (hasActiveKid || subUnread > 0 || kids.length <= 3);
+    const kidsHtml = kids.map((k) => row(k, { isSubthread: true })).join('');
+    return `${row(c, opts)}<details class="channel-subthreads-group" data-subthreads-of="${escHtml(c.name)}"${isOpen ? ' open' : ''}>
+      <summary class="channel-subthreads-summary">
+        <span class="channel-subthreads-title">${iconSvg('gitBranch')}<span>${kids.length} sub-thread${kids.length === 1 ? '' : 's'}</span></span>
+        ${subUnread > 0 ? `<span class="channel-unread">${subUnread}</span>` : ''}
+      </summary>
+      <div class="channel-subthreads-list">${kidsHtml}</div>
+    </details>`;
+  };
+
+  const hasLowerChannels = mainActive.length > 0 || standaloneTemp.length > 0 || quietEmpty.length > 0;
   const pinnedGroup = customPinned.length
     ? `<details class="channel-group channel-pinned-group" id="pinnedChannels"${state.pinnedGroupOpen !== false ? ' open' : ''}>
         <summary class="channel-group-summary"><span class="channel-group-title">${iconSvg('pin')}<span>Pinned</span></span><span class="channel-group-count mono-meta">${customPinned.length}</span></summary>
-        <div class="channel-group-list">${customPinned.map((c) => row(c, true)).join('')}</div>
-      </details>${unpinned.length ? '<div class="channel-group-divider" aria-hidden="true"><span>Channels</span></div>' : ''}`
+        <div class="channel-group-list">${customPinned.map((c) => renderWithChildren(c, { isPinned: true })).join('')}</div>
+      </details>${hasLowerChannels ? '<div class="channel-group-divider" aria-hidden="true"><span>Channels</span></div>' : ''}`
     : '';
+
+  const tempHasActive = state.view === 'chat' && standaloneTemp.some((c) => c.name === state.channel);
+  const tempOpen = state.tempGroupOpen === true || tempHasActive;
+  const tempUnread = standaloneTemp.reduce((s, c) => s + (isChannelMuted(mutedSet, c.name, wsId) ? 0 : (state.unreadByChannel?.[c.name] || 0)), 0);
+  const tempBlock = standaloneTemp.length
+    ? `<details class="channel-group channel-temp-group" id="tempChannels"${tempOpen ? ' open' : ''}>
+        <summary class="channel-group-summary"><span class="channel-group-title">${iconSvg('gitBranch')}<span>Temp</span></span><span class="channel-group-meta">${tempUnread > 0 ? `<span class="channel-unread">${tempUnread}</span>` : ''}<span class="channel-group-count mono-meta">${standaloneTemp.length}</span></span></summary>
+        <div class="channel-group-list">${standaloneTemp.map((c) => renderWithChildren(c)).join('')}</div>
+      </details>`
+    : '';
+
+  const quietBlock = quietEmpty.length
+    ? `<details class="channel-group channel-quiet-group" id="quietChannels"${state.quietGroupOpen ? ' open' : ''}>
+        <summary class="channel-group-summary"><span class="channel-group-title"><span>Quiet</span></span><span class="channel-group-count mono-meta">${quietEmpty.length}</span></summary>
+        <div class="channel-group-list">${quietEmpty.map((c) => row(c)).join('')}</div>
+      </details>`
+    : '';
+
   const archivedBlock = archived.length
     ? `<details class="channel-archived" id="archivedChannels"${state.archivedOpen ? ' open' : ''}><summary>Archived (${archived.length})</summary>${archived.map((c) => row(c)).join('')}</details>`
     : '';
-  return allRow + generalRows.map((c) => row(c)).join('') + pinnedGroup + unpinned.map((c) => row(c)).join('') + archivedBlock;
+
+  return allRow + general.map((c) => renderWithChildren(c)).join('') + pinnedGroup + mainActive.map((c) => renderWithChildren(c)).join('') + tempBlock + quietBlock + archivedBlock;
+}
+
+export function renderSubthreadBanner(channel, allChannels = []) {
+  if (!channel || isGeneralChannel(channel)) return '';
+  const chByName = new Map((allChannels || []).map((c) => [c.name, c]));
+  const wsId = channel.workspace_id || 'default';
+  const defGen = wsId === 'default' ? 'general' : `${wsId}__general`;
+  const labelOf = (name) => {
+    const obj = chByName.get(name);
+    if (obj) return obj.display_name || obj.name;
+    return wsId !== 'default' && name.startsWith(`${wsId}__`) ? name.slice(wsId.length + 2) : name;
+  };
+
+  if (channel.archived && channel.merged_into) {
+    const targetLabel = labelOf(channel.merged_into);
+    const jumpSeqBtn = channel.merged_seq
+      ? `<button type="button" class="btn-secondary btn-xs" data-subthread-jump-ch="${escHtml(channel.merged_into)}" data-subthread-jump-seq="${Number(channel.merged_seq)}">Jump to summary #${Number(channel.merged_seq)}</button>`
+      : `<button type="button" class="btn-secondary btn-xs" data-subthread-jump-ch="${escHtml(channel.merged_into)}">Go to #${escHtml(targetLabel)}</button>`;
+    return `<div class="subthread-bar-inner is-merged">
+      <div class="subthread-bar-copy">
+        <span class="subthread-bar-icon">${iconSvg('gitMerge')}</span>
+        <span>Pulled back into <strong>#${escHtml(targetLabel)}</strong> · read-only history</span>
+      </div>
+      <div class="subthread-bar-actions">${jumpSeqBtn}</div>
+    </div>`;
+  }
+
+  const isTemp = channel.kind === 'temp';
+  const parentName = channel.parent_channel || '';
+  if (!isTemp && !parentName) return '';
+  if (channel.archived) return '';
+
+  const targetName = parentName && chByName.get(parentName) && !chByName.get(parentName).archived ? parentName : defGen;
+  const targetLabel = labelOf(targetName);
+  const parentLink = parentName
+    ? ` under <button type="button" class="subthread-parent-link" data-subthread-jump-ch="${escHtml(parentName)}">#${escHtml(labelOf(parentName))}</button>`
+    : '';
+  return `<div class="subthread-bar-inner is-temp">
+    <div class="subthread-bar-copy">
+      <span class="subthread-bar-icon">${iconSvg('gitBranch')}</span>
+      <span>Temp sub-thread${parentLink}</span>
+    </div>
+    <div class="subthread-bar-actions">
+      <button type="button" class="btn-primary btn-xs subthread-pull-btn" data-open-merge-back="${escHtml(channel.name)}">${iconSvg('gitMerge')}<span>Pull back to #${escHtml(targetLabel)}</span></button>
+      <button type="button" class="btn-secondary btn-xs" data-promote-channel="${escHtml(channel.name)}">Promote to main</button>
+    </div>
+  </div>`;
+}
+
+export function renderTidyChannelsBody(channels = [], workspaceId = 'default') {
+  const wsId = workspaceId || 'default';
+  const wsActive = (channels || []).filter((c) => (c.workspace_id || 'default') === wsId && !c.archived && !isGeneralChannel(c));
+  const defGen = wsId === 'default' ? 'general' : `${wsId}__general`;
+  const mainTargets = (channels || []).filter((c) => (c.workspace_id || 'default') === wsId && !c.archived && c.kind !== 'temp');
+  const emptyRooms = wsActive.filter((c) => Number(c.message_count || 0) === 0);
+  const sorted = [...wsActive].sort((a, b) => Number(a.message_count || 0) - Number(b.message_count || 0) || (a.display_name || a.name).localeCompare(b.display_name || b.name));
+
+  const mainCount = wsActive.filter((c) => c.kind !== 'temp').length;
+  const tempCount = wsActive.filter((c) => c.kind === 'temp').length;
+
+  const emptySection = emptyRooms.length
+    ? `<div class="tidy-empty-card">
+        <div class="tidy-empty-copy">
+          <strong>${emptyRooms.length} empty ${emptyRooms.length === 1 ? 'channel' : 'channels'}</strong>
+          <span class="mono-meta">${emptyRooms.map((c) => `#${escHtml(c.display_name || c.name)}`).join(', ')}</span>
+        </div>
+        <button type="button" class="btn-secondary btn-xs" id="tidyArchiveEmptyBtn">Archive empty (${emptyRooms.length})</button>
+      </div>`
+    : '';
+
+  const targetOpts = (mainTargets.length ? mainTargets : [{ name: defGen, display_name: 'general' }])
+    .map((c) => `<option value="${escHtml(c.name)}"${c.name === defGen ? ' selected' : ''}>#${escHtml(c.display_name || c.name)}</option>`)
+    .join('');
+
+  const listRows = sorted.length
+    ? sorted.map((c) => {
+        const lbl = c.display_name || c.name;
+        const n = Number(c.message_count || 0);
+        const isTemp = c.kind === 'temp';
+        const preChecked = !isTemp && n > 0 && n <= 20;
+        return `<label class="tidy-channel-item">
+          <input type="checkbox" class="tidy-ch-check" value="${escHtml(c.name)}"${preChecked ? ' checked' : ''} />
+          <span class="tidy-ch-name">#${escHtml(lbl)}</span>
+          <span class="tidy-ch-kind${isTemp ? ' is-temp' : ''}">${isTemp ? 'Temp' : 'Main'}</span>
+          <span class="tidy-ch-count mono-meta">${n} ${n === 1 ? 'msg' : 'msgs'}</span>
+        </label>`;
+      }).join('')
+    : '<p class="modal-desc">Your sidebar is already clean — only #general is active.</p>';
+
+  return `<div class="tidy-summary-bar mono-meta">${mainCount} main · ${tempCount} temp · ${emptyRooms.length} empty</div>
+    ${emptySection}
+    ${sorted.length ? `<div class="tidy-section-head">
+      <span class="tidy-section-title">Select channels to organize</span>
+      <div class="tidy-select-links">
+        <button type="button" class="btn-ghost-xs" data-tidy-select="small">Low activity</button>
+        <button type="button" class="btn-ghost-xs" data-tidy-select="all">All</button>
+        <button type="button" class="btn-ghost-xs" data-tidy-select="none">None</button>
+      </div>
+    </div>
+    <div class="tidy-channel-list">${listRows}</div>
+    <div class="tidy-target-row">
+      <label class="tidy-target-label" for="tidyTargetParent">Parent / pull-back target</label>
+      <select id="tidyTargetParent" class="field-select compact">${targetOpts}</select>
+    </div>
+    <div class="tidy-actions">
+      <button type="button" class="btn-secondary btn-xs" id="tidyMoveTempBtn">${iconSvg('gitBranch')}<span>Move to Temp</span></button>
+      <button type="button" class="btn-primary btn-xs" id="tidyPullBackBtn">${iconSvg('gitMerge')}<span>Pull back &amp; archive</span></button>
+      <button type="button" class="btn-secondary btn-xs" id="tidyArchiveSelBtn">${iconSvg('archive')}<span>Archive</span></button>
+    </div>` : listRows}
+    <p class="modal-desc tight tidy-footnote">Nothing is deleted — archived and pulled-back channels stay searchable under Archived.</p>`;
 }
 
 const EMBLEMS = new Map(Object.entries({
@@ -1056,6 +1273,12 @@ export function renderMessageHtml(
   const copyLinkBtn = actBtn(`data-copy-prompt-link-seq="${m.seq}"`, 'Copy shareable prompt link', 'Link');
   const subjectHtml = m.subject ? `<div class="msg-subject">${escHtml(m.subject)}</div>` : '';
   const handoffHtml = !isBlindSealedReply && m.meta?.handoff ? renderHandoffCard(m.meta.handoff) : '';
+  const mergedFromCh = !isBlindSealedReply && m.meta?.merged_from_channel ? String(m.meta.merged_from_channel) : '';
+  const mergedFromLabel = mergedFromCh ? String(m.meta?.merged_from_label || mergedFromCh) : '';
+  const mergedMsgCount = Number(m.meta?.merged_message_count || 0);
+  const mergedBackHtml = mergedFromCh
+    ? `<div class="msg-merged-pill">${iconSvg('gitMerge')}<span>Pulled back from <strong>#${escHtml(mergedFromLabel)}</strong>${mergedMsgCount > 0 ? ` (${mergedMsgCount} ${mergedMsgCount === 1 ? 'msg' : 'msgs'})` : ''}</span><button type="button" class="btn-ghost-xs msg-merged-link" data-switch-ch="${escHtml(mergedFromCh)}">View history</button></div>`
+    : '';
 
   if (inThread) {
     return `<article class="thread-item msg-card ${hue} ${m.seq === state.threadData?.root?.seq ? 'is-root' : ''}${isBlindSealedReply ? ' is-blind-sealed' : ''}${isSpeaking ? ' is-speaking' : ''}" data-seq="${m.seq}">
@@ -1070,7 +1293,7 @@ export function renderMessageHtml(
           ${actBtn(`data-jump-seq="${m.seq}" data-jump-ch="${escHtml(m.channel)}"`, `Jump to #${m.seq} in channel`, `#${m.seq}`)}
         </div>
       </div>
-      ${subjectHtml}${handoffHtml}${renderedBody}${visualHtml}${proposalHtml}${ackHtml}${runMetaHtml}${screenshotHtml}${attachmentsHtml}${filesHtml}${wakeStripHtml}
+      ${subjectHtml}${mergedBackHtml}${handoffHtml}${renderedBody}${visualHtml}${proposalHtml}${ackHtml}${runMetaHtml}${screenshotHtml}${attachmentsHtml}${filesHtml}${wakeStripHtml}
       ${reactionsHtml ? `<div class="msg-footer">${reactionsHtml}</div>` : ''}
     </article>`;
   }
@@ -1108,7 +1331,7 @@ export function renderMessageHtml(
     <div class="msg-avatar-col">${grouped ? '<span class="agent-swatch-bar" aria-hidden="true"></span>' : avatar(author, null, 'message', state.publicConfig.defaultHuman)}</div>
     <div class="msg-content">
       ${replyQuote}${msgHeadHtml}
-      ${subjectHtml}${handoffHtml}${bodyBlock}${visualHtml}${blindFeedBarHtml}${proposalHtml}${ackHtml}${runMetaHtml}${screenshotHtml}${attachmentsHtml}${filesHtml}${turnActionsHtml}${wakeStripHtml}${footerHtml}
+      ${subjectHtml}${mergedBackHtml}${handoffHtml}${bodyBlock}${visualHtml}${blindFeedBarHtml}${proposalHtml}${ackHtml}${runMetaHtml}${screenshotHtml}${attachmentsHtml}${filesHtml}${turnActionsHtml}${wakeStripHtml}${footerHtml}
     </div>
     <div class="msg-actions" role="toolbar" aria-label="Message actions">${feedActions}</div>
   </article>`;

@@ -88,6 +88,9 @@
         <span id="channelsHeading" class="rail-heading">Channels</span>
         <div class="rail-head-actions">
           <button type="button" id="markAllReadBtn" class="btn-ghost-xs hidden" title="Clear unread counts across all channels">Mark read</button>
+          <button type="button" id="tidyChannelsBtn" class="ghost-icon-btn" title="Tidy channels &amp; sub-threads" aria-label="Tidy channels">
+            <span data-icon="sparkles"></span>
+          </button>
           <button type="button" id="newChannelBtn" class="ghost-icon-btn" title="New conversation" aria-label="New conversation">
             <span data-icon="plus"></span>
           </button>
@@ -98,6 +101,13 @@
         <div id="newChHeading" class="inline-popover-title">New conversation</div>
         <input id="newChName" class="field-input" type="text" placeholder="conversation-name" maxlength="64" autocomplete="off" />
         <input id="newChTopic" class="field-input" type="text" placeholder="Optional topic…" maxlength="200" autocomplete="off" />
+        <div class="new-ch-tier-row">
+          <select id="newChKind" class="field-select compact" aria-label="Channel type">
+            <option value="main">Main channel</option>
+            <option value="temp">Temp sub-thread</option>
+          </select>
+          <select id="newChParent" class="field-select compact hidden" aria-label="Parent channel"></select>
+        </div>
         <div id="newChAgents" class="new-ch-agents" aria-label="Managed agents that listen in the new channel"></div>
         <div class="inline-popover-actions">
           <button type="button" id="cancelChBtn" class="btn-secondary btn-xs">Cancel</button>
@@ -343,6 +353,9 @@
 
       <!-- RESTART RECOVERY (requests the hub could not finish) -->
       <div id="recoveryBanner" class="recovery-banner hidden" role="region" aria-label="Requests interrupted by a restart"></div>
+
+      <!-- SUB-THREAD / PULL-BACK CONTEXT BAR -->
+      <div id="subthreadBar" class="subthread-bar hidden" role="region" aria-label="Sub-thread context"></div>
 
       <!-- CHAT FEED + OPTIONAL 2-PANE SPLIT -->
       <section id="roomParticipants" class="room-participants hidden" aria-label="Room participants"></section>
@@ -1212,6 +1225,19 @@
           <span>Topic</span>
           <input id="chDlgTopic" class="field-input" type="text" maxlength="240" autocomplete="off" />
         </label>
+        <div id="chDlgTierRow" class="ch-dlg-tier-row">
+          <label class="field-label">
+            <span>Type</span>
+            <select id="chDlgKind" class="field-select compact">
+              <option value="main">Main channel</option>
+              <option value="temp">Temp sub-thread</option>
+            </select>
+          </label>
+          <label id="chDlgParentWrap" class="field-label hidden">
+            <span>Parent channel</span>
+            <select id="chDlgParent" class="field-select compact"></select>
+          </label>
+        </div>
         <p id="chDlgInfo" class="modal-desc"></p>
         <div class="ch-dlg-actions">
           <button type="button" id="chDlgDelete" class="btn-danger btn-xs">Delete…</button>
@@ -1235,6 +1261,51 @@
       </div>
       <div id="chDlgErr" class="form-error" role="alert"></div>
     </form>
+  </dialog>
+
+  <!-- PULL BACK TO MAIN DIALOG -->
+  <dialog id="mergeBackDialog" class="modal-dialog" aria-labelledby="mergeDlgTitle">
+    <form id="mergeBackForm" class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="mergeDlgTitle">Pull back to main</h2>
+          <p id="mergeDlgDesc" class="modal-desc tight">Post a concise recap into the main channel and fold this sub-thread out of your sidebar.</p>
+        </div>
+        <button type="button" id="closeMergeBackBtn" class="ghost-icon-btn" aria-label="Close dialog"><span data-icon="close"></span></button>
+      </div>
+      <label class="field-label">
+        <span>Destination channel</span>
+        <select id="mergeTargetSelect" class="field-select compact"></select>
+      </label>
+      <label class="field-label">
+        <span>Summary (optional)</span>
+        <textarea id="mergeSummaryInput" class="field-textarea" rows="4" maxlength="4000" placeholder="Leave blank to auto-summarize the latest messages from this sub-thread…"></textarea>
+      </label>
+      <label class="check-row">
+        <input id="mergeArchiveCheck" type="checkbox" checked />
+        <span>Archive this sub-thread after pulling back (history stays searchable)</span>
+      </label>
+      <div id="mergeDlgErr" class="form-error" role="alert"></div>
+      <div class="modal-actions">
+        <button type="button" id="cancelMergeBackBtn" class="btn-secondary btn-xs">Cancel</button>
+        <button type="submit" id="confirmMergeBackBtn" class="btn-primary btn-xs">Pull back &amp; close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- TIDY CHANNELS DIALOG -->
+  <dialog id="tidyChannelsDialog" class="modal-dialog" aria-labelledby="tidyDlgTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="tidyDlgTitle">Tidy channels</h2>
+          <p class="modal-desc tight">Clean up empty rooms, fold side tasks into temp sub-threads, or pull finished runs back to #general.</p>
+        </div>
+        <button type="button" id="closeTidyChannelsBtn" class="ghost-icon-btn" aria-label="Close dialog"><span data-icon="close"></span></button>
+      </div>
+      <div id="tidyChannelsBody" class="tidy-channels-body"></div>
+      <div id="tidyDlgErr" class="form-error" role="alert"></div>
+    </div>
   </dialog>
 
   <!-- MEMORY DRAWER: Notes, About Me (USER.md), Workspace Memory (MEMORY.md) & Room Persona (SOUL.md) -->

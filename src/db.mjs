@@ -38,7 +38,8 @@ const PROPOSAL_DECISION_MAP = {
 const BACKUP_SQLITE_RE = /^[a-zA-Z0-9._-]+\.sqlite$/;
 const AUTOMATION_TRIGGERS = ['cron', 'file_watch', 'hook', 'webhook', 'manual'];
 const INVITE_COLS = 'id, handle, display_name, created_by, created_at, expires_at, revoked_at, last_used_at';
-const HUB_SCHEMA_VERSION = 4202;
+const HUB_SCHEMA_VERSION = 4301;
+const SCHEMA_VER_META_KEY = 'schema_ver_v4301';
 
 const normWsFilter = (raw) => {
   const s = String(raw || '').trim().toLowerCase();
@@ -197,6 +198,8 @@ const MIGRATION_COLUMNS = [
   ['channels', [
     ['archived', T_INT0], ['workspace_id', T_WS], ['display_name', T_STR],
     ['members_restricted', T_INT0], ['relay_mode', "TEXT NOT NULL DEFAULT 'auto'"],
+    ['kind', "TEXT NOT NULL DEFAULT 'main'"], ['parent_channel', T_STR],
+    ['merged_into', T_STR], ['merged_seq', 'INTEGER'], ['merged_at', 'TEXT'],
   ]],
   ['messages', [
     ['pinned', T_INT0], ['edited_at', 'TEXT'], ['deleted_at', 'TEXT'], ['ack_required', T_INT0],
@@ -255,6 +258,7 @@ const CORE_INDEX_DDLS = [
 
 const POST_MIGRATION_INDEX_DDLS = [
   ['idx_channels_workspace', 'channels(workspace_id, name)'],
+  ['idx_channels_parent', 'channels(workspace_id, parent_channel)'],
   ['idx_messages_proposal', 'messages(kind, proposal_status)'],
   ['idx_messages_ack', 'messages(ack_required)'],
   ['idx_message_reactions_seq_created', 'message_reactions(seq, created_at, agent_id, reaction)'],
@@ -516,7 +520,7 @@ export class HubDB {
 
   #syncSchemaVersionMeta() {
     const ver = Number(this.db.prepare('PRAGMA schema_version').get()?.schema_version || 0);
-    this.db.prepare("INSERT INTO hub_meta (key, value) VALUES ('schema_ver_v4202', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(ver));
+    this.db.prepare('INSERT INTO hub_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(SCHEMA_VER_META_KEY, String(ver));
   }
 
   #hasSingleColUniqueIndex(table, col) {
@@ -563,10 +567,10 @@ export class HubDB {
       let fastOk = false;
       try {
         const metaRows = this.db
-          .prepare("SELECT key, value FROM hub_meta WHERE key IN ('deliveries_v1', 'mentions_text_v1', 'schema_ver_v4202')")
-          .all();
+          .prepare('SELECT key, value FROM hub_meta WHERE key IN (\'deliveries_v1\', \'mentions_text_v1\', ?)')
+          .all(SCHEMA_VER_META_KEY);
         const metaMap = new Map(metaRows.map((r) => [r.key, r.value]));
-        if (Number(metaMap.get('schema_ver_v4202')) === schemaVer) {
+        if (Number(metaMap.get(SCHEMA_VER_META_KEY)) === schemaVer) {
           const existingTables = this.db.prepare(
             `SELECT name FROM sqlite_master WHERE type = 'table'
              AND name IN ('messages_fts', 'messages_trigram_fts', 'agent_memory_fts', 'runner_runs',
@@ -620,7 +624,9 @@ export class HubDB {
       CREATE TABLE IF NOT EXISTS channels (
         name TEXT PRIMARY KEY, topic ${T_STR}, created_by TEXT NOT NULL DEFAULT 'system',
         created_at TEXT NOT NULL, archived ${T_INT0}, workspace_id ${T_WS},
-        display_name ${T_STR}, members_restricted ${T_INT0}, relay_mode TEXT NOT NULL DEFAULT 'auto'
+        display_name ${T_STR}, members_restricted ${T_INT0}, relay_mode TEXT NOT NULL DEFAULT 'auto',
+        kind TEXT NOT NULL DEFAULT 'main', parent_channel ${T_STR},
+        merged_into ${T_STR}, merged_seq INTEGER, merged_at TEXT
       );
       CREATE TABLE IF NOT EXISTS messages (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL,
@@ -1375,6 +1381,7 @@ export class HubDB {
     if (!row) return null;
     const wsId = row.workspace_id || 'default';
     const c = counts || this.getChannelMemberCounts(row.name, wsId);
+    const isGeneral = this.isDefaultGeneralChannel(row);
     return {
       ...row,
       archived: Boolean(row.archived),
@@ -1382,6 +1389,11 @@ export class HubDB {
       display_name: row.display_name || row.name,
       members_restricted: Boolean(row.members_restricted),
       relay_mode: row.relay_mode === 'review' ? 'review' : 'auto',
+      kind: !isGeneral && row.kind === 'temp' ? 'temp' : 'main',
+      parent_channel: isGeneral ? '' : String(row.parent_channel || ''),
+      merged_into: String(row.merged_into || ''),
+      merged_seq: row.merged_seq != null ? Number(row.merged_seq) : null,
+      merged_at: row.merged_at || null,
       member_count: Number(c.member_count || 0),
       kicked_count: Number(c.kicked_count || 0),
     };
@@ -1411,6 +1423,56 @@ export class HubDB {
     return chRow.name === 'general' || (ws !== 'default' && chRow.name === `${ws}__general`);
   }
 
+  defaultGeneralChannelName(workspaceId = 'default') {
+    const wsId = normWsFilter(workspaceId) || 'default';
+    return wsId === 'default' ? 'general' : `${wsId}__general`;
+  }
+
+  normalizeChannelKind(raw, fallback = 'main') {
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const clean = String(raw).trim().toLowerCase();
+    if (clean === 'main' || clean === 'temp') return clean;
+    throw statusError(400, "Channel kind must be 'main' or 'temp'");
+  }
+
+  #resolveWorkspaceChannelRow(rawName, wsId) {
+    const raw = String(rawName || '').trim();
+    if (!raw) return null;
+    const norm = normalizeChannel(raw);
+    const candidates = wsId !== 'default' && !norm.startsWith(`${wsId}__`)
+      ? [`${wsId}__${norm}`.slice(0, 64), norm]
+      : [norm];
+    for (const cand of candidates) {
+      const row = this._stmt('SELECT * FROM channels WHERE name = ?').get(cand);
+      if (row) return row;
+    }
+    return null;
+  }
+
+  #resolveParentChannel(rawParent, wsId, selfName = '') {
+    const raw = String(rawParent ?? '').trim();
+    if (!raw) return '';
+    const parentRow = this.#resolveWorkspaceChannelRow(raw, wsId);
+    if (!parentRow) throw statusError(404, `Parent channel '${raw}' not found`);
+    if ((parentRow.workspace_id || 'default') !== wsId) {
+      throw statusError(400, 'Parent channel must be in the same session');
+    }
+    if (selfName && parentRow.name === selfName) {
+      throw statusError(400, 'A channel cannot be its own parent');
+    }
+    // Walk ancestor chain to guarantee an acyclic channel tree.
+    let cursor = String(parentRow.parent_channel || '');
+    const seen = new Set([parentRow.name]);
+    for (let hops = 0; cursor && hops < 16; hops++) {
+      if (cursor === selfName || seen.has(cursor)) {
+        throw statusError(400, 'Circular parent channel reference is not allowed');
+      }
+      seen.add(cursor);
+      cursor = String(this._stmt('SELECT parent_channel FROM channels WHERE name = ?').get(cursor)?.parent_channel || '');
+    }
+    return parentRow.name;
+  }
+
   ensureChannel(name, topic = '', createdBy = 'system', options = {}) {
     const wsId = normWsFilter(options?.workspace_id) || 'default';
     let ch = normalizeChannel(name);
@@ -1425,12 +1487,21 @@ export class HubDB {
         ch = `${prefix}${ch}`.slice(0, 64);
       }
     }
+    const isGeneral = ch === 'general' || (wsId !== 'default' && ch === `${wsId}__general`);
+    const parentChannel = !isGeneral && options?.parent_channel
+      ? this.#resolveParentChannel(options.parent_channel, wsId, ch)
+      : '';
+    const kind = isGeneral
+      ? 'main'
+      : options?.kind !== undefined && options.kind !== ''
+        ? this.normalizeChannelKind(options.kind)
+        : parentChannel ? 'temp' : 'main';
     this._stmt(`
-      INSERT INTO channels (name, topic, created_by, created_at, archived, workspace_id, display_name)
-      VALUES (?, ?, ?, ?, 0, ?, ?)
+      INSERT INTO channels (name, topic, created_by, created_at, archived, workspace_id, display_name, kind, parent_channel)
+      VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         topic = CASE WHEN excluded.topic != '' AND channels.topic = '' THEN excluded.topic ELSE channels.topic END
-    `).run(ch, String(topic || '').slice(0, 240), normalizeAgent(createdBy, this.aliases) || 'system', nowIso(), wsId, displayName);
+    `).run(ch, String(topic || '').slice(0, 240), normalizeAgent(createdBy, this.aliases) || 'system', nowIso(), wsId, displayName, kind, parentChannel);
     return this.#hydrateChannel(this._stmt('SELECT * FROM channels WHERE name = ?').get(ch));
   }
 
@@ -1795,8 +1866,10 @@ export class HubDB {
     if (this.getChannel(b)) throw statusError(409, `#${nextDisplay || b} already exists`);
     this.#withTx(() => {
       this._stmt(
-        'INSERT INTO channels (name, topic, created_by, created_at, archived, workspace_id, display_name, members_restricted, relay_mode) SELECT ?, topic, created_by, created_at, archived, workspace_id, ?, members_restricted, relay_mode FROM channels WHERE name = ?',
+        'INSERT INTO channels (name, topic, created_by, created_at, archived, workspace_id, display_name, members_restricted, relay_mode, kind, parent_channel, merged_into, merged_seq, merged_at) SELECT ?, topic, created_by, created_at, archived, workspace_id, ?, members_restricted, relay_mode, kind, parent_channel, merged_into, merged_seq, merged_at FROM channels WHERE name = ?',
       ).run(b, nextDisplay, a);
+      this._stmt('UPDATE channels SET parent_channel = ? WHERE parent_channel = ?').run(b, a);
+      this._stmt('UPDATE channels SET merged_into = ? WHERE merged_into = ?').run(b, a);
       this._stmt('UPDATE messages SET channel = ? WHERE channel = ?').run(b, a);
       this._stmt('UPDATE channel_cursors SET channel = ? WHERE channel = ?').run(b, a);
       for (const t of ['channel_members', 'channel_worktrees', 'pending_relays', 'runner_runs', 'automations']) {
@@ -1832,15 +1905,201 @@ export class HubDB {
     return exists;
   }
 
-  updateChannel(name, { topic, archived } = {}) {
+  updateChannel(name, { topic, archived, kind, parent_channel } = {}) {
     const ch = normalizeChannel(name);
     const existing = this._stmt('SELECT * FROM channels WHERE name = ?').get(ch);
     if (!existing) return null;
+    const wsId = existing.workspace_id || 'default';
+    const isGeneral = this.isDefaultGeneralChannel(existing);
+    if (isGeneral && (kind === 'temp' || (parent_channel !== undefined && String(parent_channel || '').trim()))) {
+      throw statusError(400, 'Cannot convert #general into a temp sub-thread');
+    }
     const nextTopic = topic !== undefined ? String(topic).slice(0, 240) : existing.topic;
     const nextArchived = archived !== undefined ? (archived ? 1 : 0) : existing.archived;
-    this._stmt('UPDATE channels SET topic = ?, archived = ? WHERE name = ?').run(nextTopic, nextArchived, ch);
-    const updated = this._stmt('SELECT * FROM channels WHERE name = ?').get(ch);
-    return updated ? { ...updated, relay_mode: updated.relay_mode === 'review' ? 'review' : 'auto' } : null;
+    let nextParent = existing.parent_channel || '';
+    if (parent_channel !== undefined) {
+      nextParent = isGeneral ? '' : this.#resolveParentChannel(parent_channel, wsId, ch);
+    } else if (kind === 'main') {
+      nextParent = '';
+    }
+    let nextKind = existing.kind === 'temp' ? 'temp' : 'main';
+    if (kind !== undefined) {
+      nextKind = this.normalizeChannelKind(kind);
+    } else if (parent_channel !== undefined && nextParent) {
+      nextKind = 'temp';
+    }
+    if (isGeneral) {
+      nextKind = 'main';
+      nextParent = '';
+    }
+    this._stmt('UPDATE channels SET topic = ?, archived = ?, kind = ?, parent_channel = ? WHERE name = ?')
+      .run(nextTopic, nextArchived, nextKind, nextParent, ch);
+    return this.#hydrateChannel(this._stmt('SELECT * FROM channels WHERE name = ?').get(ch));
+  }
+
+  buildChannelDigest(channelName, { maxMessages = 8 } = {}) {
+    const ch = this.getChannel(channelName);
+    if (!ch) throw statusError(404, `Channel '${channelName}' not found`);
+    const label = ch.display_name || ch.name;
+    const rows = this._stmt(
+      `SELECT seq, sender, kind, subject, body, meta_json
+       FROM messages m
+       WHERE m.channel = ? AND m.deleted_at IS NULL AND ${blindVisibleSql('m')}
+       ORDER BY m.seq ASC`,
+    ).all(ch.name);
+    const visible = rows.filter((r) => {
+      const meta = safeJsonParse(r.meta_json, {});
+      return meta?.blind_sealed !== true && !meta?.managed_notice;
+    });
+    const lastSeq = visible.length ? Number(visible[visible.length - 1].seq) : 0;
+    if (!visible.length) {
+      return {
+        summary: `Closed #${label} (no messages).`,
+        message_count: 0,
+        last_seq: 0,
+        participants: [],
+      };
+    }
+    const participants = [...new Set(visible.map((r) => r.sender).filter(Boolean))];
+    const tail = visible.slice(-Math.max(1, Math.min(20, Number(maxMessages) || 8)));
+    const lines = tail.map((r) => {
+      const clean = redactSecrets(String(r.body || '').replace(/\s+/g, ' ').trim());
+      const snippet = clean.length > 220 ? `${clean.slice(0, 217)}...` : clean;
+      const prefix = r.subject ? `[${String(r.subject).trim().slice(0, 60)}] ` : '';
+      return `- @${r.sender}: ${prefix}${snippet}`;
+    });
+    const who = participants.slice(0, 6).map((p) => `@${p}`).join(', ');
+    const more = participants.length > 6 ? ` +${participants.length - 6}` : '';
+    const header = `Pulled back from #${label} (${visible.length} ${visible.length === 1 ? 'message' : 'messages'}${who ? ` · ${who}${more}` : ''}):`;
+    return {
+      summary: `${header}\n${lines.join('\n')}`,
+      message_count: visible.length,
+      last_seq: lastSeq,
+      participants,
+    };
+  }
+
+  prepareChannelMergeBack(sourceName, { targetChannel = '', summary = '' } = {}) {
+    const src = this.getChannel(sourceName);
+    if (!src) throw statusError(404, `Channel '${sourceName}' not found`);
+    if (this.isDefaultGeneralChannel(src)) {
+      throw statusError(400, 'Cannot pull back the default #general channel');
+    }
+    const wsId = src.workspace_id || 'default';
+    let target = null;
+    if (targetChannel && String(targetChannel).trim()) {
+      const row = this.#resolveWorkspaceChannelRow(targetChannel, wsId);
+      if (!row) throw statusError(404, `Target channel '${targetChannel}' not found`);
+      if ((row.workspace_id || 'default') !== wsId) {
+        throw statusError(400, 'Target channel must be in the same session');
+      }
+      target = this.#hydrateChannel(row);
+    } else if (src.parent_channel) {
+      const parent = this.getChannel(src.parent_channel);
+      if (parent && !parent.archived && (parent.workspace_id || 'default') === wsId) target = parent;
+    }
+    if (!target) {
+      const genName = this.defaultGeneralChannelName(wsId);
+      target = this.getChannel(genName) || this.ensureChannel('general', '', 'system', { workspace_id: wsId });
+    }
+    if (target.name === src.name) throw statusError(400, 'Target channel must differ from source channel');
+    if (target.archived) throw statusError(409, `#${target.display_name || target.name} is archived; unarchive it first`);
+
+    const digest = this.buildChannelDigest(src.name);
+    const customSummary = typeof summary === 'string' ? redactSecrets(summary.trim()).slice(0, 4000) : '';
+    return {
+      source: src,
+      target,
+      summary: customSummary || digest.summary,
+      message_count: digest.message_count,
+      last_seq: digest.last_seq,
+      participants: digest.participants,
+    };
+  }
+
+  completeChannelMergeBack(sourceName, { targetChannel, mergedSeq = null, archive = true } = {}) {
+    const ch = normalizeChannel(sourceName);
+    const target = normalizeChannel(targetChannel);
+    const ts = nowIso();
+    this.#withTx(() => {
+      if (archive) {
+        this._stmt(
+          'UPDATE channels SET merged_into = ?, merged_seq = ?, merged_at = ?, archived = 1 WHERE name = ?',
+        ).run(target, mergedSeq != null ? Number(mergedSeq) : null, ts, ch);
+        this._stmt(
+          'UPDATE channels SET parent_channel = ? WHERE parent_channel = ? AND archived = 0',
+        ).run(target, ch);
+      } else {
+        this._stmt(
+          'UPDATE channels SET merged_into = ?, merged_seq = ?, merged_at = ? WHERE name = ?',
+        ).run(target, mergedSeq != null ? Number(mergedSeq) : null, ts, ch);
+      }
+    });
+    return this.getChannel(ch);
+  }
+
+  tidyChannels({ workspace_id = 'default', archive_empty = false, move_to_temp = [], archive_channels = [], parent_channel = '' } = {}) {
+    const wsId = normWsFilter(workspace_id) || 'default';
+    const defaultGen = this.defaultGeneralChannelName(wsId);
+    let targetParent = defaultGen;
+    if (parent_channel && String(parent_channel).trim()) {
+      targetParent = this.#resolveParentChannel(parent_channel, wsId);
+    } else if (!this.getChannel(defaultGen)) {
+      this.ensureChannel('general', '', 'system', { workspace_id: wsId });
+    }
+
+    const archivedEmpty = [];
+    const movedToTemp = [];
+    const archivedList = [];
+
+    this.#withTx(() => {
+      if (archive_empty) {
+        const rows = this._stmt(`
+          SELECT c.name, c.workspace_id, COALESCE(cs.message_count, 0) AS message_count
+          FROM channels c
+          LEFT JOIN channel_stats cs ON cs.channel = c.name
+          WHERE c.workspace_id = ? AND c.archived = 0
+        `).all(wsId);
+        const parentsWithActiveKids = new Set(
+          this._stmt("SELECT DISTINCT parent_channel FROM channels WHERE workspace_id = ? AND archived = 0 AND parent_channel != ''")
+            .all(wsId).map((r) => r.parent_channel),
+        );
+        for (const r of rows) {
+          if (this.isDefaultGeneralChannel(r)) continue;
+          if (Number(r.message_count || 0) > 0) continue;
+          if (parentsWithActiveKids.has(r.name)) continue;
+          this._stmt('UPDATE channels SET archived = 1 WHERE name = ?').run(r.name);
+          archivedEmpty.push(r.name);
+        }
+      }
+
+      const seenTemp = new Set();
+      for (const raw of (Array.isArray(move_to_temp) ? move_to_temp : []).slice(0, 100)) {
+        const row = this.#resolveWorkspaceChannelRow(raw, wsId);
+        if (!row || row.archived || (row.workspace_id || 'default') !== wsId) continue;
+        if (this.isDefaultGeneralChannel(row) || row.name === targetParent || seenTemp.has(row.name)) continue;
+        // Validate acyclic before updating
+        try {
+          const safeParent = this.#resolveParentChannel(targetParent, wsId, row.name);
+          this._stmt("UPDATE channels SET kind = 'temp', parent_channel = ? WHERE name = ?").run(safeParent, row.name);
+          seenTemp.add(row.name);
+          movedToTemp.push(row.name);
+        } catch { /* skip invalid cycle */ }
+      }
+
+      const seenArch = new Set();
+      for (const raw of (Array.isArray(archive_channels) ? archive_channels : []).slice(0, 100)) {
+        const row = this.#resolveWorkspaceChannelRow(raw, wsId);
+        if (!row || row.archived || (row.workspace_id || 'default') !== wsId) continue;
+        if (this.isDefaultGeneralChannel(row) || seenArch.has(row.name)) continue;
+        this._stmt('UPDATE channels SET archived = 1 WHERE name = ?').run(row.name);
+        this._stmt('UPDATE channels SET parent_channel = ? WHERE parent_channel = ? AND archived = 0').run(targetParent, row.name);
+        seenArch.add(row.name);
+        archivedList.push(row.name);
+      }
+    });
+
+    return { archived_empty: archivedEmpty, moved_to_temp: movedToTemp, archived: archivedList };
   }
 
   deleteChannel(name, { exportDir = null, allowDefaultGeneral = false } = {}) {
@@ -1881,6 +2140,7 @@ export class HubDB {
       const messages = this._stmt('DELETE FROM messages WHERE channel = ?').run(ch).changes;
       this._stmt('DELETE FROM channel_stats WHERE channel = ?').run(ch);
       this._stmt('DELETE FROM thread_index WHERE channel = ?').run(ch);
+      this._stmt('UPDATE channels SET parent_channel = ? WHERE parent_channel = ?').run(cur.parent_channel || '', ch);
       this._stmt('DELETE FROM channels WHERE name = ?').run(ch);
       return { messages, exportPath };
     });
@@ -1894,6 +2154,7 @@ export class HubDB {
     w.eq('c.workspace_id', normWsFilter(workspace_id));
     const rows = this._stmt(`
       SELECT c.name, c.topic, c.created_by, c.created_at, c.archived, c.workspace_id, c.display_name, c.members_restricted, c.relay_mode,
+             c.kind, c.parent_channel, c.merged_into, c.merged_seq, c.merged_at,
              COALESCE(cm.member_count, 0) AS member_count, COALESCE(cm.kicked_count, 0) AS kicked_count,
              COALESCE(cs.message_count, 0) AS message_count, COALESCE(cs.last_seq, 0) AS last_seq,
              cs.last_message_at AS last_message_at, COALESCE(cs.pinned_count, 0) AS pinned_count
@@ -4844,7 +5105,11 @@ export class HubDB {
     if (!src) throw statusError(404, `Channel '${sourceChannel}' not found`);
     const baseDisplay = src.display_name || src.name;
     const rawTarget = String(name || '').trim() || `${baseDisplay}-fork-${crypto.randomBytes(2).toString('hex')}`;
-    const created = this.ensureChannel(rawTarget, `Fork of #${baseDisplay}`, created_by, { workspace_id: src.workspace_id || 'default' });
+    const created = this.ensureChannel(rawTarget, `Fork of #${baseDisplay}`, created_by, {
+      workspace_id: src.workspace_id || 'default',
+      kind: 'temp',
+      parent_channel: src.name,
+    });
     if (created.name === src.name) throw statusError(409, 'Fork channel name must differ from source channel');
 
     const maxSeq = up_to_seq != null && Number.isFinite(Number(up_to_seq)) ? Number(up_to_seq) : null;
