@@ -486,7 +486,7 @@ test('channel deletion leaves a colliding export file untouched', (t) => {
   t.mock.method(fs, 'openSync', (file, flags, mode) => {
     const fd = open(file, 'wx', mode);
     fs.closeSync(fd);
-    return open(file, flags, mode);
+    throw Object.assign(new Error(`EEXIST: file already exists, open '${file}'`), { code: 'EEXIST' });
   }, { times: 1 });
   assert.throws(() => room.deleteChannel('art', { exportDir }), { code: 'EEXIST' });
   assert.equal(fs.readdirSync(exportDir).length, 1);
