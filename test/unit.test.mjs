@@ -69,6 +69,45 @@ test('Existing schedules wait for owner review while new and explicitly resumed 
   assert.equal(db.getAutomation('script').enabled, false);
 });
 
+test('A standalone restart waits for the previous server to finish closing its room', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-closing-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 }));
+  // A listener can disappear before SQLite has finished closing. Hold the real
+  // writer lock in another process until the replacement is ready to start.
+  const previous = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync('hub.owner.sqlite');
+    db.exec('BEGIN IMMEDIATE');
+    process.stdin.once('data', () => setTimeout(() => db.close(), 200));
+    console.log('closing');
+  `], { cwd: dataDir, timeout: 8000 });
+  const closed = new Promise((resolve) => previous.once('close', resolve));
+  try {
+    const ready = await Promise.race([
+      new Promise(resolve => previous.stdout.once('data', chunk => resolve(String(chunk).trim()))),
+      closed,
+    ]);
+    assert.equal(ready, 'closing');
+    const options = {
+      dataDir, rootDir: dataDir, host: '127.0.0.1', port: 0, token: 'test-room-restart',
+      runnersEnabled: false, bridgeEnabled: false, autoWakeEnabled: false, seed: false,
+    };
+    assert.throws(() => createHubServer(options), { code: 'ROOM_IN_USE' });
+    previous.stdin.end('release');
+    const replacement = createHubServer({ ...options, waitForRoom: true });
+    try {
+      const { port } = await replacement.listen();
+      assert.ok(port > 0);
+      assert.equal(await closed, 0);
+    } finally {
+      await replacement.close();
+    }
+  } finally {
+    previous.stdin.end();
+    await closed;
+  }
+});
+
 test('Room ownership prevents a competing server from recovering active work', async (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-owner-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));

@@ -15,7 +15,7 @@ All notable changes to Agent Hub are documented here.
 - On short phone screens, tap the recipient count to review everyone without hiding Send. Opening a comparison dismisses the keyboard and closing it returns to chat.
 - Runner history opens on the latest events and lets you page back. Transcript exports now honor the selected message limit across formats.
 - Only completed work in the same workspace can clear a claim prerequisite. File leases check for conflicts on edits and renewals.
-- Launching a second server for the same room leaves active work and approvals alone. The second server explains how to reconnect.
+- Restarting a room waits briefly for the previous server to finish closing its database. A second server still leaves active work and approvals alone and explains how to reconnect.
 - File watchers use the latest saved action, including changes made while a file event is pending.
 - When a Claude Code or Antigravity hook fills up, the next call picks up omitted mentions. The reply target now matches the last message shown.
 - Room controls stay clear of the phone’s status bar, camera cutout and navigation area. The Android companion also resizes when the keyboard opens.

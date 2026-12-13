@@ -879,6 +879,10 @@ export function createHubServer(options = {}) {
   // The OS releases it on process exit, including crashes. Never unlink the lock file.
   const roomLock = new DatabaseSync(path.join(config.dataDir, 'hub.owner.sqlite'));
   try {
+    // On restart the old listener can be gone while its database is still
+    // closing. Only a standalone process can wait without blocking the
+    // previous server's event loop. Recovery still requires the writer lock.
+    if (options.waitForRoom === true) roomLock.exec('PRAGMA busy_timeout = 1500');
     roomLock.exec('BEGIN IMMEDIATE');
   } catch (err) {
     roomLock.close();
@@ -8795,7 +8799,7 @@ if (isMainModule()) {
   ensureDataDir(config.dataDir);
   let hub;
   try {
-    hub = createHubServer();
+    hub = createHubServer({ waitForRoom: true });
   } catch (err) {
     if (err.code !== 'ROOM_IN_USE') throw err;
     console.error(`[agent-hub] ${err.message} Open the running room or choose a different data directory.`);
