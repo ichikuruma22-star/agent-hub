@@ -1,10 +1,5 @@
-// Bring-your-own API keys in the operating system's own secret store, with zero npm dependencies:
-//   Windows : Credential Manager (generic credential "agent-hub:<name>") through Windows PowerShell and
-//             the CredWrite/CredRead/CredDelete Win32 calls. The secret travels on stdin, never argv.
-//   macOS   : Keychain via `security` (account "agent-hub", service "agent-hub:<name>").
-//   Linux   : Secret Service via `secret-tool` (attributes service=agent-hub key=<name>); secret on stdin.
-// Agent Hub keeps only the NAME of a key in its database (runner_keys); values are read when an agent
-// starts, cached in memory for the process, and never written to the DB, logs, messages or responses.
+// Bring-your-own API keys in the OS secret store (zero npm deps):
+// Windows Credential Manager (stdin), macOS Keychain (`security`), Linux Secret Service (`secret-tool`, stdin).
 import { spawn, spawnSync } from 'node:child_process';
 import { killTree } from './env.mjs';
 
@@ -14,9 +9,7 @@ const TARGET = (name) => `agent-hub:${name}`;
 const WIN_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
+using System; using System.Runtime.InteropServices; using System.Text;
 public static class AhCred {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   struct CREDENTIAL {
@@ -31,35 +24,27 @@ public static class AhCred {
   [DllImport("advapi32.dll")] static extern void CredFree(IntPtr p);
   public static void Write(string target, string secret) {
     byte[] b = Encoding.Unicode.GetBytes(secret);
-    CREDENTIAL c = new CREDENTIAL();
-    c.Type = 1; c.TargetName = target; c.UserName = "agent-hub"; c.Persist = 2;
-    c.CredentialBlobSize = b.Length; c.CredentialBlob = Marshal.AllocHGlobal(b.Length);
+    CREDENTIAL c = new CREDENTIAL { Type = 1, TargetName = target, UserName = "agent-hub", Persist = 2, CredentialBlobSize = b.Length, CredentialBlob = Marshal.AllocHGlobal(b.Length) };
     Marshal.Copy(b, 0, c.CredentialBlob, b.Length);
-    try { if (!CredWriteW(ref c, 0)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
-    finally { Marshal.FreeHGlobal(c.CredentialBlob); }
+    try { if (!CredWriteW(ref c, 0)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); } finally { Marshal.FreeHGlobal(c.CredentialBlob); }
   }
   public static string Read(string target) {
-    IntPtr p;
-    if (!CredReadW(target, 1, 0, out p)) return null;
-    try {
-      CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL));
-      byte[] b = new byte[c.CredentialBlobSize];
-      Marshal.Copy(c.CredentialBlob, b, 0, b.Length);
-      return Encoding.Unicode.GetString(b);
-    } finally { CredFree(p); }
+    IntPtr p; if (!CredReadW(target, 1, 0, out p)) return null;
+    try { CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(p, typeof(CREDENTIAL)); byte[] b = new byte[c.CredentialBlobSize]; Marshal.Copy(c.CredentialBlob, b, 0, b.Length); return Encoding.Unicode.GetString(b); }
+    finally { CredFree(p); }
   }
   public static bool Delete(string target) { return CredDeleteW(target, 1, 0); }
 }
 '@
 $op = $env:AH_OP; $target = $env:AH_TARGET
-if ($op -eq 'set') { $secret = [Console]::In.ReadToEnd(); [AhCred]::Write($target, $secret); 'ok' }
+if ($op -eq 'set') { [AhCred]::Write($target, [Console]::In.ReadToEnd()); 'ok' }
 elseif ($op -eq 'get') { $s = [AhCred]::Read($target); if ($null -eq $s) { exit 3 } else { [Console]::Out.Write($s) } }
 elseif ($op -eq 'del') { if ([AhCred]::Delete($target)) { 'ok' } else { exit 3 } }
 `;
 
 const WIN_SCRIPT_B64 = Buffer.from(WIN_SCRIPT, 'utf16le').toString('base64');
 
-function run(cmd, args, { input = '', env = {} } = {}) {
+function runSync(cmd, args, { input = '', env = {} } = {}) {
   const r = spawnSync(cmd, args, { input, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 30000, windowsHide: true });
   if (r.error) throw new Error(`${cmd}: ${r.error.message}`);
   return r;
@@ -71,137 +56,72 @@ function runAsync(cmd, args, { input = '', env = {}, timeoutMs = 30000 } = {}) {
     let stderr = '';
     let settled = false;
     let child;
-    try {
-      child = spawn(cmd, args, {
-        env: { ...process.env, ...env },
-        windowsHide: true,
-        detached: process.platform !== 'win32',
-        shell: false,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      return reject(new Error(`${cmd}: ${err.message}`));
-    }
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      killTree(child);
-      reject(new Error(`${cmd}: timed out after ${Math.round(timeoutMs / 1000)}s`));
-    }, timeoutMs);
+    const finish = (fn, val) => { if (!settled) { settled = true; clearTimeout(timer); fn(val); } };
+    const timer = setTimeout(() => { if (child) killTree(child); finish(reject, new Error(`${cmd}: timed out after ${Math.round(timeoutMs / 1000)}s`)); }, timeoutMs);
     timer.unref?.();
+    try {
+      child = spawn(cmd, args, { env: { ...process.env, ...env }, windowsHide: true, detached: process.platform !== 'win32', shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (err) {
+      return finish(reject, new Error(`${cmd}: ${err.message}`));
+    }
     child.stdout?.on('data', (d) => (stdout += d.toString('utf8')));
     child.stderr?.on('data', (d) => (stderr += d.toString('utf8')));
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new Error(`${cmd}: ${err.message}`));
-    });
-    child.on('close', (status) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ status, stdout, stderr });
-    });
+    child.on('error', (err) => finish(reject, new Error(`${cmd}: ${err.message}`)));
+    child.on('close', (status) => finish(resolve, { status, stdout, stderr }));
     child.stdin?.on('error', () => {});
     if (input) child.stdin?.end(String(input), 'utf8');
     else child.stdin?.end();
   });
 }
 
-function windows(op, name, secret = '') {
-  const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WIN_SCRIPT_B64], {
-    input: secret,
-    env: { AH_OP: op, AH_TARGET: TARGET(name) },
-  });
-  if (r.status === 3) return null;
-  if (r.status !== 0) throw new Error(`Credential Manager: ${String(r.stderr || '').split(/\r?\n/).find((l) => l.trim()) || `exit ${r.status}`}`);
-  return op === 'get' ? r.stdout : true;
+function parsePosix(op, label, requireOutput) {
+  return (r) => {
+    if (op === 'set') {
+      if (r.status !== 0) throw new Error(`${label}: ${String(r.stderr).trim() || `exit ${r.status}`}`);
+      return true;
+    }
+    if (op === 'get') return r.status === 0 && (!requireOutput || r.stdout) ? r.stdout.replace(/\n$/, '') : null;
+    return r.status === 0 ? true : null;
+  };
 }
 
-async function windowsAsync(op, name, secret = '') {
-  const r = await runAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WIN_SCRIPT_B64], {
-    input: secret,
-    env: { AH_OP: op, AH_TARGET: TARGET(name) },
-  });
-  if (r.status === 3) return null;
-  if (r.status !== 0) throw new Error(`Credential Manager: ${String(r.stderr || '').split(/\r?\n/).find((l) => l.trim()) || `exit ${r.status}`}`);
-  return op === 'get' ? r.stdout : true;
-}
-
-function mac(op, name, secret = '') {
-  if (op === 'set') {
-    // `security` takes the password as an argument (no stdin form); it is visible to local process lists briefly.
-    const r = run('security', ['add-generic-password', '-U', '-a', 'agent-hub', '-s', TARGET(name), '-w', secret]);
-    if (r.status !== 0) throw new Error(`Keychain: ${String(r.stderr).trim() || `exit ${r.status}`}`);
-    return true;
+function backendSpec(platform, op, name, secret = '') {
+  if (platform === 'win32') {
+    return {
+      cmd: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', WIN_SCRIPT_B64],
+      opts: { input: secret, env: { AH_OP: op, AH_TARGET: TARGET(name) } },
+      parse(r) {
+        if (r.status === 3) return null;
+        if (r.status !== 0) throw new Error(`Credential Manager: ${String(r.stderr || '').split(/\r?\n/).find((l) => l.trim()) || `exit ${r.status}`}`);
+        return op === 'get' ? r.stdout : true;
+      },
+    };
   }
-  if (op === 'get') {
-    const r = run('security', ['find-generic-password', '-a', 'agent-hub', '-s', TARGET(name), '-w']);
-    return r.status === 0 ? r.stdout.replace(/\n$/, '') : null;
+  if (platform === 'darwin') {
+    const base = ['-a', 'agent-hub', '-s', TARGET(name)];
+    const args = op === 'set' ? ['add-generic-password', '-U', ...base, '-w', secret] : op === 'get' ? ['find-generic-password', ...base, '-w'] : ['delete-generic-password', ...base];
+    return { cmd: 'security', args, opts: {}, parse: parsePosix(op, 'Keychain', false) };
   }
-  const r = run('security', ['delete-generic-password', '-a', 'agent-hub', '-s', TARGET(name)]);
-  return r.status === 0 ? true : null;
-}
-
-async function macAsync(op, name, secret = '') {
-  if (op === 'set') {
-    const r = await runAsync('security', ['add-generic-password', '-U', '-a', 'agent-hub', '-s', TARGET(name), '-w', secret]);
-    if (r.status !== 0) throw new Error(`Keychain: ${String(r.stderr).trim() || `exit ${r.status}`}`);
-    return true;
-  }
-  if (op === 'get') {
-    const r = await runAsync('security', ['find-generic-password', '-a', 'agent-hub', '-s', TARGET(name), '-w']);
-    return r.status === 0 ? r.stdout.replace(/\n$/, '') : null;
-  }
-  const r = await runAsync('security', ['delete-generic-password', '-a', 'agent-hub', '-s', TARGET(name)]);
-  return r.status === 0 ? true : null;
-}
-
-function linux(op, name, secret = '') {
   const attrs = ['service', 'agent-hub', 'key', name];
-  if (op === 'set') {
-    const r = run('secret-tool', ['store', `--label=Agent Hub: ${name}`, ...attrs], { input: secret });
-    if (r.status !== 0) throw new Error(`Secret Service: ${String(r.stderr).trim() || `exit ${r.status}`}`);
-    return true;
-  }
-  if (op === 'get') {
-    const r = run('secret-tool', ['lookup', ...attrs]);
-    return r.status === 0 && r.stdout ? r.stdout.replace(/\n$/, '') : null;
-  }
-  const r = run('secret-tool', ['clear', ...attrs]);
-  return r.status === 0 ? true : null;
+  return {
+    cmd: 'secret-tool',
+    args: op === 'set' ? ['store', `--label=Agent Hub: ${name}`, ...attrs] : [op === 'get' ? 'lookup' : 'clear', ...attrs],
+    opts: op === 'set' ? { input: secret } : {},
+    parse: parsePosix(op, 'Secret Service', true),
+  };
 }
 
-async function linuxAsync(op, name, secret = '') {
-  const attrs = ['service', 'agent-hub', 'key', name];
-  if (op === 'set') {
-    const r = await runAsync('secret-tool', ['store', `--label=Agent Hub: ${name}`, ...attrs], { input: secret });
-    if (r.status !== 0) throw new Error(`Secret Service: ${String(r.stderr).trim() || `exit ${r.status}`}`);
-    return true;
-  }
-  if (op === 'get') {
-    const r = await runAsync('secret-tool', ['lookup', ...attrs]);
-    return r.status === 0 && r.stdout ? r.stdout.replace(/\n$/, '') : null;
-  }
-  const r = await runAsync('secret-tool', ['clear', ...attrs]);
-  return r.status === 0 ? true : null;
-}
+const makeOsBackend = (platform, asyncMode) => (op, name, secret = '') => {
+  const { cmd, args, opts, parse } = backendSpec(platform, op, name, secret);
+  return asyncMode ? runAsync(cmd, args, opts).then(parse) : parse(runSync(cmd, args, opts));
+};
 
 export class Keychain {
   constructor({ platform = process.platform, backend = null, asyncBackend = null } = {}) {
     this.platform = platform;
-    // backend(op, name, secret) for tests; otherwise the OS store.
-    this.backend = backend || (platform === 'win32' ? windows : platform === 'darwin' ? mac : linux);
-    this.asyncBackend =
-      asyncBackend ||
-      (backend
-        ? async (op, name, secret) => backend(op, name, secret)
-        : platform === 'win32'
-          ? windowsAsync
-          : platform === 'darwin'
-            ? macAsync
-            : linuxAsync);
+    this.backend = backend || makeOsBackend(platform, false);
+    this.asyncBackend = asyncBackend || (backend ? async (op, name, secret) => backend(op, name, secret) : makeOsBackend(platform, true));
     this.cache = new Map();
     this.inflightGets = new Map();
   }
@@ -218,20 +138,22 @@ export class Keychain {
     return value;
   }
 
-  set(name, secret) {
-    const value = this.#validateWrite(name, secret);
-    this.backend('set', name, value);
+  #cacheWrite(name, value) {
     this.cache.set(name, value);
     this.inflightGets.delete(name);
     return true;
   }
 
+  set(name, secret) {
+    const v = this.#validateWrite(name, secret);
+    this.backend('set', name, v);
+    return this.#cacheWrite(name, v);
+  }
+
   async setAsync(name, secret) {
-    const value = this.#validateWrite(name, secret);
-    await this.asyncBackend('set', name, value);
-    this.cache.set(name, value);
-    this.inflightGets.delete(name);
-    return true;
+    const v = this.#validateWrite(name, secret);
+    await this.asyncBackend('set', name, v);
+    return this.#cacheWrite(name, v);
   }
 
   get(name) {
@@ -248,29 +170,20 @@ export class Keychain {
     const existing = this.inflightGets.get(name);
     if (existing) return existing;
     const p = Promise.resolve(this.asyncBackend('get', name))
-      .then((v) => {
-        if (v != null) this.cache.set(name, v);
-        return v ?? null;
-      })
-      .finally(() => {
-        if (this.inflightGets.get(name) === p) this.inflightGets.delete(name);
-      });
+      .then((v) => { if (v != null) this.cache.set(name, v); return v ?? null; })
+      .finally(() => { if (this.inflightGets.get(name) === p) this.inflightGets.delete(name); });
     this.inflightGets.set(name, p);
     return p;
   }
 
   delete(name) {
-    this.cache.delete(name);
-    this.inflightGets.delete(name);
-    if (!KEY_NAME_RE.test(name)) return false;
-    return Boolean(this.backend('del', name));
+    this.invalidate(name);
+    return KEY_NAME_RE.test(name) ? Boolean(this.backend('del', name)) : false;
   }
 
   async deleteAsync(name) {
-    this.cache.delete(name);
-    this.inflightGets.delete(name);
-    if (!KEY_NAME_RE.test(name)) return false;
-    return Boolean(await this.asyncBackend('del', name));
+    this.invalidate(name);
+    return KEY_NAME_RE.test(name) ? Boolean(await this.asyncBackend('del', name)) : false;
   }
 
   invalidate(name = null) {
@@ -287,9 +200,5 @@ export class Keychain {
 /** In-memory backend for tests and for platforms without a store. */
 export function memoryBackend() {
   const m = new Map();
-  return (op, name, secret) => {
-    if (op === 'set') return m.set(name, secret) && true;
-    if (op === 'get') return m.has(name) ? m.get(name) : null;
-    return m.delete(name) || null;
-  };
+  return (op, name, secret) => (op === 'set' ? m.set(name, secret) && true : op === 'get' ? (m.has(name) ? m.get(name) : null) : m.delete(name) || null);
 }

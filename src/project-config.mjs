@@ -14,17 +14,8 @@ const MAX_SHARED_DIRS = 32;
 const MAX_IGNORE_REPOS = 64;
 const MAX_RULES_CHARS = 8000;
 const AGENT_HANDLE_RE = /^[a-z][a-z0-9_-]{0,31}$/i;
-
-const SKIP_DISCOVERY_DIRS = new Set([
-  '.git',
-  'node_modules',
-  '.agent-hub-worktrees',
-  '.venv',
-  'venv',
-  'target',
-  'dist',
-  'build',
-]);
+const SKIP_DISCOVERY_DIRS = new Set(['.git', 'node_modules', '.agent-hub-worktrees', '.venv', 'venv', 'target', 'dist', 'build']);
+const WORKTREE_GITDIR_RE = /(?:^|\/)\.git\/worktrees(?:\/|$)/i;
 
 function statusError(status, message) {
   const err = new Error(message);
@@ -35,59 +26,48 @@ function statusError(status, message) {
 function isPathInsideRoot(targetPath, rootPath) {
   const isWin = process.platform === 'win32';
   const normTarget = isWin ? targetPath.toLowerCase() : targetPath;
-  const normRoot = isWin ? rootPath.toLowerCase() : rootPath;
-  const trimmedRoot = normRoot.replace(/[\\/]+$/, '');
+  const trimmedRoot = (isWin ? rootPath.toLowerCase() : rootPath).replace(/[\\/]+$/, '');
   return normTarget === trimmedRoot || normTarget.startsWith(`${trimmedRoot}${path.sep}`);
+}
+
+function resolveRealDir(rootDir) {
+  if (!rootDir || typeof rootDir !== 'string' || !rootDir.trim()) return null;
+  try {
+    const resolved = path.resolve(rootDir.trim());
+    return fs.statSync(resolved).isDirectory() ? fs.realpathSync(resolved) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Validate a relative path entry for copyIgnored / sharedDirectories / .worktreeinclude / ignoreRepositories.
  * Strictly rejects absolute paths, leading slashes, Windows drive letters, null bytes, newlines,
  * `..` segments/substrings, `.` segments, and `.git` segments.
- * Returns normalized POSIX relative path string, or null when invalid.
  */
 export function sanitizeSafeRelativePath(raw, { allowWildcards = false, allowTrailingSlash = false } = {}) {
-  if (typeof raw !== 'string') return null;
-  if (raw.includes('\0') || /[\r\n]/.test(raw)) return null;
-  let trimmed = raw.trim();
+  if (typeof raw !== 'string' || raw.includes('\0') || /[\r\n]/.test(raw)) return null;
+  const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 240) return null;
+  if (/^[A-Za-z]:/.test(trimmed) || /^[\\/~]/.test(trimmed)) return null;
 
-  // Reject Windows drive letters (e.g. C:\foo or C:foo) and UNC / root-anchored paths
-  if (/^[A-Za-z]:/.test(trimmed)) return null;
-  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || trimmed.startsWith('~')) return null;
-
-  // Normalize separators to POSIX
   let norm = trimmed.replace(/\\/g, '/');
-
-  // Reject any parent traversal token outright
   if (norm.includes('..')) return null;
-
-  if (allowTrailingSlash) {
-    norm = norm.replace(/\/+$/, '');
-  } else if (norm.endsWith('/')) {
-    return null;
-  }
-  if (!norm) return null;
-
-  if (!allowWildcards && /[*?[\]{}]/.test(norm)) return null;
+  if (allowTrailingSlash) norm = norm.replace(/\/+$/, '');
+  else if (norm.endsWith('/')) return null;
+  if (!norm || (!allowWildcards && /[*?[\]{}]/.test(norm))) return null;
 
   const segments = norm.split('/');
-  const cleanSegs = [];
   for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..') return null;
-    if (seg.toLowerCase() === '.git') return null;
-    if (/[\x00-\x1f\x7f]/.test(seg)) return null;
-    cleanSegs.push(seg);
+    if (!seg || seg === '.' || seg === '..' || seg.toLowerCase() === '.git' || /[\x00-\x1f\x7f]/.test(seg)) return null;
   }
-  if (cleanSegs.length === 0) return null;
-  return cleanSegs.join('/');
+  return segments.join('/');
 }
 
 function normalizeWorktreeMode(raw) {
   const s = String(raw ?? '').trim().toLowerCase();
   if (s === 'local') return 'local';
   if (s === 'worktree' || s === 'new-worktree' || s === 'isolated') return 'worktree';
-  if (s === 'auto') return 'auto';
   return 'auto';
 }
 
@@ -97,57 +77,40 @@ function sanitizePreviewUrl(raw) {
   if (!s || s.length > 500 || /[\0\r\n]/.test(s)) return '';
   try {
     const parsed = new URL(s);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    return parsed.href;
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
   } catch {
     return '';
   }
 }
 
+const makeScriptEntry = (name, command, opts = {}) => ({
+  name,
+  command,
+  runOnWorktreeCreate: Boolean(opts.runOnWorktreeCreate ?? opts.run_on_worktree_create),
+  previewUrl: sanitizePreviewUrl(opts.previewUrl ?? opts.preview_url ?? ''),
+  autoOpenPreview: Boolean(opts.autoOpenPreview ?? opts.auto_open_preview),
+});
+
 function normalizeScripts(rawScripts) {
+  const items = Array.isArray(rawScripts)
+    ? rawScripts
+    : rawScripts && typeof rawScripts === 'object'
+      ? Object.entries(rawScripts).map(([k, v]) =>
+          typeof v === 'string'
+            ? { name: k, command: v }
+            : v && typeof v === 'object' && !Array.isArray(v)
+              ? { ...v, name: k }
+              : null,
+        )
+      : [];
   const list = [];
-  if (Array.isArray(rawScripts)) {
-    for (const item of rawScripts) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      const name = String(item.name ?? '').trim().slice(0, 80);
-      const command = String(item.command ?? '').trim().slice(0, 1000);
-      if (!name || !command || name.includes('\0') || command.includes('\0') || /[\r\n]/.test(command)) continue;
-      list.push({
-        name,
-        command,
-        runOnWorktreeCreate: Boolean(item.runOnWorktreeCreate ?? item.run_on_worktree_create),
-        previewUrl: sanitizePreviewUrl(item.previewUrl ?? item.preview_url ?? ''),
-        autoOpenPreview: Boolean(item.autoOpenPreview ?? item.auto_open_preview),
-      });
-      if (list.length >= MAX_SCRIPTS) break;
-    }
-  } else if (rawScripts && typeof rawScripts === 'object') {
-    for (const [k, v] of Object.entries(rawScripts)) {
-      const name = String(k || '').trim().slice(0, 80);
-      if (!name || name.includes('\0')) continue;
-      if (typeof v === 'string') {
-        const command = v.trim().slice(0, 1000);
-        if (!command || command.includes('\0') || /[\r\n]/.test(command)) continue;
-        list.push({
-          name,
-          command,
-          runOnWorktreeCreate: false,
-          previewUrl: '',
-          autoOpenPreview: false,
-        });
-      } else if (v && typeof v === 'object' && !Array.isArray(v)) {
-        const command = String(v.command ?? '').trim().slice(0, 1000);
-        if (!command || command.includes('\0') || /[\r\n]/.test(command)) continue;
-        list.push({
-          name,
-          command,
-          runOnWorktreeCreate: Boolean(v.runOnWorktreeCreate ?? v.run_on_worktree_create),
-          previewUrl: sanitizePreviewUrl(v.previewUrl ?? v.preview_url ?? ''),
-          autoOpenPreview: Boolean(v.autoOpenPreview ?? v.auto_open_preview),
-        });
-      }
-      if (list.length >= MAX_SCRIPTS) break;
-    }
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const name = String(item.name ?? '').trim().slice(0, 80);
+    const command = String(item.command ?? '').trim().slice(0, 1000);
+    if (!name || !command || name.includes('\0') || command.includes('\0') || /[\r\n]/.test(command)) continue;
+    list.push(makeScriptEntry(name, command, item));
+    if (list.length >= MAX_SCRIPTS) break;
   }
   return list;
 }
@@ -156,15 +119,37 @@ function readBoundedFileInsideRoot(rootReal, fileName, maxBytes) {
   const candidate = path.join(rootReal, fileName);
   try {
     const lst = fs.lstatSync(candidate);
-    if (!lst.isFile() || lst.isSymbolicLink()) return null;
-    if (lst.size > maxBytes) return null;
+    if (!lst.isFile() || lst.isSymbolicLink() || lst.size > maxBytes) return null;
     const real = fs.realpathSync(candidate);
-    if (!isPathInsideRoot(real, rootReal)) return null;
-    return fs.readFileSync(real, 'utf8');
+    return isPathInsideRoot(real, rootReal) ? fs.readFileSync(real, 'utf8') : null;
   } catch {
     return null;
   }
 }
+
+function readJsonObjInsideRoot(rootReal, fileName) {
+  const raw = readBoundedFileInsideRoot(rootReal, fileName, MAX_CONFIG_FILE_BYTES);
+  if (raw === null) return { exists: false, obj: null };
+  try {
+    const parsed = JSON.parse(raw);
+    return { exists: true, obj: parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null };
+  } catch {
+    return { exists: true, obj: null };
+  }
+}
+
+function addSafePaths(target, seen, items, max, opts) {
+  for (const raw of items || []) {
+    if (target.length >= max) break;
+    const safe = sanitizeSafeRelativePath(raw, opts);
+    if (safe && !seen.has(safe)) {
+      seen.add(safe);
+      target.push(safe);
+    }
+  }
+}
+
+const firstArray = (...candidates) => candidates.find(Array.isArray) || [];
 
 function parseWorktreeInclude(text) {
   const entries = [];
@@ -172,14 +157,8 @@ function parseWorktreeInclude(text) {
   for (const rawLine of String(text || '').split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    // Strip inline comments only if preceded by whitespace (`foo # comment`), never `#` inside filenames
     const line = trimmed.replace(/\s+#.*$/, '').trim();
-    if (!line) continue;
-    const safe = sanitizeSafeRelativePath(line, { allowWildcards: true, allowTrailingSlash: false });
-    if (!safe || seen.has(safe)) continue;
-    seen.add(safe);
-    entries.push(safe);
-    if (entries.length >= MAX_COPY_IGNORED) break;
+    if (line) addSafePaths(entries, seen, [line], MAX_COPY_IGNORED, { allowWildcards: true, allowTrailingSlash: false });
   }
   return entries;
 }
@@ -190,10 +169,7 @@ function defaultProjectConfig() {
     source: null,
     defaultWorktreeMode: 'auto',
     ignoreRepositories: [],
-    worktree: {
-      copyIgnored: [],
-      sharedDirectories: [],
-    },
+    worktree: { copyIgnored: [], sharedDirectories: [] },
     scripts: [],
     defaultAgents: [],
     rules: '',
@@ -203,86 +179,34 @@ function defaultProjectConfig() {
 /**
  * Load and normalize repository project configuration from `rootDir`:
  * 1. Primary: `agent-hub.json`
- * 2. Fallback: `t3.json` (T3 Code compatibility: `scripts`, `ignoreRepositories`, `defaultThreadEnvMode`)
+ * 2. Fallback: `t3.json`
  * 3. Merge `.worktreeinclude` line-by-line relative patterns into `worktree.copyIgnored`.
- * Completely non-fatal on missing directory or invalid JSON.
  */
 export function loadProjectConfig(rootDir) {
   const out = defaultProjectConfig();
-  if (!rootDir || typeof rootDir !== 'string' || !rootDir.trim()) {
-    return out;
-  }
-
-  let rootReal;
-  try {
-    const resolved = path.resolve(rootDir.trim());
-    const st = fs.statSync(resolved);
-    if (!st.isDirectory()) return out;
-    rootReal = fs.realpathSync(resolved);
-  } catch {
-    return out;
-  }
+  const rootReal = resolveRealDir(rootDir);
+  if (!rootReal) return out;
 
   let parsedObj = null;
   let primarySource = null;
-
-  const hubJsonRaw = readBoundedFileInsideRoot(rootReal, 'agent-hub.json', MAX_CONFIG_FILE_BYTES);
-  if (hubJsonRaw !== null) {
-    try {
-      const parsed = JSON.parse(hubJsonRaw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        parsedObj = parsed;
-        primarySource = 'agent-hub.json';
-      }
-    } catch {
-      /* non-fatal on invalid JSON */
-    }
-  }
-
-  if (!parsedObj && hubJsonRaw === null) {
-    const t3JsonRaw = readBoundedFileInsideRoot(rootReal, 't3.json', MAX_CONFIG_FILE_BYTES);
-    if (t3JsonRaw !== null) {
-      try {
-        const parsed = JSON.parse(t3JsonRaw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          parsedObj = parsed;
-          primarySource = 't3.json';
-        }
-      } catch {
-        /* non-fatal on invalid JSON */
-      }
+  const hubRes = readJsonObjInsideRoot(rootReal, 'agent-hub.json');
+  if (hubRes.obj) {
+    parsedObj = hubRes.obj;
+    primarySource = 'agent-hub.json';
+  } else if (!hubRes.exists) {
+    const t3Res = readJsonObjInsideRoot(rootReal, 't3.json');
+    if (t3Res.obj) {
+      parsedObj = t3Res.obj;
+      primarySource = 't3.json';
     }
   }
 
   const copyIgnored = [];
   const copySeen = new Set();
-  const addCopyIgnored = (raw) => {
-    if (copyIgnored.length >= MAX_COPY_IGNORED) return;
-    const safe = sanitizeSafeRelativePath(raw, { allowWildcards: true, allowTrailingSlash: false });
-    if (!safe || copySeen.has(safe)) return;
-    copySeen.add(safe);
-    copyIgnored.push(safe);
-  };
-
   const sharedDirectories = [];
   const sharedSeen = new Set();
-  const addSharedDir = (raw) => {
-    if (sharedDirectories.length >= MAX_SHARED_DIRS) return;
-    const safe = sanitizeSafeRelativePath(raw, { allowWildcards: false, allowTrailingSlash: true });
-    if (!safe || sharedSeen.has(safe)) return;
-    sharedSeen.add(safe);
-    sharedDirectories.push(safe);
-  };
-
   const ignoreRepositories = [];
-  const ignoreRepoSeen = new Set();
-  const addIgnoreRepo = (raw) => {
-    if (ignoreRepositories.length >= MAX_IGNORE_REPOS) return;
-    const safe = sanitizeSafeRelativePath(raw, { allowWildcards: false, allowTrailingSlash: true });
-    if (!safe || ignoreRepoSeen.has(safe)) return;
-    ignoreRepoSeen.add(safe);
-    ignoreRepositories.push(safe);
-  };
+  const ignoreSeen = new Set();
 
   if (parsedObj) {
     out.found = true;
@@ -290,52 +214,23 @@ export function loadProjectConfig(rootDir) {
     out.defaultWorktreeMode = normalizeWorktreeMode(
       parsedObj.defaultWorktreeMode ?? parsedObj.defaultThreadEnvMode ?? parsedObj.default_worktree_mode,
     );
-
-    const rawIgnoreRepos = Array.isArray(parsedObj.ignoreRepositories)
-      ? parsedObj.ignoreRepositories
-      : Array.isArray(parsedObj.ignore_repositories)
-        ? parsedObj.ignore_repositories
-        : [];
-    for (const item of rawIgnoreRepos) addIgnoreRepo(item);
-
     const wtObj =
       parsedObj.worktree && typeof parsedObj.worktree === 'object' && !Array.isArray(parsedObj.worktree)
         ? parsedObj.worktree
         : {};
-    const rawCopy = Array.isArray(wtObj.copyIgnored)
-      ? wtObj.copyIgnored
-      : Array.isArray(wtObj.copy_ignored)
-        ? wtObj.copy_ignored
-        : Array.isArray(parsedObj.copyIgnored)
-          ? parsedObj.copyIgnored
-          : [];
-    for (const item of rawCopy) addCopyIgnored(item);
-
-    const rawShared = Array.isArray(wtObj.sharedDirectories)
-      ? wtObj.sharedDirectories
-      : Array.isArray(wtObj.shared_directories)
-        ? wtObj.shared_directories
-        : Array.isArray(parsedObj.sharedDirectories)
-          ? parsedObj.sharedDirectories
-          : [];
-    for (const item of rawShared) addSharedDir(item);
-
+    addSafePaths(ignoreRepositories, ignoreSeen, firstArray(parsedObj.ignoreRepositories, parsedObj.ignore_repositories), MAX_IGNORE_REPOS, { allowWildcards: false, allowTrailingSlash: true });
+    addSafePaths(copyIgnored, copySeen, firstArray(wtObj.copyIgnored, wtObj.copy_ignored, parsedObj.copyIgnored), MAX_COPY_IGNORED, { allowWildcards: true, allowTrailingSlash: false });
+    addSafePaths(sharedDirectories, sharedSeen, firstArray(wtObj.sharedDirectories, wtObj.shared_directories, parsedObj.sharedDirectories), MAX_SHARED_DIRS, { allowWildcards: false, allowTrailingSlash: true });
     out.scripts = normalizeScripts(parsedObj.scripts);
 
-    const rawAgents = Array.isArray(parsedObj.defaultAgents)
-      ? parsedObj.defaultAgents
-      : Array.isArray(parsedObj.default_agents)
-        ? parsedObj.default_agents
-        : [];
     const seenAgents = new Set();
-    for (const item of rawAgents) {
+    for (const item of firstArray(parsedObj.defaultAgents, parsedObj.default_agents)) {
       const handle = String(item ?? '').trim().toLowerCase().replace(/^@/, '');
       if (!handle || !AGENT_HANDLE_RE.test(handle) || seenAgents.has(handle)) continue;
       seenAgents.add(handle);
       out.defaultAgents.push(handle);
       if (out.defaultAgents.length >= MAX_DEFAULT_AGENTS) break;
     }
-
     if (typeof parsedObj.rules === 'string') {
       out.rules = parsedObj.rules.replace(/\r\n/g, '\n').trim().slice(0, MAX_RULES_CHARS);
     }
@@ -343,8 +238,7 @@ export function loadProjectConfig(rootDir) {
 
   const wtIncludeRaw = readBoundedFileInsideRoot(rootReal, '.worktreeinclude', MAX_INCLUDE_FILE_BYTES);
   if (wtIncludeRaw !== null) {
-    const includeEntries = parseWorktreeInclude(wtIncludeRaw);
-    for (const entry of includeEntries) addCopyIgnored(entry);
+    addSafePaths(copyIgnored, copySeen, parseWorktreeInclude(wtIncludeRaw), MAX_COPY_IGNORED, { allowWildcards: true, allowTrailingSlash: false });
     if (!out.found) {
       out.found = true;
       out.source = '.worktreeinclude';
@@ -352,66 +246,32 @@ export function loadProjectConfig(rootDir) {
   }
 
   out.ignoreRepositories = ignoreRepositories;
-  out.worktree = {
-    copyIgnored,
-    sharedDirectories,
-  };
+  out.worktree = { copyIgnored, sharedDirectories };
   return out;
 }
 
 function detectStarterScripts(rootReal) {
   const scripts = [];
-  const pkgRaw = readBoundedFileInsideRoot(rootReal, 'package.json', MAX_CONFIG_FILE_BYTES);
-  if (pkgRaw !== null) {
-    try {
-      const pkg = JSON.parse(pkgRaw);
-      const pkgScripts = pkg && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
-      let pm = 'npm';
-      if (fs.existsSync(path.join(rootReal, 'pnpm-lock.yaml'))) pm = 'pnpm';
-      else if (fs.existsSync(path.join(rootReal, 'yarn.lock'))) pm = 'yarn';
-      else if (fs.existsSync(path.join(rootReal, 'bun.lockb')) || fs.existsSync(path.join(rootReal, 'bun.lock'))) pm = 'bun';
-
-      const formatCmd = (name) => {
-        if (pm === 'npm') return name === 'test' || name === 'start' ? `npm ${name}` : `npm run ${name}`;
-        return `${pm} ${name}`;
-      };
-
-      const priority = ['dev', 'start', 'test', 'lint', 'typecheck', 'build'];
-      for (const key of priority) {
-        if (typeof pkgScripts[key] === 'string' && pkgScripts[key].trim()) {
-          scripts.push({
-            name: key,
-            command: formatCmd(key),
-            runOnWorktreeCreate: false,
-            previewUrl: '',
-            autoOpenPreview: false,
-          });
-        }
+  const pkg = readJsonObjInsideRoot(rootReal, 'package.json').obj;
+  if (pkg) {
+    const pkgScripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
+    const pm = fs.existsSync(path.join(rootReal, 'pnpm-lock.yaml'))
+      ? 'pnpm'
+      : fs.existsSync(path.join(rootReal, 'yarn.lock'))
+        ? 'yarn'
+        : fs.existsSync(path.join(rootReal, 'bun.lockb')) || fs.existsSync(path.join(rootReal, 'bun.lock'))
+          ? 'bun'
+          : 'npm';
+    const formatCmd = (name) => (pm === 'npm' && name !== 'test' && name !== 'start' ? `npm run ${name}` : `${pm} ${name}`);
+    for (const key of ['dev', 'start', 'test', 'lint', 'typecheck', 'build']) {
+      if (typeof pkgScripts[key] === 'string' && pkgScripts[key].trim()) {
+        scripts.push(makeScriptEntry(key, formatCmd(key)));
       }
-      return { scripts, hasNodeProject: true };
-    } catch {
-      /* ignore malformed package.json */
     }
+    return { scripts, hasNodeProject: true };
   }
-
-  if (fs.existsSync(path.join(rootReal, 'Cargo.toml'))) {
-    scripts.push({
-      name: 'test',
-      command: 'cargo test',
-      runOnWorktreeCreate: false,
-      previewUrl: '',
-      autoOpenPreview: false,
-    });
-  } else if (fs.existsSync(path.join(rootReal, 'pyproject.toml'))) {
-    scripts.push({
-      name: 'test',
-      command: 'pytest',
-      runOnWorktreeCreate: false,
-      previewUrl: '',
-      autoOpenPreview: false,
-    });
-  }
-
+  if (fs.existsSync(path.join(rootReal, 'Cargo.toml'))) scripts.push(makeScriptEntry('test', 'cargo test'));
+  else if (fs.existsSync(path.join(rootReal, 'pyproject.toml'))) scripts.push(makeScriptEntry('test', 'pytest'));
   return { scripts, hasNodeProject: false };
 }
 
@@ -420,30 +280,18 @@ function detectStarterScripts(rootReal) {
  * Refuses to overwrite an existing file unless `overwrite: true` (throws 409).
  */
 export function initProjectConfig(rootDir, { dryRun = false, overwrite = false } = {}) {
-  if (!rootDir || typeof rootDir !== 'string' || !rootDir.trim()) {
-    throw statusError(400, 'rootDir is required');
-  }
-  let rootReal;
-  try {
-    const resolved = path.resolve(rootDir.trim());
-    const st = fs.statSync(resolved);
-    if (!st.isDirectory()) throw statusError(400, 'Project root directory does not exist');
-    rootReal = fs.realpathSync(resolved);
-  } catch (err) {
-    if (err?.status) throw err;
-    throw statusError(400, 'Project root directory does not exist');
-  }
+  if (!rootDir || typeof rootDir !== 'string' || !rootDir.trim()) throw statusError(400, 'rootDir is required');
+  const rootReal = resolveRealDir(rootDir);
+  if (!rootReal) throw statusError(400, 'Project root directory does not exist');
 
   const targetPath = path.join(rootReal, 'agent-hub.json');
   const { scripts, hasNodeProject } = detectStarterScripts(rootReal);
-  const sharedDirectories = hasNodeProject || fs.existsSync(path.join(rootReal, 'node_modules')) ? ['node_modules'] : [];
-
   const config = {
     defaultWorktreeMode: 'auto',
     ignoreRepositories: [],
     worktree: {
       copyIgnored: ['.env', '.env.local'],
-      sharedDirectories,
+      sharedDirectories: hasNodeProject || fs.existsSync(path.join(rootReal, 'node_modules')) ? ['node_modules'] : [],
     },
     scripts,
     defaultAgents: [],
@@ -453,41 +301,24 @@ export function initProjectConfig(rootDir, { dryRun = false, overwrite = false }
   const jsonText = `${JSON.stringify(config, null, 2)}\n`;
   if (dryRun) {
     try {
-      const existingLst = fs.lstatSync(targetPath);
-      if (existingLst.isSymbolicLink()) {
-        throw statusError(400, 'Refusing to overwrite symlinked agent-hub.json');
-      }
-      if (!overwrite) {
-        throw statusError(409, 'agent-hub.json already exists; pass overwrite: true to replace it');
-      }
+      if (fs.lstatSync(targetPath).isSymbolicLink()) throw statusError(400, 'Refusing to overwrite symlinked agent-hub.json');
+      if (!overwrite) throw statusError(409, 'agent-hub.json already exists; pass overwrite: true to replace it');
     } catch (err) {
       if (err?.code !== 'ENOENT') throw err;
     }
-    return {
-      ok: true,
-      dryRun: true,
-      written: false,
-      path: targetPath,
-      config,
-      preview: jsonText,
-    };
+    return { ok: true, dryRun: true, written: false, path: targetPath, config, preview: jsonText };
   }
 
   const openFlags =
     (overwrite
       ? fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC
-      : fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL) |
-    (fs.constants.O_NOFOLLOW || 0);
+      : fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL) | (fs.constants.O_NOFOLLOW || 0);
   let fd;
   try {
     fd = fs.openSync(targetPath, openFlags, 0o600);
   } catch (err) {
-    if (err?.code === 'EEXIST') {
-      throw statusError(409, 'agent-hub.json already exists; pass overwrite: true to replace it');
-    }
-    if (err?.code === 'ELOOP') {
-      throw statusError(400, 'Refusing to overwrite symlinked agent-hub.json');
-    }
+    if (err?.code === 'EEXIST') throw statusError(409, 'agent-hub.json already exists; pass overwrite: true to replace it');
+    if (err?.code === 'ELOOP') throw statusError(400, 'Refusing to overwrite symlinked agent-hub.json');
     throw err;
   }
   try {
@@ -495,28 +326,21 @@ export function initProjectConfig(rootDir, { dryRun = false, overwrite = false }
   } finally {
     fs.closeSync(fd);
   }
-  return {
-    ok: true,
-    dryRun: false,
-    written: true,
-    path: targetPath,
-    config,
-  };
+  return { ok: true, dryRun: false, written: true, path: targetPath, config };
 }
 
 function classifyGitEntry(dirPath) {
   const dotGit = path.join(dirPath, '.git');
-  const readFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
   let fd;
   try {
-    fd = fs.openSync(dotGit, readFlags);
+    fd = fs.openSync(dotGit, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
   } catch (err) {
     if (err?.code === 'EISDIR' || err?.code === 'EPERM') {
       try {
         fs.readlinkSync(dotGit);
         return 'none';
       } catch {
-        // Not a symlink; confirm it is a readable directory
+        /* not a symlink */
       }
       try {
         fs.readdirSync(dotGit);
@@ -532,23 +356,11 @@ function classifyGitEntry(dirPath) {
     if (st.isDirectory()) return 'repo';
     if (!st.isFile()) return 'none';
     const buf = Buffer.alloc(1024);
-    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
-    const raw = buf.subarray(0, bytesRead).toString('utf8');
-    const match = /^gitdir:\s*(.+)$/im.exec(raw);
-    if (!match) return 'none';
-    const gitdirRaw = match[1].trim().replace(/\\/g, '/');
+    const match = /^gitdir:\s*(.+)$/im.exec(buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString('utf8'));
+    const gitdirRaw = match?.[1].trim().replace(/\\/g, '/');
     if (!gitdirRaw) return 'none';
-    // Skip secondary git worktrees pointing into `/.git/worktrees/`
-    if (/(?:^|\/)\.git\/worktrees(?:\/|$)/i.test(gitdirRaw)) {
-      return 'worktree';
-    }
-    const resolvedGitDir = path.isAbsolute(gitdirRaw)
-      ? path.normalize(gitdirRaw).replace(/\\/g, '/')
-      : path.resolve(dirPath, gitdirRaw).replace(/\\/g, '/');
-    if (/(?:^|\/)\.git\/worktrees(?:\/|$)/i.test(resolvedGitDir)) {
-      return 'worktree';
-    }
-    return 'repo';
+    const resolvedGitDir = (path.isAbsolute(gitdirRaw) ? path.normalize(gitdirRaw) : path.resolve(dirPath, gitdirRaw)).replace(/\\/g, '/');
+    return WORKTREE_GITDIR_RE.test(gitdirRaw) || WORKTREE_GITDIR_RE.test(resolvedGitDir) ? 'worktree' : 'repo';
   } catch {
     return 'none';
   } finally {
@@ -561,181 +373,94 @@ function classifyGitEntry(dirPath) {
 }
 
 function makeRepoId(relPath, usedIds) {
-  let base =
+  const base =
     relPath === '.'
       ? 'root'
-      : relPath
-          .toLowerCase()
-          .replace(/[^a-z0-9._-]+/g, '-')
-          .replace(/^-+|-+$/g, '') || 'repo';
-  if (!usedIds.has(base)) {
-    usedIds.add(base);
-    return base;
-  }
-  let suffix = 2;
-  while (usedIds.has(`${base}-${suffix}`)) suffix += 1;
-  const unique = `${base}-${suffix}`;
-  usedIds.add(unique);
-  return unique;
+      : relPath.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'repo';
+  let candidate = base;
+  for (let suffix = 2; usedIds.has(candidate); suffix++) candidate = `${base}-${suffix}`;
+  usedIds.add(candidate);
+  return candidate;
 }
 
 /**
- * Discover Git repositories inside `rootDir`:
- * - Includes `rootDir` itself when `rootDir/.git` exists (`relPath: '.'`, `isRoot: true`).
- * - Scans depth-1 child directories AND depth-2 child directories inside non-repo folders
- *   (e.g. `packages/`, `services/`, `apps/`).
- * - Skips `.git`, `node_modules`, `.agent-hub-worktrees`, `.venv`, `venv`, `target`, `dist`, `build`,
- *   symlinked directories, secondary git worktrees (`/.git/worktrees/`), and `ignoreRepositories`.
+ * Discover Git repositories inside `rootDir` (root + depth-1 + depth-2 inside non-repo folders).
+ * Skips symlinks, secondary git worktrees, common build/vendor dirs, and `ignoreRepositories`.
  */
 export function discoverWorkspaceRepos(rootDir, { ignoreRepositories = [], maxRepos = 32 } = {}) {
   const cap = Math.max(1, Math.min(Number(maxRepos) || 32, 128));
   if (!rootDir || typeof rootDir !== 'string' || !rootDir.trim()) {
     return { rootDir: '', multiRepo: false, count: 0, repos: [] };
   }
-
-  let rootReal;
-  try {
-    const resolved = path.resolve(rootDir.trim());
-    const st = fs.statSync(resolved);
-    if (!st.isDirectory()) return { rootDir: resolved, multiRepo: false, count: 0, repos: [] };
-    rootReal = fs.realpathSync(resolved);
-  } catch {
-    return { rootDir: path.resolve(rootDir.trim()), multiRepo: false, count: 0, repos: [] };
-  }
+  const rootReal = resolveRealDir(rootDir);
+  if (!rootReal) return { rootDir: path.resolve(rootDir.trim()), multiRepo: false, count: 0, repos: [] };
 
   const ignoreSet = new Set();
   for (const raw of Array.isArray(ignoreRepositories) ? ignoreRepositories : []) {
     const safe = sanitizeSafeRelativePath(String(raw ?? ''), { allowWildcards: false, allowTrailingSlash: true });
-    if (!safe) continue;
-    ignoreSet.add(safe);
-    ignoreSet.add(safe.toLowerCase());
+    if (safe) {
+      ignoreSet.add(safe);
+      ignoreSet.add(safe.toLowerCase());
+    }
   }
-
-  const isIgnored = (relPosix) => ignoreSet.has(relPosix) || ignoreSet.has(relPosix.toLowerCase());
+  const isIgnored = (rel) => ignoreSet.has(rel) || ignoreSet.has(rel.toLowerCase());
   const repos = [];
   const usedIds = new Set();
 
   if (classifyGitEntry(rootReal) === 'repo') {
-    repos.push({
-      id: makeRepoId('.', usedIds),
-      name: path.basename(rootReal) || 'root',
-      relPath: '.',
-      path: rootReal,
-      isRoot: true,
-    });
+    repos.push({ id: makeRepoId('.', usedIds), name: path.basename(rootReal) || 'root', relPath: '.', path: rootReal, isRoot: true });
   }
 
-  let depth1Entries = [];
-  try {
-    depth1Entries = fs.readdirSync(rootReal, { withFileTypes: true });
-  } catch {
-    depth1Entries = [];
-  }
-  depth1Entries.sort((a, b) => a.name.localeCompare(b.name));
-
-  for (const d1 of depth1Entries) {
-    if (repos.length >= cap) break;
-    if (!d1.isDirectory() || d1.isSymbolicLink()) continue;
-    if (SKIP_DISCOVERY_DIRS.has(d1.name) || d1.name.startsWith('.')) continue;
-
-    const rel1 = d1.name;
-    if (isIgnored(rel1)) continue;
-
-    const abs1 = path.join(rootReal, d1.name);
-    const kind1 = classifyGitEntry(abs1);
-    if (kind1 === 'repo') {
-      repos.push({
-        id: makeRepoId(rel1, usedIds),
-        name: d1.name,
-        relPath: rel1,
-        path: abs1,
-        isRoot: false,
-      });
-      continue;
-    }
-    if (kind1 === 'worktree') continue;
-
-    // Non-repo folder: scan depth-2 child directories (e.g. packages/*, services/*, apps/*)
-    let depth2Entries = [];
+  const scanDir = (baseDir, relPrefix, depth) => {
+    let entries = [];
     try {
-      depth2Entries = fs.readdirSync(abs1, { withFileTypes: true });
+      entries = fs.readdirSync(baseDir, { withFileTypes: true });
     } catch {
-      depth2Entries = [];
+      return;
     }
-    depth2Entries.sort((a, b) => a.name.localeCompare(b.name));
-
-    for (const d2 of depth2Entries) {
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
       if (repos.length >= cap) break;
-      if (!d2.isDirectory() || d2.isSymbolicLink()) continue;
-      if (SKIP_DISCOVERY_DIRS.has(d2.name) || d2.name.startsWith('.')) continue;
-
-      const rel2 = `${d1.name}/${d2.name}`;
-      if (isIgnored(rel2)) continue;
-
-      const abs2 = path.join(abs1, d2.name);
-      const kind2 = classifyGitEntry(abs2);
-      if (kind2 === 'repo') {
-        repos.push({
-          id: makeRepoId(rel2, usedIds),
-          name: d2.name,
-          relPath: rel2,
-          path: abs2,
-          isRoot: false,
-        });
+      if (!ent.isDirectory() || ent.isSymbolicLink() || SKIP_DISCOVERY_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      if (isIgnored(rel)) continue;
+      const abs = path.join(baseDir, ent.name);
+      const kind = classifyGitEntry(abs);
+      if (kind === 'repo') {
+        repos.push({ id: makeRepoId(rel, usedIds), name: ent.name, relPath: rel, path: abs, isRoot: false });
+      } else if (kind === 'none' && depth < 2) {
+        scanDir(abs, rel, depth + 1);
       }
     }
-  }
-
-  return {
-    rootDir: rootReal,
-    multiRepo: repos.length > 1,
-    count: repos.length,
-    repos,
   };
+  scanDir(rootReal, '', 1);
+  return { rootDir: rootReal, multiRepo: repos.length > 1, count: repos.length, repos };
 }
 
 /**
  * Look up a repository strictly inside `discoverWorkspaceRepos(rootDir, opts).repos`
  * by exact `relPath` or `id`. Never accepts arbitrary paths outside the discovered allowlist.
- * Returns the full repo metadata object `{ id, name, relPath, path, isRoot }`, or null.
  */
 export function resolveWorkspaceRepo(rootDir, repoRelPath, opts = {}) {
-  if (typeof repoRelPath !== 'string') return null;
-  if (repoRelPath.includes('\0') || /[\r\n]/.test(repoRelPath)) return null;
+  if (typeof repoRelPath !== 'string' || repoRelPath.includes('\0') || /[\r\n]/.test(repoRelPath)) return null;
   const raw = repoRelPath.trim();
-  if (!raw || raw.length > 240) return null;
-
-  // Immediately reject absolute paths, drive letters, leading slashes, or traversal
-  if (/^[A-Za-z]:/.test(raw) || raw.startsWith('/') || raw.startsWith('\\') || raw.includes('..')) {
-    return null;
-  }
+  if (!raw || raw.length > 240 || /^[A-Za-z]:/.test(raw) || /^[\\/]/.test(raw) || raw.includes('..')) return null;
 
   let needle = raw.replace(/\\/g, '/').replace(/\/+$/, '');
   if (needle === '' || needle === './') needle = '.';
   else if (needle.startsWith('./')) needle = needle.slice(2);
   if (!needle) return null;
-
   if (needle !== '.') {
-    const safe = sanitizeSafeRelativePath(needle, { allowWildcards: false, allowTrailingSlash: false });
-    if (!safe) return null;
-    needle = safe;
+    needle = sanitizeSafeRelativePath(needle, { allowWildcards: false, allowTrailingSlash: false });
+    if (!needle) return null;
   }
 
   const discovered = discoverWorkspaceRepos(rootDir, opts);
   const exact = discovered.repos.find((r) => r.relPath === needle || r.id === needle);
-  if (!exact) return null;
-
-  // Double-check resolved path stays inside rootDir
-  if (discovered.rootDir && !isPathInsideRoot(exact.path, discovered.rootDir)) {
-    return null;
-  }
+  if (!exact || (discovered.rootDir && !isPathInsideRoot(exact.path, discovered.rootDir))) return null;
   return exact;
 }
 
-/**
- * Strict allowlist lookup returning the resolved absolute repository path string (or null if disallowed/missing).
- */
 export function resolveWorkspaceRepoPath(rootDir, repoRelPath, opts = {}) {
-  const matched = resolveWorkspaceRepo(rootDir, repoRelPath, opts);
-  return matched ? matched.path : null;
+  return resolveWorkspaceRepo(rootDir, repoRelPath, opts)?.path || null;
 }

@@ -13,84 +13,41 @@ export const VERSION = '4.2.0';
 
 export const SUPPORTED_SETUP_CLIENTS = [
   // Core (9)
-  'claude',
-  'codex',
-  'antigravity',
-  'gemini-cli',
-  'cursor',
-  'windsurf',
-  'vscode',
-  'opencode',
-  'claude-desktop',
+  'claude', 'codex', 'antigravity', 'gemini-cli', 'cursor', 'windsurf', 'vscode', 'opencode', 'claude-desktop',
   // Chinese Ecosystem (7)
-  'qwen',
-  'kimi',
-  'trae',
-  'trae-cn',
-  'qoder',
-  'codebuddy',
-  'comate',
+  'qwen', 'kimi', 'trae', 'trae-cn', 'qoder', 'codebuddy', 'comate',
   // Global CLIs & IDEs (19)
-  'grok',
-  'vibe',
-  'lmstudio',
-  'cline',
-  'roo-code',
-  'kilo-code',
-  'zed',
-  'kiro',
-  'amazonq',
-  'amp',
-  'goose',
-  'droid',
-  'auggie',
-  'copilot-cli',
-  'continue',
-  'junie',
-  'warp',
-  'openhands',
-  'hermes',
+  'grok', 'vibe', 'lmstudio', 'cline', 'roo-code', 'kilo-code', 'zed', 'kiro', 'amazonq', 'amp',
+  'goose', 'droid', 'auggie', 'copilot-cli', 'continue', 'junie', 'warp', 'openhands', 'hermes',
 ];
 
 function parseSemverParts(input) {
-  const raw = String(input ?? '')
-    .trim()
-    .replace(/^v/i, '')
-    .split('+')[0];
+  const raw = String(input ?? '').trim().replace(/^v/i, '').split('+')[0];
   if (!raw) return { core: [0, 0, 0], pre: [] };
   const dashIdx = raw.indexOf('-');
   const coreStr = dashIdx === -1 ? raw : raw.slice(0, dashIdx);
   const preStr = dashIdx === -1 ? '' : raw.slice(dashIdx + 1);
-  const nums = coreStr.split('.').slice(0, 3).map((part) => {
+  const core = coreStr.split('.').slice(0, 3).map((part) => {
     const n = Number.parseInt(part, 10);
     return Number.isFinite(n) && n >= 0 ? n : 0;
   });
-  while (nums.length < 3) nums.push(0);
+  while (core.length < 3) core.push(0);
   const pre = preStr
-    ? preStr
-        .split('.')
-        .filter(Boolean)
-        .map((id) => (/^\d+$/.test(id) ? Number.parseInt(id, 10) : id))
+    ? preStr.split('.').filter(Boolean).map((id) => (/^\d+$/.test(id) ? Number.parseInt(id, 10) : id))
     : [];
-  return { core: nums, pre };
+  return { core, pre };
 }
 
-/**
- * Pure SemVer 2.0.0 comparator: returns -1 if a < b, 0 if a === b, 1 if a > b.
- * Accepts optional leading "v" prefix and prerelease/build tags.
- */
+/** Pure SemVer 2.0.0 comparator: returns -1 if a < b, 0 if a === b, 1 if a > b. */
 export function compareSemver(a, b) {
   const pa = parseSemverParts(a);
   const pb = parseSemverParts(b);
   for (let i = 0; i < 3; i++) {
     if (pa.core[i] !== pb.core[i]) return pa.core[i] > pb.core[i] ? 1 : -1;
   }
-  const aHasPre = pa.pre.length > 0;
-  const bHasPre = pb.pre.length > 0;
-  if (!aHasPre && !bHasPre) return 0;
-  if (!aHasPre && bHasPre) return 1;
-  if (aHasPre && !bHasPre) return -1;
-
+  if (!pa.pre.length && !pb.pre.length) return 0;
+  if (!pa.pre.length) return 1;
+  if (!pb.pre.length) return -1;
   const len = Math.max(pa.pre.length, pb.pre.length);
   for (let i = 0; i < len; i++) {
     if (i >= pa.pre.length) return -1;
@@ -100,10 +57,8 @@ export function compareSemver(a, b) {
     if (x === y) continue;
     const xNum = typeof x === 'number';
     const yNum = typeof y === 'number';
-    if (xNum && yNum) return x > y ? 1 : -1;
-    if (xNum && !yNum) return -1;
-    if (!xNum && yNum) return 1;
-    return String(x) > String(y) ? 1 : -1;
+    if (xNum !== yNum) return xNum ? -1 : 1;
+    return (xNum ? x > y : String(x) > String(y)) ? 1 : -1;
   }
   return 0;
 }
@@ -115,60 +70,38 @@ export function compareSemver(a, b) {
  */
 export function resolveDefaultDataDir(rootDir = ROOT_DIR) {
   const repoDataDir = path.join(rootDir, 'data');
-  if (fs.existsSync(path.join(rootDir, '.git')) || fs.existsSync(repoDataDir)) {
-    return repoDataDir;
-  }
-  return path.join(os.homedir(), '.agent-hub');
+  return fs.existsSync(path.join(rootDir, '.git')) || fs.existsSync(repoDataDir)
+    ? repoDataDir
+    : path.join(os.homedir(), '.agent-hub');
 }
 
 export const DEFAULT_ALIASES = {
-  claude: 'claude',
-  'claude-code': 'claude',
-  codex: 'codex',
-  openai: 'codex',
-  gemini: 'gemini',
-  antigravity: 'gemini',
-  agy: 'gemini',
-  cursor: 'cursor',
-  windsurf: 'windsurf',
-  grok: 'grok',
-  xai: 'grok',
+  claude: 'claude', 'claude-code': 'claude',
+  codex: 'codex', openai: 'codex',
+  gemini: 'gemini', antigravity: 'gemini', agy: 'gemini',
+  cursor: 'cursor', windsurf: 'windsurf',
+  grok: 'grok', xai: 'grok',
   opencode: 'opencode',
-  hermes: 'hermes',
-  'hermes-agent': 'hermes',
+  hermes: 'hermes', 'hermes-agent': 'hermes',
   aider: 'aider',
-  human: 'human',
-  user: 'human',
-  me: 'human',
+  human: 'human', user: 'human', me: 'human',
   system: 'system',
 };
 
-const AGENT_PALETTE = [
-  '#e06c4b', // vermilion
-  '#3b9eff', // cobalt
-  '#2eb886', // emerald
-  '#d49b35', // ochre
-  '#9b7bff', // iris
-  '#d95d89', // rose
-  '#2aa8b8', // teal
-  '#8cb84a', // olive
-];
+const AGENT_PALETTE = ['#e06c4b', '#3b9eff', '#2eb886', '#d49b35', '#9b7bff', '#d95d89', '#2aa8b8', '#8cb84a'];
 
 export function deterministicAgentColor(agentId) {
   const id = String(agentId || 'system').toLowerCase();
   if (id === 'system') return '#7d8590';
   let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    hash = ((hash << 5) - hash + id.charCodeAt(i)) | 0;
-  }
+  for (let i = 0; i < id.length; i++) hash = ((hash << 5) - hash + id.charCodeAt(i)) | 0;
   return AGENT_PALETTE[Math.abs(hash) % AGENT_PALETTE.length];
 }
 
 function readJsonFileIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return null;
-  const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
   try {
-    return JSON.parse(raw);
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
   } catch (err) {
     throw new Error(`Invalid JSON in ${filePath}: ${err.message}`);
   }
@@ -179,21 +112,15 @@ function readJsonFileIfExists(filePath) {
  * Rejects wildcards, embedded credentials, non-http(s) schemes, and paths/queries.
  */
 export function parseAllowedOrigins(raw) {
-  const list = Array.isArray(raw)
-    ? raw
-    : typeof raw === 'string'
-      ? raw.split(/[,\s]+/)
-      : [];
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[,\s]+/) : [];
   const seen = new Set();
   for (const item of list) {
     const trimmed = String(item || '').trim();
     if (!trimmed || trimmed.includes('*')) continue;
     try {
       const u = new URL(trimmed);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
-      if (u.username || u.password || u.search || u.hash) continue;
-      if (u.pathname && u.pathname !== '/') continue;
-      if (!u.hostname) continue;
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || u.search || u.hash) continue;
+      if ((u.pathname && u.pathname !== '/') || !u.hostname) continue;
       seen.add(u.origin);
     } catch {
       /* ignore malformed entry */
@@ -208,115 +135,62 @@ export function parseAllowedOrigins(raw) {
  */
 export function loadConfig(options = {}) {
   const rawDataDir = String(options.dataDir || process.env.AGENT_HUB_DATA_DIR || '').trim();
-  const hasExplicitDataDir = Boolean(rawDataDir);
   const dataDir = path.resolve(rawDataDir || resolveDefaultDataDir());
 
   const explicitConfigPath = String(options.configPath || process.env.AGENT_HUB_CONFIG || '').trim();
   const candidateConfigPaths = explicitConfigPath
     ? [path.resolve(explicitConfigPath)]
-    : hasExplicitDataDir
-      ? [
-          path.join(dataDir, 'hub.config.json'),
-          path.join(ROOT_DIR, 'hub.config.json'),
-        ]
-      : [
-          path.join(ROOT_DIR, 'hub.config.json'),
-          path.join(dataDir, 'hub.config.json'),
-        ];
+    : rawDataDir
+      ? [path.join(dataDir, 'hub.config.json'), path.join(ROOT_DIR, 'hub.config.json')]
+      : [path.join(ROOT_DIR, 'hub.config.json'), path.join(dataDir, 'hub.config.json')];
 
-  let loadedFilePath = null;
-  let fileConfig = {};
-  for (const p of candidateConfigPaths) {
-    if (fs.existsSync(p)) {
-      fileConfig = readJsonFileIfExists(p) || {};
-      loadedFilePath = p;
-      break;
-    }
-  }
-
-  const presetName =
-    options.preset ||
-    process.env.AGENT_HUB_PRESET ||
-    fileConfig.preset ||
-    'general';
-  const preset = getPreset(presetName);
+  const loadedFilePath = candidateConfigPaths.find((p) => fs.existsSync(p)) || null;
+  const fileConfig = loadedFilePath ? readJsonFileIfExists(loadedFilePath) || {} : {};
+  const preset = getPreset(options.preset || process.env.AGENT_HUB_PRESET || fileConfig.preset || 'general');
 
   const host = String(options.host || process.env.AGENT_HUB_HOST || fileConfig.host || '').trim() || '127.0.0.1';
   const envPortRaw = process.env.AGENT_HUB_PORT !== undefined ? String(process.env.AGENT_HUB_PORT).trim() : '';
-  const port =
+  const portSource =
     options.port !== undefined && options.port !== ''
-      ? Number(options.port)
+      ? options.port
       : envPortRaw !== ''
-        ? Number(envPortRaw)
+        ? envPortRaw
         : fileConfig.port !== undefined && fileConfig.port !== ''
-          ? Number(fileConfig.port)
+          ? fileConfig.port
           : 18790;
+  const port = Number(portSource);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`Invalid Agent Hub port: ${options.port ?? envPortRaw ?? fileConfig.port}`);
   }
 
-  const aliases = {
-    ...DEFAULT_ALIASES,
-    ...(fileConfig.aliases || {}),
-    ...(options.aliases || {}),
-  };
-
   const normalizedAliases = {};
-  for (const [k, v] of Object.entries(aliases)) {
+  for (const [k, v] of Object.entries({ ...DEFAULT_ALIASES, ...(fileConfig.aliases || {}), ...(options.aliases || {}) })) {
     const cleanKey = String(k).trim().toLowerCase().replace(/^@/, '');
     const cleanVal = String(v).trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9_-]/g, '');
     if (cleanKey && cleanVal) normalizedAliases[cleanKey] = cleanVal;
   }
 
-  const defaultHuman = normalizeAgentWithAliases(
-    options.defaultHuman ||
-      process.env.AGENT_HUB_HUMAN ||
-      fileConfig.defaultHuman ||
-      'human',
-    normalizedAliases,
-  ) || 'human';
+  const defaultHuman =
+    normalizeAgentWithAliases(
+      options.defaultHuman || process.env.AGENT_HUB_HUMAN || fileConfig.defaultHuman || 'human',
+      normalizedAliases,
+    ) || 'human';
 
-  const busDir =
-    options.busDir !== undefined
-      ? options.busDir
-      : process.env.AGENT_BUS_DIR ||
-        fileConfig.bridge?.dir ||
-        '';
+  const busDir = options.busDir !== undefined ? options.busDir : process.env.AGENT_BUS_DIR || fileConfig.bridge?.dir || '';
+  const bridgeEnabled =
+    options.bridgeEnabled !== undefined
+      ? Boolean(options.bridgeEnabled)
+      : process.env.AGENT_HUB_BRIDGE !== undefined
+        ? process.env.AGENT_HUB_BRIDGE !== '0' && process.env.AGENT_HUB_BRIDGE !== 'false'
+        : fileConfig.bridge?.enabled !== undefined
+          ? Boolean(fileConfig.bridge.enabled)
+          : Boolean(busDir);
 
-  let bridgeEnabled = false;
-  if (options.bridgeEnabled !== undefined) {
-    bridgeEnabled = Boolean(options.bridgeEnabled);
-  } else if (process.env.AGENT_HUB_BRIDGE !== undefined) {
-    bridgeEnabled = process.env.AGENT_HUB_BRIDGE !== '0' && process.env.AGENT_HUB_BRIDGE !== 'false';
-  } else if (fileConfig.bridge?.enabled !== undefined) {
-    bridgeEnabled = Boolean(fileConfig.bridge.enabled);
-  } else {
-    // Opt-in automatically if a busDir was explicitly provided
-    bridgeEnabled = Boolean(busDir);
-  }
-
-  const bridgeRoutingRules = Array.isArray(options.bridgeRoutingRules)
-    ? options.bridgeRoutingRules
-    : Array.isArray(fileConfig.bridge?.routingRules)
-      ? fileConfig.bridge.routingRules
-      : [];
-
-  const bridgeWakeableAgents = Array.isArray(options.bridgeWakeableAgents)
-    ? options.bridgeWakeableAgents.map((a) => normalizeAgentWithAliases(a, normalizedAliases)).filter(Boolean)
+  const rawWakeable = Array.isArray(options.bridgeWakeableAgents)
+    ? options.bridgeWakeableAgents
     : Array.isArray(fileConfig.bridge?.wakeableAgents)
-      ? fileConfig.bridge.wakeableAgents.map((a) => normalizeAgentWithAliases(a, normalizedAliases)).filter(Boolean)
-      : null; // null = any non-human, non-system agent
-
-  const webhookUrl =
-    options.webhookUrl ||
-    process.env.AGENT_HUB_WEBHOOK_URL ||
-    fileConfig.webhook?.url ||
-    '';
-  const webhookSecret =
-    options.webhookSecret ||
-    process.env.AGENT_HUB_WEBHOOK_SECRET ||
-    fileConfig.webhook?.secret ||
-    '';
+      ? fileConfig.bridge.wakeableAgents
+      : null;
 
   const allowedOrigins = parseAllowedOrigins(
     options.allowedOrigins !== undefined
@@ -326,11 +200,6 @@ export function loadConfig(options = {}) {
         : fileConfig.allowedOrigins,
   );
 
-  const dbPath = options.dbPath || path.join(dataDir, 'hub.sqlite');
-  const tokenPath = options.tokenPath || path.join(dataDir, 'secret.token');
-  const pidPath = options.pidPath || path.join(dataDir, 'hub.pid');
-  const logPath = options.logPath || path.join(dataDir, 'hub.log');
-
   return {
     rootDir: ROOT_DIR,
     publicDir: PUBLIC_DIR,
@@ -339,18 +208,15 @@ export function loadConfig(options = {}) {
     hubName: options.hubName || process.env.AGENT_HUB_NAME || fileConfig.hubName || 'Agent Hub',
     preset: preset.id,
     presetSpec: preset,
-    labels: {
-      ...preset.labels,
-      ...(fileConfig.labels || {}),
-    },
+    labels: { ...preset.labels, ...(fileConfig.labels || {}) },
     host,
     port,
     allowedOrigins,
     baseUrl: `http://${host}:${port}`,
-    dbPath,
-    tokenPath,
-    pidPath,
-    logPath,
+    dbPath: options.dbPath || path.join(dataDir, 'hub.sqlite'),
+    tokenPath: options.tokenPath || path.join(dataDir, 'secret.token'),
+    pidPath: options.pidPath || path.join(dataDir, 'hub.pid'),
+    logPath: options.logPath || path.join(dataDir, 'hub.log'),
     aliases: normalizedAliases,
     defaultHuman,
     channels: Array.isArray(fileConfig.channels) ? fileConfig.channels : preset.channels,
@@ -364,12 +230,17 @@ export function loadConfig(options = {}) {
       enabled: bridgeEnabled && Boolean(busDir),
       dir: busDir,
       pollMs: Math.max(500, Number(fileConfig.bridge?.pollMs || 2500)),
-      routingRules: bridgeRoutingRules,
-      wakeableAgents: bridgeWakeableAgents,
+      routingRules: Array.isArray(options.bridgeRoutingRules)
+        ? options.bridgeRoutingRules
+        : Array.isArray(fileConfig.bridge?.routingRules)
+          ? fileConfig.bridge.routingRules
+          : [],
+      wakeableAgents: rawWakeable
+        ? rawWakeable.map((a) => normalizeAgentWithAliases(a, normalizedAliases)).filter(Boolean)
+        : null,
       cliCommand: fileConfig.bridge?.cliCommand || `node "${path.join(ROOT_DIR, 'cli.mjs')}"`,
     },
     runners: {
-      // Managed agents (Agent Hub spawns and drives AI CLIs itself). Opt out with AGENT_HUB_RUNNERS=0.
       enabled:
         options.runnersEnabled !== undefined
           ? Boolean(options.runnersEnabled)
@@ -382,23 +253,19 @@ export function loadConfig(options = {}) {
             .filter((folder) => typeof folder === 'string' && folder.trim())
             .map((folder) => path.resolve(loadedFilePath ? path.dirname(loadedFilePath) : ROOT_DIR, folder.trim()))
         : [],
-      // Approvals normally come only from the owner's browser session. Tests and automation can opt out.
       apiApprovals:
         options.runnerApiApprovals !== undefined
           ? Boolean(options.runnerApiApprovals)
           : process.env.AGENT_HUB_API_APPROVALS === '1' || fileConfig.runners?.apiApprovals === true,
-      // Likewise, creating/changing/deleting managed agents, retrying runs and editing memory is owner-only.
       apiAdmin:
         options.runnerApiAdmin !== undefined
           ? Boolean(options.runnerApiAdmin)
           : process.env.AGENT_HUB_API_ADMIN === '1' || fileConfig.runners?.apiAdmin === true,
     },
     webhook: {
-      url: webhookUrl,
-      secret: webhookSecret,
-      events: Array.isArray(fileConfig.webhook?.events)
-        ? fileConfig.webhook.events
-        : ['mention', 'alert', 'handoff'],
+      url: options.webhookUrl || process.env.AGENT_HUB_WEBHOOK_URL || fileConfig.webhook?.url || '',
+      secret: options.webhookSecret || process.env.AGENT_HUB_WEBHOOK_SECRET || fileConfig.webhook?.secret || '',
+      events: Array.isArray(fileConfig.webhook?.events) ? fileConfig.webhook.events : ['mention', 'alert', 'handoff'],
     },
   };
 }
@@ -406,115 +273,49 @@ export function loadConfig(options = {}) {
 export function normalizeAgentWithAliases(name, aliases = DEFAULT_ALIASES) {
   if (!name || typeof name !== 'string') return '';
   const cleaned = name.trim().toLowerCase().replace(/^@/, '');
-  if (!cleaned) return '';
-  if (aliases[cleaned]) return aliases[cleaned];
-  return cleaned.replace(/[^a-z0-9_-]/g, '');
+  return cleaned ? aliases[cleaned] || cleaned.replace(/[^a-z0-9_-]/g, '') : '';
 }
 
-export function normalizeAgent(name, aliases = DEFAULT_ALIASES) {
-  return normalizeAgentWithAliases(name, aliases);
-}
+export const normalizeAgent = (name, aliases = DEFAULT_ALIASES) => normalizeAgentWithAliases(name, aliases);
 
 export function normalizeChannel(name) {
   if (!name || typeof name !== 'string') return 'general';
-  const cleaned = name
-    .trim()
-    .toLowerCase()
-    .replace(/^#/, '')
-    .replace(/[^a-z0-9_-]/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 64);
-  return cleaned || 'general';
+  return (
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/^#/, '')
+      .replace(/[^a-z0-9_-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 64) || 'general'
+  );
 }
 
-const IGNORED_MENTION_ANNOTATIONS = new Set([
-  'param',
-  'returns',
-  'return',
-  'override',
-  'media',
-  'import',
-  'deprecated',
-  'type',
-  'typedef',
-  'ts-ignore',
-  'ts-expect-error',
-  'ts-nocheck',
-  'ts-check',
-  'dev',
-  'notice',
-  'inheritdoc',
-  'author',
-  'license',
-  'keyframes',
-  'layer',
-  'supports',
-  'charset',
-  'tailwind',
-  'apply',
-  'property',
-  'font-face',
-  'page',
-  'namespace',
-  'see',
-  'example',
-  'throws',
-  'throw',
-  'async',
-  'default',
-  'readonly',
-  'private',
-  'protected',
-  'public',
-  'internal',
-  'template',
-  'callback',
-  'satisfies',
-  'link',
-  'todo',
-  'fixme',
-  'note',
-  'version',
-  'since',
-  'suppress',
-  'jsx',
-  'vite-ignore',
-  'webpackignore',
-  'eslint',
-  'prettier-ignore',
-  'classmethod',
-  'staticmethod',
-  'dataclass',
-  'pytest',
-  'abstractmethod',
-  'derive',
-  'cfg',
-  'allow',
-  'warn',
-  'deny',
-  'test',
-  'tokio',
-  'serde',
-  'natspec',
-  'title',
-  'custom',
-]);
+const IGNORED_MENTION_ANNOTATIONS = new Set(
+  `param returns return override media import deprecated type typedef ts-ignore ts-expect-error
+   ts-nocheck ts-check dev notice inheritdoc author license keyframes layer supports charset
+   tailwind apply property font-face page namespace see example throws throw async default
+   readonly private protected public internal template callback satisfies link todo fixme note
+   version since suppress jsx vite-ignore webpackignore eslint prettier-ignore classmethod
+   staticmethod dataclass pytest abstractmethod derive cfg allow warn deny test tokio serde
+   natspec title custom`.trim().split(/\s+/),
+);
 
-export function extractMentions(text, explicitTo = [], { aliases = DEFAULT_ALIASES, knownAgents = [], defaultHuman = 'human', expandAll = true } = {}) {
+export function extractMentions(
+  text,
+  explicitTo = [],
+  { aliases = DEFAULT_ALIASES, knownAgents = [], defaultHuman = 'human', expandAll = true } = {},
+) {
   const found = new Set();
-  let mentionAll = false;
-
-  const knownSet = new Set(
-    (knownAgents || [])
-      .map((a) => (typeof a === 'string' ? a : a?.id))
-      .map((id) => normalizeAgentWithAliases(id, aliases))
-      .filter(Boolean),
-  );
-  // For qualified @role#instance mentions: instance uid -> handle, and handle -> role (managed agents).
+  const knownSet = new Set();
   const uidToId = new Map();
   const idToRole = new Map();
+  let mentionAll = false;
+
   for (const a of knownAgents || []) {
+    const id = normalizeAgentWithAliases(typeof a === 'string' ? a : a?.id, aliases);
+    if (id) knownSet.add(id);
     if (!a || typeof a !== 'object') continue;
     let meta = a.metadata;
     if (!meta && a.metadata_json) {
@@ -524,14 +325,13 @@ export function extractMentions(text, explicitTo = [], { aliases = DEFAULT_ALIAS
         meta = null;
       }
     }
-    const id = normalizeAgentWithAliases(a.id, aliases);
     if (meta?.instance_uid) uidToId.set(String(meta.instance_uid).toLowerCase(), id);
     if (meta?.role) idToRole.set(id, String(meta.role).toLowerCase());
   }
+
   const unresolved = [];
   const unknownSet = new Set();
   const roleSet = new Set(idToRole.values());
-
   const list = Array.isArray(explicitTo)
     ? explicitTo
     : typeof explicitTo === 'string' && explicitTo.trim()
@@ -557,25 +357,18 @@ export function extractMentions(text, explicitTo = [], { aliases = DEFAULT_ALIAS
       const raw = m[1].toLowerCase();
       const qual = m[2] ? m[2].toLowerCase() : '';
       if (qual && /[a-z]/.test(qual)) {
-        // Qualified @role#instance (handle or ins_ uid): only that instance, and only if it has that role.
-        // Never falls back to @role, so a typo cannot reach the wrong participant. (@name#123 stays a #seq ref.)
+        // Qualified @role#instance never falls back to @role.
         const target = knownSet.has(qual) ? qual : uidToId.get(qual) || '';
         const role = target ? idToRole.get(target) : '';
         if (target && (role === raw || target === raw)) found.add(target);
         else unresolved.push(`${raw}#${qual}`);
         continue;
       }
-      if (raw === 'all' || raw === 'everyone' || raw === 'team') {
-        mentionAll = true;
-      } else if (aliases[raw]) {
-        found.add(aliases[raw]);
-      } else if (knownSet.has(raw)) {
-        found.add(raw);
-      } else {
-        const afterChar = stripped[m.index + m[0].length] || '';
-        if (!roleSet.has(raw) && afterChar !== '/' && !m[3] && !IGNORED_MENTION_ANNOTATIONS.has(raw)) {
-          unknownSet.add(raw);
-        }
+      if (raw === 'all' || raw === 'everyone' || raw === 'team') mentionAll = true;
+      else if (aliases[raw]) found.add(aliases[raw]);
+      else if (knownSet.has(raw)) found.add(raw);
+      else if (!roleSet.has(raw) && stripped[m.index + m[0].length] !== '/' && !m[3] && !IGNORED_MENTION_ANNOTATIONS.has(raw)) {
+        unknownSet.add(raw);
       }
     }
   }
@@ -585,19 +378,20 @@ export function extractMentions(text, explicitTo = [], { aliases = DEFAULT_ALIAS
       if (id !== 'system' && id !== defaultHuman) found.add(id);
     }
   }
-
   return { mentions: [...found], mentionAll, unresolved, unknown: [...unknownSet] };
 }
 
-export function ensureDataDir(dataDir) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
+export const ensureDataDir = (dataDir) => fs.mkdirSync(dataDir, { recursive: true });
+
+const envToken = () => {
+  const t = process.env.AGENT_HUB_TOKEN?.trim() || '';
+  return t.length >= 16 ? t : '';
+};
 
 export function loadOrCreateToken(config) {
   ensureDataDir(config.dataDir);
-  if (process.env.AGENT_HUB_TOKEN && process.env.AGENT_HUB_TOKEN.trim().length >= 16) {
-    return process.env.AGENT_HUB_TOKEN.trim();
-  }
+  const fromEnv = envToken();
+  if (fromEnv) return fromEnv;
   const token = `ahub_${crypto.randomBytes(24).toString('hex')}`;
   try {
     fs.writeFileSync(config.tokenPath, `${token}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
@@ -612,9 +406,8 @@ export function loadOrCreateToken(config) {
 }
 
 export function readExistingToken(config) {
-  if (process.env.AGENT_HUB_TOKEN && process.env.AGENT_HUB_TOKEN.trim().length >= 16) {
-    return process.env.AGENT_HUB_TOKEN.trim();
-  }
+  const fromEnv = envToken();
+  if (fromEnv) return fromEnv;
   if (!config?.tokenPath) return '';
   try {
     return fs.readFileSync(config.tokenPath, 'utf8').trim();
@@ -628,13 +421,10 @@ export function timingSafeTokenEqual(provided, expected) {
   if (typeof provided !== 'string' || typeof expected !== 'string') return false;
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-export function nowIso() {
-  return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
+export const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -646,35 +436,26 @@ function isPidAlive(pid) {
   }
 }
 
-/**
- * Cross-process startup lockfile so concurrent MCP/CLI launchers never stampede
- * into duplicate server spawns and EADDRINUSE log spam.
- */
+/** Cross-process startup lockfile preventing concurrent MCP/CLI spawn stampedes. */
 export function acquireStartupLock(dataDir, { staleMs = 15000 } = {}) {
   ensureDataDir(dataDir);
   const lockPath = path.join(dataDir, 'hub.start.lock');
-  const payload = JSON.stringify({ pid: process.pid, ts: Date.now() });
-  const tryCreate = () => {
-    fs.writeFileSync(lockPath, `${payload}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-  };
+  const payload = `${JSON.stringify({ pid: process.pid, ts: Date.now() })}\n`;
   let acquired = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      tryCreate();
+      fs.writeFileSync(lockPath, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
       acquired = true;
       break;
     } catch (err) {
       if (err?.code !== 'EEXIST') break;
       let stale = false;
       try {
-        const raw = fs.readFileSync(lockPath, 'utf8');
-        const info = JSON.parse(raw);
-        const age = Date.now() - Number(info?.ts || 0);
-        if (age > staleMs || !isPidAlive(Number(info?.pid))) stale = true;
+        const info = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        stale = Date.now() - Number(info?.ts || 0) > staleMs || !isPidAlive(Number(info?.pid));
       } catch {
         try {
-          const st = fs.statSync(lockPath);
-          if (Date.now() - st.mtimeMs > staleMs) stale = true;
+          stale = Date.now() - fs.statSync(lockPath).mtimeMs > staleMs;
         } catch {
           stale = true;
         }
@@ -694,8 +475,7 @@ export function acquireStartupLock(dataDir, { staleMs = 15000 } = {}) {
       if (!acquired) return;
       acquired = false;
       try {
-        const cur = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-        if (Number(cur?.pid) === process.pid) fs.unlinkSync(lockPath);
+        if (Number(JSON.parse(fs.readFileSync(lockPath, 'utf8'))?.pid) === process.pid) fs.unlinkSync(lockPath);
       } catch {
         try {
           fs.unlinkSync(lockPath);
@@ -710,8 +490,7 @@ export function acquireStartupLock(dataDir, { staleMs = 15000 } = {}) {
 export function rotateLogIfLarge(logPath, maxBytes = 5 * 1024 * 1024) {
   if (!logPath) return false;
   try {
-    const st = fs.statSync(logPath);
-    if (st.size < maxBytes) return false;
+    if (fs.statSync(logPath).size < maxBytes) return false;
     const backup = `${logPath}.1`;
     try {
       fs.unlinkSync(backup);
