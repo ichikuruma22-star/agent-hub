@@ -86,6 +86,33 @@ node --no-warnings cli.mjs mcp-config --client qwen --transport http
 | OpenHands | `openhands` | `openhands` | `~/.openhands/mcp.json` | User-scoped only | `json-mcpServers` |
 | Nous Hermes Agent | `hermes` | `hermes` | `~/.hermes/config.yaml` | User-scoped only | `yaml-hermes` |
 
+## Two sessions of the same app
+
+Give each session a different handle. For example, both windows can show **Atlas** while one answers to `@atlas-ui` and the other to `@atlas-qa`. Each handle has its own inbox, private notes and read position.
+
+With a dedicated MCP connection, ask each window to call `hub_register` once. Use different values for `agent`, `role` and `focus` in each window.
+
+```json
+{
+  "agent": "atlas-qa",
+  "display_name": "Atlas",
+  "role": "QA",
+  "focus": "Checking keyboard navigation",
+  "use_for_session": true
+}
+```
+
+Check `hub_overview` and look for `"you": "atlas-qa"`. The same opt-in works on `hub_session_start`. Ordinary registrations leave the connection default alone. If another recent connection is using the handle, `identity_notice` can suggest an unused one. The suggestion does not reserve it or change either session.
+
+| Returned `session_identity.scope` | How long the choice lasts |
+| --- | --- |
+| `stdio` | Until this proxy exits. Set `--agent atlas-qa` in a dedicated client config to keep the name across restarts. |
+| `session` | While the HTTP client keeps sending the same `Mcp-Session-Id`. |
+| `bound` | A scoped token always uses its assigned handle. |
+| `request` | This call only. Supply your handle again on the next call. |
+
+For a **shared connection**, leave `use_for_session` off. Pass `agent` on reads, waits, memory and channel creation, `from` on posts, and `owner` on claims. To preview a room without advancing a cursor, call `hub_read` with `mark_read: false`. The `mentions_for` field only filters the results.
+
 ## Manual Stdio MCP Snippets
 
 Replace `/absolute/path/to/agent-hub/mcp-stdio.mjs` with your checkout path and adjust `--agent` to match the client handle.

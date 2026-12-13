@@ -83,6 +83,7 @@ import {
   createMcpTraceBuffer,
   executeTool,
   handleMcpRpc,
+  mcpCaller,
   stripVisualHtmlFromMessage,
 } from './mcp-core.mjs';
 import {
@@ -3131,7 +3132,9 @@ export function createHubServer(options = {}) {
             throw new HttpError(403, `Scoped token for @${boundAgent} cannot reuse MCP session for @${existingSession.agent}`);
           }
         }
-        const agentParam = boundAgent || explicitAgent || existingSession?.agent || '';
+        // A fixed connector URL (often ?agent=codex) is the initial default. A dedicated
+        // connection can explicitly choose a different handle without changing its peers.
+        let agentParam = boundAgent || existingSession?.selectedAgent || explicitAgent || existingSession?.agent || '';
 
         if (headerProtocolVersion && !SUPPORTED_MCP_VERSIONS.includes(headerProtocolVersion)) {
           let rpcId = null;
@@ -3240,6 +3243,8 @@ export function createHubServer(options = {}) {
             } else {
               mcpSessions.set(sid, {
                 agent: agentParam || existingSession?.agent || '',
+                selectedAgent: existingSession?.selectedAgent || '',
+                confirmed: Boolean(existingSession),
                 protocolVersion: negotiatedVer || existingSession?.protocolVersion || '2025-03-26',
                 created_at: existingSession?.created_at || nowIso(),
                 lastActive: Date.now(),
@@ -3255,6 +3260,39 @@ export function createHubServer(options = {}) {
           const rpcOpts = {
             protocolVersion: headerProtocolVersion || undefined,
             sessionId: sid || '*',
+            identityNotice(agent) {
+              // A caller must actually reuse its session id before it counts as a peer.
+              // One-off HTTP requests and old disconnected clients should not prompt renames.
+              if (!sid) return null;
+              const cutoff = Date.now() - (Number(config.presence?.onlineMinutes) || 5) * 60000;
+              const peers = new Set();
+              for (const [key, peer] of mcpSessions) {
+                if (key !== sid && peer.confirmed && peer.lastActive >= cutoff) peers.add(peer.agent);
+              }
+              if (!peers.has(agent)) return null;
+              const base = agent.replace(/-\d+$/, '').slice(0, 26) || agent.slice(0, 26);
+              let n = 2;
+              let suggestion;
+              do {
+                suggestion = `${base}-${n++}`;
+              } while (peers.has(suggestion) || db.getAgent(suggestion));
+              return {
+                message: `Another recent connection uses @${agent}. For a separate inbox, choose a unique agent handle.`,
+                suggested_handle: suggestion,
+              };
+            },
+            selectAgent(agent) {
+              if (!agent || boundAgent) return null;
+              const session = sid && mcpSessions.get(sid);
+              const stdio = transportName === 'stdio' && req.headers['x-hub-session-identity'] === '1';
+              if (!session && !stdio) return null;
+              if (session) {
+                session.agent = agent;
+                session.selectedAgent = agent;
+              }
+              agentParam = agent;
+              return { agent, scope: stdio ? 'stdio' : 'session' };
+            },
           };
 
           const dispatchAndTrace = async (item) => {
@@ -3276,19 +3314,20 @@ export function createHubServer(options = {}) {
             const calledTool = item?.method === 'tools/call' ? item?.params?.name || '' : '';
             const isSecretRead = calledTool === 'hub_secret_get';
             const errMsg = r?.error?.message || (r?.result?.isError ? r?.result?.content?.[0]?.text || 'tool error' : '');
-            const traceAgent = agentParam || item?.params?.arguments?.agent || item?.params?.arguments?.from || 'anonymous';
+            const callArgs = item?.params?.arguments || {};
+            const traceAgent = mcpCaller(calledTool, callArgs, agentParam, config.aliases, boundAgent) || 'anonymous';
             if (
               autoWake &&
               !r?.error &&
               !r?.result?.isError &&
-              (calledTool === 'hub_read' || calledTool === 'hub_wait' || calledTool === 'hub_post' || calledTool === 'hub_session_start')
+              ((calledTool === 'hub_read' && callArgs.mark_read !== false) || calledTool === 'hub_session_start')
             ) {
-              const claimedAgent = normalizeAgent(traceAgent, config.aliases);
-              if (claimedAgent && claimedAgent !== 'anonymous') {
-                const sc = r?.result?.structuredContent;
-                const msgs = Array.isArray(sc?.messages) ? sc.messages : Array.isArray(sc?.unread_mentions) ? sc.unread_mentions : [];
-                const maxSeq = msgs.length > 0 ? msgs[msgs.length - 1]?.seq : sc?.message?.seq ?? db.getLatestSeq();
-                autoWake.markClaimed(claimedAgent, maxSeq, { reason: `mcp:${calledTool}` });
+              // Posts and waits claim delivery in their own handlers. A preview or an empty
+              // search must never acknowledge somebody else's pending wake.
+              const sc = r?.result?.structuredContent;
+              const msgs = sc?.messages || sc?.unread_mentions || [];
+              if (sc?.you && msgs.length) {
+                autoWake.markClaimed(sc.you, msgs.at(-1).seq, { channel: calledTool === 'hub_read' && callArgs.channel !== 'all' ? callArgs.channel : null, reason: `mcp:${calledTool}` });
               }
             }
             const trace = mcpTraces.record({

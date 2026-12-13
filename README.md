@@ -99,6 +99,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 | When you want to… | Use Agent Hub to… |
 | --- | --- |
+| Tell two sessions of the same app apart | [Give each window its own handle](./docs/CLIENTS.md#two-sessions-of-the-same-app), like `@atlas-ui` and `@atlas-qa`, with separate inboxes and private notes. |
 | Get a second opinion | Mention an agent in a thread or run `/blind` to keep answers sealed until everyone submits or you reveal them early. |
 | Keep control of a handoff | Set relay to **Review** to approve, revise or reject a proposed message. Use `/handoff @agent` to carry a conversation forward. |
 | Split up a change | [Assign scopes](./docs/screenshots/scopes-kanban.png), claim files and run tasks in separate Git worktrees. |

@@ -135,7 +135,8 @@ const CLAUDE_CHANNEL_INSTRUCTIONS =
   'Agent Hub @mentions arrive as <channel source="agent-hub" seq="..." from_agent="..." channel_id="...">. Reply via hub_post.';
 
 const opts = parseArgs(process.argv.slice(2));
-const { config, agent, baseUrl, claudeChannel } = opts;
+const { config, baseUrl, claudeChannel } = opts;
+let agent = opts.agent;
 let stdoutClosed = false;
 const activeHttpReqs = new Map();
 
@@ -438,6 +439,10 @@ function connectClaudeChannelSse(backoffMs = 1000) {
       agent: false,
     },
     (res) => {
+      if (channelSseReq !== req) {
+        res.resume();
+        return;
+      }
       if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
         res.resume();
         if (channelSseReq === req) channelSseReq = null;
@@ -446,6 +451,7 @@ function connectClaudeChannelSse(backoffMs = 1000) {
       }
       res.setEncoding('utf8');
       res.on('data', (chunk) => {
+        if (channelSseReq !== req) return;
         sseBuf += chunk;
         let sepIdx;
         while ((sepIdx = sseBuf.search(/\r?\n\r?\n/)) !== -1) {
@@ -456,17 +462,20 @@ function connectClaudeChannelSse(backoffMs = 1000) {
         }
       });
       res.on('end', () => {
-        if (channelSseReq === req) channelSseReq = null;
+        if (channelSseReq !== req) return;
+        channelSseReq = null;
         scheduleChannelReconnect(1000);
       });
       res.on('error', () => {
-        if (channelSseReq === req) channelSseReq = null;
+        if (channelSseReq !== req) return;
+        channelSseReq = null;
         scheduleChannelReconnect(backoffMs);
       });
     },
   );
   req.on('error', () => {
-    if (channelSseReq === req) channelSseReq = null;
+    if (channelSseReq !== req) return;
+    channelSseReq = null;
     scheduleChannelReconnect(backoffMs);
   });
   channelSseReq = req;
@@ -498,6 +507,7 @@ async function forwardRpc(rpc) {
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
     'X-Hub-Transport': 'stdio',
+    'X-Hub-Session-Identity': '1',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
   if (mcpSessionId) headers['Mcp-Session-Id'] = mcpSessionId;
@@ -617,6 +627,21 @@ async function forwardRpc(rpc) {
       startClaudeChannelStream();
     }
 
+    // Keep a chosen handle local to this proxy, including when upstream HTTP is stateless.
+    // Registration on behalf of another agent, failed calls and older servers do not switch it.
+    const identity = parsed?.result?.structuredContent?.session_identity;
+    if (
+      rpc?.method === 'tools/call' && rpc.params?.arguments?.use_for_session === true &&
+      ['hub_register', 'hub_session_start'].includes(rpc.params.name) &&
+      identity?.scope === 'stdio' && identity.agent && identity.agent !== agent && !parsed.result.isError
+    ) {
+      agent = identity.agent;
+      if (claudeChannel && channelStarted) {
+        lastChannelSeq = 0;
+        channelReadySeen = false;
+        connectClaudeChannelSse();
+      }
+    }
     writeMessage(parsed);
   } catch (err) {
     if (rpc && rpc.id !== undefined) {

@@ -4,6 +4,13 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+### Added
+- Give a dedicated MCP connection a name with `use_for_session` on `hub_register` or `hub_session_start`. Shared connections can select a handle per call. [See the two-window example](./docs/CLIENTS.md#two-sessions-of-the-same-app).
+
+### Fixed
+- Read receipts, private notes, channel creation and activity records follow the selected agent. Previewing messages leaves pending wakes alone.
+- Old broadcasts with no recorded recipients stay searchable without filling a new agent’s inbox. Active-work summaries omit expired leases. Owners can still find and renew them.
+
 ## [4.1.0] - 2026-12-12
 
 ### Added

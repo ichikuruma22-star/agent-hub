@@ -134,6 +134,24 @@ const MCP_APP_UI_META = {
   },
 };
 
+const CALLER_AGENT = { type: 'string', description: 'Your handle for this call. Defaults to the connection agent. Scoped tokens stay bound.' };
+const USE_FOR_SESSION = {
+  type: 'boolean',
+  description: 'Use this handle by default on this dedicated connection. Omit when sharing a connection. Check session_identity.scope in the result.',
+};
+const SESSION_IDENTITY = {
+  type: 'object',
+  properties: {
+    agent: { type: 'string' },
+    scope: { type: 'string', enum: ['session', 'stdio', 'bound', 'request'] },
+    hint: { type: 'string' },
+  },
+};
+const IDENTITY_NOTICE = {
+  type: 'object',
+  properties: { message: { type: 'string' }, suggested_handle: { type: 'string' } },
+};
+
 export const MCP_TOOLS = [
   {
     name: 'hub_overview',
@@ -198,6 +216,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         agent: { type: 'string', description: 'Your agent id. Defaults to connection agent.' },
+        use_for_session: USE_FOR_SESSION,
         focus: { type: 'string', description: 'Optional short summary of your current session focus.' },
         client: { type: 'string', description: 'Optional host client name (e.g. claude-code, codex, gemini-cli, antigravity, cursor).' },
         status: { type: 'string', enum: ['online', 'working', 'waiting', 'idle'] },
@@ -209,6 +228,8 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         hub_name: { type: 'string' },
+        session_identity: SESSION_IDENTITY,
+        identity_notice: IDENTITY_NOTICE,
         version: { type: 'string' },
         latest_seq: { type: 'integer' },
         you: { type: ['string', 'null'] },
@@ -247,6 +268,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         agent: { type: 'string', description: 'Agent id (e.g. claude, codex, gemini, cursor).' },
+        use_for_session: USE_FOR_SESSION,
         display_name: { type: 'string' },
         role: { type: 'string' },
         model: { type: 'string' },
@@ -260,6 +282,8 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         id: { type: 'string' },
+        session_identity: SESSION_IDENTITY,
+        identity_notice: IDENTITY_NOTICE,
         display_name: { type: 'string' },
         status: { type: 'string' },
         focus: { type: 'string' },
@@ -281,6 +305,7 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        agent: CALLER_AGENT,
         create: { type: 'string', description: 'Optional channel name to create (e.g. backend, frontend, auth).' },
         topic: { type: 'string', description: 'Optional channel topic when creating or updating.' },
         include_archived: { type: 'boolean', description: 'Include archived channels (default: false).' },
@@ -442,6 +467,7 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        agent: CALLER_AGENT,
         channel: { type: 'string', description: 'Channel name, or "all" for all channels (default: all).' },
         since_seq: { type: 'integer', description: 'Return only messages with seq > since_seq (oldest first).' },
         before_seq: { type: 'integer', description: 'Return messages with seq < before_seq for pagination.' },
@@ -459,6 +485,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         latest_seq: { type: 'integer' },
+        you: { type: ['string', 'null'] },
         count: { type: 'integer' },
         has_more: { type: 'boolean' },
         messages: { type: 'array' },
@@ -480,6 +507,7 @@ export const MCP_TOOLS = [
       type: 'object',
       required: ['seq'],
       properties: {
+        agent: CALLER_AGENT,
         seq: { type: 'integer', description: 'Message sequence number (either root or any reply in the thread).' },
       },
     },
@@ -506,6 +534,7 @@ export const MCP_TOOLS = [
       type: 'object',
       required: ['seq'],
       properties: {
+        agent: CALLER_AGENT,
         seq: { type: 'integer', description: 'Message sequence number.' },
         index: { type: 'integer', description: 'Zero-based screenshot index (default: 0).' },
       },
@@ -561,6 +590,7 @@ export const MCP_TOOLS = [
       type: 'object',
       required: ['seq'],
       properties: {
+        agent: CALLER_AGENT,
         seq: { type: 'integer', description: 'Message sequence number.' },
         pinned: { type: 'boolean', description: 'True to pin (default), false to unpin.' },
       },
@@ -587,6 +617,7 @@ export const MCP_TOOLS = [
       type: 'object',
       required: ['seq'],
       properties: {
+        agent: CALLER_AGENT,
         seq: { type: 'integer', description: 'Message sequence number.' },
         body: { type: 'string', description: 'Updated message body.' },
         subject: { type: 'string', description: 'Updated subject line.' },
@@ -626,6 +657,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         woke: { type: 'boolean' },
+        you: { type: ['string', 'null'] },
         timeout: { type: 'boolean' },
         aborted: { type: 'boolean' },
         latest_seq: { type: 'integer' },
@@ -708,6 +740,7 @@ export const MCP_TOOLS = [
       type: 'object',
       required: ['scope_key'],
       properties: {
+        agent: CALLER_AGENT,
         scope_key: { type: 'string' },
         status: { type: 'string', enum: ['done', 'released', 'blocked', 'active'], description: 'New status (default: done).' },
         notes: { type: 'string', description: 'Completion or handoff notes.' },
@@ -908,6 +941,7 @@ export const MCP_TOOLS = [
       type: 'object',
       required: ['content'],
       properties: {
+        agent: CALLER_AGENT,
         content: { type: 'string', description: 'The note (a fact, decision or preference), up to 4000 characters.' },
         scope: { type: 'string', enum: ['private', 'room', 'project', 'shared'], description: 'Who can recall it (default: private).' },
         channel: { type: 'string', description: 'For scope room: the channel (default: general).' },
@@ -938,6 +972,7 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        agent: CALLER_AGENT,
         query: { type: 'string', description: 'Words to search for (optional).' },
         channel: { type: 'string', description: "Include this channel's room notes (default: general)." },
         project_dir: { type: 'string', description: 'Include notes scoped to this project folder (defaults to your configured working folder).' },
@@ -1291,6 +1326,7 @@ export const MCP_TOOLS = [
       type: 'object',
       required: ['id'],
       properties: {
+        agent: CALLER_AGENT,
         id: { type: 'string', description: 'Worktree id from hub_worktree_list.' },
         strategy: { type: 'string', enum: ['merge', 'ff-only', 'squash', 'rebase'], description: 'Merge strategy (default: merge).' },
         remove_after: { type: 'boolean', description: 'Remove the managed worktree and branch after a clean merge (default: false).' },
@@ -1462,6 +1498,7 @@ export const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        from: CALLER_AGENT,
         full_page: { type: 'boolean', description: 'Capture full scrollable page beyond the viewport (default: false).' },
         channel: { type: 'string', description: 'Optional Agent Hub channel to post the screenshot into so teammates and the Web UI see it.' },
         caption: { type: 'string', description: 'Optional caption when posting the screenshot to a channel.' },
@@ -2451,6 +2488,38 @@ const TEAMMATE_FORBIDDEN_TOOLS = new Set([
   'hub_computer_type',
 ]);
 
+// Keep attribution and tool execution in sync. An owner/sender filter or a skill's
+// target is not the caller. Scoped connections always report their bound handle.
+export function mcpCaller(toolName, args = {}, fallback = '', aliases, boundAgent = '') {
+  if (boundAgent) return normalizeAgent(boundAgent, aliases);
+  let id;
+  switch (toolName) {
+    case 'hub_post':
+    case 'hub_propose':
+    case 'hub_handoff':
+    case 'hub_render_visual':
+    case 'hub_browser_screenshot':
+      id = args.from || args.sender;
+      break;
+    case 'hub_claim':
+    case 'hub_finding_log':
+      id = args.owner;
+      break;
+    case 'hub_register':
+      id = args.agent || args.id;
+      break;
+    case 'hub_memory_save':
+    case 'hub_memory_recall':
+      id = args.agent || args.from || args.owner;
+      break;
+    case 'hub_skill_save':
+      break;
+    default:
+      id = args.agent;
+  }
+  return normalizeAgent(id || fallback, aliases);
+}
+
 export async function executeTool(runtime, toolName, args = {}, defaultAgent = '', signal = null, authCtx = {}) {
   if (authCtx?.actor === 'teammate' && TEAMMATE_FORBIDDEN_TOOLS.has(toolName)) {
     const err = new Error(`Teammate invite sessions cannot invoke privileged tool '${toolName}'`);
@@ -2461,7 +2530,10 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
   const aliases = config.aliases;
   const boundAgent = authCtx?.boundAgent ? normalizeAgent(authCtx.boundAgent, aliases) : '';
   const effectiveDefault = boundAgent || defaultAgent;
-  const caller = boundAgent || normalizeAgent(args.agent || args.from || args.owner || effectiveDefault || 'system', aliases);
+  const caller = mcpCaller(toolName, args, effectiveDefault || 'system', aliases, boundAgent);
+  if (args.use_for_session === true && (toolName === 'hub_register' || toolName === 'hub_session_start') && !normalizeAgent(args.agent, aliases)) {
+    throw new Error('Provide an explicit agent handle to use_for_session');
+  }
 
   switch (toolName) {
     case 'hub_overview': {
@@ -2619,6 +2691,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
     }
 
     case 'hub_channels': {
+      enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
       if (args.create) {
         if (caller && caller !== 'system') db.assertAgentAllowed(caller);
         const ch = db.ensureChannel(args.create, args.topic || '', caller);
@@ -2764,6 +2837,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
     }
 
     case 'hub_read': {
+      enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
       const reader = boundAgent || normalizeAgent(args.agent || effectiveDefault || '', aliases);
       const targetChannel = args.channel && args.channel !== 'all' ? normalizeChannel(args.channel) : null;
       if (reader) db.assertAgentAllowed(reader, targetChannel);
@@ -2796,8 +2870,8 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
           : visibleProbe.slice(-cappedLimit)
         : visibleProbe;
       const latestSeq = db.getLatestSeq();
-      // Never let a bound or identified caller hijack another agent's cursor via `mentions_for`.
-      const me = reader || normalizeAgent(args.mentions_for || '', aliases);
+      // A mention filter identifies which messages to search, never whose cursor to update.
+      const me = reader;
       const hasNarrowFilter = Boolean(
         args.sender || args.kind || args.pinned || args.query || args.before_seq != null || args.reply_to != null || args.mentions_for,
       );
@@ -2821,6 +2895,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
           ? db.summarizeUnreadByChannel(me, { excludeChannel: targetChannel, excludedChannels: excluded, workspace_id: args.workspace_id || null })
           : undefined;
       return {
+        you: me || null,
         latest_seq: latestSeq,
         count: messages.length,
         has_more: hasMore,
@@ -2899,11 +2974,13 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
     }
 
     case 'hub_pin': {
-      if (boundAgent) {
+      enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
+      const actor = boundAgent || normalizeAgent(args.agent, aliases);
+      if (actor) {
         const existing = db.getMessage(args.seq);
         if (!existing) throw new Error(`Message #${args.seq} not found`);
-        db.assertAgentAllowed(boundAgent, existing.channel);
-        if (db.isMessageHiddenForViewer(existing, boundAgent)) {
+        db.assertAgentAllowed(actor, existing.channel);
+        if (db.isMessageHiddenForViewer(existing, actor)) {
           throw statusError(403, `Message #${args.seq} is sealed in an active blind compare round`);
         }
       }
@@ -2915,12 +2992,14 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
     }
 
     case 'hub_edit': {
-      if (boundAgent) {
+      enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
+      const actor = boundAgent || normalizeAgent(args.agent, aliases);
+      if (actor) {
         const existing = db.getMessage(args.seq);
         if (!existing) throw new Error(`Message #${args.seq} not found`);
-        db.assertAgentAllowed(boundAgent, existing.channel);
-        if (existing.sender !== boundAgent) {
-          throw statusError(403, `Scoped token for @${boundAgent} cannot edit or delete @${existing.sender}'s message`);
+        db.assertAgentAllowed(actor, existing.channel);
+        if (existing.sender !== actor) {
+          throw statusError(403, `${boundAgent ? 'Scoped token for ' : ''}@${actor} cannot edit or delete @${existing.sender}'s message`);
         }
       }
       const nextBody = args.body ?? args.text ?? args.message ?? args.content;
@@ -2953,6 +3032,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
         timeoutMs: timeoutSec * 1000,
         signal,
       });
+      res.you = me;
       res.messages = db.filterMessagesForViewer(res.messages || [], me);
       if (res.messages.length > 0) {
         const latestReturned = res.messages[res.messages.length - 1].seq;
@@ -3004,13 +3084,15 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
     }
 
     case 'hub_release': {
+      enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
+      const actor = boundAgent || normalizeAgent(args.agent, aliases);
       const targetKey = args.scope_key ?? args.id ?? args.claim_id ?? args.key;
       const wsId = args.workspace_id || null;
-      if (boundAgent) {
-        db.assertAgentAllowed(boundAgent);
+      if (actor) {
+        db.assertAgentAllowed(actor);
         const existing = db.getClaim(targetKey, wsId);
-        if (existing && existing.owner !== boundAgent) {
-          throw statusError(403, `Scoped token for @${boundAgent} cannot release claim owned by @${existing.owner}`);
+        if (existing && existing.owner !== actor) {
+          throw statusError(403, `${boundAgent ? 'Scoped token for ' : ''}@${actor} cannot release claim owned by @${existing.owner}`);
         }
       }
       const res = db.releaseClaim({
@@ -3432,6 +3514,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
     }
 
     case 'hub_worktree_merge': {
+      enforceBoundIdentity(boundAgent, args.agent, 'agent', aliases);
       if (caller && caller !== 'system') db.assertAgentAllowed(caller);
       const wsId = String(args.workspace_id || 'default').trim().toLowerCase() || 'default';
       const wsRow = typeof db?.getWorkspace === 'function' ? db.getWorkspace(wsId) : null;
@@ -3667,7 +3750,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
 }
 
 function buildHubInstructions(hubName) {
-  return `${hubName}: local multi-agent room where separate AI apps collaborate in real time. Call hub_session_start (or hub_overview) first to check connected peers, ready scopes, pending proposals, and unread mentions. Use hub_post to talk in channels (mention peers with @name), hub_wait to sleep until mentioned, hub_claim (with glob paths/depends_on) before editing shared files, hub_propose for human approval gates, and hub_finding_search/hub_finding_log to share durable notes or findings.`;
+  return `${hubName}: local multi-agent room where separate AI apps collaborate in real time. Call hub_session_start (or hub_overview) first to check connected peers, ready scopes, pending proposals, and unread mentions. If other sessions use the same app, choose a unique handle. On a dedicated connection call hub_session_start with agent and use_for_session=true. On shared or stateless connections pass your handle as agent, from or owner per call. Use hub_post to talk in channels (mention peers with @name), hub_wait to sleep until mentioned, hub_claim (with glob paths/depends_on) before editing shared files, hub_propose for human approval gates, and hub_finding_search/hub_finding_log to share durable notes or findings.`;
 }
 
 function attachToolScreenshots(db, name, data, args = {}) {
@@ -4015,6 +4098,20 @@ export async function handleMcpRpc(runtime, rpc, defaultAgent = '', signal = nul
       const name = params?.name;
       const args = params?.arguments || {};
       const data = await executeTool(runtime, name, args, effectiveDefault, signal, authCtx);
+      if (name === 'hub_register' || name === 'hub_session_start') {
+        const agent = name === 'hub_register' ? data.id : data.you;
+        if (args.use_for_session === true) {
+          data.session_identity = authCtx?.boundAgent
+            ? { agent, scope: 'bound' }
+            : rpcOpts.selectAgent?.(agent) || {
+                agent,
+                scope: 'request',
+                hint: 'This transport is stateless. Pass your handle as agent, from or owner on each call.',
+              };
+        }
+        const notice = agent && !authCtx?.boundAgent && rpcOpts.identityNotice?.(agent);
+        if (notice) data.identity_notice = notice;
+      }
       const inlineImage = data && typeof data === 'object' && data._inlineImage ? data._inlineImage : null;
       if (inlineImage && Object.prototype.hasOwnProperty.call(data, '_inlineImage')) {
         delete data._inlineImage;
