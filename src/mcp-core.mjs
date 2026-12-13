@@ -697,7 +697,7 @@ export const MCP_TOOLS = [
         depends_on: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Optional list of prerequisite scope_keys that must reach status "done" before this scope is ready.',
+          description: 'Optional list of prerequisite scope_keys in this workspace that must reach status "done" before this scope is ready.',
         },
         priority: { type: 'string', enum: ['urgent', 'high', 'medium', 'low'], description: 'Work priority (default: medium).' },
         file_path: { type: 'string', description: 'Optional absolute file path to stamp with a SHA-256 content_hash so stale edits are refused if the file drifts.' },
@@ -786,7 +786,7 @@ export const MCP_TOOLS = [
   {
     name: 'hub_claim_ready',
     title: 'List Ready Unblocked Scopes',
-    description: 'List active/open scopes whose `depends_on` prerequisite scope_keys are all marked `done`, ordered by priority.',
+    description: 'List active/open scopes whose `depends_on` prerequisite scope_keys are all marked `done` in the same workspace, ordered by priority.',
     annotations: {
       title: 'List Ready Unblocked Scopes',
       readOnlyHint: true,

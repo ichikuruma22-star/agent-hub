@@ -157,6 +157,30 @@ test('Runner JSON bounds oversized records and identifies legacy malformed JSON'
   assert.equal(store.getRunEvents(run.id)[0].payload_invalid, true);
 });
 
+test('Ready claims require completed prerequisites in their own workspace', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  for (const id of ['alpha', 'beta']) db.createWorkspace({ id, name: id });
+  const finish = (workspace_id, scope_key) => {
+    db.claimTarget({ workspace_id, scope_key, owner: 'builder' });
+    assert.equal(db.releaseClaim({ workspace_id, scope_key, status: 'done' }).ok, true);
+  };
+  finish('default', 'build');
+  finish('alpha', 'tests');
+  for (const workspace_id of ['alpha', 'beta']) {
+    db.claimTarget({ workspace_id, scope_key: 'deploy', owner: 'publisher', depends_on: ['build', 'tests'] });
+  }
+  const ready = workspace_id => db.listReadyClaims({ workspace_id, owner: 'publisher' }).map(c => c.workspace_id);
+  assert.deepEqual(ready('alpha'), []);
+  assert.deepEqual(ready(), []);
+  finish('beta', 'build');
+  assert.deepEqual(ready('beta'), []);
+  finish('alpha', 'build');
+  assert.deepEqual(ready('all'), ['alpha']);
+  finish('beta', 'tests');
+  assert.deepEqual(ready().sort(), ['alpha', 'beta']);
+});
+
 test('channel deletion exports the same messages it removes while another writer is active', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-channel-export-'));
   const file = path.join(dir, 'room.sqlite');

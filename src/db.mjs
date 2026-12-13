@@ -4244,27 +4244,20 @@ export class HubDB {
   }
 
   listReadyClaims({ contest = null, project = null, workspace_id = null, owner = null, priority = null } = {}) {
-    const allRows = this.db.prepare('SELECT workspace_id, scope_key, status FROM claims').all();
-    const statusByWsKey = new Map();
-    const statusByKey = new Map();
-    for (const r of allRows) {
-      const ws = String(r.workspace_id || 'default').toLowerCase();
-      const sk = String(r.scope_key).toLowerCase();
-      statusByWsKey.set(`${ws}\0${sk}`, r.status);
-      if (ws === 'default' || !statusByKey.has(sk)) statusByKey.set(sk, r.status);
-    }
+    // Filters on the downstream claim (e.g. owner) do not apply to its prerequisites.
+    const scoped = workspace_id && workspace_id !== 'all';
+    const done = this.db.prepare(
+      "SELECT workspace_id, scope_key FROM claims WHERE status = 'done'" + (scoped ? ' AND workspace_id = ?' : ''),
+    ).all(...(scoped ? [String(workspace_id).trim().toLowerCase()] : []));
+    const key = (workspace, scope) => `${workspace || 'default'}\0${scope}`.toLowerCase();
+    const completed = new Set(done.map((r) => key(r.workspace_id, r.scope_key)));
     const active = this.listClaims({ status: 'active', contest, project, workspace_id, owner });
     const priFilter = priority && priority !== 'all' ? String(priority).trim().toLowerCase() : null;
 
     const ready = active
       .filter((c) => {
         if (priFilter && c.priority !== priFilter) return false;
-        if (!c.depends_on.length) return true;
-        const cWs = String(c.workspace_id || 'default').toLowerCase();
-        return c.depends_on.every((dep) => {
-          const d = String(dep).toLowerCase();
-          return (statusByWsKey.get(`${cWs}\0${d}`) ?? statusByKey.get(d)) === 'done';
-        });
+        return c.depends_on.every((dep) => completed.has(key(c.workspace_id, dep)));
       })
       .sort((a, b) => {
         const pa = PRIORITY_RANK[a.priority] ?? 2;
