@@ -238,27 +238,20 @@ export async function handleA2aRpc(runtime, rpc, defaultAgent = '', authCtx = {}
 
       if (rawId && /^\d+$/.test(rawId)) {
         const seq = Number(rawId);
-        const readRes = await executeTool(
-          runtime,
-          'hub_read',
-          {
-            reply_to: seq,
-            limit,
-            mark_read: false,
-          },
-          reader,
-          null,
-          authCtx,
-        );
-        if (!readRes.messages.length) {
+        const readTask = (options) =>
+          executeTool(runtime, 'hub_read', { reply_to: seq, mark_read: false, ...options }, reader, null, authCtx);
+        const readRes = await readTask({ limit });
+        // The latest page can contain only replies. Look up the original with the same visibility checks.
+        const root = readRes.messages.find((m) => m.seq === seq)
+          ?? (await readTask({ since_seq: seq - 1, before_seq: seq + 1, limit: 1 })).messages[0];
+        if (root?.seq !== seq) {
           return {
             jsonrpc: '2.0',
             id,
             error: { code: -32001, message: `Task #${seq} not found` },
           };
         }
-        const root = readRes.messages.find((m) => m.seq === seq) || readRes.messages[0];
-        const latest = readRes.messages[readRes.messages.length - 1];
+        const latest = readRes.messages.at(-1) || root;
         return {
           jsonrpc: '2.0',
           id,
