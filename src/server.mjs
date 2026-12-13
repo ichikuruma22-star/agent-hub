@@ -32,6 +32,10 @@ import {
 import { MAX_SCREENSHOTS, MAX_SCREENSHOT_BYTES, MAX_GALLERY_BYTES } from './public/assets/chat-images.js';
 import { desktopInventoryFile, readDesktopClients } from './desktop-clients.mjs';
 import {
+  checkRemoteGitHead, detectSelfUpdateMode, performGitSelfUpdate,
+  performInstallerSelfUpdate, scheduleSelfRestart,
+} from './self-update.mjs';
+import {
   SUPPORTED_HOOK_CLIENTS, SUPPORTED_SETUP_CLIENTS, applyHooksConfig, buildClientDefinitions,
   getClientRestartHint, getHooksStatus, isClientConfigured, listSetupClients,
   resolveHooksClientId, resolveSetupClientId, setupClients,
@@ -771,6 +775,8 @@ function createOwnedHubServer(options, config, roomLock) {
   const proposalWaiters = new Map(); // seq -> Set<waiter>
   const mcpSessions = new Map();
   let serverPort = port;
+  let selfUpdateInFlight = false;
+  let hubApiRef = null;
   const startedAtMs = Date.now();
   const startedAt = nowIso();
 
@@ -3499,13 +3505,26 @@ function createOwnedHubServer(options, config, roomLock) {
       };
     },
 
-    'GET /api/about': () => {
+    'GET /api/about': async () => {
       const stats = db.getDbStats();
+      const selfUpdateRoot = options.selfUpdateRootDir || config.rootDir;
+      const selfUpdateBundled = options.selfUpdateBundled !== undefined ? Boolean(options.selfUpdateBundled) : isBundledRuntime;
+      const updateInfo = await detectSelfUpdateMode(selfUpdateRoot, {
+        isBundledRuntime: selfUpdateBundled,
+        platform: options.selfUpdatePlatform || process.platform,
+        arch: options.selfUpdateArch || process.arch,
+        gitRunner: options.selfUpdateGitRunner,
+      });
       return {
         name: 'Agent Hub', version: VERSION, node: process.version, platform: process.platform, arch: process.arch,
         uptime_sec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
         bind: config.bind || host, port: serverPort, data_dir: config.dataDir,
         zero_telemetry: true, zero_dependencies: true, license: 'MIT',
+        install_mode: updateInfo.mode,
+        can_self_update: Boolean(updateInfo.supported),
+        git_branch: updateInfo.branch || null,
+        git_head: updateInfo.short_head || null,
+        dirty_tracked_count: updateInfo.dirty_tracked_count || 0,
         protocols: { mcp: LATEST_MCP_VERSION, mcp_apps: 'SEP-1865', a2a: '1.0' },
         counts: {
           mcp_tools: MCP_TOOLS.length, setup_clients: SUPPORTED_SETUP_CLIENTS.length,
@@ -3520,6 +3539,29 @@ function createOwnedHubServer(options, config, roomLock) {
 
     'GET /api/about/check-update': async () => {
       const fetchFn = options.fetchImpl || globalThis.fetch;
+      const selfUpdateRoot = options.selfUpdateRootDir || config.rootDir;
+      const selfUpdateBundled = options.selfUpdateBundled !== undefined ? Boolean(options.selfUpdateBundled) : isBundledRuntime;
+      const updateInfo = await detectSelfUpdateMode(selfUpdateRoot, {
+        isBundledRuntime: selfUpdateBundled,
+        platform: options.selfUpdatePlatform || process.platform,
+        arch: options.selfUpdateArch || process.arch,
+        gitRunner: options.selfUpdateGitRunner,
+      });
+      let remoteHead = null;
+      if (updateInfo.mode === 'git' && updateInfo.supported && (!options.fetchImpl || options.selfUpdateGitRunner)) {
+        remoteHead = await checkRemoteGitHead(selfUpdateRoot, updateInfo.branch, { gitRunner: options.selfUpdateGitRunner });
+      }
+      const gitUpdateAvailable = Boolean(remoteHead && updateInfo.head && remoteHead !== updateInfo.head);
+      const extra = {
+        install_mode: updateInfo.mode,
+        can_self_update: Boolean(updateInfo.supported),
+        update_reason: updateInfo.reason || null,
+        git_branch: updateInfo.branch || null,
+        git_head: updateInfo.short_head || null,
+        git_remote_head: remoteHead ? remoteHead.slice(0, 7) : null,
+        git_update_available: gitUpdateAvailable,
+        dirty_tracked_count: updateInfo.dirty_tracked_count || 0,
+      };
       try {
         const upstream = await fetchFn(options.updateCheckUrl || GITHUB_RELEASES_LATEST_API, {
           method: 'GET', headers: { Accept: 'application/vnd.github+json', 'User-Agent': `agent-hub/${VERSION}` },
@@ -3529,18 +3571,22 @@ function createOwnedHubServer(options, config, roomLock) {
           const error = upstream.status === 403 || upstream.status === 429
             ? 'GitHub API rate limit reached — try again later.'
             : `Release check returned HTTP ${upstream.status}.`;
-          return { ok: false, current: VERSION, error };
+          return { ok: false, current: VERSION, error, ...extra };
         }
         const data = await upstream.json();
         const latest = String(data?.tag_name || '').trim().replace(/^v/i, '');
         if (!latest || !/^\d+\.\d+\.\d+/.test(latest)) {
-          return { ok: false, current: VERSION, error: 'Latest release tag could not be parsed.' };
+          return { ok: false, current: VERSION, error: 'Latest release tag could not be parsed.', ...extra };
         }
         const rawUrl = String(data?.html_url || '').trim();
+        const releaseAvailable = compareSemver(latest, VERSION) > 0;
         return {
-          ok: true, current: VERSION, latest, update_available: compareSemver(latest, VERSION) > 0,
+          ok: true, current: VERSION, latest,
+          update_available: releaseAvailable || gitUpdateAvailable,
+          release_update_available: releaseAvailable,
           release_url: /^https:\/\/github\.com\/ichikuruma22-star\/agent-hub\//i.test(rawUrl) ? rawUrl : ABOUT_LINKS.releases,
           published_at: typeof data?.published_at === 'string' ? data.published_at : null,
+          ...extra,
         };
       } catch (err) {
         const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
@@ -3549,9 +3595,103 @@ function createOwnedHubServer(options, config, roomLock) {
           error: isTimeout
             ? 'Update check timed out (offline or blocked network).'
             : 'Could not reach GitHub Releases (offline or network unavailable).',
+          ...extra,
         };
       }
     },
+
+    'POST /api/about/update': withLocalOwner(
+      'Updating Agent Hub is limited to the local owner in the web UI',
+      'Updating Agent Hub is only available directly on the computer running Agent Hub',
+      async (c) => {
+      if (selfUpdateInFlight) {
+        throw new HttpError(409, 'An Agent Hub update is already in progress.');
+      }
+      selfUpdateInFlight = true;
+      try {
+        const body = await readOptionalJson(c.req);
+        const selfUpdateRoot = options.selfUpdateRootDir || config.rootDir;
+        const selfUpdateBundled = options.selfUpdateBundled !== undefined ? Boolean(options.selfUpdateBundled) : isBundledRuntime;
+        const platform = options.selfUpdatePlatform || process.platform;
+        const arch = options.selfUpdateArch || process.arch;
+        const updateInfo = await detectSelfUpdateMode(selfUpdateRoot, {
+          isBundledRuntime: selfUpdateBundled,
+          platform,
+          arch,
+          gitRunner: options.selfUpdateGitRunner,
+        });
+        const createBackup = () => db.createOnlineBackup(path.join(config.dataDir, 'backups'));
+
+        if (updateInfo.mode === 'git') {
+          const result = await performGitSelfUpdate({
+            rootDir: selfUpdateRoot,
+            currentVersion: VERSION,
+            gitRunner: options.selfUpdateGitRunner,
+            createBackup,
+          });
+          let restarting = false;
+          if (result.updated && body.restart !== false && options.allowSelfRestart !== false) {
+            if (typeof options.onSelfRestart === 'function') {
+              await options.onSelfRestart({ rootDir: selfUpdateRoot, dataDir: config.dataDir, port: serverPort, host });
+              restarting = true;
+            } else {
+              restarting = scheduleSelfRestart({
+                rootDir: selfUpdateRoot,
+                dataDir: config.dataDir,
+                port: serverPort,
+                host,
+                closeServer: () => hubApiRef?.close(),
+              });
+            }
+          }
+          return { ...result, restarting };
+        }
+
+        if (updateInfo.mode === 'installer') {
+          const fetchFn = options.fetchImpl || globalThis.fetch;
+          const upstream = await fetchFn(options.updateCheckUrl || GITHUB_RELEASES_LATEST_API, {
+            method: 'GET',
+            headers: { Accept: 'application/vnd.github+json', 'User-Agent': `agent-hub/${VERSION}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!upstream.ok) {
+            throw new HttpError(502, `Could not query GitHub Releases (HTTP ${upstream.status}).`);
+          }
+          const data = await upstream.json();
+          const latest = String(data?.tag_name || '').trim().replace(/^v/i, '');
+          if (!latest || !/^\d+\.\d+\.\d+/.test(latest)) {
+            throw new HttpError(502, 'Latest release version could not be parsed.');
+          }
+          if (compareSemver(latest, VERSION) <= 0 && body.force !== true) {
+            return {
+              ok: true,
+              mode: 'installer',
+              updated: false,
+              already_up_to_date: true,
+              from_version: VERSION,
+              to_version: latest,
+              restarting: false,
+            };
+          }
+          const result = await performInstallerSelfUpdate({
+            version: latest,
+            currentVersion: VERSION,
+            platform,
+            arch,
+            fetchImpl: fetchFn,
+            downloadBaseUrl: options.updateDownloadBaseUrl,
+            createBackup,
+            launchInstaller: options.selfUpdateLaunchInstaller,
+            tempRoot: options.selfUpdateTempRoot,
+          });
+          return { ...result, restarting: false };
+        }
+
+        throw new HttpError(400, updateInfo.reason || 'Automatic updates are not available for this installation.');
+      } finally {
+        selfUpdateInFlight = false;
+      }
+    }),
 
     'GET /api/attention': (c) =>
       getAttentionPayload({
@@ -5369,7 +5509,7 @@ function createOwnedHubServer(options, config, roomLock) {
     }
   });
 
-  return {
+  hubApiRef = {
     server, db, config, bridge, token, runtime, terminalManager,
     browserCdp, computerUse, automationEngine, telegramBridge, autoWake,
     listen() {
@@ -5433,6 +5573,7 @@ function createOwnedHubServer(options, config, roomLock) {
       try { db.close(); } finally { roomLock.close(); }
     },
   };
+  return hubApiRef;
 }
 
 const INTERNAL_ERROR_CODES = new Set([

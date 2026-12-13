@@ -92,9 +92,47 @@ export function buildAboutDiagnosticsMarkdown(info = {}) {
 export const renderSettingsNav = (activeTab = 'general') =>
   SETTINGS_TABS.map(([id, label]) => btn(`settings-nav-btn${id === activeTab ? ' active' : ''}`, escHtml(label), `role="tab" aria-selected="${id === activeTab ? 'true' : 'false'}" data-settings-tab="${escHtml(id)}"`)).join('');
 
-export function renderToolsSettingsTab({ providers = [], settings = {}, updatingProvider = null, runnersEnabled = true } = {}) {
+export function renderToolsSettingsTab({
+  providers = [],
+  settings = {},
+  updatingProvider = null,
+  runnersEnabled = true,
+  hubVersion = '',
+  aboutInfo = null,
+  hubUpdateState = null,
+  isOwner = true,
+} = {}) {
+  const curVer = String(aboutInfo?.version || hubVersion || '').replace(/^v/i, '');
+  const mode = hubUpdateState?.install_mode || aboutInfo?.install_mode || '';
+  const gitBranch = hubUpdateState?.git_branch || aboutInfo?.git_branch || '';
+  const gitHead = hubUpdateState?.git_head || aboutInfo?.git_head || '';
+  const modeLabel = mode === 'git'
+    ? `Git checkout (${gitBranch || 'main'}${gitHead ? ` @ ${gitHead}` : ''})`
+    : mode === 'installer'
+      ? 'Desktop app installer'
+      : 'Local install';
+  const busyHub = Boolean(hubUpdateState?.checking || hubUpdateState?.updating);
+  const hubDis = busyHub ? ' disabled' : '';
+  const statusText = hubUpdateState?.text || 'Pull latest updates directly from GitHub with an automatic pre-update SQLite backup.';
+  const statusCls = hubUpdateState?.cls ? ` ${hubUpdateState.cls}` : '';
+  const hubCard = isOwner
+    ? `<section class="settings-card">
+        <div class="settings-tool-head">
+          <div>
+            <strong>Agent Hub</strong>
+            ${curVer ? `<span class="tag-pill st-active">v${escHtml(curVer)}</span>` : ''}
+            <span class="tag-pill">${escHtml(modeLabel)}</span>
+          </div>
+          <div class="settings-tool-actions">
+            ${btn('btn-secondary btn-xs', hubUpdateState?.checking ? 'Checking…' : 'Check for updates', `data-hub-check-update="1"${hubDis}`)}
+            ${btn('btn-primary btn-xs', hubUpdateState?.updating ? 'Updating…' : 'Update from GitHub', `data-hub-apply-update="1"${hubDis}`)}
+          </div>
+        </div>
+        <p class="about-update-status${statusCls}" aria-live="polite">${escHtml(statusText)}</p>
+      </section>`
+    : '';
   if (!runnersEnabled) {
-    return '<div class="empty-state compact"><h3>Managed CLI tools are disabled</h3><p>Start Agent Hub without <code>AGENT_HUB_RUNNERS=0</code> to manage Claude Code, Codex CLI, and Antigravity inside the hub.</p></div>';
+    return `${hubCard}<div class="empty-state compact"><h3>Managed CLI tools are disabled</h3><p>Start Agent Hub without <code>AGENT_HUB_RUNNERS=0</code> to manage Claude Code, Codex CLI, and Antigravity inside the hub.</p></div>`;
   }
   const cliProviders = (providers || []).filter((p) => p.command || p.id === 'omp');
   const autoOn = Boolean(settings.autoUpdateClis);
@@ -144,7 +182,7 @@ export function renderToolsSettingsTab({ providers = [], settings = {}, updating
           `<span class="mono-meta">${escHtml(formatRelativeTime(e.at))}</span></li>`).join('')}</ul>
       </section>`
     : '';
-  return `${autoCard}<div class="settings-tool-grid">${toolCards}</div>${logHtml}`;
+  return `${hubCard}${autoCard}<div class="settings-tool-grid">${toolCards}</div>${logHtml}`;
 }
 
 function summarizeAgentPermission(entry) {

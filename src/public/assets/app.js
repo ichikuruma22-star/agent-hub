@@ -1752,6 +1752,7 @@ function renderAboutDialog(info) {
     ['aboutLinkReleases', links.releases, 'https://github.com/ichikuruma22-star/agent-hub/releases'],
     ['aboutLinkDocs', links.docs, 'https://ichikuruma22-star.github.io/agent-hub/'],
   ]) if ($(id)) $(id).href = safeHref(u, fb);
+  setHidden('applyUpdateBtn', isTeammateSession() || info.can_self_update === false);
 }
 
 async function loadAboutInfo({ allowHealthFallback = true } = {}) {
@@ -1828,35 +1829,128 @@ function openUsageDialog() {
   loadUsageData().catch(() => {});
 }
 
-async function checkForAboutUpdates() {
-  if (state.checkingUpdates) return;
+function setHubUpdateUi(cls, text, patch = {}) {
+  state.hubUpdateState = { ...(state.hubUpdateState || {}), ...patch, cls, text };
   const statusEl = $('aboutUpdateStatus');
+  if (statusEl) {
+    statusEl.className = `about-update-status${cls ? ` ${cls}` : ''}`;
+    statusEl.textContent = text;
+  }
+  const busy = Boolean(state.checkingUpdates || state.updatingHub);
+  if ($('checkUpdatesBtn')) $('checkUpdatesBtn').disabled = busy;
+  if ($('applyUpdateBtn')) $('applyUpdateBtn').disabled = busy;
+  if ($('settingsDialog')?.open && state.settingsTab === 'tools') renderSettingsModal();
+}
+
+async function waitForHubRestartAndReload(expectedVersion) {
+  const deadline = Date.now() + 25_000;
+  await new Promise((r) => setTimeout(r, 1100));
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch('/health', { credentials: 'same-origin', cache: 'no-store' });
+      if (res.ok) {
+        const h = await res.json().catch(() => null);
+        if (h?.ok) {
+          setHubUpdateUi('is-ok', `Agent Hub restarted (${h.version ? `v${h.version}` : expectedVersion || 'ready'}) — reloading…`, { updating: false });
+          setTimeout(() => window.location.reload(), 300);
+          return true;
+        }
+      }
+    } catch {
+      /* server still restarting */
+    }
+    await new Promise((r) => setTimeout(r, 600));
+  }
+  setHubUpdateUi('is-warn', 'Update pulled from GitHub. Reload the page once Agent Hub finishes restarting.', { updating: false });
+  return false;
+}
+
+async function checkForAboutUpdates() {
+  if (state.checkingUpdates || state.updatingHub) return;
   const linkEl = $('aboutUpdateLink');
-  const setStatus = (cls, text) => { if (statusEl) { statusEl.className = `about-update-status${cls ? ` ${cls}` : ''}`; statusEl.textContent = text; } };
   state.checkingUpdates = true;
-  if ($('checkUpdatesBtn')) $('checkUpdatesBtn').disabled = true;
-  setStatus('', 'Checking GitHub Releases…');
+  setHubUpdateUi('', 'Checking GitHub for updates…', { checking: true });
   setHidden(linkEl, true);
   try {
     const res = await api('/api/about/check-update');
-    if (res?.ok && res.update_available && res.latest) {
-      setStatus('is-update', `Update available: v${res.latest}`);
-      if (linkEl) {
+    const metaPatch = {
+      checking: false,
+      install_mode: res?.install_mode || state.aboutInfo?.install_mode || '',
+      git_branch: res?.git_branch || state.aboutInfo?.git_branch || '',
+      git_head: res?.git_head || state.aboutInfo?.git_head || '',
+    };
+    if (res?.ok && res.update_available) {
+      const msg = res.release_update_available && res.latest
+        ? `Update available: v${res.latest}${res.git_update_available && res.git_remote_head ? ` (${res.git_branch || 'main'} @ ${res.git_remote_head})` : ''}`
+        : `New commits available on ${res.git_branch || 'main'} (${res.git_head || ''} → ${res.git_remote_head || 'latest'})`;
+      setHubUpdateUi('is-update', msg, metaPatch);
+      if (linkEl && res.latest) {
         linkEl.href = typeof res.release_url === 'string' && /^https:\/\/github\.com\//i.test(res.release_url) ? res.release_url : 'https://github.com/ichikuruma22-star/agent-hub/releases';
         linkEl.textContent = `View v${res.latest} release`;
         linkEl.classList.remove('hidden');
       }
     } else if (res?.ok) {
       const cur = res.current || state.serverVersion || '';
-      setStatus('is-ok', cur ? `You're up to date (v${cur})` : "You're up to date");
+      const sha = res.git_head ? ` @ ${res.git_head}` : '';
+      setHubUpdateUi('is-ok', cur ? `You're up to date (v${cur}${sha})` : "You're up to date", metaPatch);
+    } else if (res?.git_update_available) {
+      setHubUpdateUi('is-update', `New commits on ${res.git_branch || 'main'} (${res.git_head || ''} → ${res.git_remote_head || 'latest'})`, metaPatch);
     } else {
-      setStatus('is-warn', res?.error || 'Could not reach GitHub Releases (offline).');
+      setHubUpdateUi('is-warn', res?.error || 'Could not reach GitHub Releases (offline).', metaPatch);
     }
   } catch (err) {
-    setStatus('is-warn', err?.message || 'Could not reach GitHub Releases (offline).');
+    setHubUpdateUi('is-warn', err?.message || 'Could not reach GitHub Releases (offline).', { checking: false });
   } finally {
     state.checkingUpdates = false;
-    if ($('checkUpdatesBtn')) $('checkUpdatesBtn').disabled = false;
+    setHubUpdateUi(state.hubUpdateState?.cls || '', state.hubUpdateState?.text || '', { checking: false });
+  }
+}
+
+async function applyHubSelfUpdate() {
+  if (state.updatingHub || state.checkingUpdates || isTeammateSession()) return;
+  state.updatingHub = true;
+  setHubUpdateUi('', 'Backing up SQLite database and pulling update from GitHub…', { updating: true });
+  try {
+    const res = await postJson('/api/about/update', { restart: true });
+    if (res?.already_up_to_date) {
+      const ver = res.to_version || state.serverVersion || '';
+      const sha = res.to_sha ? ` @ ${res.to_sha}` : '';
+      const msg = `Already up to date${ver ? ` (v${ver}${sha})` : ''}`;
+      setHubUpdateUi('is-ok', msg, { updating: false, git_head: res.to_sha || state.hubUpdateState?.git_head || '' });
+      showToast(msg, 'success', 3500);
+      return;
+    }
+    if (res?.mode === 'git' && res.updated) {
+      const count = res.commits_pulled ? `${res.commits_pulled} commit${res.commits_pulled === 1 ? '' : 's'}` : 'latest';
+      const verLabel = res.to_version ? `v${res.to_version}` : 'latest';
+      if (res.restarting) {
+        const msg = `Pulled ${count} (${verLabel} @ ${res.to_sha || ''}) with SQLite backup — restarting Agent Hub…`;
+        setHubUpdateUi('is-ok', msg, { updating: true, git_head: res.to_sha || '' });
+        showToast(msg, 'success', 5000);
+        await waitForHubRestartAndReload(verLabel);
+      } else {
+        const msg = `Updated to ${verLabel} (${res.to_sha || ''}). Restart Agent Hub to load the new version.`;
+        setHubUpdateUi('is-ok', msg, { updating: false, git_head: res.to_sha || '' });
+        showToast(msg, 'success', 4500);
+      }
+      return;
+    }
+    if (res?.mode === 'installer' && res.updated) {
+      const msg = res.launched
+        ? `Verified SHA-256 and launched Agent Hub v${res.to_version} installer (${res.asset_name}).`
+        : `Verified SHA-256 and saved Agent Hub v${res.to_version} to ${res.installer_path}.`;
+      setHubUpdateUi('is-ok', msg, { updating: false });
+      showToast(msg, 'success', 5500);
+      return;
+    }
+    setHubUpdateUi('is-warn', res?.error || 'Update did not complete.', { updating: false });
+  } catch (err) {
+    const msg = err?.message || 'Could not update Agent Hub from GitHub.';
+    setHubUpdateUi('is-warn', msg, { updating: false });
+    showToast(msg, 'error', 5000);
+  } finally {
+    state.updatingHub = false;
+    setHubUpdateUi(state.hubUpdateState?.cls || '', state.hubUpdateState?.text || '', { updating: false });
   }
 }
 
@@ -7724,6 +7818,10 @@ function renderSettingsModal() {
       settings: data.settings || {},
       updatingProvider: state.updatingCliProvider || null,
       runnersEnabled: Boolean(state.publicConfig.runnersEnabled),
+      hubVersion: state.serverVersion || '',
+      aboutInfo: state.aboutInfo || null,
+      hubUpdateState: state.hubUpdateState || null,
+      isOwner: !isTeammateSession(),
     }),
     safety: () => renderSafetySettingsTab({
       settings: data.settings || {}, paused: snap.paused, rules: state.settingsRules || [],
@@ -7811,6 +7909,7 @@ async function openSettingsDialog(tab = 'general') {
   Object.assign(state, { settingsTab: tab || 'general', settingsLastBackup: null, webhookTestResult: null, createdInvite: null, inviteError: '' });
   renderSettingsModal();
   if (!$('settingsDialog').open) $('settingsDialog').showModal();
+  if (!state.aboutInfo) loadAboutInfo({ allowHealthFallback: false }).then(() => { if ($('settingsDialog')?.open && state.settingsTab === 'tools') renderSettingsModal(); }).catch(() => {});
   await loadSettingsData();
 }
 
@@ -7959,6 +8058,8 @@ function bindSettingsDialog() {
         showToast(res.ok ? `Loaded ${res.models.length} live models from ${pid}` : res.error || 'Could not load models', res.ok ? 'success' : 'error');
       } catch (err) { showToast(err.message, 'error'); } finally { renderSettingsModal(); }
     },
+    '[data-hub-check-update]': () => checkForAboutUpdates(),
+    '[data-hub-apply-update]': () => applyHubSelfUpdate(),
     '[data-update-cli]': async (b) => {
       const pid = b.dataset.updateCli;
       state.updatingCliProvider = pid; renderSettingsModal();
@@ -8123,6 +8224,7 @@ function bindEvents() {
   onClick('feedbackBtn', openFeedbackDialog);
   onClick('settingsAboutBtn', () => openAboutDialog());
   onClick('checkUpdatesBtn', () => checkForAboutUpdates());
+  onClick('applyUpdateBtn', () => applyHubSelfUpdate());
   onClick('copyDiagBtn', async () => {
     const info = state.aboutInfo || (await loadAboutInfo({ allowHealthFallback: false })) || { version: state.serverVersion };
     await copyToClipboard(buildAboutDiagnosticsMarkdown(info), 'Sanitized diagnostics copied');

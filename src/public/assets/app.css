@@ -383,7 +383,7 @@ svg.icon {
 .msg-footer, .screenshot-draft, .toolbar-group, .run-main .msg-head, .approval-head, .byo-actions,
 .memory-form-row, .board-tile-head, .board-pins, .scoped-token-form, .scoped-token-main,
 .board-job-head, .settings-action-row, .connect-setup-bar, .ack-receipt-bar, .radar-locks-strip,
-.mcp-inspector-toolbar, .empty-state-actions, .about-title-row, .about-update-copy,
+.mcp-inspector-toolbar, .empty-state-actions, .about-title-row, .about-update-copy, .about-update-actions,
 .snapshot-meta, .detected-clients-meta, .memory-profile-foot, .connect-chatgpt-controls,
 .remote-action-row, .browser-drawer-head-right, .onboarding-footer, .computer-use-title-row,
 .visual-modal-head-group {

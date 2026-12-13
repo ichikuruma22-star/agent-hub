@@ -1948,10 +1948,16 @@
           <span id="aboutUpdateStatus" class="about-update-status" aria-live="polite">Updates are checked only on click: zero background network calls.</span>
           <a id="aboutUpdateLink" class="about-update-link hidden" href="https://github.com/ichikuruma22-star/agent-hub/releases" target="_blank" rel="noopener noreferrer">View release</a>
         </div>
-        <button type="button" id="checkUpdatesBtn" class="btn-secondary btn-xs">
-          <span data-icon="refresh"></span>
-          <span>Check for updates</span>
-        </button>
+        <div class="about-update-actions">
+          <button type="button" id="checkUpdatesBtn" class="btn-secondary btn-xs">
+            <span data-icon="refresh"></span>
+            <span>Check for updates</span>
+          </button>
+          <button type="button" id="applyUpdateBtn" class="btn-primary btn-xs">
+            <span data-icon="download"></span>
+            <span>Update from GitHub</span>
+          </button>
+        </div>
       </div>
 
       <div class="about-footer">
