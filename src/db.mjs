@@ -3648,19 +3648,11 @@ export class HubDB {
       // Original delivery (notifications, waits, unread counts), matched on identity = (handle, instance uid):
       // - a managed instance sees only rows stamped with its own uid, so a new participant under a reused or
       //   reclaimed handle never inherits its predecessor's notifications (direct or broadcast);
-      // - a participant without a uid (external) sees rows recorded without one, plus reconstructed
-      //   pre-upgrade '*' broadcasts. Rows stamped for a managed instance never leak to a later external.
+      // - external participants have an empty uid. A reconstructed '*' proves a broadcast happened,
+      //   not who received it. Leave it in history and mention search, never in a personal inbox.
       const target = normalizeAgent(delivered_for, this.aliases);
-      const uid = this.currentInstanceUid(target);
-      if (uid) {
-        conds.push('EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND md.agent_id = ? AND md.instance_uid = ?)');
-        params.push(target, uid);
-      } else {
-        conds.push(
-          "EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND ((md.agent_id = ? AND md.instance_uid = '') OR md.agent_id = '*'))",
-        );
-        params.push(target);
-      }
+      conds.push('EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND md.agent_id = ? AND md.instance_uid = ?)');
+      params.push(target, this.currentInstanceUid(target));
       if (after_channel_cursor) {
         conds.push(`NOT EXISTS (
           SELECT 1 FROM channel_cursors cc
@@ -4181,7 +4173,7 @@ export class HubDB {
     const checkedFiles = parseStringList(files, 200)
       .map((f) => normalizeLeasePath(f))
       .filter(Boolean);
-    const active = this.listClaims({ status: 'active', workspace_id }).filter((c) => !c.expired);
+    const active = this.listClaims({ status: 'active', workspace_id });
     const conflicts = [];
 
     for (const file of checkedFiles) {
@@ -4234,7 +4226,6 @@ export class HubDB {
 
     const ready = active
       .filter((c) => {
-        if (c.expired) return false;
         if (priFilter && c.priority !== priFilter) return false;
         if (!c.depends_on.length) return true;
         const cWs = String(c.workspace_id || 'default').toLowerCase();
@@ -4395,7 +4386,7 @@ export class HubDB {
     return { ok: true, claim: this.hydrateClaim(this.db.prepare('SELECT * FROM claims WHERE id = ?').get(existing.id)) };
   }
 
-  listClaims({ status = 'active', contest = null, project = null, workspace_id = null, owner = null } = {}) {
+  listClaims({ status = 'active', contest = null, project = null, workspace_id = null, owner = null, include_expired = false } = {}) {
     const conds = [];
     const params = [];
     if (status && status !== 'all') {
@@ -4417,7 +4408,8 @@ export class HubDB {
     }
     const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const rows = this.db.prepare(`SELECT * FROM claims ${whereSql} ORDER BY updated_at DESC, id DESC`).all(...params);
-    return rows.map((r) => this.hydrateClaim(r));
+    const claims = rows.map((r) => this.hydrateClaim(r));
+    return status === 'active' && !include_expired ? claims.filter((c) => !c.expired) : claims;
   }
 
   // ---------------- Shared Ledger (Notes / Decisions / Bugs / Findings) ----------------
@@ -4969,7 +4961,7 @@ export class HubDB {
       workspaces: count('SELECT COUNT(*) AS c FROM workspaces WHERE archived = 0'),
       agents: count('SELECT COUNT(*) AS c FROM agents'),
       claims: count('SELECT COUNT(*) AS c FROM claims'),
-      active_claims: count("SELECT COUNT(*) AS c FROM claims WHERE status = 'active'"),
+      active_claims: count("SELECT COUNT(*) AS c FROM claims WHERE status = 'active' AND (julianday(expires_at) IS NULL OR julianday(expires_at) >= julianday('now'))"),
       findings: count('SELECT COUNT(*) AS c FROM findings'),
       memories: count("SELECT COUNT(*) AS c FROM agent_memory WHERE archived_at = ''"),
       secrets: count('SELECT COUNT(*) AS c FROM shared_secrets'),

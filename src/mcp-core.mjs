@@ -737,6 +737,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['active', 'done', 'released', 'blocked', 'all'], description: 'Default: active.' },
+        include_expired: { type: 'boolean', description: 'Also show expired leases when listing active claims. All history is available with status=all.' },
         project: { type: 'string', description: 'Filter by project (alias: contest).' },
         contest: { type: 'string', description: 'Alias for project.' },
         owner: { type: 'string' },
@@ -3037,6 +3038,7 @@ export async function executeTool(runtime, toolName, args = {}, defaultAgent = '
       return {
         claims: db.listClaims({
           status: args.status || 'active',
+          include_expired: args.include_expired === true,
           contest: args.contest || null,
           project: args.project || null,
           workspace_id: args.workspace_id || null,

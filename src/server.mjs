@@ -6643,7 +6643,8 @@ export function createHubServer(options = {}) {
             ? runner.store.listApprovals({ status: 'pending', limit: 100 })
             : [];
 
-        const activeClaims = db.listClaims({ status: 'active' });
+        // Include lapsed leases here so their owners can find and renew them.
+        const activeClaims = db.listClaims({ status: 'active', include_expired: true });
         const claimsByOwner = new Map();
         for (const c of activeClaims) {
           if (!c.owner) continue;
@@ -8124,6 +8125,7 @@ export function createHubServer(options = {}) {
       if (req.method === 'GET' && pathname === '/api/claims') {
         const claims = db.listClaims({
           status: urlObj.searchParams.get('status') || 'active',
+          include_expired: urlObj.searchParams.get('include_expired') !== 'false',
           contest: urlObj.searchParams.get('contest') || null,
           project: urlObj.searchParams.get('project') || null,
           workspace_id: urlObj.searchParams.get('workspace_id') || null,
