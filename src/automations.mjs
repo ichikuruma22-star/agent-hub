@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { execGit, normPathCompare, readTextSafe, statusError } from './git.mjs';
 import { buildChildEnv, killTree, resolveCommand } from './runners/env.mjs';
 import { protectedReason } from './runners/protected.mjs';
@@ -527,6 +528,7 @@ const minuteStamp = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(
 /** Create the Automations & Deterministic Local Hooks Engine (cron, file_watch, hooks, manual). */
 export function createAutomationEngine({
   listAutomations = () => [],
+  getAutomation = null,
   recordRun = () => {},
   onDispatch = async () => ({ ok: true }),
   onHookLog = () => {},
@@ -538,7 +540,7 @@ export function createAutomationEngine({
 } = {}) {
   const inFlight = new Set(), lastCronMinute = new Map(), lastWatchFiredAt = new Map();
   const watchers = new Map(), activeTimers = new Set(), pendingSleeps = new Set();
-  let cronTimer = null, closed = false;
+  let cronTimer = null, closed = false, reloadVersion = 0;
 
   const safeCall = async (fn, ...args) => { try { return await fn(...args); } catch { return undefined; } };
   const clearTracked = (t) => { if (t) { clearTimeout(t); activeTimers.delete(t); } };
@@ -548,18 +550,24 @@ export function createAutomationEngine({
     activeTimers.add(t);
     return t;
   };
-  const fetchAutomations = async () => {
-    try { const list = await listAutomations(); return Array.isArray(list) ? list.map(normalizeAutomation).filter(Boolean) : []; }
-    catch { return []; }
+  const fetchAutomations = async (fallback = []) => {
+    try { const list = await listAutomations(); return Array.isArray(list) ? list.map(normalizeAutomation).filter(Boolean) : fallback; }
+    catch { return fallback; }
   };
 
-  async function executeWithRetries(auto, context) {
+  async function executeWithRetries(auto, context, watch) {
     const runId = `auto-run-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
     const startedMs = Date.now(), startedAt = new Date(startedMs).toISOString(), maxAttempts = 1 + auto.maxRetries;
     let attempts = 0, lastError = '', result = null, ok = false;
 
+    const watchChanged = () => watch && (watchers.get(auto.id) !== watch || watch.automation !== auto);
+    if (watch) context.assertWatchCurrent = () => {
+      if (watchChanged()) throw new Error('File watcher changed during dispatch');
+    };
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (watchChanged()) return;
       if (closed) { lastError = 'Automation engine shut down'; break; }
+      if (watch && attempt > 1 && (!await refreshWatcher(watch) || watchChanged())) return;
       attempts = attempt;
       try {
         if (auto.actionKind === 'command' && auto.command) {
@@ -575,12 +583,19 @@ export function createAutomationEngine({
         ok = false;
         lastError = err?.message || String(err);
       }
+      if (watchChanged()) return;
       if (ok) break;
       if (attempt < maxAttempts && !closed) {
         await new Promise((resolve) => {
-          const done = () => { pendingSleeps.delete(done); resolve(); };
+          const done = () => {
+            if (watch) watch.wakeRetry = null;
+            clearTracked(timer);
+            pendingSleeps.delete(done);
+            resolve();
+          };
+          if (watch) watch.wakeRetry = done;
           pendingSleeps.add(done);
-          trackTimeout(done, Math.min(30_000, retryDelayMs * attempt), { unref: false });
+          const timer = trackTimeout(done, Math.min(30_000, retryDelayMs * attempt), { unref: false });
         });
       }
     }
@@ -597,12 +612,13 @@ export function createAutomationEngine({
     return entry;
   }
 
-  async function runGuarded(auto, context) {
+  async function runGuarded(auto, context, watch = null) {
     if (closed) return { ok: false, skipped: true, reason: 'closed' };
     if (inFlight.has(auto.id)) return { ok: false, skipped: true, reason: 'already_running', automationId: auto.id };
     inFlight.add(auto.id);
     try {
-      const run = await executeWithRetries(auto, context);
+      const run = await executeWithRetries(auto, context, watch);
+      if (!run) return { ok: false, skipped: true, reason: 'watch_changed' };
       return { ok: run.ok, skipped: false, run };
     } finally {
       inFlight.delete(auto.id);
@@ -639,6 +655,8 @@ export function createAutomationEngine({
     const state = watchers.get(id);
     if (!state) return;
     clearTracked(state.debounceTimer);
+    state.wakeRetry?.();
+    lastWatchFiredAt.delete(id);
     try { state.watcher.close(); } catch { /* ignore */ }
     watchers.delete(id);
   }
@@ -656,17 +674,16 @@ export function createAutomationEngine({
         if (state?.watcher !== watcher) return;
         state.pendingFiles.add(relPosix);
         clearTracked(state.debounceTimer);
-        state.debounceTimer = trackTimeout(() => {
+        state.debounceTimer = trackTimeout(async () => {
           state.debounceTimer = null;
-          if (closed) return;
           const files = [...state.pendingFiles];
           state.pendingFiles.clear();
-          if (!files.length) return;
+          if (!files.length || !await refreshWatcher(state) || watchers.get(auto.id) !== state) return;
           const nowMs = Date.now(), lastFired = lastWatchFiredAt.get(auto.id) || 0;
           // Guard against backward wall-clock jumps (CE-10): treat negative delta as cooldown elapsed.
           if (auto.cooldownMs > 0 && nowMs >= lastFired && nowMs - lastFired < auto.cooldownMs) return;
           lastWatchFiredAt.set(auto.id, nowMs);
-          runGuarded(state.automation, { trigger: 'file_watch', cwd: watchRoot, files }).catch(() => {});
+          runGuarded(state.automation, { trigger: 'file_watch', cwd: watchRoot, files }, state).catch(() => {});
         }, auto.debounceMs);
       });
       watcher.on('error', () => { /* non-fatal watcher error */ });
@@ -677,21 +694,53 @@ export function createAutomationEngine({
     });
   }
 
+  function reconcileWatcher(id, auto) {
+    if (!auto?.enabled || auto.triggerKind !== 'file_watch' || !auto.watchCwd) {
+      closeWatcher(id);
+      return;
+    }
+    const existing = watchers.get(id);
+    if (existing && existing.cwd === path.resolve(auto.watchCwd) && existing.glob === JSON.stringify(auto.watchGlob)
+        && existing.debounceMs === auto.debounceMs && existing.cooldownMs === auto.cooldownMs) {
+      // Preserve pending files and unrelated retries. A changed action invalidates only its old retry.
+      if (!isDeepStrictEqual(existing.automation.raw, auto.raw)) {
+        existing.automation = auto;
+        existing.wakeRetry?.();
+      }
+      return;
+    }
+    closeWatcher(id);
+    attachWatcher(auto);
+  }
+
+  // A parent can change between the filesystem event and dispatch, even without a route reload.
+  async function refreshWatcher(state) {
+    const before = state.automation;
+    const { id } = before;
+    if (watchers.get(id) !== state) return false;
+    let auto;
+    try {
+      auto = getAutomation
+        ? normalizeAutomation(await getAutomation(id))
+        : (await listAutomations()).map(normalizeAutomation).find((row) => row?.id === id);
+    } catch {
+      // A failed lookup cannot authorize dispatch, but does not prove the rule was removed.
+      return false;
+    }
+    if (watchers.get(id) === state && state.automation === before) reconcileWatcher(id, auto);
+    return watchers.get(id) === state;
+  }
+
   async function reload() {
     if (closed) return { ok: false, watchers: 0 };
+    const version = ++reloadVersion;
+    const rows = await fetchAutomations(null);
+    if (!rows || closed || version !== reloadVersion) return { ok: false, watchers: watchers.size };
     const desiredIds = new Set();
-    for (const auto of await fetchAutomations()) {
-      if (!auto.enabled || auto.triggerKind !== 'file_watch' || !auto.watchCwd) continue;
+    for (const auto of rows) {
+      if (auto.triggerKind !== 'file_watch') continue;
       desiredIds.add(auto.id);
-      const watchRoot = path.resolve(auto.watchCwd), globSig = JSON.stringify(auto.watchGlob);
-      const existing = watchers.get(auto.id);
-      if (existing && existing.cwd === watchRoot && existing.glob === globSig && existing.debounceMs === auto.debounceMs && existing.cooldownMs === auto.cooldownMs) {
-        // Keep pending file changes, but dispatch the latest saved action when the timer fires.
-        existing.automation = auto;
-        continue;
-      }
-      if (existing) closeWatcher(auto.id);
-      attachWatcher(auto);
+      reconcileWatcher(auto.id, auto);
     }
     for (const id of [...watchers.keys()]) if (!desiredIds.has(id)) closeWatcher(id);
     return { ok: true, watchers: watchers.size };

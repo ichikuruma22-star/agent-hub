@@ -889,6 +889,141 @@ test('A file watcher dispatches the saved action after an edit with unchanged wa
   assert.equal(dispatched.length, 2);
 });
 
+async function setupFileWatcher(t, onDispatch) {
+  const db = new HubDB(':memory:');
+  const handles = [];
+  t.mock.method(nodeFs, 'watch', (root, _options, notify) => {
+    const handle = { root, notify, closed: false, on() {}, close() { this.closed = true; } };
+    handles.push(handle);
+    return handle;
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  db.createWorkspace({ id: 'red', name: 'Red', cwd: path.resolve('first') });
+  db.ensureChannel('files', '', 'human', { workspace_id: 'red' });
+  const rule = db.createAutomation({
+    channel: 'red__files',
+    workspace_id: 'red', name: 'Review', trigger_type: 'file_watch', watch_glob: '**/*.js',
+    action_type: 'agent', prompt: 'Review the change', max_retries: 1,
+  });
+  const engine = createAutomationEngine({
+    autoStart: false,
+    listAutomations: () => db.listAutomations(),
+    getAutomation: (id) => db.getAutomation(id),
+    recordRun: (entry) => db.recordAutomationRun(entry),
+    onDispatch,
+  });
+  t.after(async () => { await engine.shutdown(); db.close(); });
+  await engine.reload();
+  const advance = async (ms = 400) => {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  return { db, engine, handles, rule, advance };
+}
+
+test('moving a project drops pending and late events from its previous folder', async (t) => {
+  const sent = [];
+  const { db, engine, handles, advance } = await setupFileWatcher(t, (_, ctx) => sent.push([ctx.cwd, ctx.files]));
+  handles[0].notify('change', 'old.js');
+  db.updateWorkspace('red', { cwd: path.resolve('second') });
+  await engine.reload();
+  assert.equal(handles[0].closed, true);
+  handles[0].notify('change', 'late.js');
+  handles[1].notify('change', 'new.js');
+  await advance();
+  assert.deepEqual(sent, [[path.resolve('second'), ['new.js']]]);
+  db.updateWorkspace('red', { cwd: '' });
+  await engine.reload();
+  assert.equal(engine.getStatus().watcherCount, 0);
+});
+
+test('renaming a channel redirects pending files and deletion disables the saved watcher', async (t) => {
+  const sent = [];
+  const { db, engine, handles, rule, advance } = await setupFileWatcher(t, (auto) => sent.push(auto.channel));
+  handles[0].notify('change', 'pending.js');
+  db.renameChannel(rule.channel, 'review');
+  await engine.reload();
+  await advance();
+  assert.deepEqual(sent, ['red__review']);
+  assert.equal(handles.length, 1);
+  db.deleteChannel('red__review');
+  await engine.reload();
+  assert.equal(db.getAutomation(rule.id).enabled, false);
+  assert.equal(handles[0].closed, true);
+  assert.equal(engine.getStatus().watcherCount, 0);
+});
+
+test('a deleted project cannot dispatch even before an explicit reload', async (t) => {
+  const sent = [];
+  const { db, engine, handles, advance } = await setupFileWatcher(t, (auto) => sent.push(auto));
+  db.deleteWorkspace('red');
+  handles[0].notify('change', 'late.js');
+  await advance();
+  assert.deepEqual(sent, []);
+  assert.equal(engine.getStatus().watcherCount, 0);
+});
+
+test('project deletion releases a sleeping retry without recreating its run history', async (t) => {
+  const sent = [];
+  const { db, engine, handles, advance } = await setupFileWatcher(t, (auto) => {
+    sent.push(auto.channel);
+    return { ok: false };
+  });
+  handles[0].notify('change', 'retry.js');
+  await advance();
+  await engine.reload();
+  assert.equal(engine.getStatus().inFlight.length, 1);
+  db.deleteWorkspace('red');
+  await engine.reload();
+  await advance(0);
+  assert.deepEqual(engine.getStatus().inFlight, []);
+  await advance(1000);
+  assert.deepEqual(sent, ['red__files']);
+  assert.deepEqual(db.listAutomationRuns(), []);
+});
+
+test('a temporary lookup failure skips dispatch but leaves the watcher available', async (t) => {
+  const sent = [];
+  const { db, engine, handles, advance } = await setupFileWatcher(t, (_, ctx) => sent.push(ctx.files));
+  t.mock.method(db, 'listAutomations', () => { throw new Error('Busy'); }, { times: 1 });
+  assert.equal((await engine.reload()).ok, false);
+  t.mock.method(db, 'getAutomation', () => { throw new Error('Busy'); }, { times: 1 });
+  handles[0].notify('change', 'first.js');
+  await advance();
+  assert.deepEqual(sent, []);
+  assert.equal(handles[0].closed, false);
+  handles[0].notify('change', 'second.js');
+  await advance();
+  assert.deepEqual(sent, [['second.js']]);
+});
+
+test('an unrelated reload preserves a valid watcher retry', async (t) => {
+  const attempts = [];
+  const { engine, handles, advance } = await setupFileWatcher(t, (_, ctx) => {
+    attempts.push(ctx.attempt);
+    return { ok: ctx.attempt === 2 };
+  });
+  handles[0].notify('change', 'retry.js');
+  await advance();
+  await engine.reload();
+  await advance(1000);
+  assert.deepEqual(attempts, [1, 2]);
+});
+
+test('a late reload cannot reinstall a watcher after deletion', async (t) => {
+  const { db, engine, handles } = await setupFileWatcher(t, () => {});
+  const snapshot = db.listAutomations();
+  const pending = Promise.withResolvers();
+  t.mock.method(db, 'listAutomations', () => pending.promise, { times: 1 });
+  const older = engine.reload();
+  db.deleteWorkspace('red');
+  await engine.reload();
+  pending.resolve(snapshot);
+  await older;
+  assert.equal(handles.length, 1);
+  assert.equal(engine.getStatus().watcherCount, 0);
+});
+
 test('automations engine: cron ticks, overlap guard, retries, debounced file_watch & deterministic hooks', async (t) => {
   const watchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ahub-v3-watch-'));
   const runs = [];
