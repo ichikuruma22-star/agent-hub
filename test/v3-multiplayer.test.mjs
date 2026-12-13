@@ -12,6 +12,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { HubDB, SOUL_PROFILE_CHAR_CAP } from '../src/db.mjs';
+import { Keychain, memoryBackend } from '../src/runners/keychain.mjs';
 import { createHubServer } from '../src/server.mjs';
 
 function mkTmp(prefix = 'ahub-v35-') {
@@ -158,6 +159,7 @@ async function startTestHub(extraOpts = {}) {
     runnerSessionFactory: extraOpts.runnerSessionFactory || null,
     autoWakeEnabled: false,
     seed: extraOpts.seed ?? true,
+    secretKeychain: new Keychain({ backend: memoryBackend() }),
     ...extraOpts,
   });
   const info = await hub.listen();
