@@ -88,6 +88,46 @@ test('DB migration upgrades legacy v4202 database cleanly and enforces sub-threa
   assert.equal(forked.channel.parent_channel, 'general');
 });
 
+test('DB merge-back and Tidy enforce workspace and full ancestry before writes', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  db.ensureChannel('general');
+  db.createWorkspace({ id: 'other', name: 'Other' });
+  db.ensureChannel('branch', '', 'human', { parent_channel: 'general' });
+  let parent = 'branch';
+  for (let i = 0; i < 20; i++) {
+    parent = db.ensureChannel(`part-${i}`, '', 'human', { parent_channel: parent }).name;
+  }
+  const before = db.getChannel('branch');
+  for (const targetChannel of ['branch', 'part-0', parent, 'other__general', 'missing']) {
+    assert.throws(() => db.prepareChannelMergeBack('branch', { targetChannel }), { status: targetChannel === 'missing' ? 404 : 400 });
+    assert.throws(() => db.completeChannelMergeBack('branch', { targetChannel }), { status: targetChannel === 'missing' ? 404 : 400 });
+  }
+  const result = db.tidyChannels({
+    parent_channel: parent, archive_empty: true,
+    archive_channels: ['branch', parent], move_to_temp: ['branch'],
+  });
+  assert.deepEqual(result.archived, []);
+  assert.deepEqual(result.moved_to_temp, []);
+  assert.deepEqual(result.archived_empty, []);
+  assert.equal(result.skipped.length, 3);
+  assert.deepEqual(db.getChannel('branch'), before);
+  assert.equal(db.getChannel(parent).archived, false);
+  assert.equal(db.getChannel('part-0').parent_channel, 'branch');
+
+  const overflow = db.tidyChannels({ move_to_temp: [...Array(100).fill('missing'), 'branch', parent] });
+  assert.equal(overflow.skipped.length, 101);
+  assert.equal(overflow.skipped.at(-1).count, 2);
+  assert.deepEqual(overflow.moved_to_temp, []);
+
+  // A nested source can still move its children up to a safe ancestor.
+  const prep = db.prepareChannelMergeBack('part-1');
+  assert.equal(prep.target.name, 'part-0');
+  db.completeChannelMergeBack('part-1', { targetChannel: prep.target.name });
+  assert.equal(db.getChannel('part-2').parent_channel, 'part-0');
+  assert.equal(db.getChannel('part-1').archived, true);
+});
+
 test('HTTP API: temp sub-threads, pull-back merge (blind-safe & redacted), and bulk tidy', async (t) => {
   const dir = tempDir('ahub-sub-http-');
   const token = `subthread-owner-${crypto.randomUUID()}`;
@@ -145,6 +185,13 @@ test('HTTP API: temp sub-threads, pull-back merge (blind-safe & redacted), and b
   assert.equal(grandChild.status, 201);
   assert.equal(grandChild.json.channel.kind, 'temp');
   assert.equal(grandChild.json.channel.parent_channel, 'storm-run');
+
+  const seq = hub.db.getLatestSeq();
+  const invalid = await req('POST', '/api/channels/storm-run/merge-back', { target_channel: 'storm-sub' });
+  assert.equal(invalid.status, 400);
+  assert.equal(hub.db.getLatestSeq(), seq);
+  assert.equal(hub.db.getChannel('storm-run').archived, false);
+  assert.equal(hub.db.getChannel('storm-sub').parent_channel, 'storm-run');
 
   // Post a normal message containing a secret token + a real sealed blind-compare round reply (must NEVER leak into summary!)
   await req('POST', '/api/messages', {
@@ -223,6 +270,33 @@ test('HTTP API: temp sub-threads, pull-back merge (blind-safe & redacted), and b
   assert.equal(hub.db.getChannel('side-task').parent_channel, 'general');
   assert.equal(hub.db.getChannel('old-check').archived, true);
   assert.equal(hub.db.getChannel('old-check').merged_into, 'general');
+
+  hub.db.createWorkspace({ id: 'other', name: 'Other' });
+  hub.db.ensureChannel('side-task', '', 'human', { workspace_id: 'other' });
+  const baseline = hub.db.getLatestSeq();
+  const mixed = await req('POST', '/api/channels/tidy', {
+    workspace_id: 'default',
+    merge_back_channels: ['other__side-task', 'side-task', 'side-task', 'missing'],
+    archive_channels: ['other__side-task'],
+    move_to_temp: ['other__side-task'],
+  });
+  assert.equal(mixed.status, 200);
+  assert.equal(mixed.json.ok, false);
+  assert.deepEqual(mixed.json.merged_back.map((item) => item.source), ['side-task']);
+  assert.deepEqual(mixed.json.skipped.map((item) => item.source),
+    ['other__side-task', 'side-task', 'missing', 'other__side-task', 'other__side-task']);
+  assert.equal(hub.db.getLatestSeq(), baseline + 1);
+  assert.equal(hub.db.getChannel('other__side-task').archived, false);
+  assert.equal(hub.db.getChannel('other__side-task').merged_into, '');
+
+  const local = await req('POST', '/api/channels/tidy', {
+    workspace_id: 'other', merge_back_channels: ['side-task', 'other__side-task'], archive: false,
+  });
+  assert.deepEqual(local.json.merged_back.map((item) => item.source), ['other__side-task']);
+  assert.equal(local.json.merged_back[0].target, 'other__general');
+  assert.equal(local.json.skipped.length, 1);
+  assert.equal(hub.db.getLatestSeq(), baseline + 2);
+  assert.equal(hub.db.getChannel('other__side-task').archived, false);
 });
 
 test('MCP hub_channels preserves 45 tools, defaults AI-created channels to temp sub-threads, and supports merge_back', async (t) => {
@@ -270,6 +344,17 @@ test('MCP hub_channels preserves 45 tools, defaults AI-created channels to temp 
   }, 'codex');
   assert.equal(aiMain.created.kind, 'main');
   assert.equal(aiMain.created.parent_channel, '');
+
+  db.ensureChannel('nested', '', 'codex', { parent_channel: 'desktop-check' });
+  const before = events.length;
+  for (const keep_open of [false, true]) {
+    await assert.rejects(executeTool(runtime, 'hub_channels', {
+      agent: 'codex', merge_back: 'desktop-check', target_channel: 'nested', keep_open,
+    }, 'codex'), /Circular parent/);
+  }
+  assert.equal(events.length, before);
+  assert.equal(db.getChannel('desktop-check').archived, false);
+  assert.equal(db.getChannel('nested').parent_channel, 'desktop-check');
 
   // Post work in temp room then pull back via MCP merge_back
   await executeTool(runtime, 'hub_post', {

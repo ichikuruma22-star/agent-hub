@@ -2100,10 +2100,10 @@ function createOwnedHubServer(options, config, roomLock) {
     return channels;
   };
   const mergeBackChannel = (sourceName, {
-    targetChannel = '', summary = '', sender = config.defaultHuman,
+    targetChannel = '', summary = '', workspaceId, sender = config.defaultHuman,
     archive = true, wake = false, actor = 'human', boundAgent = '',
   } = {}) => {
-    const prep = db.prepareChannelMergeBack(sourceName, { targetChannel, summary });
+    const prep = db.prepareChannelMergeBack(sourceName, { targetChannel, summary, workspaceId });
     if (boundAgent) {
       db.assertAgentAllowed(boundAgent, prep.source.name);
       db.assertAgentAllowed(boundAgent, prep.target.name);
@@ -4481,32 +4481,17 @@ function createOwnedHubServer(options, config, roomLock) {
     },
     'POST /api/channels/tidy': withOwner(ownerApi('Tidying channels'), async (c) => {
       const body = await readJsonObject(c.req, { optional: true });
-      const wsId = body.workspace_id ? String(body.workspace_id).trim().toLowerCase() : 'default';
-      const parentChannel = body.parent_channel ? String(body.parent_channel).trim() : '';
-      const mergedBack = [];
-      const toMerge = Array.isArray(body.merge_back_channels) ? body.merge_back_channels.slice(0, 20) : [];
-      for (const rawName of toMerge) {
-        const name = String(rawName || '').trim();
-        if (!name) continue;
-        try {
-          const res = mergeBackChannel(name, {
-            targetChannel: parentChannel,
-            sender: config.defaultHuman,
-            archive: body.archive !== false,
-            wake: false,
-            actor: c.actor === 'human' ? 'human' : 'api',
-          });
-          mergedBack.push({ source: res.source?.name || name, target: res.target, seq: res.message?.seq || null });
-        } catch { /* skip missing or protected channel */ }
-      }
-      const tidy = db.tidyChannels({
-        workspace_id: wsId,
-        archive_empty: Boolean(body.archive_empty),
-        move_to_temp: Array.isArray(body.move_to_temp) ? body.move_to_temp : [],
-        archive_channels: Array.isArray(body.archive_channels) ? body.archive_channels : [],
-        parent_channel: parentChannel,
+      const tidy = db.tidyChannels(body, (name, targetChannel, workspaceId) => {
+        const res = mergeBackChannel(name, {
+          targetChannel, workspaceId,
+          sender: config.defaultHuman,
+          archive: body.archive !== false,
+          wake: false,
+          actor: c.actor === 'human' ? 'human' : 'api',
+        });
+        return { source: res.source.name, target: res.target, seq: res.message.seq };
       });
-      return { ok: true, ...tidy, merged_back: mergedBack, channels: broadcastChannels() };
+      return { ok: !tidy.skipped.length, ...tidy, channels: broadcastChannels() };
     }),
 
     'GET /api/threads': withOwner('Only the owner can browse threads across rooms', (c) => {
