@@ -1,6 +1,4 @@
-// Zero-dependency native Chrome DevTools Protocol (CDP) browser engine for Agent Hub.
-// Uses Node >= 22.13 built-ins only (node:child_process, node:fs, node:net, node:os, node:path, global WebSocket & fetch).
-
+// Zero-dependency native Chrome DevTools Protocol (CDP) browser engine (Node >= 22.13 built-ins only).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -11,216 +9,122 @@ import { statusError } from './db.mjs';
 import { killTree } from './runners/env.mjs';
 import { redactSecrets } from './runners/schema.mjs';
 
-const ALLOWED_BROWSER_BASENAME_RE =
-  /^(chrome|msedge|chromium|chromium-browser|brave|brave-browser|google-chrome)(\.exe)?$/i;
-
+const ALLOWED_BROWSER_BASENAME_RE = /^(chrome|msedge|chromium|chromium-browser|brave|brave-browser|google-chrome)(\.exe)?$/i;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
-const MAX_URL_LENGTH = 2048;
+const BLOCKED_HOSTS = new Set([
+  '0.0.0.0', '::', '0:0:0:0:0:0:0:0', '::ffff:0:0', '::ffff:0.0.0.0', '0:0:0:0:0:ffff:0:0',
+  'metadata.google.internal', 'metadata.goog',
+]);
+const BLOCKED_HOST_PATTERNS = [/^(?:::ffff:)?169\.254\./i, /^(?:::ffff:|0:0:0:0:0:ffff:)a9fe:/i, /^fe[89ab][0-9a-f]:/i];
+const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
 const MAX_CONSOLE_ENTRIES = 200;
 const MAX_NETWORK_ERRORS = 100;
 const MAX_REQUEST_URLS = 500;
-const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
+const MAX_URL_LENGTH = 2048;
 
-function isRegularFile(filePath) {
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
+const PLATFORM_BROWSERS = {
+  win32: [
+    ['Google/Chrome/Application/chrome.exe', 'Chrome'],
+    ['Microsoft/Edge/Application/msedge.exe', 'Edge'],
+    ['BraveSoftware/Brave-Browser/Application/brave.exe', 'Brave'],
+    ['Chromium/Application/chrome.exe', 'Chromium'],
+  ],
+  darwin: [
+    ['Google Chrome.app/Contents/MacOS/Google Chrome', 'Chrome'],
+    ['Microsoft Edge.app/Contents/MacOS/Microsoft Edge', 'Edge'],
+    ['Brave Browser.app/Contents/MacOS/Brave Browser', 'Brave'],
+    ['Chromium.app/Contents/MacOS/Chromium', 'Chromium'],
+  ],
+  linux: [
+    ['/usr/bin/google-chrome', 'Chrome'], ['/usr/bin/google-chrome-stable', 'Chrome'],
+    ['/usr/bin/chromium', 'Chromium'], ['/usr/bin/chromium-browser', 'Chromium'],
+    ['/usr/bin/microsoft-edge', 'Edge'], ['/usr/bin/microsoft-edge-stable', 'Edge'],
+    ['/usr/bin/brave-browser', 'Brave'], ['/snap/bin/chromium', 'Chromium'],
+    ['/usr/local/bin/google-chrome', 'Chrome'], ['/usr/local/bin/chromium', 'Chromium'],
+  ],
+};
+
+const CHROME_LAUNCH_FLAGS = [
+  '--headless=new', '--remote-debugging-address=127.0.0.1', '--no-first-run', '--no-default-browser-check',
+  '--disable-background-networking', '--disable-sync', '--metrics-recording-only',
+  '--disable-default-apps', '--disable-extensions', '--mute-audio',
+];
+
+const isRegularFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const rmDirSafe = (dir) => { if (dir) { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch { /* ignore */ } } };
+const clampInt = (val, min, max, fallback) => (Number.isFinite(Number(val)) ? Math.max(min, Math.min(max, Math.round(Number(val)))) : fallback);
+const delay = (ms) => new Promise((r) => { setTimeout(r, ms).unref?.(); });
+const stripIpv6Brackets = (host) => (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host);
+const isLoopbackHost = (host) => host === 'localhost' || host === '127.0.0.1' || host === '::1';
+const isBlockedBrowserHost = (host) => !host || BLOCKED_HOSTS.has(host) || BLOCKED_HOST_PATTERNS.some((re) => re.test(host));
 
 function browserNameFromBasename(base) {
   const lower = String(base || '').toLowerCase();
   if (lower.includes('edge')) return 'Edge';
   if (lower.includes('brave')) return 'Brave';
-  if (lower.includes('chromium')) return 'Chromium';
-  return 'Chrome';
-}
-
-function clampInt(value, min, max, fallback) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n)));
-}
-
-function delay(ms) {
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms);
-    t.unref?.();
-  });
+  return lower.includes('chromium') ? 'Chromium' : 'Chrome';
 }
 
 function pushRing(arr, item, max) {
   arr.push(item);
-  if (arr.length > max) {
-    arr.splice(0, arr.length - max);
-  }
+  if (arr.length > max) arr.splice(0, arr.length - max);
 }
 
-/**
- * Locate an allowlisted local Chromium/Chrome/Edge/Brave binary without ever executing arbitrary user strings.
- * Honors AGENT_HUB_BROWSER_PATH only when it resolves to an existing regular file whose basename matches
- * an allowlisted Chromium-family executable name (checked on both path and realpath).
- */
 export function findBrowserBinary(env = process.env, platform = process.platform) {
   const customRaw = typeof env?.AGENT_HUB_BROWSER_PATH === 'string' ? env.AGENT_HUB_BROWSER_PATH.trim() : '';
   if (customRaw && !CONTROL_CHARS_RE.test(customRaw) && customRaw.length <= 1024) {
     const resolved = path.resolve(customRaw);
-    const base = path.basename(resolved);
-    if (ALLOWED_BROWSER_BASENAME_RE.test(base) && isRegularFile(resolved)) {
-      let real = resolved;
-      try {
-        real = fs.realpathSync(resolved);
-      } catch {
-        real = '';
-      }
+    if (ALLOWED_BROWSER_BASENAME_RE.test(path.basename(resolved)) && isRegularFile(resolved)) {
+      let real = '';
+      try { real = fs.realpathSync(resolved); } catch { real = ''; }
       if (real && isRegularFile(real) && ALLOWED_BROWSER_BASENAME_RE.test(path.basename(real))) {
         return { path: real, name: browserNameFromBasename(path.basename(real)) };
       }
     }
   }
-
   const candidates = [];
-  if (platform === 'win32') {
-    const pf = env?.ProgramFiles || 'C:\\Program Files';
-    const pf86 = env?.['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-    const localAppData = env?.LOCALAPPDATA || '';
-    const roots = [pf, pf86, localAppData].filter(Boolean);
-    const rels = [
-      { rel: path.join('Google', 'Chrome', 'Application', 'chrome.exe'), name: 'Chrome' },
-      { rel: path.join('Microsoft', 'Edge', 'Application', 'msedge.exe'), name: 'Edge' },
-      { rel: path.join('BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'), name: 'Brave' },
-      { rel: path.join('Chromium', 'Application', 'chrome.exe'), name: 'Chromium' },
-    ];
-    for (const entry of rels) {
-      for (const root of roots) {
-        candidates.push({ path: path.join(root, entry.rel), name: entry.name });
-      }
-    }
-  } else if (platform === 'darwin') {
+  if (platform === 'win32' || platform === 'darwin') {
     const home = env?.HOME || os.homedir();
-    const appRoots = ['/Applications', home ? path.join(home, 'Applications') : ''].filter(Boolean);
-    const rels = [
-      { rel: path.join('Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'), name: 'Chrome' },
-      { rel: path.join('Microsoft Edge.app', 'Contents', 'MacOS', 'Microsoft Edge'), name: 'Edge' },
-      { rel: path.join('Brave Browser.app', 'Contents', 'MacOS', 'Brave Browser'), name: 'Brave' },
-      { rel: path.join('Chromium.app', 'Contents', 'MacOS', 'Chromium'), name: 'Chromium' },
-    ];
-    for (const entry of rels) {
-      for (const root of appRoots) {
-        candidates.push({ path: path.join(root, entry.rel), name: entry.name });
-      }
+    const roots = (platform === 'win32'
+      ? [env?.ProgramFiles || 'C:\\Program Files', env?.['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', env?.LOCALAPPDATA || '']
+      : ['/Applications', home ? path.join(home, 'Applications') : '']
+    ).filter(Boolean);
+    for (const [rel, name] of PLATFORM_BROWSERS[platform]) {
+      const normRel = path.join(...rel.split('/'));
+      for (const root of roots) candidates.push([path.join(root, normRel), name]);
     }
   } else {
-    candidates.push(
-      { path: '/usr/bin/google-chrome', name: 'Chrome' },
-      { path: '/usr/bin/google-chrome-stable', name: 'Chrome' },
-      { path: '/usr/bin/chromium', name: 'Chromium' },
-      { path: '/usr/bin/chromium-browser', name: 'Chromium' },
-      { path: '/usr/bin/microsoft-edge', name: 'Edge' },
-      { path: '/usr/bin/microsoft-edge-stable', name: 'Edge' },
-      { path: '/usr/bin/brave-browser', name: 'Brave' },
-      { path: '/snap/bin/chromium', name: 'Chromium' },
-      { path: '/usr/local/bin/google-chrome', name: 'Chrome' },
-      { path: '/usr/local/bin/chromium', name: 'Chromium' },
-    );
+    candidates.push(...PLATFORM_BROWSERS.linux);
   }
-
-  for (const cand of candidates) {
-    if (isRegularFile(cand.path)) {
-      return { path: cand.path, name: cand.name };
-    }
-  }
-  return null;
+  const match = candidates.find(([candPath]) => isRegularFile(candPath));
+  return match ? { path: match[0], name: match[1] } : null;
 }
 
-function stripIpv6Brackets(host) {
-  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-}
-
-function isBlockedBrowserHost(bareHost) {
-  if (!bareHost) return true;
-  if (
-    bareHost === '0.0.0.0' ||
-    bareHost === '::' ||
-    bareHost === '0:0:0:0:0:0:0:0' ||
-    bareHost === '::ffff:0:0' ||
-    bareHost === '::ffff:0.0.0.0' ||
-    bareHost === '0:0:0:0:0:ffff:0:0'
-  ) {
-    return true;
-  }
-  if (/^169\.254\./.test(bareHost)) return true;
-  if (/^::ffff:169\.254\./i.test(bareHost)) return true;
-  if (/^(?:::ffff:|0:0:0:0:0:ffff:)a9fe:/i.test(bareHost)) return true;
-  // IPv6 link-local fe80::/10 (fe80: .. febf:)
-  if (/^fe[89ab][0-9a-f]:/i.test(bareHost)) return true;
-  // Common cloud metadata hostnames
-  if (bareHost === 'metadata.google.internal' || bareHost === 'metadata.goog') return true;
-  return false;
-}
-
-function isLoopbackHost(bareHost) {
-  return bareHost === 'localhost' || bareHost === '127.0.0.1' || bareHost === '::1';
-}
-
-/**
- * Validate and normalize a browser navigation URL.
- * Strictly requires http(s), blocks credentials/control chars/dangerous schemes, blocks unspecified and
- * link-local/cloud-metadata addresses even when allowRemote=true, and strictly requires loopback unless allowRemote=true.
- */
 export function validateBrowserUrl(rawUrl, { allowRemote = false } = {}) {
-  if (typeof rawUrl !== 'string') {
-    throw statusError(400, 'URL must be a non-empty string');
-  }
+  if (typeof rawUrl !== 'string') throw statusError(400, 'URL must be a non-empty string');
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.length > MAX_URL_LENGTH) {
-    throw statusError(400, 'URL must be a non-empty string up to 2048 characters');
-  }
-  if (CONTROL_CHARS_RE.test(trimmed)) {
-    throw statusError(400, 'URL must not contain control characters');
-  }
-
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH) throw statusError(400, 'URL must be a non-empty string up to 2048 characters');
+  if (CONTROL_CHARS_RE.test(trimmed)) throw statusError(400, 'URL must not contain control characters');
   let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw statusError(400, 'Invalid browser URL');
-  }
-
+  try { parsed = new URL(trimmed); } catch { throw statusError(400, 'Invalid browser URL'); }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw statusError(400, `Disallowed URL scheme '${parsed.protocol}' (only http: and https: are permitted)`);
   }
-  if (parsed.username || parsed.password) {
-    throw statusError(400, 'URLs with embedded credentials are not allowed');
-  }
-
+  if (parsed.username || parsed.password) throw statusError(400, 'URLs with embedded credentials are not allowed');
   const host = parsed.hostname.toLowerCase();
   const bareHost = stripIpv6Brackets(host);
-
-  if (isBlockedBrowserHost(bareHost)) {
-    throw statusError(400, `Blocked target address '${host}'`);
-  }
-
+  if (isBlockedBrowserHost(bareHost)) throw statusError(400, `Blocked target address '${host}'`);
   if (!allowRemote && !isLoopbackHost(bareHost)) {
     throw statusError(400, 'Only localhost/loopback URLs are allowed unless allowRemote is explicitly enabled');
   }
-
   return parsed.href;
 }
 
 function validateLoopbackWsUrl(rawWsUrl) {
   let parsed;
-  try {
-    parsed = new URL(String(rawWsUrl || ''));
-  } catch {
-    throw statusError(502, 'Invalid CDP WebSocket debugger URL');
-  }
-  if (parsed.protocol !== 'ws:') {
-    throw statusError(502, 'CDP WebSocket debugger URL must use ws://');
-  }
-  const bareHost = stripIpv6Brackets(parsed.hostname.toLowerCase());
-  if (!isLoopbackHost(bareHost)) {
+  try { parsed = new URL(String(rawWsUrl || '')); } catch { throw statusError(502, 'Invalid CDP WebSocket debugger URL'); }
+  if (parsed.protocol !== 'ws:') throw statusError(502, 'CDP WebSocket debugger URL must use ws://');
+  if (!isLoopbackHost(stripIpv6Brackets(parsed.hostname.toLowerCase()))) {
     throw statusError(502, 'CDP WebSocket debugger URL must point to a loopback address');
   }
   return parsed.href;
@@ -232,13 +136,8 @@ function allocateFreePort() {
     srv.unref();
     srv.once('error', reject);
     srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close((err) => {
-        if (err) return reject(err);
-        if (!port) return reject(new Error('Failed to allocate free loopback port'));
-        resolve(port);
-      });
+      const port = srv.address()?.port || 0;
+      srv.close((err) => (err ? reject(err) : port ? resolve(port) : reject(new Error('Failed to allocate free loopback port'))));
     });
   });
 }
@@ -247,230 +146,117 @@ function normalizeConsoleLevel(raw) {
   const lower = String(raw || 'log').trim().toLowerCase();
   if (lower === 'warning') return 'warn';
   if (lower === 'assert') return 'error';
-  if (['error', 'warn', 'info', 'log', 'debug'].includes(lower)) return lower;
-  return 'log';
+  return ['error', 'warn', 'info', 'log', 'debug'].includes(lower) ? lower : 'log';
 }
 
 function formatRemoteArg(arg) {
   if (!arg || typeof arg !== 'object') return String(arg ?? '');
   if (Object.prototype.hasOwnProperty.call(arg, 'value')) {
-    const v = arg.value;
-    if (typeof v === 'string') return v;
-    try {
-      return JSON.stringify(v);
-    } catch {
-      return String(v);
-    }
+    if (typeof arg.value === 'string') return arg.value;
+    try { return JSON.stringify(arg.value); } catch { return String(arg.value); }
   }
-  if (typeof arg.description === 'string' && arg.description) return arg.description;
-  if (typeof arg.unserializableValue === 'string' && arg.unserializableValue) return arg.unserializableValue;
-  return String(arg.type || '');
+  return arg.description || arg.unserializableValue || String(arg.type || '');
 }
 
-function buildSnapshotExpression(maxNodes) {
-  return `/* ahub:snapshot */ ((maxNodes) => {
-    function esc(s) {
-      if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
-      return String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
-    }
-    function buildSelector(el) {
-      if (!el || el.nodeType !== 1) return '';
-      if (el.id) {
-        const byId = '#' + esc(el.id);
-        try { if (document.querySelectorAll(byId).length === 1) return byId; } catch {}
+const DOM_SELECTOR_HELPER = `
+  const esc = (s) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+    ? CSS.escape(s) : String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
+  const roundRect = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+  function buildSelector(el, useName) {
+    if (!el || el.nodeType !== 1) return '';
+    if (el.id) { const byId = '#' + esc(el.id); try { if (document.querySelectorAll(byId).length === 1) return byId; } catch {} }
+    const parts = [];
+    for (let cur = el, depth = 0; cur && cur.nodeType === 1 && depth < 5; cur = cur.parentElement, depth++) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.id) { parts.unshift('#' + esc(cur.id)); break; }
+      const nameAttr = useName && depth === 0 && cur.getAttribute?.('name');
+      if (nameAttr) part += '[name="' + nameAttr.replace(/["\\\\]/g, '\\\\$&') + '"]';
+      else if (cur.classList?.length) part += Array.from(cur.classList).slice(0, 2).map((c) => '.' + esc(c)).join('');
+      if (cur.parentElement) {
+        const sibs = Array.from(cur.parentElement.children).filter((s) => s.tagName === cur.tagName);
+        if (sibs.length > 1) part += ':nth-of-type(' + (sibs.indexOf(cur) + 1) + ')';
       }
-      const parts = [];
-      let cur = el;
-      let depth = 0;
-      while (cur && cur.nodeType === 1 && depth < 5) {
-        let part = cur.tagName.toLowerCase();
-        if (cur.id) {
-          parts.unshift('#' + esc(cur.id));
-          break;
-        }
-        const nameAttr = cur.getAttribute && cur.getAttribute('name');
-        if (nameAttr && depth === 0) {
-          part += '[name="' + nameAttr.replace(/["\\\\]/g, '\\\\$&') + '"]';
-        } else if (cur.classList && cur.classList.length > 0) {
-          const cls = Array.from(cur.classList).slice(0, 2).map((c) => '.' + esc(c)).join('');
-          if (cls) part += cls;
-        }
-        if (cur.parentElement) {
-          const siblings = Array.from(cur.parentElement.children).filter((s) => s.tagName === cur.tagName);
-          if (siblings.length > 1) {
-            part += ':nth-of-type(' + (siblings.indexOf(cur) + 1) + ')';
-          }
-        }
-        parts.unshift(part);
-        const candidate = parts.join(' > ');
-        try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch {}
-        cur = cur.parentElement;
-        depth++;
-      }
-      return parts.join(' > ');
+      parts.unshift(part);
+      const cand = parts.join(' > ');
+      try { if (document.querySelectorAll(cand).length === 1) return cand; } catch {}
     }
-    const query = 'a, button, input, textarea, select, [role="button"], [role="link"], h1, h2, h3, label, form';
-    const els = Array.from(document.querySelectorAll(query));
-    const nodes = [];
-    for (const el of els) {
-      if (nodes.length >= maxNodes) break;
-      const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
-      if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
-      const r = el.getBoundingClientRect();
-      const txt = (
-        el.innerText ||
-        (typeof el.value === 'string' ? el.value : '') ||
-        el.getAttribute('aria-label') ||
-        el.getAttribute('placeholder') ||
-        el.textContent ||
-        ''
-      ).replace(/\\s+/g, ' ').trim().slice(0, 160);
-      nodes.push({
-        idx: nodes.length,
-        tag: el.tagName.toLowerCase(),
-        role: el.getAttribute('role') || '',
-        text: txt,
-        name: el.getAttribute('name') || '',
-        id: el.id || '',
-        selector: buildSelector(el),
-        rect: {
-          x: Math.round(r.x),
-          y: Math.round(r.y),
-          width: Math.round(r.width),
-          height: Math.round(r.height),
-        },
-      });
-    }
-    const rawText = (document.body && document.body.innerText) || (document.documentElement && document.documentElement.textContent) || '';
-    const text = rawText.replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 6000);
-    return {
-      url: String(location.href || ''),
-      title: String(document.title || ''),
-      nodes,
-      text,
-    };
-  })(${maxNodes})`;
-}
+    return parts.join(' > ');
+  }`;
 
-function buildInspectAtExpression(nx, ny) {
-  return `/* ahub:inspectAt */ ((x, y) => {
-    function esc(s) {
-      if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
-      return String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
-    }
-    function buildSelector(el) {
-      if (!el || el.nodeType !== 1) return '';
-      if (el.id) {
-        const byId = '#' + esc(el.id);
-        try { if (document.querySelectorAll(byId).length === 1) return byId; } catch {}
-      }
-      const parts = [];
-      let cur = el;
-      let depth = 0;
-      while (cur && cur.nodeType === 1 && depth < 5) {
-        let part = cur.tagName.toLowerCase();
-        if (cur.id) {
-          parts.unshift('#' + esc(cur.id));
-          break;
-        }
-        if (cur.classList && cur.classList.length > 0) {
-          part += Array.from(cur.classList).slice(0, 2).map((c) => '.' + esc(c)).join('');
-        }
-        if (cur.parentElement) {
-          const siblings = Array.from(cur.parentElement.children).filter((s) => s.tagName === cur.tagName);
-          if (siblings.length > 1) {
-            part += ':nth-of-type(' + (siblings.indexOf(cur) + 1) + ')';
-          }
-        }
-        parts.unshift(part);
-        const candidate = parts.join(' > ');
-        try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch {}
-        cur = cur.parentElement;
-        depth++;
-      }
-      return parts.join(' > ');
-    }
-    const el = document.elementFromPoint(x, y);
-    if (!el) return { found: false };
-    const r = el.getBoundingClientRect();
-    const cs = window.getComputedStyle(el);
-    return {
-      found: true,
-      tag: el.tagName.toLowerCase(),
-      id: el.id || '',
-      classes: el.classList ? Array.from(el.classList).slice(0, 16) : [],
-      selector: buildSelector(el),
-      role: el.getAttribute('role') || '',
-      text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 400),
-      outerHtml: String(el.outerHTML || '').slice(0, 800),
-      rect: {
-        x: Math.round(r.x),
-        y: Math.round(r.y),
-        width: Math.round(r.width),
-        height: Math.round(r.height),
-      },
-      styles: {
-        display: cs.display || '',
-        position: cs.position || '',
-        fontFamily: cs.fontFamily || '',
-        fontSize: cs.fontSize || '',
-        fontWeight: cs.fontWeight || '',
-        color: cs.color || '',
-        backgroundColor: cs.backgroundColor || '',
-        padding: cs.padding || '',
-        margin: cs.margin || '',
-        borderRadius: cs.borderRadius || '',
-        width: cs.width || '',
-        height: cs.height || '',
-        gap: cs.gap || '',
-        zIndex: cs.zIndex || '',
-      },
-    };
-  })(${nx}, ${ny})`;
-}
+const INSPECT_STYLE_KEYS = JSON.stringify([
+  'display', 'position', 'fontFamily', 'fontSize', 'fontWeight', 'color',
+  'backgroundColor', 'padding', 'margin', 'borderRadius', 'width', 'height', 'gap', 'zIndex',
+]);
 
-function buildClickTargetExpression(selector) {
-  return `/* ahub:clickTarget */ ((sel) => {
-    const el = document.querySelector(sel);
-    if (!el) return { found: false };
-    if (typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: 'center', inline: 'center' });
-    }
-    const r = el.getBoundingClientRect();
-    return {
-      found: true,
-      x: r.left + r.width / 2,
-      y: r.top + r.height / 2,
-    };
-  })(${JSON.stringify(String(selector))})`;
-}
+const buildSnapshotExpression = (maxNodes) => `/* ahub:snapshot */ ((maxNodes) => {${DOM_SELECTOR_HELPER}
+  const nodes = [];
+  for (const el of document.querySelectorAll('a, button, input, textarea, select, [role="button"], [role="link"], h1, h2, h3, label, form')) {
+    if (nodes.length >= maxNodes) break;
+    const st = window.getComputedStyle?.(el);
+    if (st && (st.display === 'none' || st.visibility === 'hidden')) continue;
+    const txt = (
+      el.innerText || (typeof el.value === 'string' ? el.value : '') ||
+      el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || ''
+    ).replace(/\\s+/g, ' ').trim().slice(0, 160);
+    nodes.push({
+      idx: nodes.length, tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || '',
+      text: txt, name: el.getAttribute('name') || '', id: el.id || '',
+      selector: buildSelector(el, true), rect: roundRect(el.getBoundingClientRect()),
+    });
+  }
+  const raw = document.body?.innerText || document.documentElement?.textContent || '';
+  return {
+    url: String(location.href || ''), title: String(document.title || ''), nodes,
+    text: raw.replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 6000),
+  };
+})(${maxNodes})`;
 
-function buildTypeTargetExpression(selector, clear) {
-  return `/* ahub:typeTarget */ ((sel, shouldClear) => {
-    const el = document.querySelector(sel);
-    if (!el) return { found: false };
-    if (typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: 'center', inline: 'center' });
-    }
-    if (typeof el.focus === 'function') el.focus();
-    if (shouldClear) {
-      if ('value' in el) {
-        el.value = '';
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-      } else if (el.isContentEditable) {
-        el.textContent = '';
-      }
-    }
-    return { found: true };
-  })(${JSON.stringify(String(selector))}, ${Boolean(clear)})`;
-}
+const buildInspectAtExpression = (nx, ny) => `/* ahub:inspectAt */ ((x, y) => {${DOM_SELECTOR_HELPER}
+  const el = document.elementFromPoint(x, y);
+  if (!el) return { found: false };
+  const cs = window.getComputedStyle(el), styles = {};
+  for (const k of ${INSPECT_STYLE_KEYS}) styles[k] = cs[k] || '';
+  return {
+    found: true, tag: el.tagName.toLowerCase(), id: el.id || '',
+    classes: el.classList ? Array.from(el.classList).slice(0, 16) : [],
+    selector: buildSelector(el, false), role: el.getAttribute('role') || '',
+    text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 400),
+    outerHtml: String(el.outerHTML || '').slice(0, 800), rect: roundRect(el.getBoundingClientRect()), styles,
+  };
+})(${nx}, ${ny})`;
+
+const buildTargetExpression = (tag, sel, extraParams, body, extraVals = '') =>
+  `/* ahub:${tag} */ ((sel${extraParams}) => {
+  const el = document.querySelector(sel);
+  if (!el) return { found: false };
+  el.scrollIntoView?.({ block: 'center', inline: 'center' });
+  ${body}
+})(${JSON.stringify(String(sel))}${extraVals})`;
+
+const buildClickTargetExpression = (selector) =>
+  buildTargetExpression(
+    'clickTarget',
+    selector,
+    '',
+    'const r = el.getBoundingClientRect(); return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };',
+  );
+
+const buildTypeTargetExpression = (selector, clear) =>
+  buildTargetExpression(
+    'typeTarget',
+    selector,
+    ', shouldClear',
+    `el.focus?.();
+  if (shouldClear) {
+    if ('value' in el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+    else if (el.isContentEditable) el.textContent = '';
+  }
+  return { found: true };`,
+    `, ${Boolean(clear)}`,
+  );
 
 const PAGE_INFO_EXPRESSION = `/* ahub:pageInfo */ (() => ({ url: String(location.href || ''), title: String(document.title || '') }))()`;
 
-/**
- * Create a native zero-dependency Chrome DevTools Protocol browser manager.
- * Supports real isolated headless Chromium/Edge/Brave launch AND deterministic mockCdpWsUrl for tests.
- */
 export function createBrowserCdpManager({
   idleTimeoutMs = 10 * 60_000,
   mockCdpWsUrl = null,
@@ -482,56 +268,63 @@ export function createBrowserCdpManager({
   let profileDir = '';
   let ws = null;
   let nextCmdId = 0;
-  const pending = new Map(); // id -> { resolve, reject, timer, method }
-  const loadWaiters = new Set();
-  const consoleEntries = [];
-  const networkErrors = [];
-  const requestUrls = new Map(); // requestId -> url
   let viewport = { ...DEFAULT_VIEWPORT };
   let currentUrl = '';
   let currentTitle = '';
   let idleTimer = null;
   let connectPromise = null;
   let closingPromise = null;
+  const pending = new Map();
+  const loadWaiters = new Set();
+  const consoleEntries = [];
+  const networkErrors = [];
+  const requestUrls = new Map();
 
-  function isWsOpen() {
-    return Boolean(ws && ws.readyState === globalThis.WebSocket.OPEN);
-  }
+  const isWsOpen = () => Boolean(ws && ws.readyState === globalThis.WebSocket.OPEN);
+  const countConsoleErrors = () => consoleEntries.reduce((n, e) => n + (e.level === 'error' ? 1 : 0), 0);
+  const pageState = () => ({ url: currentUrl, title: currentTitle, viewport: { ...viewport } });
+  const errorCounts = () => ({ console_error_count: countConsoleErrors(), network_error_count: networkErrors.length });
 
-  function clearIdleTimer() {
-    if (idleTimer) {
-      clearTimeout(idleTimer);
-      idleTimer = null;
-    }
-  }
+  const resetBuffers = () => {
+    consoleEntries.length = 0;
+    networkErrors.length = 0;
+    requestUrls.clear();
+  };
+
+  const resolveLoadWaiters = (loaded) => {
+    for (const fn of loadWaiters) fn(loaded);
+    loadWaiters.clear();
+  };
+
+  const clearIdleTimer = () => {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+  };
 
   function touchIdleTimer() {
     clearIdleTimer();
     const timeout = Number(idleTimeoutMs);
     if (!Number.isFinite(timeout) || timeout <= 0) return;
-    idleTimer = setTimeout(() => {
-      void close().catch(() => {});
-    }, timeout);
+    idleTimer = setTimeout(() => { void close().catch(() => {}); }, timeout);
     idleTimer.unref?.();
-  }
-
-  function countConsoleErrors() {
-    let count = 0;
-    for (const entry of consoleEntries) {
-      if (entry.level === 'error') count += 1;
-    }
-    return count;
   }
 
   function getRecentErrors(limit = 10) {
     const errs = [];
     for (let i = consoleEntries.length - 1; i >= 0 && errs.length < limit; i--) {
-      if (consoleEntries[i].level === 'error') {
-        errs.push({ ...consoleEntries[i], text: redactSecrets(consoleEntries[i].text) });
-      }
+      if (consoleEntries[i].level === 'error') errs.push({ ...consoleEntries[i], text: redactSecrets(consoleEntries[i].text) });
     }
     return errs.reverse();
   }
+
+  const pushConsole = (level, rawText, source) =>
+    pushRing(consoleEntries, { level, text: redactSecrets(String(rawText || '').trim().slice(0, 2000)), ts: nowIso(), source }, MAX_CONSOLE_ENTRIES);
+
+  const pushNetError = (url, status, errorText) =>
+    pushRing(
+      networkErrors,
+      { url: redactSecrets(String(url || '').slice(0, 1000)), status, errorText: redactSecrets(String(errorText || '').slice(0, 500)), ts: nowIso() },
+      MAX_NETWORK_ERRORS,
+    );
 
   function rejectAllPending(reason) {
     for (const [id, item] of pending.entries()) {
@@ -539,136 +332,46 @@ export function createBrowserCdpManager({
       item.reject(statusError(502, `${reason} (${item.method})`));
       pending.delete(id);
     }
-    for (const resolveLoad of loadWaiters) {
-      resolveLoad(false);
-    }
-    loadWaiters.clear();
+    resolveLoadWaiters(false);
   }
 
-  function handleCdpEvent(method, params = {}) {
-    if (method === 'Runtime.consoleAPICalled') {
-      const args = Array.isArray(params.args) ? params.args : [];
-      const text = redactSecrets(args.map(formatRemoteArg).join(' ').trim().slice(0, 2000));
-      pushRing(
-        consoleEntries,
-        {
-          level: normalizeConsoleLevel(params.type),
-          text,
-          ts: nowIso(),
-          source: 'console',
-        },
-        MAX_CONSOLE_ENTRIES,
-      );
-      return;
-    }
-
-    if (method === 'Log.entryAdded') {
-      const entry = params.entry || {};
-      const rawText = `${entry.text || ''}${entry.url ? ` (${entry.url})` : ''}`.trim().slice(0, 2000);
-      pushRing(
-        consoleEntries,
-        {
-          level: normalizeConsoleLevel(entry.level || 'info'),
-          text: redactSecrets(rawText),
-          ts: nowIso(),
-          source: String(entry.source || 'log'),
-        },
-        MAX_CONSOLE_ENTRIES,
-      );
-      return;
-    }
-
-    if (method === 'Runtime.exceptionThrown') {
-      const det = params.exceptionDetails || {};
-      const rawText = String(det.exception?.description || det.text || 'Uncaught exception').trim().slice(0, 2000);
-      pushRing(
-        consoleEntries,
-        {
-          level: 'error',
-          text: redactSecrets(rawText),
-          ts: nowIso(),
-          source: 'exception',
-        },
-        MAX_CONSOLE_ENTRIES,
-      );
-      return;
-    }
-
-    if (method === 'Network.requestWillBeSent') {
-      const reqId = String(params.requestId || '');
-      const reqUrl = String(params.request?.url || '').slice(0, 1000);
-      if (reqId && reqUrl) {
-        requestUrls.set(reqId, reqUrl);
-        if (requestUrls.size > MAX_REQUEST_URLS) {
-          const oldestKey = requestUrls.keys().next().value;
-          if (oldestKey !== undefined) requestUrls.delete(oldestKey);
-        }
+  const eventHandlers = {
+    'Runtime.consoleAPICalled': (p) => pushConsole(normalizeConsoleLevel(p.type), (Array.isArray(p.args) ? p.args : []).map(formatRemoteArg).join(' '), 'console'),
+    'Log.entryAdded': (p) => {
+      const e = p.entry || {};
+      pushConsole(normalizeConsoleLevel(e.level || 'info'), `${e.text || ''}${e.url ? ` (${e.url})` : ''}`, String(e.source || 'log'));
+    },
+    'Runtime.exceptionThrown': (p) => {
+      const det = p.exceptionDetails || {};
+      pushConsole('error', det.exception?.description || det.text || 'Uncaught exception', 'exception');
+    },
+    'Network.requestWillBeSent': (p) => {
+      const reqId = String(p.requestId || '');
+      const reqUrl = String(p.request?.url || '').slice(0, 1000);
+      if (!reqId || !reqUrl) return;
+      requestUrls.set(reqId, reqUrl);
+      if (requestUrls.size > MAX_REQUEST_URLS) {
+        const oldest = requestUrls.keys().next().value;
+        if (oldest !== undefined) requestUrls.delete(oldest);
       }
-      return;
-    }
-
-    if (method === 'Network.loadingFailed') {
-      const reqId = String(params.requestId || '');
-      const url = redactSecrets(String(requestUrls.get(reqId) || params.url || '').slice(0, 1000));
-      const errorText = redactSecrets(String(params.errorText || 'Network loading failed').slice(0, 500));
-      pushRing(
-        networkErrors,
-        {
-          url,
-          status: 0,
-          errorText,
-          ts: nowIso(),
-        },
-        MAX_NETWORK_ERRORS,
-      );
-      return;
-    }
-
-    if (method === 'Network.responseReceived') {
-      const resp = params.response || {};
-      const status = Number(resp.status);
-      if (Number.isFinite(status) && status >= 400) {
-        const url = redactSecrets(String(resp.url || '').slice(0, 1000));
-        const errorText = redactSecrets(String(resp.statusText || `HTTP ${status}`).slice(0, 500));
-        pushRing(
-          networkErrors,
-          {
-            url,
-            status,
-            errorText,
-            ts: nowIso(),
-          },
-          MAX_NETWORK_ERRORS,
-        );
-      }
-      return;
-    }
-
-    if (method === 'Page.loadEventFired') {
-      for (const resolveLoad of loadWaiters) {
-        resolveLoad(true);
-      }
-      loadWaiters.clear();
-      return;
-    }
-
-    if (method === 'Page.frameNavigated') {
-      if (!params.frame?.parentId && typeof params.frame?.url === 'string' && params.frame.url) {
-        currentUrl = params.frame.url;
-      }
-    }
-  }
+    },
+    'Network.loadingFailed': (p) => pushNetError(requestUrls.get(String(p.requestId || '')) || p.url || '', 0, p.errorText || 'Network loading failed'),
+    'Network.responseReceived': (p) => {
+      const resp = p.response || {};
+      const st = Number(resp.status);
+      if (Number.isFinite(st) && st >= 400) pushNetError(resp.url || '', st, resp.statusText || `HTTP ${st}`);
+    },
+    'Page.loadEventFired': () => resolveLoadWaiters(true),
+    'Page.frameNavigated': (p) => {
+      if (!p.frame?.parentId && typeof p.frame?.url === 'string' && p.frame.url) currentUrl = p.frame.url;
+    },
+  };
 
   function sendCdp(method, params = {}) {
-    if (!isWsOpen()) {
-      return Promise.reject(statusError(503, 'Browser CDP session is not connected'));
-    }
+    if (!isWsOpen()) return Promise.reject(statusError(503, 'Browser CDP session is not connected'));
     return new Promise((resolve, reject) => {
       const id = ++nextCmdId;
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(statusError(504, `CDP command '${method}' timed out`));
-      }, commandTimeoutMs);
+      const timer = setTimeout(() => { pending.delete(id); reject(statusError(504, `CDP command '${method}' timed out`)); }, commandTimeoutMs);
       timer.unref?.();
       pending.set(id, { resolve, reject, timer, method });
       try {
@@ -686,15 +389,15 @@ export function createBrowserCdpManager({
     return new Promise((resolve, reject) => {
       const socket = new globalThis.WebSocket(safeWsUrl);
       let settled = false;
-      const connectTimer = setTimeout(() => {
+      const settleErr = (code, msg) => {
         if (settled) return;
         settled = true;
-        try {
-          socket.close();
-        } catch {
-          /* ignore */
-        }
-        reject(statusError(504, 'Timed out connecting to browser CDP WebSocket'));
+        clearTimeout(connectTimer);
+        reject(statusError(code, msg));
+      };
+      const connectTimer = setTimeout(() => {
+        try { socket.close(); } catch { /* ignore */ }
+        settleErr(504, 'Timed out connecting to browser CDP WebSocket');
       }, Math.min(commandTimeoutMs, 10_000));
       connectTimer.unref?.();
 
@@ -705,46 +408,23 @@ export function createBrowserCdpManager({
         ws = socket;
         resolve(socket);
       });
-
       socket.addEventListener('message', (event) => {
         let msg;
-        try {
-          const text = typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8');
-          msg = JSON.parse(text);
-        } catch {
-          return;
-        }
+        try { msg = JSON.parse(typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8')); } catch { return; }
         if (!msg || typeof msg !== 'object') return;
         if (msg.id != null && pending.has(msg.id)) {
           const item = pending.get(msg.id);
           pending.delete(msg.id);
           clearTimeout(item.timer);
-          if (msg.error) {
-            item.reject(statusError(502, `CDP ${item.method} failed: ${msg.error.message || 'Unknown error'}`));
-          } else {
-            item.resolve(msg.result || {});
-          }
-          return;
-        }
-        if (typeof msg.method === 'string') {
-          handleCdpEvent(msg.method, msg.params || {});
+          if (msg.error) item.reject(statusError(502, `CDP ${item.method} failed: ${msg.error.message || 'Unknown error'}`));
+          else item.resolve(msg.result || {});
+        } else if (typeof msg.method === 'string') {
+          eventHandlers[msg.method]?.(msg.params || {});
         }
       });
-
-      socket.addEventListener('error', (err) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(connectTimer);
-          reject(statusError(502, `CDP WebSocket error: ${err?.message || 'connection failed'}`));
-        }
-      });
-
+      socket.addEventListener('error', (err) => settleErr(502, `CDP WebSocket error: ${err?.message || 'connection failed'}`));
       socket.addEventListener('close', () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(connectTimer);
-          reject(statusError(502, 'CDP WebSocket closed before connecting'));
-        }
+        settleErr(502, 'CDP WebSocket closed before connecting');
         if (ws === socket) {
           ws = null;
           clearIdleTimer();
@@ -766,18 +446,10 @@ export function createBrowserCdpManager({
         const resp = await fetch(listUrl, { signal: AbortSignal.timeout(1500) });
         if (resp.ok) {
           const targets = await resp.json();
-          if (Array.isArray(targets)) {
-            const page = targets.find(
-              (t) => t && t.type === 'page' && typeof t.webSocketDebuggerUrl === 'string' && t.webSocketDebuggerUrl,
-            );
-            if (page) {
-              return validateLoopbackWsUrl(page.webSocketDebuggerUrl);
-            }
-          }
+          const page = Array.isArray(targets) && targets.find((t) => t?.type === 'page' && typeof t.webSocketDebuggerUrl === 'string' && t.webSocketDebuggerUrl);
+          if (page) return validateLoopbackWsUrl(page.webSocketDebuggerUrl);
         }
-      } catch {
-        /* retry until deadline */
-      }
+      } catch { /* retry until deadline */ }
       await delay(100);
     }
     throw statusError(504, 'Timed out waiting for headless browser DevTools endpoint');
@@ -786,7 +458,6 @@ export function createBrowserCdpManager({
   async function ensureConnected(initialViewport = viewport) {
     if (isWsOpen()) return;
     if (connectPromise) return connectPromise;
-
     connectPromise = (async () => {
       let spawnedProc = null;
       let tempDir = '';
@@ -796,90 +467,53 @@ export function createBrowserCdpManager({
           wsUrl = validateLoopbackWsUrl(mockCdpWsUrl);
         } else {
           const bin = findBinary();
-          if (!bin || !bin.path) {
-            throw statusError(
-              503,
-              'No supported Chromium/Chrome/Edge/Brave browser found. Install Chrome/Edge/Chromium or set AGENT_HUB_BROWSER_PATH.',
-            );
+          if (!bin?.path) {
+            throw statusError(503, 'No supported Chromium/Chrome/Edge/Brave browser found. Install Chrome/Edge/Chromium or set AGENT_HUB_BROWSER_PATH.');
           }
           const debugPort = await allocateFreePort();
           tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-cdp-'));
           const args = [
-            '--headless=new',
+            ...CHROME_LAUNCH_FLAGS,
             `--remote-debugging-port=${debugPort}`,
-            '--remote-debugging-address=127.0.0.1',
             `--user-data-dir=${tempDir}`,
-            '--no-first-run',
-            '--no-default-browser-check',
-            '--disable-background-networking',
-            '--disable-sync',
-            '--metrics-recording-only',
-            '--disable-default-apps',
-            '--disable-extensions',
-            '--mute-audio',
             `--window-size=${initialViewport.width},${initialViewport.height}`,
             'about:blank',
           ];
           const stderrChunks = [];
-          spawnedProc = spawn(bin.path, args, {
-            shell: false,
-            windowsHide: true,
-            stdio: ['ignore', 'ignore', 'pipe'],
-            detached: process.platform !== 'win32',
-          });
-          spawnedProc.stderr?.on('data', (chunk) => {
-            if (stderrChunks.length < 20) stderrChunks.push(chunk.toString('utf8'));
-          });
-          spawnedProc.once('exit', () => {
-            if (child === spawnedProc) {
-              child = null;
-            }
-          });
+          spawnedProc = spawn(bin.path, args, { shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
+          spawnedProc.stderr?.on('data', (chunk) => { if (stderrChunks.length < 20) stderrChunks.push(chunk.toString('utf8')); });
+          spawnedProc.once('exit', () => { if (child === spawnedProc) child = null; });
           wsUrl = await waitForDevToolsWsUrl(debugPort, spawnedProc, stderrChunks);
           child = spawnedProc;
           profileDir = tempDir;
         }
-
         await openWebSocket(wsUrl);
-        await sendCdp('Page.enable');
-        await sendCdp('Runtime.enable');
-        await sendCdp('Log.enable');
-        await sendCdp('Network.enable');
+        for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await sendCdp(`${domain}.enable`);
         touchIdleTimer();
       } catch (err) {
-        if (spawnedProc) {
-          killTree(spawnedProc);
-          if (child === spawnedProc) child = null;
-        }
-        if (tempDir) {
-          try {
-            fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
-          } catch {
-            /* ignore cleanup error */
-          }
-          if (profileDir === tempDir) profileDir = '';
-        }
+        if (spawnedProc) { killTree(spawnedProc); if (child === spawnedProc) child = null; }
+        rmDirSafe(tempDir);
+        if (profileDir === tempDir) profileDir = '';
         throw err;
       } finally {
         connectPromise = null;
       }
     })();
-
     return connectPromise;
   }
 
-  function requireRunning() {
-    if (!isWsOpen()) {
-      throw statusError(400, 'Browser is not running. Call open(url) first.');
+  const requireRunning = () => { if (!isWsOpen()) throw statusError(400, 'Browser is not running. Call open(url) first.'); };
+
+  function assertViewportCoords(x, y, errMsg) {
+    const [nx, ny] = [Number(x), Number(y)];
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || nx < 0 || ny < 0 || nx > viewport.width || ny > viewport.height) {
+      throw statusError(400, errMsg);
     }
+    return [nx, ny];
   }
 
   async function evaluateValue(expression) {
-    const res = await sendCdp('Runtime.evaluate', {
-      expression,
-      returnByValue: true,
-      awaitPromise: false,
-    });
+    const res = await sendCdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: false });
     if (res?.exceptionDetails) {
       const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation error';
       throw statusError(502, `Page script failed: ${redactSecrets(String(msg).slice(0, 300))}`);
@@ -887,19 +521,19 @@ export function createBrowserCdpManager({
     return res?.result?.value;
   }
 
-  async function refreshPageInfo(fallbackUrl = '') {
+  async function settleAndRefresh(fallbackUrl = '') {
+    if (settleDelayMs > 0) await delay(settleDelayMs);
     try {
       const info = await evaluateValue(PAGE_INFO_EXPRESSION);
       if (info && typeof info === 'object') {
-        if (typeof info.url === 'string' && info.url) currentUrl = info.url;
-        else if (fallbackUrl) currentUrl = fallbackUrl;
+        currentUrl = (typeof info.url === 'string' && info.url) || fallbackUrl || currentUrl;
         currentTitle = typeof info.title === 'string' ? info.title : '';
+        touchIdleTimer();
         return;
       }
-    } catch {
-      /* keep fallback */
-    }
+    } catch { /* keep fallback */ }
     if (fallbackUrl) currentUrl = fallbackUrl;
+    touchIdleTimer();
   }
 
   function waitForLoadEvent(timeoutMs = 6000) {
@@ -927,9 +561,7 @@ export function createBrowserCdpManager({
       available: Boolean(mockCdpWsUrl || bin),
       binaryName: bin?.name || (mockCdpWsUrl ? 'Mock CDP' : null),
       running: isWsOpen(),
-      url: currentUrl,
-      title: currentTitle,
-      viewport: { ...viewport },
+      ...pageState(),
       consoleErrorCount: countConsoleErrors(),
       networkErrorCount: networkErrors.length,
     };
@@ -937,64 +569,33 @@ export function createBrowserCdpManager({
 
   async function open({ url, viewport: reqViewport, width, height, allowRemote = false } = {}) {
     const safeUrl = validateBrowserUrl(url, { allowRemote: Boolean(allowRemote) });
-    const nextWidth = clampInt(reqViewport?.width ?? width, 320, 1920, viewport.width || DEFAULT_VIEWPORT.width);
-    const nextHeight = clampInt(reqViewport?.height ?? height, 320, 1200, viewport.height || DEFAULT_VIEWPORT.height);
-    const nextViewport = { width: nextWidth, height: nextHeight };
-
+    const nextViewport = {
+      width: clampInt(reqViewport?.width ?? width, 320, 1920, viewport.width || DEFAULT_VIEWPORT.width),
+      height: clampInt(reqViewport?.height ?? height, 320, 1200, viewport.height || DEFAULT_VIEWPORT.height),
+    };
     await ensureConnected(nextViewport);
-    await sendCdp('Emulation.setDeviceMetricsOverride', {
-      width: nextViewport.width,
-      height: nextViewport.height,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    await sendCdp('Emulation.setDeviceMetricsOverride', { ...nextViewport, deviceScaleFactor: 1, mobile: false });
     viewport = nextViewport;
 
-    const isSameDocHashNav = (() => {
-      if (!currentUrl) return false;
+    let isSameDocHashNav = false;
+    if (currentUrl) {
       try {
-        const prev = new URL(currentUrl);
-        const next = new URL(safeUrl);
-        return (
-          prev.origin === next.origin &&
-          prev.pathname === next.pathname &&
-          prev.search === next.search &&
-          prev.hash !== next.hash
-        );
-      } catch {
-        return false;
-      }
-    })();
+        const [prev, next] = [new URL(currentUrl), new URL(safeUrl)];
+        isSameDocHashNav = prev.origin === next.origin && prev.pathname === next.pathname && prev.search === next.search && prev.hash !== next.hash;
+      } catch { /* ignore */ }
+    }
 
     const loadWait = waitForLoadEvent(Math.min(commandTimeoutMs, 8000));
     let navRes;
-    try {
-      navRes = await sendCdp('Page.navigate', { url: safeUrl });
-    } catch (err) {
-      loadWait.cancel();
-      throw err;
-    }
+    try { navRes = await sendCdp('Page.navigate', { url: safeUrl }); } catch (err) { loadWait.cancel(); throw err; }
     if (navRes?.errorText) {
       loadWait.cancel();
       throw statusError(502, `Navigation failed: ${redactSecrets(String(navRes.errorText).slice(0, 300))}`);
     }
-    if (isSameDocHashNav) {
-      loadWait.cancel();
-    } else {
-      await loadWait.promise;
-    }
-    if (settleDelayMs > 0) await delay(settleDelayMs);
-    await refreshPageInfo(safeUrl);
-    touchIdleTimer();
-
-    return {
-      ok: true,
-      url: currentUrl,
-      title: currentTitle,
-      viewport: { ...viewport },
-      console_error_count: countConsoleErrors(),
-      network_error_count: networkErrors.length,
-    };
+    if (isSameDocHashNav) loadWait.cancel();
+    else await loadWait.promise;
+    await settleAndRefresh(safeUrl);
+    return { ok: true, ...pageState(), ...errorCounts() };
   }
 
   async function snapshot({ maxNodes = 80 } = {}) {
@@ -1004,230 +605,99 @@ export function createBrowserCdpManager({
     if (typeof evaluated.url === 'string' && evaluated.url) currentUrl = evaluated.url;
     if (typeof evaluated.title === 'string') currentTitle = evaluated.title;
     const nodes = Array.isArray(evaluated.nodes) ? evaluated.nodes.slice(0, capped) : [];
-    const text = String(evaluated.text || '').slice(0, 6000);
     touchIdleTimer();
-    return {
-      ok: true,
-      url: currentUrl,
-      title: currentTitle,
-      viewport: { ...viewport },
-      node_count: nodes.length,
-      nodes,
-      text,
-      console_error_count: countConsoleErrors(),
-      network_error_count: networkErrors.length,
-      recent_errors: getRecentErrors(10),
-    };
+    return { ok: true, ...pageState(), node_count: nodes.length, nodes, text: String(evaluated.text || '').slice(0, 6000), ...errorCounts(), recent_errors: getRecentErrors(10) };
   }
 
   async function inspectAt({ x, y } = {}) {
     requireRunning();
-    const nx = Number(x);
-    const ny = Number(y);
-    if (!Number.isFinite(nx) || !Number.isFinite(ny) || nx < 0 || ny < 0 || nx > viewport.width || ny > viewport.height) {
-      throw statusError(400, `Coordinates (${x}, ${y}) must be finite numbers within viewport ${viewport.width}x${viewport.height}`);
-    }
-
+    const [nx, ny] = assertViewportCoords(x, y, `Coordinates (${x}, ${y}) must be finite numbers within viewport ${viewport.width}x${viewport.height}`);
     const rawEl = await evaluateValue(buildInspectAtExpression(nx, ny));
     const element = rawEl && typeof rawEl === 'object' ? rawEl : { found: false };
     let cropBase64 = null;
     let cropDataUrl = null;
-
-    if (
-      element.found &&
-      element.rect &&
-      Number(element.rect.width) > 0 &&
-      Number(element.rect.height) > 0
-    ) {
+    if (element.found && element.rect && Number(element.rect.width) > 0 && Number(element.rect.height) > 0) {
       const pad = 24;
       const cx = Math.max(0, Math.floor(Number(element.rect.x) - pad));
       const cy = Math.max(0, Math.floor(Number(element.rect.y) - pad));
-      const right = Math.min(viewport.width, Math.ceil(Number(element.rect.x) + Number(element.rect.width) + pad));
-      const bottom = Math.min(viewport.height, Math.ceil(Number(element.rect.y) + Number(element.rect.height) + pad));
-      const cw = Math.max(1, right - cx);
-      const ch = Math.max(1, bottom - cy);
-      const shot = await sendCdp('Page.captureScreenshot', {
-        format: 'png',
-        clip: { x: cx, y: cy, width: cw, height: ch, scale: 1 },
-      });
+      const cw = Math.max(1, Math.min(viewport.width, Math.ceil(Number(element.rect.x) + Number(element.rect.width) + pad)) - cx);
+      const ch = Math.max(1, Math.min(viewport.height, Math.ceil(Number(element.rect.y) + Number(element.rect.height) + pad)) - cy);
+      const shot = await sendCdp('Page.captureScreenshot', { format: 'png', clip: { x: cx, y: cy, width: cw, height: ch, scale: 1 } });
       if (typeof shot?.data === 'string' && shot.data) {
         cropBase64 = shot.data;
         cropDataUrl = `data:image/png;base64,${cropBase64}`;
       }
     }
-
     touchIdleTimer();
-    return {
-      ok: true,
-      x: nx,
-      y: ny,
-      element,
-      cropBase64,
-      cropDataUrl,
-      consoleErrors: getRecentErrors(10),
-    };
+    return { ok: true, x: nx, y: ny, element, cropBase64, cropDataUrl, consoleErrors: getRecentErrors(10) };
   }
 
   async function click({ selector, x, y } = {}) {
     requireRunning();
-    const hasSelector = typeof selector === 'string' && selector.trim().length > 0;
+    const cleanSel = typeof selector === 'string' ? selector.trim() : '';
     let cx;
     let cy;
     let clicked;
-
-    if (hasSelector) {
-      const cleanSel = selector.trim();
+    if (cleanSel) {
       const target = await evaluateValue(buildClickTargetExpression(cleanSel));
-      if (!target || !target.found || !Number.isFinite(Number(target.x)) || !Number.isFinite(Number(target.y))) {
+      if (!target?.found || !Number.isFinite(Number(target.x)) || !Number.isFinite(Number(target.y))) {
         throw statusError(404, `Element not found for selector '${cleanSel}'`);
       }
-      cx = Number(target.x);
-      cy = Number(target.y);
-      clicked = cleanSel;
+      [cx, cy, clicked] = [Number(target.x), Number(target.y), cleanSel];
     } else {
-      const nx = Number(x);
-      const ny = Number(y);
-      if (!Number.isFinite(nx) || !Number.isFinite(ny) || nx < 0 || ny < 0 || nx > viewport.width || ny > viewport.height) {
-        throw statusError(400, 'click requires a selector or finite (x, y) coordinates within the viewport');
-      }
-      cx = nx;
-      cy = ny;
+      [cx, cy] = assertViewportCoords(x, y, 'click requires a selector or finite (x, y) coordinates within the viewport');
       clicked = `(${Math.round(cx)}, ${Math.round(cy)})`;
     }
-
-    await sendCdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy, button: 'none', clickCount: 0 });
-    await sendCdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
-    await sendCdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
-    if (settleDelayMs > 0) await delay(settleDelayMs);
-    await refreshPageInfo();
-    touchIdleTimer();
-
-    return {
-      ok: true,
-      clicked,
-      x: Math.round(cx),
-      y: Math.round(cy),
-      url: currentUrl,
-      title: currentTitle,
-      console_error_count: countConsoleErrors(),
-    };
+    for (const [type, button, clickCount] of [['mouseMoved', 'none', 0], ['mousePressed', 'left', 1], ['mouseReleased', 'left', 1]]) {
+      await sendCdp('Input.dispatchMouseEvent', { type, x: cx, y: cy, button, clickCount });
+    }
+    await settleAndRefresh();
+    return { ok: true, clicked, x: Math.round(cx), y: Math.round(cy), url: currentUrl, title: currentTitle, console_error_count: countConsoleErrors() };
   }
 
   async function type({ selector, text = '', clear = false, submit = false } = {}) {
     requireRunning();
     const cleanSel = typeof selector === 'string' ? selector.trim() : '';
-    if (!cleanSel) {
-      throw statusError(400, 'selector is required for type');
-    }
+    if (!cleanSel) throw statusError(400, 'selector is required for type');
     const strText = String(text ?? '');
-    const target = await evaluateValue(buildTypeTargetExpression(cleanSel, Boolean(clear)));
-    if (!target || !target.found) {
+    if (!(await evaluateValue(buildTypeTargetExpression(cleanSel, Boolean(clear))))?.found) {
       throw statusError(404, `Element not found for selector '${cleanSel}'`);
     }
-    if (strText.length > 0) {
-      await sendCdp('Input.insertText', { text: strText });
-    }
+    if (strText.length > 0) await sendCdp('Input.insertText', { text: strText });
     if (submit) {
-      await sendCdp('Input.dispatchKeyEvent', {
-        type: 'keyDown',
-        key: 'Enter',
-        code: 'Enter',
-        windowsVirtualKeyCode: 13,
-        nativeVirtualKeyCode: 13,
-        text: '\r',
-      });
-      await sendCdp('Input.dispatchKeyEvent', {
-        type: 'keyUp',
-        key: 'Enter',
-        code: 'Enter',
-        windowsVirtualKeyCode: 13,
-        nativeVirtualKeyCode: 13,
-      });
+      const enterKey = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+      await sendCdp('Input.dispatchKeyEvent', { type: 'keyDown', ...enterKey, text: '\r' });
+      await sendCdp('Input.dispatchKeyEvent', { type: 'keyUp', ...enterKey });
     }
-    if (settleDelayMs > 0) await delay(settleDelayMs);
-    await refreshPageInfo();
-    touchIdleTimer();
-
-    return {
-      ok: true,
-      selector: cleanSel,
-      typedLength: strText.length,
-      submitted: Boolean(submit),
-      url: currentUrl,
-      title: currentTitle,
-    };
+    await settleAndRefresh();
+    return { ok: true, selector: cleanSel, typedLength: strText.length, submitted: Boolean(submit), url: currentUrl, title: currentTitle };
   }
 
   async function screenshot({ fullPage = false, clip = null } = {}) {
     requireRunning();
-    const params = { format: 'png' };
-    if (fullPage) {
-      params.captureBeyondViewport = true;
-    }
+    const params = { format: 'png', ...(fullPage ? { captureBeyondViewport: true } : {}) };
     if (clip && typeof clip === 'object') {
-      const cx = Number(clip.x);
-      const cy = Number(clip.y);
-      const cw = Number(clip.width);
-      const ch = Number(clip.height);
+      const [cx, cy, cw, ch] = [clip.x, clip.y, clip.width, clip.height].map(Number);
       const scale = Number.isFinite(Number(clip.scale)) && Number(clip.scale) > 0 ? Number(clip.scale) : 1;
-      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cw) || !Number.isFinite(ch) || cw <= 0 || ch <= 0) {
-        throw statusError(400, 'Invalid screenshot clip dimensions');
-      }
+      if (![cx, cy, cw, ch].every(Number.isFinite) || cw <= 0 || ch <= 0) throw statusError(400, 'Invalid screenshot clip dimensions');
       params.clip = { x: cx, y: cy, width: cw, height: ch, scale };
     }
     const res = await sendCdp('Page.captureScreenshot', params);
     const base64 = typeof res?.data === 'string' ? res.data : '';
-    if (!base64) {
-      throw statusError(502, 'Browser returned empty screenshot data');
-    }
-    const bytes = Buffer.from(base64, 'base64').length;
+    if (!base64) throw statusError(502, 'Browser returned empty screenshot data');
     touchIdleTimer();
-
-    return {
-      ok: true,
-      mimeType: 'image/png',
-      base64,
-      dataUrl: `data:image/png;base64,${base64}`,
-      bytes,
-      url: currentUrl,
-      title: currentTitle,
-      viewport: { ...viewport },
-    };
+    return { ok: true, mimeType: 'image/png', base64, dataUrl: `data:image/png;base64,${base64}`, bytes: Buffer.from(base64, 'base64').length, ...pageState() };
   }
 
   function consoleLogs({ limit = 50, level = 'all', clear = false } = {}) {
     const cappedLimit = clampInt(limit, 1, MAX_CONSOLE_ENTRIES, 50);
     const rawLevel = String(level || 'all').trim().toLowerCase();
     const normLevel = rawLevel === 'warning' ? 'warn' : rawLevel || 'all';
-    const filtered =
-      normLevel === 'all'
-        ? consoleEntries
-        : consoleEntries.filter((entry) => entry.level === normLevel);
-    const entries = filtered.slice(-cappedLimit).map((entry) => ({
-      level: entry.level,
-      text: redactSecrets(entry.text),
-      ts: entry.ts,
-      source: entry.source,
-    }));
-    const netErrors = networkErrors.map((err) => ({
-      url: redactSecrets(err.url),
-      status: err.status,
-      errorText: redactSecrets(err.errorText),
-      ts: err.ts,
-    }));
-
-    if (clear) {
-      consoleEntries.length = 0;
-      networkErrors.length = 0;
-      requestUrls.clear();
-    }
-
-    return {
-      ok: true,
-      count: entries.length,
-      entries,
-      network_errors: netErrors,
-    };
+    const filtered = normLevel === 'all' ? consoleEntries : consoleEntries.filter((e) => e.level === normLevel);
+    const entries = filtered.slice(-cappedLimit).map((e) => ({ level: e.level, text: redactSecrets(e.text), ts: e.ts, source: e.source }));
+    const netErrors = networkErrors.map((e) => ({ url: redactSecrets(e.url), status: e.status, errorText: redactSecrets(e.errorText), ts: e.ts }));
+    if (clear) resetBuffers();
+    return { ok: true, count: entries.length, entries, network_errors: netErrors };
   }
 
   async function close() {
@@ -1235,66 +705,29 @@ export function createBrowserCdpManager({
     closingPromise = (async () => {
       clearIdleTimer();
       rejectAllPending('Browser session closed');
-
       const activeWs = ws;
       ws = null;
-      if (activeWs) {
-        try {
-          activeWs.close();
-        } catch {
-          /* ignore */
-        }
-      }
-
+      try { activeWs?.close(); } catch { /* ignore */ }
       const activeChild = child;
       child = null;
       if (activeChild && activeChild.exitCode === null && activeChild.signalCode === null) {
-        const exited = new Promise((resolve) => {
+        await new Promise((resolve) => {
           const timer = setTimeout(resolve, 600);
           timer.unref?.();
-          activeChild.once('exit', () => {
-            clearTimeout(timer);
-            resolve();
-          });
+          activeChild.once('exit', () => { clearTimeout(timer); resolve(); });
+          killTree(activeChild);
         });
-        killTree(activeChild);
-        await exited;
       }
-
       const activeDir = profileDir;
       profileDir = '';
-      if (activeDir) {
-        try {
-          fs.rmSync(activeDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
-        } catch {
-          /* ignore cleanup error */
-        }
-      }
-
+      rmDirSafe(activeDir);
       currentUrl = '';
       currentTitle = '';
-      consoleEntries.length = 0;
-      networkErrors.length = 0;
-      requestUrls.clear();
+      resetBuffers();
       return { ok: true, closed: true };
     })();
-
-    try {
-      return await closingPromise;
-    } finally {
-      closingPromise = null;
-    }
+    try { return await closingPromise; } finally { closingPromise = null; }
   }
 
-  return {
-    status,
-    open,
-    snapshot,
-    inspectAt,
-    click,
-    type,
-    screenshot,
-    console: consoleLogs,
-    close,
-  };
+  return { status, open, snapshot, inspectAt, click, type, screenshot, console: consoleLogs, close };
 }
