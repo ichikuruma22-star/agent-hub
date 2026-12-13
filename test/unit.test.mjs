@@ -120,6 +120,43 @@ test('Room ownership prevents a competing server from recovering active work', a
   }
 });
 
+test('Runner JSON round-trips long approval inputs and escaped plan events', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const store = new RunnerStore(db);
+  const run = store.createRun({ agent_id: 'reader', channel: 'general' });
+  const request = { id: 'review', agent_id: run.agent_id, run_id: run.id, tool_name: 'exec_command' };
+  const input = { command: 'review ' + '📄'.repeat(10500), cwd: 'project', args: ['a', 'b'] };
+  store.createApproval({ ...request, input });
+  const items = Array.from({ length: 40 }, () => ({ content: '"'.repeat(300), status: 'pending' }));
+  store.appendRunEvent(run.id, 1, 'plan', { items });
+
+  assert.equal(db.db.prepare('SELECT json_valid(input_json) AS valid FROM runner_approvals').get().valid, 1);
+  assert.equal(db.db.prepare('SELECT json_valid(payload_json) AS valid FROM runner_turn_events').get().valid, 1);
+  assert.deepEqual(store.getApproval(request.id).input, input);
+  assert.deepEqual(store.getRunEvents(run.id)[0].items, items);
+});
+
+test('Runner JSON bounds oversized records and identifies legacy malformed JSON', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const store = new RunnerStore(db);
+  const run = store.createRun({ agent_id: 'reader', channel: 'general' });
+  const request = { id: 'review', agent_id: run.agent_id, run_id: run.id, tool_name: 'review' };
+  const oversized = { text: '📄'.repeat(512 * 1024) };
+  assert.equal(store.createApproval({ ...request, input: oversized }), null);
+  assert.equal(store.listApprovals().length, 0);
+  store.appendRunEvent(run.id, 1, 'tool_end', oversized);
+  const [event] = store.getRunEvents(run.id);
+  assert.equal(event.payload_omitted, true);
+  assert.equal(event.payload_bytes, Buffer.byteLength(JSON.stringify(oversized)));
+
+  store.createApproval({ ...request, input: {} });
+  db.db.exec("UPDATE runner_approvals SET input_json = '{'; UPDATE runner_turn_events SET payload_json = '{'");
+  assert.equal(store.getApproval(request.id).input.input_invalid, true);
+  assert.equal(store.getRunEvents(run.id)[0].payload_invalid, true);
+});
+
 test('channel deletion exports the same messages it removes while another writer is active', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-channel-export-'));
   const file = path.join(dir, 'room.sqlite');
