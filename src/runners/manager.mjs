@@ -3793,6 +3793,14 @@ export class RunnerManager {
       can_always: !guard && Array.isArray(p.suggestions) && p.suggestions.length > 0,
       protectedAction: Boolean(guard),
     });
+    if (!approval) {
+      const message = 'Approval input exceeds 2 MiB. Split the request into smaller steps for review.';
+      targetSession?.respondPermission(p.requestId, { behavior: 'deny', message });
+      if (ctx.activity.length >= MAX_ACTIVITY) ctx.activity.shift();
+      ctx.activity.push({ id: p.toolUseId || p.requestId, name: p.toolName, summary: message, status: 'error' });
+      this.#broadcast('run_activity', { run_id: ctx.run_id, activity: ctx.activity });
+      return;
+    }
     const timer = setTimeout(() => {
       if (!this.pendingApprovals.has(id)) return;
       this.pendingApprovals.delete(id);
