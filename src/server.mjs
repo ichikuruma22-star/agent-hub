@@ -8519,22 +8519,22 @@ function createOwnedHubServer(options, config, roomLock) {
 
       if (req.method === 'GET' && pathname === '/api/export') {
         const format = (urlObj.searchParams.get('format') || 'md').toLowerCase();
-        const channel = urlObj.searchParams.get('channel') || null;
+        const requestedChannel = urlObj.searchParams.get('channel');
+        const channel = requestedChannel === '*' ? 'all' : requestedChannel || null;
         const workspaceId = urlObj.searchParams.get('workspace_id') || null;
-        const limit = Number(urlObj.searchParams.get('limit') || 200);
+        const limit = Number(urlObj.searchParams.get('limit') ?? 200);
+        const exportExcluded = boundAgent ? db.getAgentExcludedChannels(boundAgent) : new Set();
         if (boundAgent) {
           db.assertAgentAllowed(boundAgent, channel && channel !== 'all' ? channel : null);
-          const excluded = db.getAgentExcludedChannels(boundAgent);
-          if (excluded.size && (!channel || channel === 'all') && format !== 'json' && format !== 'audit-jsonl') {
+          if (exportExcluded.size && (!channel || channel === 'all') && format !== 'json' && format !== 'audit-jsonl') {
             throw new HttpError(403, `Scoped token for @${boundAgent} cannot export all channels while excluded from one or more channels`);
           }
         }
-        const exportExcluded = boundAgent ? db.getAgentExcludedChannels(boundAgent) : new Set();
+        const readVisibleMessages = () => db.readExportMessages({
+          channel, workspace_id: workspaceId, limit, viewer: boundAgent, exclude_channels: exportExcluded,
+        });
         if (format === 'audit-jsonl') {
-          const allMessages = db.filterMessagesForViewer(
-            db.readMessages({ channel, workspace_id: workspaceId, limit }).filter((m) => !exportExcluded.has(m.channel)),
-            boundAgent,
-          );
+          const allMessages = readVisibleMessages();
           const jsonl = buildAuditChainJsonl(allMessages, {
             hubName: config.hubName,
             workspaceId: workspaceId || 'all',
@@ -8563,10 +8563,7 @@ function createOwnedHubServer(options, config, roomLock) {
         }
         if (format === 'json') {
           const allChannels = db.listChannels({ workspace_id: workspaceId }).filter((c) => !exportExcluded.has(c.name));
-          const allMessages = db.filterMessagesForViewer(
-            db.readMessages({ channel, workspace_id: workspaceId, limit }).filter((m) => !exportExcluded.has(m.channel)),
-            boundAgent,
-          );
+          const allMessages = readVisibleMessages();
           return sendJson(
             res,
             200,
