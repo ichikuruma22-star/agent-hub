@@ -8647,6 +8647,7 @@ function createOwnedHubServer(options, config, roomLock) {
           }
           bridge.start();
           if (options.automationsAutoStart !== false) {
+            automationEngine.start();
             void automationEngine?.reload().catch(() => {});
           }
           telegramBridge?.start();
