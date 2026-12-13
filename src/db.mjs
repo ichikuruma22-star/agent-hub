@@ -3585,11 +3585,13 @@ export class HubDB {
 
   readMessages({
     channel = null,
+    exclude_channels = null,
     workspace_id = null,
     since_seq = null,
     before_seq = null,
     mentions_for = null,
     delivered_for = null,
+    after_channel_cursor = false,
     sender = null,
     reply_to = null,
     kind = null,
@@ -3614,6 +3616,10 @@ export class HubDB {
     if (channel && channel !== 'all' && channel !== '*') {
       conds.push('m.channel = ?');
       params.push(normalizeChannel(channel));
+    }
+    if (exclude_channels?.size) {
+      conds.push('m.channel NOT IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify([...exclude_channels]));
     }
     if (since_seq != null && Number.isFinite(Number(since_seq))) {
       conds.push('m.seq > ?');
@@ -3653,6 +3659,13 @@ export class HubDB {
         conds.push(
           "EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND ((md.agent_id = ? AND md.instance_uid = '') OR md.agent_id = '*'))",
         );
+        params.push(target);
+      }
+      if (after_channel_cursor) {
+        conds.push(`NOT EXISTS (
+          SELECT 1 FROM channel_cursors cc
+          WHERE cc.agent_id = ? AND cc.channel = m.channel AND cc.last_read_seq >= m.seq
+        )`);
         params.push(target);
       }
     }
@@ -3790,27 +3803,29 @@ export class HubDB {
   readUnreadMentions(agentId, { limit = 50, workspace_id = null, excludedChannels = null, excludeChannel = null } = {}) {
     const norm = normalizeAgent(agentId, this.aliases);
     if (!norm) return [];
-    const globalCursor = this.getCursor(norm);
-    const channelCursors = this.getChannelCursors(norm);
-    const excluded = excludedChannels instanceof Set ? excludedChannels : this.getAgentExcludedChannels(norm);
-    const skipCh = excludeChannel ? normalizeChannel(excludeChannel) : null;
+    let since = this.getCursor(norm);
+    const excluded = excludedChannels instanceof Set ? new Set(excludedChannels) : this.getAgentExcludedChannels(norm);
+    if (excludeChannel) excluded.add(normalizeChannel(excludeChannel));
     const cap = Math.max(1, Math.min(Number(limit) || 50, 200));
-    const candidates = this.readMessages({
-      since_seq: globalCursor,
-      delivered_for: norm,
-      workspace_id,
-      limit: Math.min(200, cap * 4),
-    });
     const out = [];
-    for (const m of candidates) {
-      if (m.sender === norm) continue;
-      if (this.isMessageHiddenForViewer(m, norm)) continue;
-      if (excluded.has(m.channel)) continue;
-      if (skipCh && m.channel === skipCh) continue;
-      const chCur = Math.max(globalCursor, channelCursors.get(m.channel) || 0);
-      if (m.seq <= chCur) continue;
-      out.push(m);
-      if (out.length >= cap) break;
+    while (out.length < cap) {
+      const page = this.readMessages({
+        since_seq: since,
+        delivered_for: norm,
+        after_channel_cursor: true,
+        exclude_channels: excluded,
+        workspace_id,
+        limit: cap,
+      });
+      for (const m of page) {
+        if (m.sender === norm) continue;
+        if (this.isMessageHiddenForViewer(m, norm)) continue;
+        out.push(m);
+        if (out.length === cap) return out;
+      }
+      if (page.length < cap) break;
+      // Advance past sealed deliveries without changing the reader's cursors.
+      since = page.at(-1).seq;
     }
     return out;
   }

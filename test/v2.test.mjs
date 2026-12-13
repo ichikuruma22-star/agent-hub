@@ -27,6 +27,7 @@ import { PRESETS } from '../src/presets.mjs';
 import { EVERYDAY_CLIENT_ORDER } from '../src/setup-clients.mjs';
 import { HubDB, extractReplayCsp, leasePatternsOverlap, normalizeLeasePath, pathMatchesLeasePattern } from '../src/db.mjs';
 import {
+  executeTool,
   LATEST_MCP_VERSION,
   MCP_APP_MIME_TYPE,
   MCP_APP_RESOURCE_URI,
@@ -168,6 +169,50 @@ async function startTestHub(extra = {}) {
 // ---------------------------------------------------------------------------
 // 1. MCP 2026-07-28, Annotations/OutputSchema, Templates, Subscribe, Complete & SEP-1865 Apps
 // ---------------------------------------------------------------------------
+
+test('MCP finds an unread mention after a full page of deliveries already read in another channel', async (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const runtime = { db, config: { defaultHuman: 'human' }, getActiveWaiters: () => new Set(), skillsHomeDir: '' };
+  const agent = 'reader';
+  db.upsertAgent({ id: agent });
+  for (let i = 0; i < 200; i++) {
+    db.postMessage({ channel: 'first', sender: 'author', to: [agent], body: 'Update ' + i });
+  }
+  const page = await executeTool(runtime, 'hub_read', { agent, channel: 'first', limit: 200 });
+  assert.equal(page.count, 200);
+  const next = db.postMessage({ channel: 'second', sender: 'author', to: [agent], body: 'Please review' });
+  const summaries = async () => {
+    const overview = await executeTool(runtime, 'hub_overview', { agent });
+    const session = await executeTool(runtime, 'hub_session_start', { agent });
+    return [overview, session].map((view) => view.unread_mentions.map((m) => m.seq));
+  };
+
+  assert.deepEqual(await summaries(), [[next.seq], [next.seq]]);
+  await executeTool(runtime, 'hub_read', { agent, channel: 'second' });
+  assert.deepEqual(await summaries(), [[], []]);
+});
+
+test('Unread mentions skip excluded channels and sealed replies without advancing cursors', (t) => {
+  const db = new HubDB(':memory:');
+  t.after(() => db.close());
+  const send = (channel) => db.postMessage({ channel, sender: 'human', to: ['reader'], body: 'Update' });
+  const read = send('work');
+  db.setCursor('reader', read.seq);
+  send('excluded');
+  send('current');
+  const prompt = db.postMessage({ sender: 'human', to: ['alice', 'bob'], body: 'Compare', meta: { blind: true } });
+  const sealed = db.postMessage({ sender: 'alice', reply_to: prompt.seq, to: ['reader'], body: 'First answer' });
+  const next = send('work');
+  send('work');
+
+  const options = { limit: 1, excludedChannels: new Set(['excluded']), excludeChannel: 'current' };
+  const unread = () => db.readUnreadMentions('reader', options).map((m) => m.seq);
+  assert.deepEqual(unread(), [next.seq]);
+  assert.equal(db.getEffectiveCursor('reader'), read.seq);
+  db.postMessage({ sender: 'bob', reply_to: prompt.seq, body: 'Second answer' });
+  assert.deepEqual(unread(), [sealed.seq]);
+});
 
 test('v2 MCP 2026-07-28: server/discover, -32022 version errors, stateless /mcp, 27 annotated tools, templates, subscribe, complete, MCP App & hub_session_start', async () => {
   const ctx = await startTestHub();
