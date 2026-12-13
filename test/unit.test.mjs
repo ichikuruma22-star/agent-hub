@@ -19,6 +19,51 @@ import { RunnerStore } from '../src/runners/store.mjs';
 import { planUserMcp, readAgyServerMap, readCodexMcp, readOpenCodeMcp } from '../src/runners/user-mcp.mjs';
 import { createHubServer, isMainModule, stripWindowsVerbatimPrefix } from '../src/server.mjs';
 
+test('Room ownership prevents a competing server from recovering active work', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-owner-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const options = {
+    dataDir, rootDir: dataDir, port: 0, host: '127.0.0.1', token: 'test-room-owner',
+    runnersEnabled: true, bridgeEnabled: false, autoWakeEnabled: false, seed: false,
+  };
+  const entry = new URL('../src/server.mjs', import.meta.url).href;
+  const launch = () => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { createHubServer } from ${JSON.stringify(entry)};
+    createHubServer(${JSON.stringify(options)});
+    process.exit(0); // Simulate exit without hub.close().
+  `], { encoding: 'utf8', timeout: 10000 });
+  const previous = launch();
+  assert.equal(previous.status, 0, previous.stderr);
+
+  const hub = createHubServer(options);
+  let runId;
+  try {
+    await hub.listen();
+    const store = hub.runtime.runner.store;
+    const input = { agent_id: 'reviewer', channel: 'general' };
+    runId = store.createRun(input).id;
+    store.updateRun(runId, { status: 'running' });
+    const queued = store.createRun(input);
+    store.createApproval({ ...input, id: 'pending', run_id: runId, tool_name: 'review' });
+
+    // A different process with its own free port still targets the same room.
+    const child = launch();
+    assert.equal(store.getRun(runId).status, 'running');
+    assert.equal(store.getRun(queued.id).status, 'queued');
+    assert.equal(store.getApproval('pending').status, 'pending');
+    assert.match(child.stderr, /room is already in use/i);
+  } finally {
+    await hub.close();
+  }
+
+  const restarted = createHubServer(options);
+  try {
+    assert.equal(restarted.runtime.runner.store.getRun(runId).status, 'interrupted');
+  } finally {
+    await restarted.close();
+  }
+});
+
 test('channel deletion exports the same messages it removes while another writer is active', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-channel-export-'));
   const file = path.join(dir, 'room.sqlite');
