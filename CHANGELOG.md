@@ -4,6 +4,14 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+## [4.3.2] - 2026-12-14
+
+### Added
+- **Built-in RAM Guard (`src/ram-guard.mjs`, `/ram`, `/api/system/ram*`)**: Monitors host physical RAM, Windows commit / Linux cgroup headroom, Agent Hub RSS, headless browser CDP, and managed agent process trees. Automatically hibernates idle resumable per-channel CLI sessions (`--resume` / `thread/resume` / `session/load`) without losing context or interrupting active turns, trims SQLite page cache/WAL and idle Chromium under pressure, serializes queued turns at >=90% RAM to prevent OOM crashes, and adds a live header RAM pill + 1-click **Free RAM now** inspector with measured before/after deltas.
+- **Push-to-Talk Voice Mode & Custom Vocabulary (`src/public/assets/voice.js`)**: Upgrades voice dictation to true Hold-to-Talk (`Alt+Space`, `Alt+V`, or non-input `Space`, plus hold-or-tap mic button), adds a live 5-bar mic level meter, optional **Auto-send on release**, spoken `@agent` auto-routing (`"hey claude ..."` -> `@claude ...`), and custom pronunciation/block-word aliases (`astrid -> @astra`, `sonnet -> `). Auto-reconnects on long dictations, commits interim text on stop, and immediately cuts off Read Aloud TTS when you speak.
+- **Emergency Stop All, Live Spend Pill & Coalesced Chimes**: Added `POST /api/runner/stop-all`, `/stop all`, `Ctrl+Shift+X`, and a red **Stop all** header pill whenever agents are running or queued; added a compact today's Spend/Budget pill in the topbar; rate-limited completion audio chimes (`5s` cooldown on `done`) so parallel swarms never spam notifications, and exposed the mute toggle in Simple mode.
+- **Plain-English Undo & 1-Click Hand off**: Surfaced **Undo** (file/chat checkpoint rewind) and **Hand off** quick buttons directly on AI message cards in both Simple and Full modes, and cleared cached Browser Preview image buffers on drawer close.
+
 ## [4.3.1] - 2026-12-14
 
 ### Added

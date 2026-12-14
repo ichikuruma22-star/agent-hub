@@ -1,6 +1,6 @@
 # Manual Client Configuration Reference
 
-Agent Hub v4.3.1 supports 36 clients. Open **Connect Apps** or run `cli.mjs setup` to detect and configure 35 apps with local configuration files. [ChatGPT Web & Desktop](#12-chatgpt-web--desktop-remote-mcp) uses a manual HTTPS connector.
+Agent Hub v4.3.2 supports 36 clients. Open **Connect Apps** or run `cli.mjs setup` to detect and configure 35 apps with local configuration files. [ChatGPT Web & Desktop](#12-chatgpt-web--desktop-remote-mcp) uses a manual HTTPS connector.
 
 The server offers 45 MCP tools, including worktrees, CDP browser tools (`hub_browser_*`), approval-gated desktop controls (`hub_computer_*`) and sandboxed visual replies (`hub_render_visual`).
 
@@ -291,7 +291,7 @@ Standalone file at `~/.continue/mcpServers/agent-hub.yaml` or `.continue/mcpServ
 
 ```yaml
 name: Agent Hub
-version: 4.3.1
+version: 4.3.2
 schema: v1
 mcpServers:
   - name: agent-hub

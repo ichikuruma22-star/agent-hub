@@ -312,6 +312,8 @@ export class RunnerManager {
     this.liveModelsCache = new Map();
     this.cliUpdating = new Set();
     this.paused = false;
+    this.memoryConcurrencyCap = null;
+    this.memoryPaused = false;
     this.closed = false;
 
     for (const cfg of this.store.listAgentConfigs()) {
@@ -1195,6 +1197,115 @@ export class RunnerManager {
     return { ok: true, paused: true, interrupted };
   }
 
+  stopAll({ pause = false } = {}) {
+    if (pause) this.paused = true;
+    let interrupted = 0;
+    let dropped = 0;
+    const affected = [];
+    for (const st of this.agents.values()) {
+      const hasWork = Boolean(st.current || st.queue.length);
+      if (!hasWork) continue;
+      const res = this.interrupt(st.config.id);
+      if (res.interrupted) interrupted += 1;
+      dropped += Number(res.dropped || 0);
+      affected.push(st.config.id);
+    }
+    if (affected.length || pause) this.#broadcastAgents();
+    return { ok: true, paused: this.paused, interrupted, dropped, affected };
+  }
+
+  #activeRunCount() {
+    let n = 0;
+    for (const st of this.agents.values()) if (st.current || st.finalizing) n += 1;
+    return n;
+  }
+
+  #pendingApprovalsForAgent(agentId) {
+    let n = 0;
+    for (const p of this.pendingApprovals.values()) if (p.agentId === agentId) n += 1;
+    return n;
+  }
+
+  setMemoryPressurePolicy({ concurrencyCap = null, paused = false } = {}) {
+    const cap = Number.isInteger(concurrencyCap) && concurrencyCap > 0 ? concurrencyCap : null;
+    const nextPaused = Boolean(paused);
+    const changed = cap !== this.memoryConcurrencyCap || nextPaused !== this.memoryPaused;
+    this.memoryConcurrencyCap = cap;
+    this.memoryPaused = nextPaused;
+    if (changed) {
+      this.#broadcastAgents();
+      if (!this.memoryPaused && !this.paused && !this.closed) {
+        for (const st of this.agents.values()) {
+          if (!st.current && st.queue.length) setImmediate(() => this.#runNext(st));
+        }
+      }
+    }
+    return { concurrency_cap: this.memoryConcurrencyCap, memory_paused: this.memoryPaused };
+  }
+
+  getSessionFootprintInventory() {
+    const nowMs = Date.now();
+    const out = [];
+    for (const st of this.agents.values()) {
+      if (st.deleted || !st.sessionsByChannel) continue;
+      const pendingApprovals = this.#pendingApprovalsForAgent(st.config.id);
+      for (const [channel, entry] of st.sessionsByChannel.entries()) {
+        const s = entry?.session;
+        if (!s || !s.alive) continue;
+        const pid = Number.isInteger(s.child?.pid) ? s.child.pid : null;
+        const busy = Boolean(s.busy || (st.current && (st.current.session === s || st.current.channel === channel)));
+        const lastAt = Number(entry.lastActivityAt || nowMs);
+        const saved = typeof this.store?.getSession === 'function' ? this.store.getSession(st.config.uid, channel) : null;
+        out.push({
+          agent_id: st.config.id,
+          channel,
+          provider: st.config.provider,
+          pid,
+          busy,
+          persistent: Boolean(s.persistent),
+          resumable: Boolean(saved?.session_id || s.sessionId),
+          idle_ms: busy ? 0 : Math.max(0, nowMs - lastAt),
+          pending_approvals: pendingApprovals,
+        });
+      }
+    }
+    return out;
+  }
+
+  async hibernateIdleSessions({ idleMs = 15 * 60_000, maxWarmPerAgent = 2 } = {}) {
+    const nowMs = Date.now();
+    const minIdle = Math.max(0, Number(idleMs) || 0);
+    const maxWarm = Math.max(0, Number.isFinite(Number(maxWarmPerAgent)) ? Math.floor(Number(maxWarmPerAgent)) : 2);
+    const toStop = [];
+    for (const st of this.agents.values()) {
+      if (st.deleted || !st.sessionsByChannel || st.current || st.finalizing) continue;
+      if (this.#pendingApprovalsForAgent(st.config.id) > 0) continue;
+      const idleEntries = [];
+      for (const [channel, entry] of st.sessionsByChannel.entries()) {
+        const s = entry?.session;
+        if (!s || !s.alive || !s.persistent || s.busy) continue;
+        const lastAt = Number(entry.lastActivityAt || 0);
+        idleEntries.push({ channel, lastAt, idleFor: Math.max(0, nowMs - lastAt) });
+      }
+      idleEntries.sort((a, b) => b.lastAt - a.lastAt);
+      idleEntries.forEach((item, idx) => {
+        if (idx >= maxWarm || item.idleFor >= minIdle) toStop.push({ st, channel: item.channel });
+      });
+    }
+    let hibernated = 0;
+    const stopped = [];
+    for (const { st, channel } of toStop) {
+      if (st.current || st.finalizing || st.deleted) continue;
+      const cur = st.sessionsByChannel?.get(channel);
+      if (!cur?.session?.alive || cur.session.busy) continue;
+      await this.#stopChannelSession(st, channel);
+      hibernated += 1;
+      stopped.push({ agent_id: st.config.id, channel });
+    }
+    if (hibernated > 0) this.#broadcastAgents();
+    return { ok: true, hibernated, stopped };
+  }
+
   resume() {
     this.paused = false;
     this.#broadcastAgents();
@@ -1700,6 +1811,7 @@ export class RunnerManager {
       if (existing.sessionKey === fullKey || (!crossesPrivilege && changedKeys.length && existing.session.supportsLiveOverride?.(changedKeys))) {
         existing.sessionKey = fullKey;
         existing.configSnapshot = nextSnap;
+        existing.lastActivityAt = Date.now();
         st.session = existing.session;
         st.sessionKey = fullKey;
         return existing.session;
@@ -1711,7 +1823,7 @@ export class RunnerManager {
     const resumeId = saved && saved.provider === c.provider && saved.prompt_hash === promptHash ? saved.session_id : null;
     const session = await this.#createSession(c, { resumeId, systemPrompt, st, channel: ch, resolvedCwd: explicitWorktreeCwd });
     st.sessionsByChannel.set(ch, {
-      session, sessionKey: fullKey, baseSessionKey, authEnvSlot, authKeychainAlias, cwd: effectiveCwd, configSnapshot: nextSnap,
+      session, sessionKey: fullKey, baseSessionKey, authEnvSlot, authKeychainAlias, cwd: effectiveCwd, configSnapshot: nextSnap, lastActivityAt: Date.now(),
     });
     st.session = session;
     st.sessionKey = fullKey;
@@ -2097,7 +2209,8 @@ export class RunnerManager {
   }
 
   async #runNext(st) {
-    if (this.closed || this.paused || st.deleted || st.current || st.finalizing || !st.queue.length) return;
+    if (this.closed || this.paused || this.memoryPaused || st.deleted || st.current || st.finalizing || !st.queue.length) return;
+    if (this.memoryConcurrencyCap != null && this.#activeRunCount() >= this.memoryConcurrencyCap) return;
     if (st.config.provider === 'codex' && this.#codexSerial() && [...this.agents.values()].some((o) => o !== st && o.config.provider === 'codex' && o.current)) return;
     const { msg, hop, run, overrides: queuedOverrides } = st.queue.shift();
     this.#broadcastQueue(st);
@@ -2841,9 +2954,16 @@ export class RunnerManager {
       });
       this.#broadcastAgents();
     } finally {
+      const chanEntry = st.sessionsByChannel?.get(ctx.channel);
+      if (chanEntry) chanEntry.lastActivityAt = Date.now();
       st.finalizing = false;
       if (!st.budgetPaused && !st.authPaused && !this.closed && !st.deleted) setImmediate(() => this.#runNext(st));
       if (c.provider === 'codex' && !this.closed) this.#kickCodex(st);
+      if (this.memoryConcurrencyCap != null && !this.closed && !this.paused && !this.memoryPaused) {
+        for (const other of this.agents.values()) {
+          if (other !== st && !other.current && other.queue.length) setImmediate(() => this.#runNext(other));
+        }
+      }
     }
   }
 
@@ -2949,6 +3069,7 @@ export class RunnerManager {
         'GET /api/runner/usage': () => ok(this.usageSummary({ days: sp.get('days') })),
         'GET /api/runner/system': async () => ok(await this.systemHealth()),
         'POST /api/runner/pause': async () => ok(this.pause({ interruptRunning: Boolean((await readJsonBody(req)).interrupt) })),
+        'POST /api/runner/stop-all': async () => ok(this.stopAll({ pause: Boolean((await readOpt()).pause) })),
         'POST /api/runner/resume': () => ok(this.resume()),
         'GET /api/runner/live': () => ok({ runs: this.liveRuns() }),
         'GET /api/runner/runs': () => ok({ runs: this.store.listRuns({ agent: sp.get('agent'), limit: sp.get('limit') }) }),

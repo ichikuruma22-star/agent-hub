@@ -3,7 +3,19 @@ export const SOUND_STORAGE_KEY = 'ahub_sound';
 
 let sharedCtx = null;
 const lastPlayedByKind = new Map();
-const MIN_CUE_INTERVAL_MS = 140;
+// Smart per-kind cooldowns so parallel agent swarms finishing together produce one crisp chime,
+// never an incessant spam of overlapping audio notifications.
+export const CUE_COOLDOWNS_MS = Object.freeze({
+  done: 5000,
+  mention: 2500,
+  proposal: 1500,
+  alert: 1500,
+});
+const MIN_CUE_INTERVAL_MS = 1500;
+
+export function resetCueCooldowns() {
+  lastPlayedByKind.clear();
+}
 
 // [freq, offset, dur, gain, type]
 const CUE_PATTERNS = {
@@ -33,11 +45,12 @@ export function setSoundEnabled(enabled, storage = globalThis.localStorage) {
   return next;
 }
 
-export function playCue(kind = 'mention', { storage = globalThis.localStorage, force = false } = {}) {
+export function playCue(kind = 'mention', { storage = globalThis.localStorage, force = false, now = Date.now() } = {}) {
   if (!force && !isSoundEnabled(storage)) return false;
   const key = Object.hasOwn(CUE_PATTERNS, kind) ? kind : 'mention';
-  const nowMs = Date.now();
-  if (nowMs - (lastPlayedByKind.get(key) || 0) < MIN_CUE_INTERVAL_MS) return false;
+  const nowMs = Number.isFinite(now) ? now : Date.now();
+  const cooldown = force ? 0 : (CUE_COOLDOWNS_MS[key] ?? MIN_CUE_INTERVAL_MS);
+  if (cooldown > 0 && nowMs - (lastPlayedByKind.get(key) ?? -Infinity) < cooldown) return false;
   const ctx = getAudioContext();
   if (typeof ctx?.createOscillator !== 'function' || typeof ctx?.createGain !== 'function') return false;
   try {

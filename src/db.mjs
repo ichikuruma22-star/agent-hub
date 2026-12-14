@@ -190,7 +190,7 @@ const AUTO_UPDATE_PROVIDERS = ['claude', 'codex', 'antigravity'];
 const HUB_SETTINGS_DEFAULTS = {
   hubName: '', defaultHuman: '', defaultApprovalMode: 'ask', maxHops: null,
   autoUpdateClis: false, autoUpdateIntervalHours: 24, autoUpdateProviders: AUTO_UPDATE_PROVIDERS,
-  lastCliUpdateCheckAt: null, cliUpdateLog: [],
+  lastCliUpdateCheckAt: null, cliUpdateLog: [], ramGuardMode: 'balanced',
 };
 
 const MIGRATION_COLUMNS = [
@@ -531,6 +531,18 @@ export class HubDB {
       if (cols.length === 1 && cols[0] === col) return true;
     }
     return false;
+  }
+
+  shrinkMemory() {
+    let walCheckpointed = false;
+    try { this.db.exec('PRAGMA shrink_memory;'); } catch { /* ignore */ }
+    if (this.dbPath && this.dbPath !== ':memory:') {
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(PASSIVE);');
+        walCheckpointed = true;
+      } catch { /* ignore lock during active writes */ }
+    }
+    return { ok: true, wal_checkpointed: walCheckpointed };
   }
 
   close() {
@@ -4257,6 +4269,11 @@ export class HubDB {
         after_version: e.after_version ? String(e.after_version).slice(0, 80) : null,
         summary: String(e.summary || '').slice(0, 240),
       }].slice(-15);
+    }
+    if (patch.ramGuardMode !== undefined) {
+      const m = String(patch.ramGuardMode || '').trim().toLowerCase();
+      if (!['balanced', 'eco', 'off'].includes(m)) throw statusError(400, 'ramGuardMode must be one of: balanced, eco, off');
+      next.ramGuardMode = m;
     }
     this.#setMeta('hub_settings_v1', JSON.stringify(next));
     return next;

@@ -93,6 +93,16 @@ import {
 import { matchSlashCommands, parseSlashCommand } from './slash.js';
 import { isSoundEnabled, playCue, setSoundEnabled } from './sound.js';
 import {
+  applyVoicePostProcess,
+  formatAliasLines,
+  loadVoicePrefs,
+  matchesPttKeyDown,
+  matchesPttKeyUp,
+  parseAliasLines,
+  PTT_HOLD_THRESHOLD_MS,
+  saveVoicePrefs,
+} from './voice.js';
+import {
   buildSendOutputPrompt,
   loadTerminalHistory,
   pushTerminalHistory,
@@ -143,6 +153,7 @@ import {
   renderStarterParticipants,
   renderPlaybookCards,
   renderPromptQueueStrip,
+  renderRamGuardBody,
   renderRosterList,
   renderScopedTokensList,
   renderScopesKanban,
@@ -567,8 +578,23 @@ const state = {
   computerAuditVerified: null,
   voice: {
     active: false,
+    wantActive: false,
+    pttHeld: false,
+    pointerDownAt: 0,
+    capturedInHold: false,
     recognition: null,
     interim: '',
+    prefs: loadVoicePrefs(window.localStorage),
+    micStream: null,
+    micCtx: null,
+    micRaf: 0,
+    micLevel: 0,
+  },
+  ram: {
+    data: null,
+    loading: false,
+    freeing: false,
+    lastFree: null,
   },
   // v3.9.0 Multi-Repo Diff Switcher, Project Config Scripts, Handoff, Visual Replies & Prompt Links
   workspaceRepos: [],
@@ -2010,11 +2036,156 @@ function renderUsageTelemetry() {
   const compact = formatCompactSpend(state.usageData);
   setText('agentsSpendText', compact);
   setText('aboutValSpend', compact);
+  syncSpendPill();
   const breakdownHtml = renderSpendBreakdown(state.usageData);
   patchHtml('agentsSpendBody', breakdownHtml);
   if ($('usageDialog')?.open) patchHtml('usageDialogBody', breakdownHtml);
   resetHtmlCache('kitchenBar');
   renderKitchenBarUI();
+}
+
+function syncSpendPill() {
+  const btn = $('spendPillBtn');
+  if (!btn) return;
+  const u = state.usageData;
+  const rows = Array.isArray(u?.by_agent) ? u.by_agent : [];
+  const todayUsd = rows.reduce((sum, r) => sum + Math.max(0, Number(r?.today_cost_usd ?? r?.today_usd ?? 0)), 0);
+  const caps = rows.map((r) => Number(r?.daily_budget_usd)).filter((n) => Number.isFinite(n) && n > 0);
+  const totalCap = caps.length ? caps.reduce((a, b) => a + b, 0) : 0;
+  const anyPaused = rows.some((r) => Boolean(r?.budget_paused || r?.daily_budget_reached || r?.total_budget_reached));
+  const show = todayUsd >= 0.005 || totalCap > 0 || anyPaused;
+  btn.classList.toggle('hidden', !show);
+  if (!show) return;
+  const fmt = (n) => (n >= 100 ? `$${Math.round(n)}` : n >= 10 ? `$${n.toFixed(1)}` : `$${n.toFixed(2)}`);
+  const pct = totalCap > 0 ? (todayUsd / totalCap) * 100 : 0;
+  setText('spendPillText', totalCap > 0 ? `${fmt(todayUsd)} / ${fmt(totalCap)}` : fmt(todayUsd));
+  btn.classList.toggle('is-warn', !anyPaused && pct >= 80 && pct < 100);
+  btn.classList.toggle('is-crit', anyPaused || pct >= 100);
+  btn.title = totalCap > 0
+    ? `Today's AI spend: ${fmt(todayUsd)} of ${fmt(totalCap)} daily cap (${Math.round(pct)}%) — click for full breakdown`
+    : `Today's AI spend: ${fmt(todayUsd)} — click for full breakdown`;
+}
+
+function syncStopAllPill() {
+  const btn = $('stopAllBtn');
+  if (!btn) return;
+  const snap = runnerSnapshot();
+  const agents = Array.isArray(snap?.agents) ? snap.agents : [];
+  const runningCount = agents.filter((a) => ['running', 'awaiting_approval'].includes(a?.state?.status)).length;
+  const queuedCount = agents.reduce((sum, a) => sum + Number(a?.state?.queue_length || a?.queue?.length || 0), 0);
+  const total = runningCount + queuedCount;
+  const show = !isTeammateSession() && total > 0;
+  btn.classList.toggle('hidden', !show);
+  if (!show) return;
+  setText('stopAllText', total > 1 ? `Stop all · ${total}` : 'Stop all');
+}
+
+async function stopAllRunningAgents() {
+  if (isTeammateSession()) return showToast('Only the workspace owner can stop running agents.', 'error');
+  await withToast(async () => {
+    const res = await postJson('/api/runner/stop-all', { pause: false });
+    const parts = [];
+    if (res?.interrupted) parts.push(`stopped ${res.interrupted} running`);
+    if (res?.dropped) parts.push(`cleared ${res.dropped} queued`);
+    showToast(parts.length ? `Emergency stop: ${parts.join(', ')}` : 'No agents were running or queued', parts.length ? 'success' : 'info', 3400);
+    syncStopAllPill();
+  }, { errPrefix: 'Stop all failed' });
+}
+
+function syncRamPill() {
+  const btn = $('ramPillBtn');
+  if (!btn) return;
+  const d = state.ram.data;
+  if (isTeammateSession() || !d || typeof d !== 'object') {
+    btn.classList.add('hidden');
+    return;
+  }
+  const lvl = String(d.level || 'healthy');
+  const pct = Math.round(Number(d.effective_pct || 0));
+  const paused = Boolean(d.policy?.memory_paused);
+  btn.classList.remove('hidden', 'is-elevated', 'is-high', 'is-critical');
+  if (lvl === 'elevated') btn.classList.add('is-elevated');
+  else if (lvl === 'high') btn.classList.add('is-high');
+  else if (lvl === 'critical') btn.classList.add('is-critical');
+  setText('ramPillText', paused ? `RAM ${pct}% · Paused` : `RAM ${pct}%`);
+  const sessions = Number(d.totals?.managed_sessions || 0);
+  btn.title = `RAM Guard (${d.mode || 'balanced'}): ${pct}% used (${lvl}) · ${sessions} warm session${sessions === 1 ? '' : 's'} — click for /ram`;
+}
+
+function renderRamDialog() {
+  const d = state.ram.data;
+  const mode = String(d?.mode || 'balanced');
+  document.querySelectorAll('.ram-mode-btn').forEach((b) => {
+    const active = b.dataset.ramMode === mode;
+    b.setAttribute('aria-pressed', String(active));
+    b.classList.toggle('is-active', active);
+  });
+  if ($('ramFreeNowBtn')) $('ramFreeNowBtn').disabled = Boolean(state.ram.freeing);
+  if ($('ramRefreshBtn')) $('ramRefreshBtn').disabled = Boolean(state.ram.loading);
+  patchHtml('ramDialogBody', renderRamGuardBody(d, state.ram.lastFree));
+}
+
+async function loadRamSnapshot({ refresh = false } = {}) {
+  if (isTeammateSession() || state.ram.loading) return state.ram.data;
+  state.ram.loading = true;
+  if ($('ramDialog')?.open) renderRamDialog();
+  try {
+    const d = await api(`/api/system/ram${refresh ? '?refresh=1' : ''}`);
+    if (d && typeof d === 'object') {
+      state.ram.data = d;
+      syncRamPill();
+      if ($('ramDialog')?.open) renderRamDialog();
+      return d;
+    }
+  } catch { /* optional */ } finally {
+    state.ram.loading = false;
+    if ($('ramDialog')?.open) renderRamDialog();
+  }
+  return state.ram.data;
+}
+
+function openRamDialog() {
+  if (isTeammateSession()) return showToast('RAM Guard is available to the workspace owner.', 'info');
+  const dlg = $('ramDialog');
+  if (!dlg) return;
+  closeMobileDrawers();
+  renderRamDialog();
+  if (!dlg.open) dlg.showModal();
+  loadRamSnapshot({ refresh: true }).catch(() => {});
+}
+
+async function runFreeRamNow() {
+  if (isTeammateSession() || state.ram.freeing) return;
+  state.ram.freeing = true;
+  renderRamDialog();
+  try {
+    const res = await postJson('/api/system/ram/free', {});
+    state.ram.lastFree = res;
+    if (res?.after) state.ram.data = res.after;
+    syncRamPill();
+    renderRamDialog();
+    showToast(
+      res?.actions?.length ? `RAM Guard: ${res.actions.join(' · ')}` : 'RAM Guard: already slim (active runs protected)',
+      'success',
+      3800,
+    );
+  } catch (err) {
+    showToast(err?.message || 'Could not run RAM cleanup', 'error');
+  } finally {
+    state.ram.freeing = false;
+    renderRamDialog();
+  }
+}
+
+async function setRamGuardMode(mode) {
+  if (isTeammateSession()) return;
+  await withToast(async () => {
+    const res = await patchJson('/api/system/ram/config', { mode });
+    if (res?.snapshot) state.ram.data = res.snapshot;
+    syncRamPill();
+    renderRamDialog();
+    showToast(`RAM Guard mode: ${mode}`, 'success', 2200);
+  });
 }
 
 async function loadUsageData() {
@@ -4525,6 +4696,8 @@ async function openBrowserDrawer() {
 function closeBrowserDrawer() {
   state.browser.open = false;
   browserDragBox = null;
+  state.browser.screenshotDataUrl = '';
+  state.browser.cropDataUrl = '';
   if ($('browserDrawer')) $('browserDrawer').hidden = true;
   $('browserDrawerBtn')?.setAttribute('aria-pressed', 'false');
   $('browserDrawerBtn')?.classList.remove('active-toggle');
@@ -5132,19 +5305,20 @@ function openTurnActionDialog({ title, desc, bodyHtml, onSubmit }) {
 
 function openRewindDialog(seq, checkpointRef = '') {
   const ch = composerChannel(), inWorktree = Boolean(state.channelWorktrees[ch]?.worktree_path);
+  const defaultFiles = Boolean(checkpointRef && inWorktree);
   openTurnActionDialog({
-    title: `Rewind to #${seq}`,
-    desc: 'Roll back the conversation history to this turn and pre-fill your composer with the prompt.',
+    title: `Undo back to #${seq}`,
+    desc: 'Roll back file edits and/or chat history to before this reply without touching Git commands.',
     bodyHtml: `<form class="turn-action-form">
-      <label class="check-row"><input type="radio" name="mode" value="chat" checked />
-        <span><strong>Rewind chat only</strong> (keep current files on disk)</span></label>
-      <label class="check-row"><input type="radio" name="mode" value="files_and_chat"${checkpointRef ? '' : ' disabled'} />
-        <span><strong>Rewind files + chat</strong>${checkpointRef
-          ? (inWorktree ? ' (isolated worktree checkpoint)' : ' (requires isolated worktree or confirmation)')
-          : ' (no git checkpoint on this turn)'}</span></label>
+      <label class="check-row"><input type="radio" name="mode" value="chat"${defaultFiles ? '' : ' checked'} />
+        <span><strong>Undo chat only</strong> (keep current files on disk)</span></label>
+      <label class="check-row"><input type="radio" name="mode" value="files_and_chat"${defaultFiles ? ' checked' : ''}${checkpointRef ? '' : ' disabled'} />
+        <span><strong>Undo file edits + chat</strong>${checkpointRef
+          ? (inWorktree ? ' (restores isolated worktree snapshot)' : ' (restores files saved before this turn)')
+          : ' (no file snapshot recorded for this turn)'}</span></label>
       <div class="form-actions">
         <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Cancel</button>
-        <button type="submit" class="btn-primary btn-sm">Rewind</button>
+        <button type="submit" class="btn-primary btn-sm">Undo</button>
       </div>
     </form>`,
     async onSubmit(form) {
@@ -5155,7 +5329,7 @@ function openRewindDialog(seq, checkpointRef = '') {
         const revertedPrompt = res?.reverted_prompt || res?.prompt || '';
         if (revertedPrompt) { const box = $('msgInput'); box.value = revertedPrompt; syncComposerRows(box, 2, 8); persistCurrentDraft(ch); box.focus(); }
         if (state.diffOpen) refreshDiffDrawer();
-      }, { okMsg: mode === 'files_and_chat' ? `Rewound files and chat to #${seq}` : `Rewound chat to #${seq}` });
+      }, { okMsg: mode === 'files_and_chat' ? `Undid file edits and chat back to #${seq}` : `Undid chat back to #${seq}` });
       return ok;
     },
   });
@@ -6263,6 +6437,14 @@ function connectSSE() {
   es.addEventListener('channel_members_updated', handleChannelRosterSse);
   es.addEventListener('channel_roster_updated', handleChannelRosterSse);
   es.addEventListener('auto_wake_status', (ev) => { const d = safeJson(ev); if (d) handleAutoWakeStatus(d, { deferPaint: true }); });
+  es.addEventListener('ram_update', (ev) => {
+    const d = safeJson(ev);
+    if (d && typeof d === 'object') {
+      state.ram.data = d;
+      syncRamPill();
+      if ($('ramDialog')?.open) renderRamDialog();
+    }
+  });
   es.addEventListener('mention_delivery', (ev) => {
     const d = safeJson(ev), seq = Number(d?.seq || 0);
     if (!seq || !d?.delivery) return;
@@ -6500,11 +6682,12 @@ async function executeSlashCommand(parsed) {
   const cmd = parsed.command;
   const ch = composerChannel();
   const simpleCmds = {
-    help: () => showToast('Commands: /add, /kick, /members, /handoff, /model, /effort, /speed, /context, /mode, /compare, /blind, /diff, /terminal, /compact, /rewind, /fork, /automations, /skills, /new, /stop, /inspect, /board, /secrets, /worktrees, /usage, /claim, /memory, /keys, /feedback, /about', 'info', 6500),
+    help: () => showToast('Commands: /add, /kick, /members, /handoff, /model, /effort, /speed, /context, /mode, /compare, /blind, /diff, /terminal, /compact, /rewind, /fork, /automations, /skills, /new, /stop [all], /ram, /inspect, /board, /secrets, /worktrees, /usage, /claim, /memory, /keys, /feedback, /about', 'info', 6500),
     board: () => switchView('board'),
     secrets: () => { switchView('findings'); setLedgerTab('secrets'); },
     worktrees: () => { switchView('claims'); setClaimsViewMode('worktrees'); },
     usage: () => openUsageDialog(),
+    ram: () => openRamDialog(),
     keys: () => openShortcutsDialog(),
     feedback: () => openFeedbackDialog(),
     about: () => openAboutDialog(),
@@ -6589,7 +6772,11 @@ async function executeSlashCommand(parsed) {
     return true;
   }
   if (cmd === 'new') { await resetManagedAgent(parsed.agentId); return showToast(`@${parsed.agentId} will start a fresh native session`, 'success'), true; }
-  if (cmd === 'stop') { await interruptManagedAgent(parsed.agentId); return showToast(`Interrupting @${parsed.agentId}…`, 'info'), true; }
+  if (cmd === 'stop') {
+    if (parsed.all) { await stopAllRunningAgents(); return true; }
+    await interruptManagedAgent(parsed.agentId);
+    return showToast(`Interrupting @${parsed.agentId}…`, 'info'), true;
+  }
   if (parsed.patch) { await patchManagedAgent(parsed.agentId, parsed.patch); return showToast(`@${parsed.agentId} · ${cmd} → ${parsed.value || 'default'}`, 'success'), true; }
   return false;
 }
@@ -7491,81 +7678,311 @@ function bindOnboardingWizardEvents() {
 
 const getSpeechRecognitionCtor = () => typeof window === 'undefined' ? null : window.SpeechRecognition || window.webkitSpeechRecognition || null;
 
+function knownVoiceAgentHandles() {
+  const ids = new Set();
+  for (const a of state.agents || []) if (a?.id && a.id !== 'system' && a.id !== state.publicConfig.defaultHuman) ids.add(a.id);
+  for (const m of managedAgentStates() || []) if (m?.config?.id) ids.add(m.config.id);
+  return [...ids];
+}
+
+function setVoiceMeterLevel(lvl) {
+  const el = $('voiceMeter');
+  if (!el) return;
+  const clamped = Math.max(0, Math.min(5, Math.round(Number(lvl) || 0)));
+  if (state.voice.micLevel === clamped) return;
+  state.voice.micLevel = clamped;
+  el.className = `voice-meter is-lvl-${clamped}`;
+}
+
+function stopVoiceMeter() {
+  if (state.voice.micRaf) { cancelAnimationFrame(state.voice.micRaf); state.voice.micRaf = 0; }
+  if (state.voice.micStream) {
+    try { for (const t of state.voice.micStream.getTracks()) t.stop(); } catch { /* ignore */ }
+    state.voice.micStream = null;
+  }
+  if (state.voice.micCtx) {
+    try { state.voice.micCtx.close?.().catch?.(() => {}); } catch { /* ignore */ }
+    state.voice.micCtx = null;
+  }
+  setVoiceMeterLevel(0);
+}
+
+async function startVoiceMeter() {
+  if (state.voice.micStream || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (typeof AudioCtx !== 'function') return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!state.voice.wantActive) {
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
+    const ctx = new AudioCtx();
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    src.connect(analyser);
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    state.voice.micStream = stream;
+    state.voice.micCtx = ctx;
+    const tick = () => {
+      if (!state.voice.wantActive || !state.voice.micStream) return stopVoiceMeter();
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      const level = rms < 0.015 ? 0 : Math.min(5, Math.ceil(rms * 28));
+      setVoiceMeterLevel(level);
+      state.voice.micRaf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch {
+    /* SpeechRecognition can still run without Web Audio meter */
+  }
+}
+
 function syncVoiceDictationUI() {
   const btn = $('voiceDictateBtn');
   const supported = Boolean(getSpeechRecognitionCtor());
-  const active = Boolean(state.voice.active);
+  const active = Boolean(state.voice.active || state.voice.wantActive);
+  const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
+  const keyLabel = prefs.mode === 'ptt' ? `Hold ${prefs.pttKey}` : 'Alt+V';
   if (btn) {
     btn.setAttribute('aria-pressed', String(active));
     btn.classList.toggle('is-recording', active);
     btn.classList.toggle('is-unsupported', !supported);
-    btn.title = !supported ? 'Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API' : active ? 'Stop voice dictation (Alt+V or Esc)' : 'Voice dictation (Alt+V)';
+    btn.title = !supported
+      ? 'Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API'
+      : active
+        ? (state.voice.pttHeld ? `Release ${prefs.pttKey} to finish${prefs.releaseToSend ? ' & send' : ''}` : 'Stop voice dictation (Esc)')
+        : `${keyLabel} to dictate${prefs.releaseToSend ? ' (auto-send on)' : ''} · right-click for Voice Setup`;
+  }
+  const autoBtn = $('voiceAutoSendQuickBtn');
+  if (autoBtn) {
+    autoBtn.setAttribute('aria-pressed', String(Boolean(prefs.releaseToSend)));
+    autoBtn.classList.toggle('is-active', Boolean(prefs.releaseToSend));
+    autoBtn.textContent = prefs.releaseToSend ? 'Auto-send: On' : 'Auto-send: Off';
   }
   if ($('voiceLivePill')) $('voiceLivePill').hidden = !active;
-  setText('voiceLiveText', state.voice.interim || 'Listening… speak now (Alt+V or Esc to stop)');
+  const idleHint = state.voice.pttHeld
+    ? `Listening (${prefs.pttKey} held — release to ${prefs.releaseToSend ? 'send' : 'insert'})…`
+    : `Listening… speak now (${prefs.mode === 'ptt' ? `${prefs.pttKey} or ` : ''}Esc to stop)`;
+  setText('voiceLiveText', state.voice.interim || idleHint);
 }
 
 function appendVoiceTranscript(raw) {
-  const snippet = String(raw || '').trim();
+  const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
   const box = $('msgInput') || $('msgBody');
-  if (!snippet || !box || box.disabled) return;
+  const rawClean = String(raw || '').trim();
+  if (!rawClean || !box || box.disabled) return false;
   const prev = box.value;
-  box.value = `${prev}${prev && !/[\s\n]$/.test(prev) ? ' ' : ''}${snippet}`;
+  const combinedRaw = `${prev}${prev && !/[\s\n]$/.test(prev) ? ' ' : ''}${rawClean}`;
+  const processed = applyVoicePostProcess(combinedRaw, {
+    aliases: prefs.aliases,
+    agentHandles: knownVoiceAgentHandles(),
+    autoRouteAgents: prefs.autoRouteAgents,
+  });
+  if (!processed) return false;
+  box.value = processed;
+  state.voice.capturedInHold = true;
   box.dispatchEvent(new Event('input', { bubbles: true }));
   box.focus();
   box.setSelectionRange(box.value.length, box.value.length);
+  return true;
 }
 
-function stopVoiceDictation() {
+function spawnVoiceRecognition() {
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) return null;
+  const rec = new Ctor();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+  rec.onstart = () => { state.voice.active = true; syncVoiceDictationUI(); };
+  rec.onresult = (event) => {
+    let finalChunk = '', interimChunk = '';
+    for (let i = Number(event?.resultIndex || 0); i < (event?.results?.length || 0); i++) {
+      const res = event.results[i];
+      const text = String(res?.[0]?.transcript || '').trim();
+      if (!text) continue;
+      if (res.isFinal) finalChunk += `${finalChunk ? ' ' : ''}${text}`;
+      else interimChunk += `${interimChunk ? ' ' : ''}${text}`;
+    }
+    if (finalChunk) appendVoiceTranscript(finalChunk);
+    state.voice.interim = interimChunk.trim();
+    syncVoiceDictationUI();
+  };
+  rec.onerror = (event) => {
+    const code = String(event?.error || '');
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      showToast('Microphone permission denied — allow mic access to use voice dictation', 'error', 4200);
+      stopVoiceDictation({ autoSend: false });
+      return;
+    }
+    if (code === 'no-speech' || code === 'aborted') return;
+    if (code) showToast(`Voice dictation error: ${code}`, 'error', 3600);
+    if (state.voice.recognition === rec) stopVoiceDictation({ autoSend: false });
+  };
+  rec.onend = () => {
+    if (state.voice.recognition !== rec) return;
+    if (state.voice.interim) {
+      appendVoiceTranscript(state.voice.interim);
+      state.voice.interim = '';
+    }
+    // Auto-reconnect on long rants when user is still actively holding PTT or in continuous toggle mode
+    if (state.voice.wantActive) {
+      try {
+        const nextRec = spawnVoiceRecognition();
+        if (nextRec) { state.voice.recognition = nextRec; nextRec.start(); return; }
+      } catch { /* fall through to clean stop */ }
+    }
+    Object.assign(state.voice, { recognition: null, active: false, wantActive: false, pttHeld: false, interim: '' });
+    stopVoiceMeter();
+    syncVoiceDictationUI();
+  };
+  return rec;
+}
+
+function stopVoiceDictation({ autoSend = false } = {}) {
   const rec = state.voice.recognition;
-  Object.assign(state.voice, { recognition: null, active: false, interim: '' });
+  const pendingInterim = state.voice.interim;
+  const hadCaptured = Boolean(state.voice.capturedInHold || pendingInterim);
+  Object.assign(state.voice, { recognition: null, active: false, wantActive: false, pttHeld: false, interim: '', capturedInHold: false });
   if (rec) { try { rec.onresult = rec.onerror = rec.onend = null; rec.stop(); } catch { /* already stopped */ } }
+  stopVoiceMeter();
+  if (pendingInterim) appendVoiceTranscript(pendingInterim);
   syncVoiceDictationUI();
+  const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
+  if (autoSend && prefs.releaseToSend && hadCaptured) {
+    const box = $('msgInput');
+    if (box && box.value.trim()) setTimeout(() => { void sendCurrentMessage(); }, 40);
+  }
 }
 
-function toggleVoiceDictation() {
-  if (state.voice.active) return stopVoiceDictation();
+function startVoiceDictation({ ptt = false } = {}) {
+  if (state.voice.wantActive || state.voice.active) {
+    if (ptt) state.voice.pttHeld = true;
+    syncVoiceDictationUI();
+    return;
+  }
   const Ctor = getSpeechRecognitionCtor();
   if (!Ctor) return syncVoiceDictationUI(), showToast('Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API', 'info', 4200);
   if (($('msgInput') || $('msgBody'))?.disabled) return showToast('This channel is archived and read-only.', 'info', 2400);
+  // Immediately cut off any TTS read-aloud so AI never talks over the user
+  if (state.speakingSeq != null) stopReadAloud();
   try {
-    const rec = new Ctor();
-    rec.continuous = rec.interimResults = true;
-    rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
-    rec.onstart = () => { state.voice.active = true; state.voice.interim = ''; syncVoiceDictationUI(); };
-    rec.onresult = (event) => {
-      let finalChunk = '', interimChunk = '';
-      for (let i = Number(event?.resultIndex || 0); i < (event?.results?.length || 0); i++) {
-        const res = event.results[i];
-        const text = String(res?.[0]?.transcript || '').trim();
-        if (!text) continue;
-        if (res.isFinal) finalChunk += `${finalChunk ? ' ' : ''}${text}`;
-        else interimChunk += `${interimChunk ? ' ' : ''}${text}`;
-      }
-      if (finalChunk) appendVoiceTranscript(finalChunk);
-      state.voice.interim = interimChunk.trim();
-      syncVoiceDictationUI();
-    };
-    rec.onerror = (event) => {
-      const code = String(event?.error || '');
-      if (code === 'not-allowed' || code === 'service-not-allowed') showToast('Microphone permission denied — allow mic access to use voice dictation', 'error', 4200);
-      else if (code && code !== 'aborted' && code !== 'no-speech') showToast(`Voice dictation error: ${code}`, 'error', 3600);
-      if (state.voice.recognition === rec) stopVoiceDictation();
-    };
-    rec.onend = () => { if (state.voice.recognition === rec) { Object.assign(state.voice, { recognition: null, active: false, interim: '' }); syncVoiceDictationUI(); } };
-    Object.assign(state.voice, { recognition: rec, active: true, interim: '' });
+    const rec = spawnVoiceRecognition();
+    if (!rec) return;
+    Object.assign(state.voice, { recognition: rec, active: true, wantActive: true, pttHeld: Boolean(ptt), interim: '', capturedInHold: false });
     syncVoiceDictationUI();
     rec.start();
+    void startVoiceMeter();
   } catch (err) {
-    stopVoiceDictation();
+    stopVoiceDictation({ autoSend: false });
     showToast(err?.message || 'Could not start voice dictation', 'error', 3600);
   }
 }
 
+function toggleVoiceDictation() {
+  if (state.voice.active || state.voice.wantActive) return stopVoiceDictation({ autoSend: false });
+  startVoiceDictation({ ptt: false });
+}
+
+function openVoiceSettingsDialog() {
+  const dlg = $('voiceSettingsDialog');
+  if (!dlg) return;
+  const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
+  if ($('voiceModeSelect')) $('voiceModeSelect').value = prefs.mode;
+  if ($('voicePttKeySelect')) $('voicePttKeySelect').value = prefs.pttKey;
+  if ($('voiceReleaseToSendInput')) $('voiceReleaseToSendInput').checked = Boolean(prefs.releaseToSend);
+  if ($('voiceAutoRouteInput')) $('voiceAutoRouteInput').checked = prefs.autoRouteAgents !== false;
+  if ($('voiceAliasesInput')) $('voiceAliasesInput').value = formatAliasLines(prefs.aliases);
+  if (!dlg.open) dlg.showModal();
+}
+
 function bindVoiceDictationEvents() {
   syncVoiceDictationUI();
-  onClick('voiceDictateBtn', toggleVoiceDictation);
-  onClick('voiceStopBtn', stopVoiceDictation);
+  const micBtn = $('voiceDictateBtn');
+  if (micBtn) {
+    micBtn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
+      if (prefs.mode !== 'ptt') return;
+      if (state.voice.active || state.voice.wantActive) {
+        state.voice.pointerDownAt = 0;
+        stopVoiceDictation({ autoSend: false });
+        return;
+      }
+      state.voice.pointerDownAt = Date.now();
+      startVoiceDictation({ ptt: true });
+    });
+    const finishPointerHold = () => {
+      if (!state.voice.pointerDownAt) return;
+      const heldMs = Date.now() - state.voice.pointerDownAt;
+      state.voice.pointerDownAt = 0;
+      if (heldMs >= PTT_HOLD_THRESHOLD_MS) stopVoiceDictation({ autoSend: true });
+      else {
+        // Quick tap on mic button switches cleanly into tap-toggle recording
+        state.voice.pttHeld = false;
+        syncVoiceDictationUI();
+      }
+    };
+    micBtn.addEventListener('pointerup', finishPointerHold);
+    micBtn.addEventListener('pointercancel', finishPointerHold);
+    micBtn.addEventListener('click', () => {
+      const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
+      if (prefs.mode === 'toggle') toggleVoiceDictation();
+    });
+    micBtn.addEventListener('contextmenu', (e) => { e.preventDefault(); openVoiceSettingsDialog(); });
+  }
+  onClick('voiceStopBtn', () => stopVoiceDictation({ autoSend: false }));
+  onClick('voiceGearBtn', openVoiceSettingsDialog);
+  onClick('voiceSettingsOpenBtn', openVoiceSettingsDialog);
+  onClick('voiceAutoSendQuickBtn', () => {
+    const next = saveVoicePrefs({ releaseToSend: !state.voice.prefs.releaseToSend }, window.localStorage);
+    state.voice.prefs = next;
+    syncVoiceDictationUI();
+    showToast(next.releaseToSend ? 'Auto-send on release enabled' : 'Auto-send on release disabled', 'info', 2000);
+  });
+  bindDialog('voiceSettingsDialog', 'voiceSettingsClose');
+  onClick('voiceSettingsCancel', () => $('voiceSettingsDialog')?.close());
+  on('voiceSettingsForm', 'submit', (e) => {
+    e.preventDefault();
+    const next = saveVoicePrefs({
+      mode: $('voiceModeSelect')?.value,
+      pttKey: $('voicePttKeySelect')?.value,
+      releaseToSend: Boolean($('voiceReleaseToSendInput')?.checked),
+      autoRouteAgents: Boolean($('voiceAutoRouteInput')?.checked),
+      aliases: parseAliasLines($('voiceAliasesInput')?.value || ''),
+    }, window.localStorage);
+    state.voice.prefs = next;
+    syncVoiceDictationUI();
+    $('voiceSettingsDialog')?.close();
+    showToast(`Voice setup saved (${next.mode === 'ptt' ? `Hold ${next.pttKey}` : 'Tap to Toggle'})`, 'success', 2600);
+  });
+
+  // Global Push-to-Talk keydown / keyup listener
+  window.addEventListener('keydown', (e) => {
+    const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
+    if (prefs.mode !== 'ptt' || state.view !== 'chat' || document.querySelector('dialog[open]')) return;
+    const tag = String(document.activeElement?.tagName || '').toLowerCase();
+    const isTypingInput = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(document.activeElement?.isContentEditable);
+    if (!matchesPttKeyDown(e, prefs.pttKey, { isTypingInput })) return;
+    e.preventDefault();
+    startVoiceDictation({ ptt: true });
+  });
+  window.addEventListener('keyup', (e) => {
+    if (!state.voice.pttHeld) return;
+    const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
+    if (!matchesPttKeyUp(e, prefs.pttKey)) return;
+    stopVoiceDictation({ autoSend: true });
+  });
+  window.addEventListener('blur', () => {
+    if (state.voice.pttHeld) stopVoiceDictation({ autoSend: false });
+  });
 }
 
 // ---------------- v4.0.0: Read Aloud TTS, Find-in-Thread, Pop-Out Mode & Pinned Rooms ----------------
@@ -7890,13 +8307,16 @@ function buildPaletteItems(query) {
       { group: 'Tools', icon: 'play', label: 'Export Interactive Replay (.html)', meta: 'replay', keywords: 'export html replay share', run: () => triggerExport('replay') },
     ] : []),
     ...(!isTeammate ? [
+      { group: 'Tools', icon: 'stop', label: 'Stop All Running & Queued Agents', shortcut: formatKeyCombo('mod+shift+x'), keywords: 'stop all panic emergency interrupt cancel kill agents', run: () => stopAllRunningAgents() },
+      { group: 'Tools', icon: 'activity', label: 'Open RAM Guard & Free Memory', meta: state.ram.data ? `${Math.round(state.ram.data.effective_pct || 0)}%` : '/ram', keywords: 'ram memory raccoon free hibernate watchdog oom crash', run: () => openRamDialog() },
       { group: 'Tools', icon: 'send', label: 'Hand Off Thread to Another Agent...', meta: '/handoff', keywords: 'handoff hand off switch model agent portable context thread transfer', run: () => openHandoffDialog() },
       { group: 'Tools', icon: 'shield', label: 'Export Signed Audit Log (SHA-256 JSONL)', meta: 'audit-jsonl', keywords: 'export audit log signed sha256 jsonl compliance hash chain', run: () => exportAuditLogJsonl() },
     ] : []),
     { group: 'Tools', icon: 'copy', label: 'Copy Prompt Link from Draft', meta: 'share link', keywords: 'copy prompt link shareable url draft blind channel', run: () => copyPromptLinkFromDraft() },
     { group: 'Tools', icon: 'book', label: 'Edit About Me Profile (USER.md)', meta: 'profile', keywords: 'memory user profile preferences about me', run: () => openMemoryDialog(null, 'user') },
     { group: 'Tools', icon: 'book', label: 'Add Memory Note', meta: 'memory', keywords: 'tool memory remember note', run: () => openMemoryDialog(null, 'notes') },
-    { group: 'Tools', icon: 'zap', label: state.voice.active ? 'Stop Voice Dictation' : 'Start Voice Dictation (Push-to-Talk)', shortcut: 'Alt+V', keywords: 'voice dictation speech microphone push to talk', run: () => { switchView('chat'); toggleVoiceDictation(); } },
+    { group: 'Tools', icon: 'zap', label: state.voice.active ? 'Stop Voice Dictation' : 'Start Voice Dictation (Push-to-Talk)', shortcut: state.voice.prefs?.mode === 'ptt' ? state.voice.prefs.pttKey : 'Alt+V', keywords: 'voice dictation speech microphone push to talk ptt', run: () => { switchView('chat'); toggleVoiceDictation(); } },
+    { group: 'Tools', icon: 'sliders', label: 'Voice Mode & Vocabulary Setup', meta: 'PTT & aliases', keywords: 'voice setup ptt push to talk vocabulary aliases pronunciation auto send', run: () => openVoiceSettingsDialog() },
     { group: 'Tools', icon: 'search', label: state.mentionsOnly ? 'Show all messages (clear @Mentions)' : 'Only messages mentioning me (@me)', meta: '@me', keywords: 'filter mentions me', run: () => { state.mentionsOnly = !state.mentionsOnly; updateChatFilters(); switchView('chat'); loadMessages(); } },
     { group: 'Tools', icon: 'check', label: 'Mark All Channels Read', meta: 'unread', keywords: 'mark read clear unread', run: () => markAllChannelsRead() },
     { group: 'Tools', icon: 'download', label: 'Export Current View as Markdown (.md)', meta: 'export', keywords: 'export markdown transcript', run: () => triggerExport('md') },
@@ -8471,6 +8891,15 @@ function bindEvents() {
     await copyToClipboard(buildAboutDiagnosticsMarkdown(info), 'Sanitized diagnostics copied');
   });
   onClick('aboutOpenUsageBtn', () => openUsageDialog());
+  onClick('spendPillBtn', () => openUsageDialog());
+  onClick('stopAllBtn', () => stopAllRunningAgents());
+  onClick('ramPillBtn', () => openRamDialog());
+  onClick('ramRefreshBtn', () => loadRamSnapshot({ refresh: true }));
+  onClick('ramFreeNowBtn', () => runFreeRamNow());
+  document.querySelectorAll('.ram-mode-btn').forEach((b) => {
+    onClick(b, () => setRamGuardMode(b.dataset.ramMode));
+  });
+  bindDialog('ramDialog', 'ramDialogClose');
   onClick('refreshUsageBtn', () => loadUsageData());
   onClick('exportBtn', () => triggerExport('md'));
   onClick('exportReplayBtn', () => triggerExport('replay'));
@@ -8776,6 +9205,11 @@ function bindEvents() {
     '[data-open-turn-diff]': (b) => { const ref = b.dataset.checkpointFrom || b.dataset.checkpointTo || ''; openDiffDrawer(ref ? { scope: 'checkpoint', fromRef: ref } : { scope: 'all' }); },
     '[data-open-diff-file]': (b) => openDiffDrawer({ file: b.dataset.openDiffFile }),
     '[data-rewind-seq]': (b) => openRewindDialog(Number(b.dataset.rewindSeq), b.dataset.checkpointRef || ''),
+    '[data-quick-handoff-seq]': (b) => openHandoffDialog({
+      channel: b.dataset.quickHandoffCh || composerChannel(),
+      reply_to: Number(b.dataset.quickHandoffSeq) || undefined,
+      from_agent: b.dataset.quickHandoffSender || '',
+    }),
     '[data-fork-seq]': (b) => openForkDialog(Number(b.dataset.forkSeq)),
     '[data-save-skill-seq]': (b) => openSaveSkillDialog(Number(b.dataset.saveSkillSeq)),
     '[data-pin-seq]': (b) => withToast(async () => {
@@ -9809,7 +10243,8 @@ function bindEvents() {
     { id: 'cycle-effort', combo: 'mod+shift+e', label: 'Cycle Reasoning Effort', category: 'Composer', allowInInput: true, when: fullOnly, run: () => cycleActiveRunnerSetting('effort') },
     { id: 'cycle-mode', combo: 'mod+shift+a', label: 'Cycle Permission Mode', category: 'Composer', allowInInput: true, when: fullOnly, run: () => cycleActiveRunnerSetting('approvalMode') },
     { id: 'inspector', combo: 'mod+shift+l', label: 'Toggle MCP Protocol Trace Inspector', category: 'Tools', allowInInput: true, when: () => state.uiMode !== 'simple', run: () => toggleInspectorDialog() },
-    { id: 'sound', combo: 'mod+alt+m', label: 'Toggle Audio Cues', category: 'Tools', allowInInput: true, when: () => state.uiMode !== 'simple', run: () => toggleSoundCues() },
+    { id: 'sound', combo: 'mod+alt+m', label: 'Toggle Audio Cues', category: 'Tools', allowInInput: true, when: noOpenDialog, run: () => toggleSoundCues() },
+    { id: 'stop-all', combo: 'mod+shift+x', label: 'Stop All Running Agents', category: 'Tools', allowInInput: true, when: () => noOpenDialog() && !isTeammateSession(), run: () => stopAllRunningAgents() },
     { id: 'view-chat', combo: ['mod+1', 'alt+1'], label: 'Switch to Rooms', category: 'Navigation', allowInInput: true, when: noOpenDialog, run: () => switchView('chat') },
     { id: 'view-board', combo: ['mod+2', 'alt+2', 'alt+0'], label: 'Switch to Command Board', category: 'Navigation', allowInInput: true, when: fullOnly, run: () => switchView('board') },
     { id: 'view-claims', combo: ['mod+3', 'alt+3'], label: 'Switch to Scopes', category: 'Navigation', allowInInput: true, when: fullOnly, run: () => switchView('claims') },
@@ -9819,7 +10254,7 @@ function bindEvents() {
     { id: 'shortcuts', combo: '?', label: 'Open Keyboard Shortcuts', category: 'Help', when: noOpenDialog, run: () => openShortcutsDialog() },
     { id: 'search', combo: '/', label: 'Focus Search', category: 'Navigation', when: noOpenDialog, run: () => { $('searchBox').focus(); $('searchBox').select(); } },
     { id: 'compose', combo: 'c', label: 'Focus Room Composer', category: 'Messaging', when: noOpenDialog, run: () => { if (state.view !== 'chat') switchView('chat'); $('msgInput')?.focus(); } },
-    { id: 'voice-dictation', combo: 'alt+v', label: 'Toggle Push-to-Talk Voice Dictation', category: 'Composer', allowInInput: true, when: () => noOpenDialog() && state.view === 'chat', run: () => toggleVoiceDictation() },
+    { id: 'voice-dictation', combo: 'alt+v', label: 'Toggle Push-to-Talk Voice Dictation', category: 'Composer', allowInInput: true, when: () => noOpenDialog() && state.view === 'chat' && (state.voice.prefs?.mode !== 'ptt' || state.voice.prefs?.pttKey !== 'Alt+V'), run: () => toggleVoiceDictation() },
     {
       id: 'escape', combo: 'escape', label: 'Cancel Edit / Close Drawers', category: 'Navigation', allowInInput: true,
       when: () => noOpenDialog() && Boolean(
@@ -9850,12 +10285,13 @@ function bindEvents() {
   ], { target: window });
   keyRegistry.attach(window);
 
-  // Periodic presence & live file-lease TTL refresh (every 30s)
+  // Periodic presence, RAM Guard & live file-lease TTL refresh (every 30s)
   setInterval(() => {
     if (document.hidden) return;
     if (state.agents.length || state.view === 'radar') scheduleSseBurstPaint({ roster: state.agents.length > 0, radar: state.view === 'radar' });
     if (state.view === 'claims' && state.claimsViewMode !== 'worktrees' && state.claims.length > 0 && !state.draggingScopeKey && !$('claimsList')?.querySelector('.is-armed')) renderClaims();
     if ($('needsYouDrawer')?.open) renderNeedsYouDrawerUI();
+    if (!isTeammateSession()) loadRamSnapshot({ refresh: false }).catch(() => {});
   }, 30000);
 }
 
@@ -9899,6 +10335,7 @@ async function bootstrap(attempt = 1) {
     loadWorkspaceSkills().catch(() => {});
     loadReachability().catch(() => {});
     loadChannelMembers().catch(() => {});
+    loadRamSnapshot({ refresh: false }).catch(() => {});
     checkOnboardingAutoOpen().catch(() => {});
     connectSSE();
   } catch (err) {
@@ -9985,6 +10422,7 @@ initRunners({
     for (const run of Array.isArray(snap?.liveRuns) ? snap.liveRuns : Array.isArray(snap?.live) ? snap.live : []) {
       if (run?.agent) clearWakeStatusForAgent(run.agent, run.channel || '', Infinity, { deferPaint: true });
     }
+    syncStopAllPill();
     scheduleSseBurstPaint({ kitchenBar: true, promptQueue: true, channels: true, board: true, radar: true, kitchenInspector: true, docTitle: true, wakeBarsAll: true });
   },
 });
