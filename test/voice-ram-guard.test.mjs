@@ -419,8 +419,9 @@ test('HTTP /api/system/ram*, /api/runner/stop-all, and session hibernation prese
 
     // Next mention transparently respawns and passes saved resumeSessionId!
     await reqJson('/api/messages', 'POST', { channel: 'general', sender: 'human', body: '@claude second turn after hibernate' });
-    for (let i = 0; i < 40; i++) {
-      if (sessionsCreated.length >= 2) break;
+    for (let i = 0; i < 80; i++) {
+      const msgs = await reqJson('/api/messages?channel=general');
+      if (sessionsCreated.length >= 2 && !sessionsCreated[1].busy && msgs.data.messages.filter((m) => m.sender === 'claude').length >= 2) break;
       await new Promise((r) => setTimeout(r, 25));
     }
     assert.equal(sessionsCreated.length, 2);
@@ -428,10 +429,11 @@ test('HTTP /api/system/ram*, /api/runner/stop-all, and session hibernation prese
 
     // 3) Emergency /api/runner/stop-all interrupts active run cleanly
     await reqJson('/api/messages', 'POST', { channel: 'general', sender: 'human', body: '@claude HOLD_TURN' });
-    for (let i = 0; i < 40; i++) {
-      if (sessionsCreated[1].busy) break;
+    for (let i = 0; i < 80; i++) {
+      if (sessionsCreated[1]._held && sessionsCreated[1].busy) break;
       await new Promise((r) => setTimeout(r, 25));
     }
+    assert.equal(sessionsCreated[1]._held, true);
     const stopRes = await reqJson('/api/runner/stop-all', 'POST', {});
     assert.equal(stopRes.status, 200);
     assert.equal(stopRes.data.ok, true);
