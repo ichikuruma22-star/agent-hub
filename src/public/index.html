@@ -793,9 +793,11 @@
               <span class="voice-meter-bar"></span>
             </span>
             <span id="voiceLiveText" class="voice-live-text">Listening…</span>
+            <span id="voiceSilentHint" class="voice-silent-hint" hidden>No mic audio detected</span>
             <button type="button" id="voiceAutoSendQuickBtn" class="btn-secondary btn-xs voice-quick-toggle" aria-pressed="false" title="Automatically send prompt when you release Push-to-Talk">Auto-send: Off</button>
             <button type="button" id="voiceSettingsOpenBtn" class="btn-secondary btn-xs" title="Voice mode, Push-to-Talk key &amp; custom vocabulary">Voice setup</button>
-            <button type="button" id="voiceStopBtn" class="btn-secondary btn-xs">Stop</button>
+            <button type="button" id="voiceDiscardBtn" class="btn-secondary btn-xs" title="Discard this dictation without sending (Esc)">Discard</button>
+            <button type="button" id="voiceStopBtn" class="btn-secondary btn-xs" title="Finish dictation and keep text">Done</button>
           </div>
         </div>
         <div class="composer-editor-shell">
@@ -804,11 +806,11 @@
             <span data-icon="paperclip"></span>
           </button>
           <div class="voice-btn-group">
-            <button type="button" id="voiceDictateBtn" class="icon-btn voice-btn" aria-label="Voice dictation (Alt+V)" aria-pressed="false" title="Hold to talk (Alt+Space) or click to dictate · right-click for Voice Setup">
+            <button type="button" id="voiceDictateBtn" class="icon-btn voice-btn" aria-label="Voice dictation (Alt+V)" aria-pressed="false" title="Hold to talk (Alt+V) or tap to dictate · right-click for Voice Setup">
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/><path d="M8 22h8"/></svg>
             </button>
             <button type="button" id="voiceGearBtn" class="ghost-icon-btn voice-gear-btn" aria-label="Voice mode &amp; vocabulary settings" title="Voice mode, Push-to-Talk key &amp; custom vocabulary">
-              <span data-icon="sliders"></span>
+              <span data-icon="settings"></span>
             </button>
           </div>
           <textarea id="msgInput" class="composer-box" rows="2" aria-autocomplete="list" aria-controls="mentionPopup" aria-label="Message room" placeholder="Message or @mention"></textarea>
@@ -1857,7 +1859,7 @@
           <h3>Messaging &amp; Composer</h3>
           <dl class="shortcuts-list">
             <div><dt><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Send message / insert newline (drafts save per channel)</dd></div>
-            <div><dt><kbd>Alt</kbd>+<kbd>Space</kbd> / <kbd>Alt</kbd>+<kbd>V</kbd></dt><dd>Hold-to-Talk voice dictation (configurable key, auto-send &amp; custom vocab)</dd></div>
+            <div><dt><kbd>Alt</kbd>+<kbd>V</kbd> / <kbd>Space</kbd></dt><dd>Hold-to-Talk voice dictation (<code>Esc</code> discards accidental speech)</dd></div>
             <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></dt><dd>Stop all running &amp; queued agents immediately (<code>/stop all</code>)</dd></div>
             <div><dt><code>/ram</code>, <code>/stop all</code></dt><dd>Open RAM Guard inspector &amp; 1-click Free RAM, or interrupt every running AI</dd></div>
             <div><dt><kbd>↑</kbd> (empty box)</dt><dd>Quick-edit your most recent message in this channel</dd></div>
@@ -1979,12 +1981,14 @@
           <label class="field-label">
             <span>Push-to-Talk key</span>
             <select id="voicePttKeySelect" class="field-select" name="pttKey">
-              <option value="Alt+Space">Alt + Space (works everywhere)</option>
-              <option value="Alt+V">Alt + V</option>
+              <option value="Alt+V">Alt + V (Recommended)</option>
               <option value="Space">Spacebar (when not typing)</option>
+              <option value="Ctrl+Shift+Space">Ctrl + Shift + Space</option>
+              <option value="Alt+Space">Option/Alt + Space (macOS)</option>
             </select>
           </label>
         </div>
+        <p id="voiceMicStatus" class="voice-mic-status mono-meta" hidden></p>
         <label class="check-row">
           <input id="voiceReleaseToSendInput" type="checkbox" name="releaseToSend" />
           <span><strong>Auto-send on release</strong> (hold key, speak, release -> agents start immediately)</span>
@@ -1995,9 +1999,16 @@
         </label>
         <label class="field-label">
           <span>Custom vocabulary &amp; pronunciation fixes</span>
-          <textarea id="voiceAliasesInput" class="field-textarea mono-input" name="aliases" rows="5" placeholder="astrid -> @astra&#10;code x -> @codex&#10;sonnet ->"></textarea>
+          <textarea id="voiceAliasesInput" class="field-textarea mono-input" name="aliases" rows="4" placeholder="astrid -> @astra&#10;code x -> @codex&#10;sonnet ->"></textarea>
           <span class="field-hint">One rule per line: <code>heard -&gt; replacement</code>. Leave the right side blank to strip words you never want transcribed.</span>
         </label>
+        <div class="voice-test-box">
+          <label class="field-label">
+            <span>Test voice rewrite live</span>
+            <input id="voiceTestInput" class="field-input" type="text" placeholder="Type sample speech, e.g. hey astrid fix the crate sonnet" autocomplete="off" />
+          </label>
+          <div class="voice-test-preview mono-meta">Result: <code id="voiceTestOutput">—</code></div>
+        </div>
         <div class="form-actions">
           <button type="button" id="voiceSettingsCancel" class="btn-secondary btn-sm">Cancel</button>
           <button type="submit" class="btn-primary btn-sm">Save voice setup</button>

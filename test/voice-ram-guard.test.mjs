@@ -16,6 +16,7 @@ import {
 import { createHubServer } from '../src/server.mjs';
 import {
   applyVoicePostProcess,
+  composeVoiceDraft,
   formatAliasLines,
   loadVoicePrefs,
   matchesPttKeyDown,
@@ -220,19 +221,45 @@ test('Voice PTT, pronunciation aliases, and spoken @agent routing', () => {
     '/stop all',
   );
 
-  // PTT key matching
+  // Leading stripped block-word cleans up stray leading comma
+  assert.equal(
+    applyVoicePostProcess('sonnet, fix the map', { aliases, agentHandles: ['claude'], autoRouteAgents: true }),
+    'fix the map',
+  );
+
+  // composeVoiceDraft preserves pre-existing multi-line draft & code blocks untouched
+  const multilineBase = 'Error log:\nline 1 with sonnet literal\nline 2\n';
+  const composed = composeVoiceDraft(multilineBase, 'hey astrid fix the crate sonnet', {
+    aliases,
+    agentHandles: ['claude', 'astra'],
+    autoRouteAgents: true,
+  });
+  assert.equal(composed.added, '@astra fix the crate');
+  assert.equal(composed.value, 'Error log:\nline 1 with sonnet literal\nline 2\n@astra fix the crate');
+
+  // If utterance contains ONLY a stripped block-word, draft stays untouched and added is empty
+  const emptyOnly = composeVoiceDraft('Keep me', 'sonnet', { aliases, agentHandles: ['claude'], autoRouteAgents: true });
+  assert.deepEqual(emptyOnly, { value: 'Keep me', added: '' });
+
+  // PTT key matching (Alt+V default, Ctrl+Shift+Space, Alt+Space, Space)
+  assert.equal(matchesPttKeyDown({ altKey: true, code: 'KeyV', key: 'v', repeat: false }, 'Alt+V', { isTypingInput: true }), true);
+  assert.equal(matchesPttKeyDown({ altKey: true, code: 'KeyV', key: 'v', repeat: true }, 'Alt+V', { isTypingInput: false }), false);
+  assert.equal(matchesPttKeyDown({ ctrlKey: true, shiftKey: true, code: 'Space', key: ' ', repeat: false }, 'Ctrl+Shift+Space', { isTypingInput: true }), true);
   assert.equal(matchesPttKeyDown({ altKey: true, code: 'Space', key: ' ', repeat: false }, 'Alt+Space', { isTypingInput: true }), true);
-  assert.equal(matchesPttKeyDown({ altKey: true, code: 'Space', key: ' ', repeat: true }, 'Alt+Space', { isTypingInput: false }), false);
   assert.equal(matchesPttKeyDown({ altKey: false, code: 'Space', key: ' ', repeat: false }, 'Space', { isTypingInput: true }), false);
   assert.equal(matchesPttKeyDown({ altKey: false, code: 'Space', key: ' ', repeat: false }, 'Space', { isTypingInput: false }), true);
+  assert.equal(matchesPttKeyUp({ code: 'KeyV', key: 'v' }, 'Alt+V'), true);
+  assert.equal(matchesPttKeyUp({ code: 'AltLeft', key: 'Alt' }, 'Alt+V'), true);
+  assert.equal(matchesPttKeyUp({ code: 'Space', key: ' ' }, 'Ctrl+Shift+Space'), true);
   assert.equal(matchesPttKeyUp({ code: 'Space', key: ' ' }, 'Alt+Space'), true);
-  assert.equal(matchesPttKeyUp({ code: 'AltLeft', key: 'Alt' }, 'Alt+Space'), true);
 
-  // Persistence
+  // Persistence & default pttKey is OS-safe Alt+V
   const store = new Map();
   const mockStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-  const saved = saveVoicePrefs({ mode: 'toggle', pttKey: 'Alt+V', releaseToSend: true, aliases }, mockStorage);
+  assert.equal(loadVoicePrefs(mockStorage).pttKey, 'Alt+V');
+  const saved = saveVoicePrefs({ mode: 'toggle', pttKey: 'Ctrl+Shift+Space', releaseToSend: true, aliases }, mockStorage);
   assert.equal(saved.mode, 'toggle');
+  assert.equal(saved.pttKey, 'Ctrl+Shift+Space');
   assert.equal(saved.releaseToSend, true);
   assert.deepEqual(loadVoicePrefs(mockStorage), saved);
 });

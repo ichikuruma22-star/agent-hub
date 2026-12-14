@@ -94,6 +94,7 @@ import { matchSlashCommands, parseSlashCommand } from './slash.js';
 import { isSoundEnabled, playCue, setSoundEnabled } from './sound.js';
 import {
   applyVoicePostProcess,
+  composeVoiceDraft,
   formatAliasLines,
   loadVoicePrefs,
   matchesPttKeyDown,
@@ -579,9 +580,20 @@ const state = {
   voice: {
     active: false,
     wantActive: false,
+    stopping: false,
+    pendingAutoSend: false,
     pttHeld: false,
     pointerDownAt: 0,
+    activePointerId: null,
     capturedInHold: false,
+    sessionBaseValue: '',
+    sessionFinalRaw: '',
+    startedChannel: '',
+    startedWorkspace: '',
+    startedAt: 0,
+    fastEndCount: 0,
+    stopTimer: null,
+    restartTimer: null,
     recognition: null,
     interim: '',
     prefs: loadVoicePrefs(window.localStorage),
@@ -589,6 +601,9 @@ const state = {
     micCtx: null,
     micRaf: 0,
     micLevel: 0,
+    peakRms: 0,
+    silentWarned: false,
+    micLabel: '',
   },
   ram: {
     data: null,
@@ -7681,7 +7696,13 @@ const getSpeechRecognitionCtor = () => typeof window === 'undefined' ? null : wi
 function knownVoiceAgentHandles() {
   const ids = new Set();
   for (const a of state.agents || []) if (a?.id && a.id !== 'system' && a.id !== state.publicConfig.defaultHuman) ids.add(a.id);
-  for (const m of managedAgentStates() || []) if (m?.config?.id) ids.add(m.config.id);
+  const managed = managedAgentStates();
+  if (managed && typeof managed === 'object') {
+    for (const [k, m] of Object.entries(managed)) {
+      const id = m?.config?.id || k;
+      if (id && id !== 'system' && id !== state.publicConfig.defaultHuman) ids.add(id);
+    }
+  }
   return [...ids];
 }
 
@@ -7707,6 +7728,16 @@ function stopVoiceMeter() {
   setVoiceMeterLevel(0);
 }
 
+const VOICE_STOP_DRAIN_MS = 900;
+const VOICE_RECONNECT_DELAY_MS = 120;
+const VOICE_SILENT_WARN_MS = 2500;
+const VOICE_MAX_FAST_ENDS = 3;
+
+function clearVoiceTimers() {
+  if (state.voice.stopTimer) { clearTimeout(state.voice.stopTimer); state.voice.stopTimer = null; }
+  if (state.voice.restartTimer) { clearTimeout(state.voice.restartTimer); state.voice.restartTimer = null; }
+}
+
 async function startVoiceMeter() {
   if (state.voice.micStream || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -7717,6 +7748,8 @@ async function startVoiceMeter() {
       for (const t of stream.getTracks()) t.stop();
       return;
     }
+    const trackLabel = String(stream.getAudioTracks?.()?.[0]?.label || '').trim();
+    if (trackLabel) state.voice.micLabel = trackLabel;
     const ctx = new AudioCtx();
     const src = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser();
@@ -7725,6 +7758,8 @@ async function startVoiceMeter() {
     const data = new Uint8Array(analyser.frequencyBinCount);
     state.voice.micStream = stream;
     state.voice.micCtx = ctx;
+    state.voice.peakRms = 0;
+    state.voice.silentWarned = false;
     const tick = () => {
       if (!state.voice.wantActive || !state.voice.micStream) return stopVoiceMeter();
       analyser.getByteTimeDomainData(data);
@@ -7734,8 +7769,22 @@ async function startVoiceMeter() {
         sum += v * v;
       }
       const rms = Math.sqrt(sum / data.length);
+      if (rms > state.voice.peakRms) state.voice.peakRms = rms;
       const level = rms < 0.015 ? 0 : Math.min(5, Math.ceil(rms * 28));
       setVoiceMeterLevel(level);
+      if (
+        !state.voice.silentWarned &&
+        !state.voice.capturedInHold &&
+        !state.voice.interim &&
+        state.voice.peakRms < 0.008 &&
+        Date.now() - state.voice.startedAt >= VOICE_SILENT_WARN_MS
+      ) {
+        state.voice.silentWarned = true;
+        syncVoiceDictationUI();
+      } else if (state.voice.silentWarned && (state.voice.peakRms >= 0.015 || state.voice.interim || state.voice.capturedInHold)) {
+        state.voice.silentWarned = false;
+        syncVoiceDictationUI();
+      }
       state.voice.micRaf = requestAnimationFrame(tick);
     };
     tick();
@@ -7746,8 +7795,9 @@ async function startVoiceMeter() {
 
 function syncVoiceDictationUI() {
   const btn = $('voiceDictateBtn');
+  const pill = $('voiceLivePill');
   const supported = Boolean(getSpeechRecognitionCtor());
-  const active = Boolean(state.voice.active || state.voice.wantActive);
+  const active = Boolean(state.voice.active || state.voice.wantActive || state.voice.stopping);
   const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
   const keyLabel = prefs.mode === 'ptt' ? `Hold ${prefs.pttKey}` : 'Alt+V';
   if (btn) {
@@ -7756,9 +7806,11 @@ function syncVoiceDictationUI() {
     btn.classList.toggle('is-unsupported', !supported);
     btn.title = !supported
       ? 'Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API'
-      : active
-        ? (state.voice.pttHeld ? `Release ${prefs.pttKey} to finish${prefs.releaseToSend ? ' & send' : ''}` : 'Stop voice dictation (Esc)')
-        : `${keyLabel} to dictate${prefs.releaseToSend ? ' (auto-send on)' : ''} · right-click for Voice Setup`;
+      : state.voice.stopping
+        ? 'Finishing dictation…'
+        : active
+          ? (state.voice.pttHeld ? `Release ${prefs.pttKey} to finish${prefs.releaseToSend ? ' & send' : ''}` : 'Stop voice dictation (Esc to discard)')
+          : `${keyLabel} to dictate${prefs.releaseToSend ? ' (auto-send on)' : ''} · right-click for Voice Setup`;
   }
   const autoBtn = $('voiceAutoSendQuickBtn');
   if (autoBtn) {
@@ -7766,11 +7818,23 @@ function syncVoiceDictationUI() {
     autoBtn.classList.toggle('is-active', Boolean(prefs.releaseToSend));
     autoBtn.textContent = prefs.releaseToSend ? 'Auto-send: On' : 'Auto-send: Off';
   }
-  if ($('voiceLivePill')) $('voiceLivePill').hidden = !active;
-  const idleHint = state.voice.pttHeld
-    ? `Listening (${prefs.pttKey} held — release to ${prefs.releaseToSend ? 'send' : 'insert'})…`
-    : `Listening… speak now (${prefs.mode === 'ptt' ? `${prefs.pttKey} or ` : ''}Esc to stop)`;
-  setText('voiceLiveText', state.voice.interim || idleHint);
+  if (pill) {
+    pill.hidden = !active;
+    pill.classList.toggle('is-stopping', Boolean(state.voice.stopping));
+  }
+  if ($('voiceSilentHint')) $('voiceSilentHint').hidden = !(active && !state.voice.stopping && state.voice.silentWarned);
+  const previewInterim = state.voice.interim
+    ? applyVoicePostProcess(
+        `${state.voice.sessionFinalRaw ? `${state.voice.sessionFinalRaw} ` : ''}${state.voice.interim}`,
+        { aliases: prefs.aliases, agentHandles: knownVoiceAgentHandles(), autoRouteAgents: prefs.autoRouteAgents },
+      ) || state.voice.interim
+    : '';
+  const statusHint = state.voice.stopping
+    ? `Finishing dictation${state.voice.pendingAutoSend && prefs.releaseToSend ? ' & sending' : ''}…`
+    : state.voice.pttHeld
+      ? `Listening (${prefs.pttKey} held — release to ${prefs.releaseToSend ? 'send' : 'insert'}, Esc to discard)…`
+      : `Listening… speak now (Done to keep, Esc to discard)`;
+  setText('voiceLiveText', previewInterim || statusHint);
 }
 
 function appendVoiceTranscript(raw) {
@@ -7778,20 +7842,78 @@ function appendVoiceTranscript(raw) {
   const box = $('msgInput') || $('msgBody');
   const rawClean = String(raw || '').trim();
   if (!rawClean || !box || box.disabled) return false;
-  const prev = box.value;
-  const combinedRaw = `${prev}${prev && !/[\s\n]$/.test(prev) ? ' ' : ''}${rawClean}`;
-  const processed = applyVoicePostProcess(combinedRaw, {
+  // Accumulate raw words for this session and splice cleanly onto sessionBaseValue so
+  // pre-existing newlines, pasted code, and multi-chunk wake phrases stay intact.
+  const nextRaw = state.voice.sessionFinalRaw ? `${state.voice.sessionFinalRaw} ${rawClean}` : rawClean;
+  const { value, added } = composeVoiceDraft(state.voice.sessionBaseValue, nextRaw, {
     aliases: prefs.aliases,
     agentHandles: knownVoiceAgentHandles(),
     autoRouteAgents: prefs.autoRouteAgents,
   });
-  if (!processed) return false;
-  box.value = processed;
+  state.voice.sessionFinalRaw = nextRaw;
+  if (!added) return false;
+  box.value = value;
   state.voice.capturedInHold = true;
+  state.voice.silentWarned = false;
   box.dispatchEvent(new Event('input', { bubbles: true }));
   box.focus();
   box.setSelectionRange(box.value.length, box.value.length);
   return true;
+}
+
+function finalizeVoiceStop({ discard = false } = {}) {
+  clearVoiceTimers();
+  const rec = state.voice.recognition;
+  const pendingInterim = state.voice.interim;
+  const wantSend = Boolean(!discard && state.voice.pendingAutoSend);
+  const baseValue = state.voice.sessionBaseValue;
+  const startedChannel = state.voice.startedChannel;
+  const startedWorkspace = state.voice.startedWorkspace;
+  const hadCapturedBefore = Boolean(state.voice.capturedInHold);
+  Object.assign(state.voice, {
+    recognition: null,
+    active: false,
+    wantActive: false,
+    stopping: false,
+    pendingAutoSend: false,
+    pttHeld: false,
+    activePointerId: null,
+    interim: '',
+    capturedInHold: false,
+    silentWarned: false,
+    fastEndCount: 0,
+  });
+  if (rec) {
+    try {
+      rec.onresult = rec.onerror = rec.onend = null;
+      if (discard) rec.abort?.();
+      else rec.stop?.();
+    } catch { /* already stopped */ }
+  }
+  stopVoiceMeter();
+  if (discard) {
+    const box = $('msgInput') || $('msgBody');
+    if (box && !box.disabled && composerChannel() === startedChannel && state.workspaceId === startedWorkspace) {
+      box.value = baseValue;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    state.voice.sessionFinalRaw = '';
+    syncVoiceDictationUI();
+    return;
+  }
+  let capturedNow = hadCapturedBefore;
+  if (pendingInterim) {
+    if (appendVoiceTranscript(pendingInterim)) capturedNow = true;
+  }
+  state.voice.capturedInHold = false;
+  state.voice.sessionFinalRaw = '';
+  syncVoiceDictationUI();
+  const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
+  const stillSameRoom = composerChannel() === startedChannel && state.workspaceId === startedWorkspace && !document.querySelector('dialog[open]');
+  if (wantSend && prefs.releaseToSend && capturedNow && stillSameRoom) {
+    const box = $('msgInput');
+    if (box && box.value.trim()) setTimeout(() => { void sendCurrentMessage(); }, 30);
+  }
 }
 
 function spawnVoiceRecognition() {
@@ -7801,8 +7923,15 @@ function spawnVoiceRecognition() {
   rec.continuous = true;
   rec.interimResults = true;
   rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
-  rec.onstart = () => { state.voice.active = true; syncVoiceDictationUI(); };
+  rec.onstart = () => {
+    if (state.voice.recognition !== rec) return;
+    state.voice.active = true;
+    state.voice.startedAt = state.voice.startedAt || Date.now();
+    syncVoiceDictationUI();
+  };
   rec.onresult = (event) => {
+    if (state.voice.recognition !== rec) return;
+    state.voice.fastEndCount = 0;
     let finalChunk = '', interimChunk = '';
     for (let i = Number(event?.resultIndex || 0); i < (event?.results?.length || 0); i++) {
       const res = event.results[i];
@@ -7813,56 +7942,104 @@ function spawnVoiceRecognition() {
     }
     if (finalChunk) appendVoiceTranscript(finalChunk);
     state.voice.interim = interimChunk.trim();
+    if (state.voice.interim) state.voice.silentWarned = false;
     syncVoiceDictationUI();
   };
   rec.onerror = (event) => {
+    if (state.voice.recognition !== rec) return;
     const code = String(event?.error || '');
     if (code === 'not-allowed' || code === 'service-not-allowed') {
       showToast('Microphone permission denied — allow mic access to use voice dictation', 'error', 4200);
-      stopVoiceDictation({ autoSend: false });
+      finalizeVoiceStop({ discard: false });
+      return;
+    }
+    if (code === 'audio-capture') {
+      showToast('No working microphone found — check your OS default audio input', 'error', 4200);
+      finalizeVoiceStop({ discard: false });
       return;
     }
     if (code === 'no-speech' || code === 'aborted') return;
     if (code) showToast(`Voice dictation error: ${code}`, 'error', 3600);
-    if (state.voice.recognition === rec) stopVoiceDictation({ autoSend: false });
+    finalizeVoiceStop({ discard: false });
   };
   rec.onend = () => {
     if (state.voice.recognition !== rec) return;
+    if (state.voice.stopping) {
+      finalizeVoiceStop({ discard: false });
+      return;
+    }
     if (state.voice.interim) {
       appendVoiceTranscript(state.voice.interim);
       state.voice.interim = '';
     }
-    // Auto-reconnect on long rants when user is still actively holding PTT or in continuous toggle mode
+    // Auto-reconnect on long rants when user is still actively holding PTT or in continuous toggle mode,
+    // guarded by a small backoff and fast-end circuit breaker so broken/offline speech engines never spin CPU.
     if (state.voice.wantActive) {
-      try {
-        const nextRec = spawnVoiceRecognition();
-        if (nextRec) { state.voice.recognition = nextRec; nextRec.start(); return; }
-      } catch { /* fall through to clean stop */ }
+      const elapsed = Date.now() - Number(state.voice.startedAt || 0);
+      if (elapsed < 450) state.voice.fastEndCount += 1;
+      else state.voice.fastEndCount = 0;
+      if (state.voice.fastEndCount >= VOICE_MAX_FAST_ENDS) {
+        showToast('Voice recognition stopped responding — check browser mic & speech connection', 'error', 4200);
+        finalizeVoiceStop({ discard: false });
+        return;
+      }
+      state.voice.recognition = null;
+      state.voice.restartTimer = setTimeout(() => {
+        state.voice.restartTimer = null;
+        if (!state.voice.wantActive || state.voice.stopping) return;
+        try {
+          const nextRec = spawnVoiceRecognition();
+          if (nextRec) {
+            state.voice.recognition = nextRec;
+            state.voice.startedAt = Date.now();
+            nextRec.start();
+            return;
+          }
+        } catch { /* fall through to clean stop */ }
+        finalizeVoiceStop({ discard: false });
+      }, VOICE_RECONNECT_DELAY_MS);
+      return;
     }
-    Object.assign(state.voice, { recognition: null, active: false, wantActive: false, pttHeld: false, interim: '' });
-    stopVoiceMeter();
-    syncVoiceDictationUI();
+    finalizeVoiceStop({ discard: false });
   };
   return rec;
 }
 
-function stopVoiceDictation({ autoSend = false } = {}) {
-  const rec = state.voice.recognition;
-  const pendingInterim = state.voice.interim;
-  const hadCaptured = Boolean(state.voice.capturedInHold || pendingInterim);
-  Object.assign(state.voice, { recognition: null, active: false, wantActive: false, pttHeld: false, interim: '', capturedInHold: false });
-  if (rec) { try { rec.onresult = rec.onerror = rec.onend = null; rec.stop(); } catch { /* already stopped */ } }
-  stopVoiceMeter();
-  if (pendingInterim) appendVoiceTranscript(pendingInterim);
-  syncVoiceDictationUI();
-  const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
-  if (autoSend && prefs.releaseToSend && hadCaptured) {
-    const box = $('msgInput');
-    if (box && box.value.trim()) setTimeout(() => { void sendCurrentMessage(); }, 40);
+function stopVoiceDictation({ autoSend = false, discard = false, immediate = false } = {}) {
+  if (discard || immediate) {
+    finalizeVoiceStop({ discard: Boolean(discard) });
+    if (discard) showToast('Dictation discarded', 'info', 1800);
+    return;
   }
+  const rec = state.voice.recognition;
+  if (!rec) {
+    finalizeVoiceStop({ discard: false });
+    return;
+  }
+  if (state.voice.stopping) {
+    // Second stop press finishes immediately without waiting for drain timeout
+    finalizeVoiceStop({ discard: false });
+    return;
+  }
+  // Graceful drain: keep onresult/onend attached while rec.stop() flushes Chrome/WebKit's buffered last words!
+  clearVoiceTimers();
+  state.voice.wantActive = false;
+  state.voice.pttHeld = false;
+  state.voice.stopping = true;
+  state.voice.pendingAutoSend = Boolean(autoSend);
+  stopVoiceMeter();
+  syncVoiceDictationUI();
+  state.voice.stopTimer = setTimeout(() => {
+    if (state.voice.stopping) finalizeVoiceStop({ discard: false });
+  }, VOICE_STOP_DRAIN_MS);
+  try { rec.stop(); } catch { finalizeVoiceStop({ discard: false }); }
 }
 
 function startVoiceDictation({ ptt = false } = {}) {
+  if (state.voice.stopping) {
+    // Starting a fresh hold while previous stop is draining -> commit previous immediately first
+    finalizeVoiceStop({ discard: false });
+  }
   if (state.voice.wantActive || state.voice.active) {
     if (ptt) state.voice.pttHeld = true;
     syncVoiceDictationUI();
@@ -7870,25 +8047,58 @@ function startVoiceDictation({ ptt = false } = {}) {
   }
   const Ctor = getSpeechRecognitionCtor();
   if (!Ctor) return syncVoiceDictationUI(), showToast('Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API', 'info', 4200);
-  if (($('msgInput') || $('msgBody'))?.disabled) return showToast('This channel is archived and read-only.', 'info', 2400);
+  const box = $('msgInput') || $('msgBody');
+  if (box?.disabled) return showToast('This channel is archived and read-only.', 'info', 2400);
   // Immediately cut off any TTS read-aloud so AI never talks over the user
   if (state.speakingSeq != null) stopReadAloud();
   try {
+    clearVoiceTimers();
     const rec = spawnVoiceRecognition();
     if (!rec) return;
-    Object.assign(state.voice, { recognition: rec, active: true, wantActive: true, pttHeld: Boolean(ptt), interim: '', capturedInHold: false });
+    Object.assign(state.voice, {
+      recognition: rec,
+      active: true,
+      wantActive: true,
+      stopping: false,
+      pendingAutoSend: false,
+      pttHeld: Boolean(ptt),
+      interim: '',
+      capturedInHold: false,
+      sessionBaseValue: box ? box.value : '',
+      sessionFinalRaw: '',
+      startedChannel: composerChannel(),
+      startedWorkspace: state.workspaceId || 'default',
+      startedAt: Date.now(),
+      fastEndCount: 0,
+      silentWarned: false,
+    });
     syncVoiceDictationUI();
     rec.start();
     void startVoiceMeter();
   } catch (err) {
-    stopVoiceDictation({ autoSend: false });
+    finalizeVoiceStop({ discard: false });
     showToast(err?.message || 'Could not start voice dictation', 'error', 3600);
   }
 }
 
 function toggleVoiceDictation() {
-  if (state.voice.active || state.voice.wantActive) return stopVoiceDictation({ autoSend: false });
+  if (state.voice.active || state.voice.wantActive || state.voice.stopping) return stopVoiceDictation({ autoSend: false });
   startVoiceDictation({ ptt: false });
+}
+
+function updateVoiceTestPreview() {
+  const out = $('voiceTestOutput');
+  if (!out) return;
+  const sample = $('voiceTestInput')?.value || '';
+  if (!sample.trim()) { out.textContent = '—'; return; }
+  const aliases = parseAliasLines($('voiceAliasesInput')?.value || '');
+  const autoRoute = Boolean($('voiceAutoRouteInput')?.checked);
+  const rewritten = applyVoicePostProcess(sample, {
+    aliases,
+    agentHandles: knownVoiceAgentHandles(),
+    autoRouteAgents: autoRoute,
+  });
+  out.textContent = rewritten || '(stripped)';
 }
 
 function openVoiceSettingsDialog() {
@@ -7900,36 +8110,51 @@ function openVoiceSettingsDialog() {
   if ($('voiceReleaseToSendInput')) $('voiceReleaseToSendInput').checked = Boolean(prefs.releaseToSend);
   if ($('voiceAutoRouteInput')) $('voiceAutoRouteInput').checked = prefs.autoRouteAgents !== false;
   if ($('voiceAliasesInput')) $('voiceAliasesInput').value = formatAliasLines(prefs.aliases);
+  const micStatus = $('voiceMicStatus');
+  if (micStatus) {
+    if (state.voice.micLabel) {
+      micStatus.textContent = `Active microphone: ${state.voice.micLabel}`;
+      micStatus.hidden = false;
+    } else {
+      micStatus.hidden = true;
+    }
+  }
+  updateVoiceTestPreview();
   if (!dlg.open) dlg.showModal();
 }
 
 function bindVoiceDictationEvents() {
   syncVoiceDictationUI();
   const micBtn = $('voiceDictateBtn');
+  const finishPointerHold = (e) => {
+    if (!state.voice.pointerDownAt) return;
+    if (e && state.voice.activePointerId != null && e.pointerId != null && e.pointerId !== state.voice.activePointerId) return;
+    const heldMs = Date.now() - state.voice.pointerDownAt;
+    state.voice.pointerDownAt = 0;
+    state.voice.activePointerId = null;
+    if (heldMs >= PTT_HOLD_THRESHOLD_MS) stopVoiceDictation({ autoSend: true });
+    else {
+      // Quick tap on mic button switches cleanly into tap-toggle recording
+      state.voice.pttHeld = false;
+      syncVoiceDictationUI();
+    }
+  };
   if (micBtn) {
     micBtn.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
       if (prefs.mode !== 'ptt') return;
-      if (state.voice.active || state.voice.wantActive) {
+      if (state.voice.active || state.voice.wantActive || state.voice.stopping) {
         state.voice.pointerDownAt = 0;
+        state.voice.activePointerId = null;
         stopVoiceDictation({ autoSend: false });
         return;
       }
       state.voice.pointerDownAt = Date.now();
+      state.voice.activePointerId = e.pointerId ?? null;
+      try { if (e.pointerId != null) micBtn.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
       startVoiceDictation({ ptt: true });
     });
-    const finishPointerHold = () => {
-      if (!state.voice.pointerDownAt) return;
-      const heldMs = Date.now() - state.voice.pointerDownAt;
-      state.voice.pointerDownAt = 0;
-      if (heldMs >= PTT_HOLD_THRESHOLD_MS) stopVoiceDictation({ autoSend: true });
-      else {
-        // Quick tap on mic button switches cleanly into tap-toggle recording
-        state.voice.pttHeld = false;
-        syncVoiceDictationUI();
-      }
-    };
     micBtn.addEventListener('pointerup', finishPointerHold);
     micBtn.addEventListener('pointercancel', finishPointerHold);
     micBtn.addEventListener('click', () => {
@@ -7938,7 +8163,10 @@ function bindVoiceDictationEvents() {
     });
     micBtn.addEventListener('contextmenu', (e) => { e.preventDefault(); openVoiceSettingsDialog(); });
   }
+  // Backup window listener in case pointer capture is unsupported or released outside micBtn
+  window.addEventListener('pointerup', finishPointerHold);
   onClick('voiceStopBtn', () => stopVoiceDictation({ autoSend: false }));
+  onClick('voiceDiscardBtn', () => stopVoiceDictation({ discard: true, immediate: true }));
   onClick('voiceGearBtn', openVoiceSettingsDialog);
   onClick('voiceSettingsOpenBtn', openVoiceSettingsDialog);
   onClick('voiceAutoSendQuickBtn', () => {
@@ -7949,6 +8177,9 @@ function bindVoiceDictationEvents() {
   });
   bindDialog('voiceSettingsDialog', 'voiceSettingsClose');
   onClick('voiceSettingsCancel', () => $('voiceSettingsDialog')?.close());
+  on('voiceTestInput', 'input', updateVoiceTestPreview);
+  on('voiceAliasesInput', 'input', updateVoiceTestPreview);
+  on('voiceAutoRouteInput', 'change', updateVoiceTestPreview);
   on('voiceSettingsForm', 'submit', (e) => {
     e.preventDefault();
     const next = saveVoicePrefs({
@@ -7964,8 +8195,13 @@ function bindVoiceDictationEvents() {
     showToast(`Voice setup saved (${next.mode === 'ptt' ? `Hold ${next.pttKey}` : 'Tap to Toggle'})`, 'success', 2600);
   });
 
-  // Global Push-to-Talk keydown / keyup listener
+  // Global Push-to-Talk keydown / keyup listener (including Esc discard even while Alt/Ctrl/Shift is held)
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && (state.voice.active || state.voice.wantActive || state.voice.stopping) && !document.querySelector('dialog[open]')) {
+      e.preventDefault();
+      stopVoiceDictation({ discard: true, immediate: true });
+      return;
+    }
     const prefs = state.voice.prefs || loadVoicePrefs(window.localStorage);
     if (prefs.mode !== 'ptt' || state.view !== 'chat' || document.querySelector('dialog[open]')) return;
     const tag = String(document.activeElement?.tagName || '').toLowerCase();
@@ -10258,7 +10494,7 @@ function bindEvents() {
     {
       id: 'escape', combo: 'escape', label: 'Cancel Edit / Close Drawers', category: 'Navigation', allowInInput: true,
       when: () => noOpenDialog() && Boolean(
-        state.speakingSeq != null || state.findInThread.open || state.voice.active || state.editingSeq != null ||
+        state.speakingSeq != null || state.findInThread.open || state.voice.active || state.voice.wantActive || state.voice.stopping || state.editingSeq != null ||
         state.attentionExpanded || state.threadSeq != null || state.inspectedAgentId != null || state.diffOpen ||
         state.terminalOpen || state.browser.open || $('leftSidebar').classList.contains('open') ||
         $('rightPanel').classList.contains('open') || !$('mentionPopup').classList.contains('hidden') ||
@@ -10267,7 +10503,7 @@ function bindEvents() {
       run: () => {
         if (state.speakingSeq != null) return stopReadAloud();
         if (state.findInThread.open) return closeFindInThread({ focusComposer: true });
-        if (state.voice.active) return stopVoiceDictation();
+        if (state.voice.active || state.voice.wantActive || state.voice.stopping) return stopVoiceDictation({ discard: true, immediate: true });
         if (state.editingSeq != null) { state.editingSeq = null; renderMessages({ stickToBottom: false }); }
         if (state.attentionExpanded) { state.attentionExpanded = false; renderAttention(); }
         if (!$('mentionPopup').classList.contains('hidden')) return hideMentionPopup();

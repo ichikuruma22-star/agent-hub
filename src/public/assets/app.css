@@ -6487,6 +6487,44 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   background: var(--green-soft);
   color: var(--green);
 }
+.voice-live-pill.is-stopping {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+.voice-live-pill.is-stopping .voice-live-dot {
+  background: var(--amber);
+}
+.voice-silent-hint {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.voice-mic-status {
+  margin: -4px 0 2px;
+  color: var(--text-secondary);
+}
+.voice-test-box {
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.voice-test-preview {
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.voice-test-preview code {
+  color: var(--text-primary);
+  font-weight: 600;
+}
 
 /* === v4.3.2: Emergency Stop All, Spend/RAM Topbar Pills & RAM Guard Modal === */
 .stop-all-pill {

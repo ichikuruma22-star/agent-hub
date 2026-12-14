@@ -256,9 +256,138 @@ async function switchProjects({ page, url, post, db }) {
   await pane.getByText(/not a git repository/i).first().waitFor();
 }
 
+async function voicePushToTalk({ page, url, db }) {
+  db.upsertAgent({ id: 'claude', display_name: 'Claude', role: 'claude', status: 'online' });
+  db.upsertAgent({ id: 'astra', display_name: 'Astra', role: 'codex', status: 'online' });
+  await page.setViewportSize({ width: 980, height: 720 });
+  await page.addInitScript(() => {
+    window.__voiceMocks = { instances: [], cancelCount: 0, failFast: false, delayedOnStop: null };
+    class FakeSpeechRecognition {
+      constructor() {
+        this.continuous = false;
+        this.interimResults = false;
+        this.lang = 'en-US';
+        this.stopped = false;
+        window.__voiceMocks.instances.push(this);
+      }
+      start() {
+        this.stopped = false;
+        setTimeout(() => {
+          if (this.stopped) return;
+          this.onstart?.();
+          if (window.__voiceMocks.failFast) {
+            setTimeout(() => this.onend?.(), 15);
+          }
+        }, 5);
+      }
+      emitResult(transcript, isFinal = true) {
+        const res = [{ transcript }];
+        res.isFinal = isFinal;
+        this.onresult?.({ resultIndex: 0, results: [res] });
+      }
+      stop() {
+        if (this.stopped) return;
+        this.stopped = true;
+        const late = window.__voiceMocks.delayedOnStop;
+        window.__voiceMocks.delayedOnStop = null;
+        setTimeout(() => {
+          if (late) this.emitResult(late, true);
+          this.onend?.();
+        }, 45);
+      }
+      abort() {
+        if (this.stopped) return;
+        this.stopped = true;
+        window.__voiceMocks.delayedOnStop = null;
+        setTimeout(() => this.onend?.(), 5);
+      }
+    }
+    window.SpeechRecognition = FakeSpeechRecognition;
+    window.webkitSpeechRecognition = FakeSpeechRecognition;
+    if (window.speechSynthesis) {
+      const origCancel = window.speechSynthesis.cancel?.bind(window.speechSynthesis);
+      window.speechSynthesis.cancel = () => { window.__voiceMocks.cancelCount += 1; origCancel?.(); };
+    }
+  });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+
+  // 1) Voice Setup modal + Live Vocabulary Tester + Auto-send on release
+  await page.locator('#voiceGearBtn').click();
+  await page.locator('#voiceSettingsDialog[open]').waitFor();
+  assert.equal(await page.locator('#voicePttKeySelect').inputValue(), 'Alt+V');
+  await page.locator('#voiceAliasesInput').fill('astrid -> @astra\nsonnet ->');
+  await page.locator('#voiceReleaseToSendInput').check();
+  await page.locator('#voiceTestInput').fill('hey astrid fix the crate sonnet');
+  assert.equal(await page.locator('#voiceTestOutput').innerText(), '@astra fix the crate');
+  await page.locator('#voiceSettingsForm button[type="submit"]').click();
+  await page.locator('#voiceSettingsDialog[open]').waitFor({ state: 'detached' });
+
+  // Verify reopening Voice Setup works cleanly after saving (regression guard)
+  await page.locator('#voiceGearBtn').click();
+  await page.locator('#voiceSettingsDialog[open]').waitFor();
+  assert.equal(await page.locator('#voiceTestOutput').innerText(), '@astra fix the crate');
+  await page.locator('#voiceSettingsClose').click();
+  await page.locator('#voiceSettingsDialog[open]').waitFor({ state: 'detached' });
+
+  // 2) Hold Alt+V over a multi-line draft, release while final words flush asynchronously -> preserves newlines & auto-sends!
+  const box = page.locator('#msgInput');
+  await box.fill('Line 1\nLine 2\n');
+  await box.focus();
+  await page.evaluate(() => { window.__voiceMocks.delayedOnStop = 'hey astrid fix the jump sonnet'; });
+  await page.keyboard.down('Alt');
+  await page.keyboard.down('KeyV');
+  await page.locator('#voiceLivePill').waitFor({ state: 'visible' });
+  await page.evaluate(() => { window.__voiceMocks.instances.at(-1).emitResult('hey astrid', false); });
+  await page.keyboard.up('KeyV');
+  await page.keyboard.up('Alt');
+  await page.locator('#messageList').getByText('fix the jump').first().waitFor();
+  const posted = db.readMessages({ channel: 'general', limit: 5 }).at(-1);
+  assert.equal(posted.body, 'Line 1\nLine 2\n@astra fix the jump');
+
+  // 3) Discard (Esc) restores pre-existing draft and sends NOTHING
+  await box.fill('Keep my typed draft');
+  await page.keyboard.down('Alt');
+  await page.keyboard.down('KeyV');
+  await page.locator('#voiceLivePill').waitFor({ state: 'visible' });
+  await page.evaluate(() => { window.__voiceMocks.instances.at(-1).emitResult('talking to stream chat', true); });
+  await page.keyboard.press('Escape');
+  await page.keyboard.up('KeyV');
+  await page.keyboard.up('Alt');
+  await page.locator('#voiceLivePill').waitFor({ state: 'hidden' });
+  assert.equal(await box.inputValue(), 'Keep my typed draft');
+  assert.equal(db.readMessages({ channel: 'general', limit: 10 }).length, 1);
+
+  // 4) Pointer hold on mic button + releasing OUTSIDE the button still cleanly finishes & auto-sends
+  await box.fill('');
+  await page.evaluate(() => {
+    const btn = document.getElementById('voiceDictateBtn');
+    btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 7 }));
+  });
+  await page.locator('#voiceLivePill').waitFor({ state: 'visible' });
+  await page.evaluate(() => { window.__voiceMocks.instances.at(-1).emitResult('hey claude check build', true); });
+  await page.waitForTimeout(320);
+  await page.evaluate(() => {
+    document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 7 }));
+  });
+  await page.locator('#messageList').getByText('check build').first().waitFor();
+  assert.equal(db.readMessages({ channel: 'general', limit: 5 }).at(-1).body, '@claude check build');
+
+  // 5) Fast-end reconnect circuit breaker stops cleanly with error toast instead of infinite looping
+  await page.evaluate(() => { window.__voiceMocks.failFast = true; });
+  await page.keyboard.down('Alt');
+  await page.keyboard.down('KeyV');
+  await page.locator('#toastRegion .toast-error').filter({ hasText: /stopped responding/i }).waitFor();
+  await page.keyboard.up('KeyV');
+  await page.keyboard.up('Alt');
+  await page.locator('#voiceLivePill').waitFor({ state: 'hidden' });
+}
+
 for (const engine of [chromium, webkit]) {
   test(`${engine.name()} • keep routine drafts and history within each project`, { timeout: 35_000 },
     t => withRoom(t, engine, switchProjects, 'full'));
   test(`${engine.name()} • follow new posts until the reader scrolls back`, t => withRoom(t, engine, firstMessage));
   test(`${engine.name()} • address same-name agents and compare on a short screen`, t => withRoom(t, engine, compare));
+  test(`${engine.name()} • push-to-talk voice drain, vocab aliases, discard, off-button release & loop guard`, { timeout: 35_000 },
+    t => withRoom(t, engine, voicePushToTalk, 'full'));
 }
