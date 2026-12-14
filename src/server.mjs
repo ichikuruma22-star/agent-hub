@@ -2957,10 +2957,13 @@ function createOwnedHubServer(options, config, roomLock) {
     const sseExcluded = boundAgent ? db.getAgentExcludedChannels(boundAgent) : new Set();
     let missed = [];
     let truncated = false;
+    let scannedThroughSeq;
     if (sinceSeq != null && sinceSeq < latestSeq) {
       const probe = db.readMessages({ since_seq: sinceSeq, limit: 201 });
       truncated = probe.length > 200 || (probe.length === 200 && probe[199].seq < latestSeq);
       missed = probe.length > 200 ? probe.slice(0, 200) : probe;
+      // The page can be entirely hidden. Exclude the lookahead row from its resume point.
+      scannedThroughSeq = missed.at(-1)?.seq;
       if (sseExcluded.size) missed = missed.filter((m) => !sseExcluded.has(m.channel));
       if (boundAgent) missed = db.filterMessagesForViewer(missed, boundAgent);
     }
@@ -2973,7 +2976,9 @@ function createOwnedHubServer(options, config, roomLock) {
     }
     if (truncated) {
       sseSubSeq += 1;
-      const truncData = JSON.stringify({ truncated: true, replayed: missed.length, latest_seq: latestSeq });
+      const truncData = JSON.stringify({
+        truncated: true, replayed: missed.length, latest_seq: latestSeq, scanned_through_seq: scannedThroughSeq,
+      });
       res.write(`id: ${lastSseMsgSeq}:${sseSubSeq}\nevent: replay_truncated\ndata: ${truncData}\n\n`);
     }
   }
