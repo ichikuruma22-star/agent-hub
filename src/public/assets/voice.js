@@ -1,13 +1,13 @@
 // Pure voice-first dictation helpers: Push-to-Talk key matching, pronunciation/vocab alias
-// rewriting, spoken @agent routing, and localStorage preference persistence.
+// rewriting, spoken @agent routing, newline-safe draft splicing, and preference persistence.
 export const VOICE_PREFS_KEY = 'ahub_voice_prefs_v1';
 export const VOICE_MODES = Object.freeze(['ptt', 'toggle']);
-export const VOICE_PTT_KEYS = Object.freeze(['Alt+Space', 'Alt+V', 'Space']);
+export const VOICE_PTT_KEYS = Object.freeze(['Alt+V', 'Space', 'Ctrl+Shift+Space', 'Alt+Space']);
 export const PTT_HOLD_THRESHOLD_MS = 280;
 
 export const DEFAULT_VOICE_PREFS = Object.freeze({
   mode: 'ptt',
-  pttKey: 'Alt+Space',
+  pttKey: 'Alt+V',
   releaseToSend: false,
   autoRouteAgents: true,
   aliases: [],
@@ -121,6 +121,7 @@ export function applyVoiceAliases(rawText, aliases = []) {
   }
   return text
     .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/^[.,!?;:]+\s*/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -192,15 +193,30 @@ export function applyVoicePostProcess(rawText, { aliases = [], agentHandles = []
   return autoRouteAgents ? routeSpokenAgentPrefix(aliased, agentHandles) : aliased;
 }
 
-export function matchesPttKeyDown(event, pttKey = 'Alt+Space', { isTypingInput = false } = {}) {
+/**
+ * Splice a post-processed voice utterance onto a pre-existing composer draft without
+ * mutating pre-existing newlines, pasted code, or already-typed text.
+ */
+export function composeVoiceDraft(baseDraft, rawUtterance, opts = {}) {
+  const base = String(baseDraft ?? '');
+  const added = applyVoicePostProcess(rawUtterance, opts);
+  if (!added) return { value: base, added: '' };
+  const sep = base && !/[\s\n]$/.test(base) ? ' ' : '';
+  return { value: `${base}${sep}${added}`, added };
+}
+
+export function matchesPttKeyDown(event, pttKey = 'Alt+V', { isTypingInput = false } = {}) {
   if (!event || event.repeat) return false;
   const code = String(event.code || '');
   const key = String(event.key || '');
-  if (pttKey === 'Alt+Space') {
-    return Boolean(event.altKey && !event.ctrlKey && !event.metaKey && (code === 'Space' || key === ' '));
-  }
   if (pttKey === 'Alt+V') {
     return Boolean(event.altKey && !event.ctrlKey && !event.metaKey && (code === 'KeyV' || key.toLowerCase() === 'v'));
+  }
+  if (pttKey === 'Ctrl+Shift+Space') {
+    return Boolean(event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && (code === 'Space' || key === ' '));
+  }
+  if (pttKey === 'Alt+Space') {
+    return Boolean(event.altKey && !event.ctrlKey && !event.metaKey && (code === 'Space' || key === ' '));
   }
   if (pttKey === 'Space') {
     return Boolean(!isTypingInput && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (code === 'Space' || key === ' '));
@@ -208,12 +224,13 @@ export function matchesPttKeyDown(event, pttKey = 'Alt+Space', { isTypingInput =
   return false;
 }
 
-export function matchesPttKeyUp(event, pttKey = 'Alt+Space') {
+export function matchesPttKeyUp(event, pttKey = 'Alt+V') {
   if (!event) return false;
   const code = String(event.code || '');
   const key = String(event.key || '');
-  if (pttKey === 'Alt+Space') return code === 'Space' || key === ' ' || key === 'Alt';
   if (pttKey === 'Alt+V') return code === 'KeyV' || key.toLowerCase() === 'v' || key === 'Alt';
+  if (pttKey === 'Ctrl+Shift+Space') return code === 'Space' || key === ' ' || key === 'Control' || key === 'Shift';
+  if (pttKey === 'Alt+Space') return code === 'Space' || key === ' ' || key === 'Alt';
   if (pttKey === 'Space') return code === 'Space' || key === ' ';
   return false;
 }

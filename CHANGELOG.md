@@ -4,6 +4,18 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+## [4.3.3] - 2026-12-14
+
+### Fixed
+- **Voice Push-to-Talk reliability & live browser hardening**:
+  - Fixed a runtime `TypeError` in `knownVoiceAgentHandles()` where `managedAgentStates()` (an object map) was iterated as an array, breaking transcript post-processing and the Voice Setup tester.
+  - Added graceful stop draining on PTT release so `SpeechRecognition.stop()` finishes flushing the last buffered words before committing and optional auto-send, instead of cutting off the tail of spoken commands.
+  - Preserved pre-existing multi-line drafts and code blocks untouched via `composeVoiceDraft()` rather than flattening newlines or mutating earlier text.
+  - Changed the default Push-to-Talk shortcut to OS-safe `Alt+V` (avoiding the Windows `Alt+Space` system window menu hijack) and added `Ctrl+Shift+Space` as an option.
+  - Added pointer capture + window `pointerup` fallback on mic hold so moving the cursor off the button never leaves recording stuck open.
+  - Added `Discard` button and `Escape` discard (even while `Alt`/`Ctrl`/`Shift` is still held), reconnect backoff + fast-end circuit breaker on broken/offline speech engines, silent-mic warning after 2.5s, and a live vocabulary rewrite tester inside Voice Setup.
+  - Added Chromium + WebKit Playwright end-to-end tests in `test/browser/room.mjs` covering PTT drain, aliases, newline preservation, discard, off-button release, and reconnect circuit breaker.
+
 ## [4.3.2] - 2026-12-14
 
 ### Added
