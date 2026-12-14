@@ -3,6 +3,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { detachUntrackedWorktreeLinks } from '../worktrees.mjs';
 
 const GIT_TIMEOUT_MS = 8000;
 const IS_WIN = process.platform === 'win32';
@@ -147,6 +148,8 @@ export async function removeAgentWorktree({ repoDir, worktreeDir, force = false,
   }
   const top = repoDir && fs.existsSync(repoDir) ? await runGitAsync(['rev-parse', '--show-toplevel'], repoDir, env) : { ok: false, stdout: '' };
   const gitCwd = top.ok && top.stdout ? top.stdout : path.dirname(worktreeDir);
+  // Unlink untracked junctions/symlinks first so removal can't delete shared dependency dirs.
+  await detachUntrackedWorktreeLinks(worktreeDir, { env });
   const rm = await runGitAsync(['worktree', 'remove', ...(force ? ['--force'] : []), worktreeDir], gitCwd, env);
   if (!rm.ok) {
     if (!force) throw new Error(`failed to remove git worktree: ${rm.stderr || 'unknown git error'}`);

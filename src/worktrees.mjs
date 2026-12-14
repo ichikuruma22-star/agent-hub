@@ -519,6 +519,10 @@ export async function removeWorktree(repoHint, rawId, { force = false, forceBran
   if (!wt.managed) throw statusError(403, `Only Agent Hub managed worktrees (${WORKTREE_DIR_NAME}/ or runner worktrees) can be removed`);
   if (wt.dirty_count > 0 && !force) throw statusError(409, `Worktree '${id}' has ${wt.dirty_count} uncommitted change(s); commit them or pass force=true`);
 
+  // Detach bootstrap links (NTFS junctions / dir symlinks to the main checkout's node_modules,
+  // .venv, sharedDirectories) first: on Windows `git worktree remove` recurses through junctions
+  // and deletes the shared source directories' contents.
+  await detachUntrackedWorktreeLinks(wt.path, { env });
   const rmRes = await execGit(['worktree', 'remove', ...(force ? ['--force'] : []), wt.path], listing.repo_root, { env });
   if (!rmRes.ok) {
     if (!force) throw statusError(409, `Failed to remove worktree: ${(rmRes.stderr || rmRes.stdout || 'git error').trim()}`);
@@ -531,6 +535,66 @@ export async function removeWorktree(repoHint, rawId, { force = false, forceBran
     (await execGit(['branch', force || forceBranchDelete ? '-D' : '-d', '--', wt.branch], listing.repo_root, { env })).ok;
   await execGit(['worktree', 'prune'], listing.repo_root, { env });
   return { ok: true, id: wt.id, branch: wt.branch, source: wt.source, removed: true, branch_deleted: branchDeleted };
+}
+
+/**
+ * Unlink every symlink / junction inside a worktree without following it, so later recursive
+ * deletion can never reach the link targets. Skips `.git` and paths in `skip`; best-effort.
+ */
+export async function detachWorktreeLinks(wtPath, { skip = new Set() } = {}) {
+  const detached = [];
+  const walk = async (dir) => {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (ent.name === '.git') continue;
+      const full = path.join(dir, ent.name);
+      let st;
+      try {
+        st = await fs.lstat(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        const rel = path.relative(wtPath, full);
+        if (skip.has(rel)) continue;
+        try {
+          await fs.unlink(full);
+          detached.push(rel);
+        } catch {
+          try {
+            await fs.rmdir(full); // Windows directory symlink fallback
+            detached.push(rel);
+          } catch {
+            /* best-effort */
+          }
+        }
+      } else if (st.isDirectory()) {
+        await walk(full);
+      }
+    }
+  };
+  await walk(wtPath);
+  return detached;
+}
+
+/**
+ * Detach every symlink/junction in a worktree except git-tracked symlinks (mode 120000).
+ * If the tracked lookup fails, all links are detached: removal may then refuse as dirty (409),
+ * which is safe, whereas following a junction deletes the shared target's contents.
+ */
+export async function detachUntrackedWorktreeLinks(wtPath, { env = process.env } = {}) {
+  const tracked = await execGit(['ls-files', '-s', '-z'], wtPath, { env, maxBuffer: 64 * 1024 * 1024 });
+  const skip = new Set(
+    (tracked.ok ? String(tracked.stdout).split('\0') : [])
+      .filter((line) => line.startsWith('120000 '))
+      .map((line) => path.normalize(line.slice(line.indexOf('\t') + 1))),
+  );
+  return detachWorktreeLinks(wtPath, { skip });
 }
 
 async function hasUnpushedCommits(wt, env) {
