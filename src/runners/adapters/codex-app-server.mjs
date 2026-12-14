@@ -1,5 +1,5 @@
 // Codex app-server adapter: one long-lived `codex app-server --stdio` JSON-RPC v2 session.
-import { estimateTurnCost, getContextWindow } from '../presets.mjs';
+import { estimateTurnCost, resolveContextWindow } from '../presets.mjs';
 import { isInsideDir } from '../workspace.mjs';
 import { StdioSession, codexMcpFlags, emitToolResult, emitUsageEvent, normalizePlanItems, toolDuration } from './shared.mjs';
 import { summarizeToolInput } from './summaries.mjs';
@@ -42,7 +42,7 @@ export class CodexAppServerSession extends StdioSession {
     this.itemFiles = new Map();
     this.lastTurnDiff = '';
     this.lastUsage = null;
-    this.modelContextWindow = 0;
+    this.reportedContext = null;
     this.initInfo = null;
     this.lastError = '';
   }
@@ -51,12 +51,17 @@ export class CodexAppServerSession extends StdioSession {
     return this.rpcRequest(method, params, { timeoutMs, jsonrpc: false, label: 'codex app-server' });
   }
 
+  get modelContextWindow() {
+    const report = this.reportedContext;
+    return report && report.sessionId === this.sessionId && report.model === this.activeModel ? report.contextWindow : 0;
+  }
+
   #buildTurnEnd(ok, error) {
     const model = this.activeModel || this.config.model || '';
     return {
       ok, resultText: this.turnText, costUsd: estimateTurnCost(model, this.lastUsage, { provider: 'codex' }),
       usage: this.lastUsage, lastStepUsage: this.lastUsage,
-      contextWindow: this.modelContextWindow || getContextWindow(model, { provider: 'codex' }),
+      ...resolveContextWindow(model, { provider: 'codex' }, this.modelContextWindow),
       model, sessionId: this.sessionId, diff: this.lastTurnDiff, error, denials: [],
     };
   }
@@ -296,7 +301,9 @@ export class CodexAppServerSession extends StdioSession {
         const last = params.tokenUsage?.last || params.tokenUsage?.total || null;
         if (last) this.lastUsage = last;
         const ctxWin = Number(params.tokenUsage?.modelContextWindow || params.modelContextWindow || 0);
-        if (ctxWin > 0) this.modelContextWindow = ctxWin;
+        if (Number.isSafeInteger(ctxWin) && ctxWin > 0) {
+          this.reportedContext = { sessionId: this.sessionId, model: this.activeModel, contextWindow: ctxWin };
+        }
         emitUsageEvent(this, { model: this.activeModel || this.config.model || '', usage: this.lastUsage, pricingOpts: { provider: 'codex' }, contextWindow: this.modelContextWindow, includeReasoning: true });
         return;
       }

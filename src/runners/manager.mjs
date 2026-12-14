@@ -22,7 +22,7 @@ import { RunnerStore } from './store.mjs';
 import { homeOf, planUserMcp } from './user-mcp.mjs';
 import { checkDiskHealth, ensureAgentWorktree, inspectWorktree, isInsideDir, removeAgentWorktree, worktreePathFor } from './workspace.mjs';
 import { KEY_NAME_RE, Keychain } from './keychain.mjs';
-import { ACP_PRESETS, BLOCKED_ENDPOINTS, CLI_PRESETS, MODEL_PRESETS, PRESETS_CHECKED, acpPresetById, blockedEndpoint, blockedKeyKind, cliPresetById, estimateTurnCost, getContextWindow } from './presets.mjs';
+import { ACP_PRESETS, BLOCKED_ENDPOINTS, CLI_PRESETS, MODEL_PRESETS, PRESETS_CHECKED, acpPresetById, blockedEndpoint, blockedKeyKind, cliPresetById, estimateTurnCost, resolveContextWindow } from './presets.mjs';
 import { PROVIDER_TERMS, TERMS_CHECKED, checkTerms, looksLikeClaudeOAuth } from './terms.mjs';
 import { CLI_TOOL_SPECS, detectPresetBinaries, discoverCliModels, readCliVersion, runCliUpdate } from './cli-tools.mjs';
 
@@ -1821,15 +1821,16 @@ export class RunnerManager {
 
     const saved = this.store.getSession(c.uid, ch);
     const resumeId = saved && saved.provider === c.provider && saved.prompt_hash === promptHash ? saved.session_id : null;
-    const session = await this.#createSession(c, { resumeId, systemPrompt, st, channel: ch, resolvedCwd: explicitWorktreeCwd });
+    const resumeContext = resumeId ? saved.reportedContext : null;
+    const session = await this.#createSession(c, { resumeId, resumeContext, systemPrompt, st, channel: ch, resolvedCwd: explicitWorktreeCwd });
     st.sessionsByChannel.set(ch, {
       session, sessionKey: fullKey, baseSessionKey, authEnvSlot, authKeychainAlias, cwd: effectiveCwd, configSnapshot: nextSnap, lastActivityAt: Date.now(),
     });
     st.session = session;
     st.sessionKey = fullKey;
-    session.on('session', ({ sessionId, inventory }) => {
+    session.on('session', ({ sessionId, inventory, reportedContext }) => {
       if (inventory) st.inventory = inventory;
-      if (sessionId) this.store.setSession(c.uid, c.id, c.provider, sessionId, promptHash, ch);
+      if (sessionId) this.store.setSession(c.uid, c.id, c.provider, sessionId, promptHash, ch, reportedContext);
       if (st.current?.channel === ch) st.current.session_id = sessionId;
     });
     const listeners = {
@@ -1901,7 +1902,7 @@ export class RunnerManager {
     };
   }
 
-  async #createSession(c, { resumeId, systemPrompt, st = null, channel = 'general', resolvedCwd = '' }) {
+  async #createSession(c, { resumeId, resumeContext, systemPrompt, st = null, channel = 'general', resolvedCwd = '' }) {
     const prefetchedKey = c.apiKeyEnv || c.apiKeyRef ? await this.#resolveKeyAsync(c) : '';
     const terms = checkTerms(c, { resolveKey: () => prefetchedKey });
     if (st) st.terms = terms;
@@ -1996,7 +1997,7 @@ export class RunnerManager {
 
     const env = buildChildEnv(extraEnv, this.baseEnv);
     if (this.sessionFactory) {
-      const s = this.sessionFactory(c.provider, { config: c, cwd, env, resumeSessionId: resumeId, systemPrompt, mcpConfigFile, channel });
+      const s = this.sessionFactory(c.provider, { config: c, cwd, env, resumeSessionId: resumeId, resumeContext, systemPrompt, mcpConfigFile, channel });
       if (s) return s;
     }
     if (c.provider === 'openai-compat') {
@@ -2014,7 +2015,7 @@ export class RunnerManager {
     }
     if (cwd && !fs.existsSync(cwd)) throw new Error(`working folder does not exist: ${cwd}`);
     const common = { config: c, command, cwd, env, resumeSessionId: resumeId, systemPrompt };
-    if (c.provider === 'claude') return new ClaudeSession({ ...common, mcpConfigFile, readOnlyDirs });
+    if (c.provider === 'claude') return new ClaudeSession({ ...common, mcpConfigFile, readOnlyDirs, resumeContext });
     if (c.provider === 'codex') {
       return c.transport === 'exec'
         ? new PerTurnSession({ ...common, kind: 'codex', codexMcp })
@@ -2368,9 +2369,12 @@ export class RunnerManager {
     return ev;
   }
 
-  #buildUsageLive(c, model, { inputTokens, cachedTokens, outputTokens, contextUsed, contextWindow, costUsd, usage = null }) {
+  #buildUsageLive(c, model, { inputTokens, cachedTokens, outputTokens, contextUsed, contextWindow, contextWindowSource, costUsd, usage = null }) {
     const pricingOpts = { provider: c.provider, preset: c.preset, baseUrl: c.baseUrl, context: c.context };
-    const win = Math.max(0, Math.round(Number(contextWindow || 0))) || getContextWindow(model, pricingOpts);
+    const window = Number.isSafeInteger(contextWindow) && contextWindow > 0
+      ? { contextWindow, contextWindowSource: contextWindowSource || 'estimate' }
+      : resolveContextWindow(model, pricingOpts);
+    const win = window.contextWindow;
     const used = Math.max(0, Math.round(Number(contextUsed || 0)));
     const contextPct = win > 0 ? Math.min(100, Number(((used / win) * 100).toFixed(1))) : 0;
     const turnCost = Number(costUsd) > 0
@@ -2378,7 +2382,7 @@ export class RunnerManager {
       : estimateTurnCost(model, usage || { input_tokens: inputTokens, cached_tokens: cachedTokens, output_tokens: outputTokens }, pricingOpts);
     const priorToday = this.store.agentDailySpend(c.id, todayUtcIso()).spent_usd || 0;
     return {
-      contextUsed: used, contextWindow: win, contextPct, inputTokens, cachedTokens, outputTokens,
+      contextUsed: used, ...window, contextPct, inputTokens, cachedTokens, outputTokens,
       costUsd: turnCost, dailyCostUsd: roundUsd(priorToday + turnCost), budgetUsd: c.maxBudgetUsd ?? c.dailyBudgetUsd ?? null,
     };
   }
@@ -2498,7 +2502,7 @@ export class RunnerManager {
     const payload = this.#buildUsageLive(st.config, u.model || ctx.turnModel || st.config.model || '', {
       inputTokens, cachedTokens: Math.max(0, Math.round(Number(u.cachedTokens ?? 0))),
       outputTokens: Math.max(0, Math.round(Number(u.outputTokens ?? 0))),
-      contextUsed: Number(u.contextUsed ?? inputTokens), contextWindow: u.contextWindow, costUsd: u.costUsd,
+      contextUsed: Number(u.contextUsed ?? inputTokens), contextWindow: u.contextWindow, contextWindowSource: u.contextWindowSource, costUsd: u.costUsd,
     });
     ctx.usageLive = payload;
     this.#setLive(ctx, { usage_live: payload });
@@ -2830,6 +2834,7 @@ export class RunnerManager {
         inputTokens: tokens.input_tokens, cachedTokens: tokens.cached_tokens, outputTokens: tokens.output_tokens,
         contextUsed: lastStepTokens.input_tokens || ctx.usageLive?.contextUsed || 0,
         contextWindow: Number(r.contextWindow || ctx.usageLive?.contextWindow || 0),
+        contextWindowSource: r.contextWindow ? r.contextWindowSource : ctx.usageLive?.contextWindowSource,
         costUsd: r.costUsd, usage: r.usage,
       });
       const timelineCompact = ctx.timeline.slice(-LIMITS.timeline).map((e) =>
@@ -2895,6 +2900,7 @@ export class RunnerManager {
               managed: true, run_id: ctx.run_id, trigger_seq: ctx.msg?.seq ?? null, channel: ctx.channel, hop: ctx.hop + 1,
               ...(activeBlindRoundId ? { blind_round_id: activeBlindRoundId } : {}),
               provider: c.provider, model: turnModel, status, duration_ms: Date.now() - ctx.started,
+              ...(ctx.turnModel && ctx.turnModel !== turnModel ? { requested_model: ctx.turnModel } : {}),
               cost_usd: finalUsageLive.costUsd, usage: r.usage || null, usage_live: finalUsageLive,
               tools: ctx.activity.slice(-20).map((a) => ({ name: a.name, summary: a.summary.slice(0, 120), status: a.status })),
               timeline: timelineCompact,

@@ -1,3 +1,4 @@
+import { channelContext } from './context-usage.js';
 import {
   api,
   approveRelay,
@@ -5615,6 +5616,41 @@ function openNewWorktreeQuickDialog() {
 
 // ---------- Inline Composer Kitchen Bar, Kitchen Inspector & Command Board ----------
 
+function openContextDetails(id) {
+  const snap = runnerSnapshot(), channel = composerChannel();
+  const agent = snap.agents.find((a) => a.config.id === id);
+  const live = snap.live.find((r) => r.agent === id);
+  const context = channelContext(agent?.config, channel, live, state.messages);
+  if (!context) return;
+  const busy = live || ['running', 'awaiting_approval'].includes(agent.state?.status);
+  openTurnActionDialog({
+    title: `Context window · ${context.label}`,
+    desc: [`@${id}`, `#${channel}`, context.previous ? 'Last turn' : 'Current turn', context.previous ? context.model : live?.model].filter(Boolean).join(' · '),
+    bodyHtml: `<form class="turn-action-form">
+      ${context.pct == null ? '' : `<progress class="usage-meter ${context.tone}" aria-label="Context used" max="100" value="${context.pct}"></progress>`}
+      ${context.capacity ? `<dl class="context-counts">
+        <dt>Tokens used</dt><dd>${context.used.toLocaleString()}</dd>
+        <dt>Remaining</dt><dd>${(context.capacity - context.used).toLocaleString()}</dd>
+        <dt>Capacity</dt><dd>${context.capacity.toLocaleString()}</dd>
+      </dl><div class="modal-desc">${escHtml(context.origin)}</div>` : `<div>${escHtml(context.detail)}</div>`}
+      <p class="modal-desc">${busy ? 'Compaction is available when the agent is idle.' :
+        'Compacting saves short excerpts to agent memory and starts a fresh session. Channel messages are kept.'}</p>
+      <div class="form-actions">
+        <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Close</button>
+        ${busy ? '' : '<button type="submit" class="btn-primary btn-sm">Compact session</button>'}
+      </div>
+    </form>`,
+    onSubmit: async (form) => {
+      if (busy) return false;
+      return await withBtnBusy(form.querySelector('[type="submit"]'), 'Compacting…', async () => {
+        await compactAgentSession(id, channel);
+        showToast(`Compacted context for @${id}`, 'success');
+        return true;
+      }) ?? false;
+    },
+  });
+}
+
 function renderKitchenBarUI() {
   const wrap = $('kitchenBar');
   if (!wrap) return;
@@ -5630,13 +5666,12 @@ function renderKitchenBarUI() {
   const chef = resolveActiveChef($('msgInput').value, { selectedChefId: state.selectedChefId, managedAgents: snap.agents });
   const liveRun = chef ? snap.live.find((r) => r.agent === chef.config.id) || null : null;
   const ch = composerChannel();
-  const lastCtxMsg = [...state.messages].reverse().find((m) => m.sender === chef?.config?.id && (m.meta?.usage_live?.pct != null || (m.meta?.context_window > 0 && m.meta?.context_used > 0)));
-  const contextPct = liveRun?.usage_live?.pct ?? lastCtxMsg?.meta?.usage_live?.pct ?? (lastCtxMsg?.meta?.context_window > 0 ? Math.round((lastCtxMsg.meta.context_used / lastCtxMsg.meta.context_window) * 100) : null);
+  const context = channelContext(chef?.config, ch, liveRun, state.messages);
   const html = renderKitchenBar({
     chef, managedAgents: snap.agents, providerInfo: snap.info, liveRun, runnersEnabled: snap.enabled,
     usage: state.usageData, uiMode: state.uiMode, gitStatus: state.gitStatus,
     channelWorktree: state.channelWorktrees[ch] || null, worktrees: state.worktrees,
-    planMode: Boolean(state.planModeByChannel[ch]), contextPct,
+    planMode: Boolean(state.planModeByChannel[ch]), context,
   });
   if (!html) { wrap.classList.add('hidden'); lastHtmlCache.set(wrap, ''); return; }
   wrap.classList.remove('hidden');
@@ -9669,7 +9704,7 @@ function bindEvents() {
       showToast(next ? 'Plan mode (read-only) enabled for this room' : 'Build mode enabled for this room', 'info', 2000);
       repaintKitchenBar();
     },
-    '[data-compact-agent]': (b) => withToast(async () => { await compactAgentSession(b.dataset.compactAgent, composerChannel()); showToast(`Compacted context for @${b.dataset.compactAgent}`, 'success'); }),
+    '[data-context-agent]': (b) => openContextDetails(b.dataset.contextAgent),
     '[data-kitchen-reset]': (b) => withToast(async () => { await resetManagedAgent(b.dataset.kitchenReset); showToast(`@${b.dataset.kitchenReset} will start a fresh session`, 'success'); }),
     '[data-kitchen-stop]': (b) => withToast(async () => { await interruptManagedAgent(b.dataset.kitchenStop); showToast(`Interrupting @${b.dataset.kitchenStop}…`, 'info'); }),
   });

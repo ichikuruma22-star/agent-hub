@@ -48,7 +48,7 @@ async function withRoom(t, engine, check, mode = 'simple') {
     window.__ahubChangeRoom = () => {};
     localStorage.setItem('ahub_workspace_mode_v1', mode);
   }, mode);
-  await check({ page, post, db: hub.db, url });
+  await check({ page, post, db: hub.db, url, broadcast: hub.runtime.broadcastEvent });
   assert.deepEqual(errors, []);
 }
 
@@ -383,7 +383,49 @@ async function voicePushToTalk({ page, url, db }) {
   await page.locator('#voiceLivePill').waitFor({ state: 'hidden' });
 }
 
+async function contextMeter({ page, url, db, broadcast }) {
+  const config = { id: 'writer', provider: 'claude', model: 'opus', enabled: true, approvalMode: 'ask' };
+  const usage = { contextUsed: 223458, contextWindow: 1000000, contextWindowSource: 'provider' };
+  const run = { run_id: 'r1', agent: 'writer', channel: 'general', model: 'opus', provider: 'claude', status: 'running', started_at: new Date().toISOString() };
+  let busy = true;
+  const compactions = [];
+  db.postMessage({ sender: 'writer', channel: 'general', body: 'Previous turn', meta: { managed: true, model: 'opus', provider: 'claude', usage_live: usage } });
+  await page.route('**/api/config/public', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), runnersEnabled: true } });
+  });
+  await page.route('**/api/runner/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/runner/agents/writer/compact') compactions.push(route.request().postDataJSON());
+    const agents = [{ config, state: { status: busy ? 'running' : 'idle', session_id: 'test' } }];
+    const estimate = { ...usage, contextWindow: 200000, contextWindowSource: 'estimate', contextPct: 100 };
+    const runs = busy && path.endsWith('/live') ? [{ ...run, usage_live: estimate }] : [];
+    return route.fulfill({ json: { ok: true, agents, runs, approvals: [], providers: [] } });
+  });
+  await page.addInitScript(() => localStorage.setItem('ahub_theme', innerWidth < 600 ? 'dark' : 'light'));
+  await page.goto(url);
+  const meter = page.locator('[data-context-agent="writer"]');
+  await meter.filter({ hasText: 'tokens' }).waitFor();
+  assert.doesNotMatch(await meter.getAttribute('title'), /%/);
+  broadcast('run_event', { run_id: run.run_id, agent: run.agent, channel: run.channel, type: 'usage_live', ...usage });
+  await meter.filter({ hasText: '22%' }).click();
+  const dialog = page.locator('#turnActionDialog');
+  assert.match(await dialog.innerText(), /22%/);
+  assert.equal(await dialog.locator('button[type="submit"]').count(), 0);
+  await dialog.getByText('Close', { exact: true }).click();
+  busy = false;
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.reload();
+  await meter.click();
+  assert.match(await dialog.innerText(), /Last turn/);
+  assert.deepEqual(compactions, []);
+  await dialog.getByRole('button', { name: 'Compact session' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(compactions, [{ channel: 'general' }]);
+}
+
 for (const engine of [chromium, webkit]) {
+  test(`${engine.name()} • inspect context without compacting a running session`, t => withRoom(t, engine, contextMeter, 'full'));
   test(`${engine.name()} • keep routine drafts and history within each project`, { timeout: 35_000 },
     t => withRoom(t, engine, switchProjects, 'full'));
   test(`${engine.name()} • follow new posts until the reader scrolls back`, t => withRoom(t, engine, firstMessage));

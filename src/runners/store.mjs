@@ -28,6 +28,7 @@ const USAGE_AGG =
   'COALESCE(SUM(cost_usd), 0) AS spent_usd, SUM(runs) AS runs, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens';
 
 const EXTRA_COLUMNS = [
+  ['runner_sessions', ['reported_context_json'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_runs', ['instance_uid', 'diff_json', 'output_json', 'timeline_json', 'checkpoint_before', 'checkpoint_after', 'model', 'error_kind'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_runs', ['input_tokens', 'output_tokens', 'cached_tokens', 'context_used', 'context_window'], 'INTEGER NOT NULL DEFAULT 0'],
   ['runner_approvals', ['instance_uid'], "TEXT NOT NULL DEFAULT ''"],
@@ -223,19 +224,21 @@ export class RunnerStore {
 
   getSession(uid, channelId = '') {
     const ch = String(channelId || '');
-    if (!ch) return this.#get('SELECT * FROM runner_sessions WHERE instance_uid = ? ORDER BY updated_at DESC LIMIT 1', uid) || null;
-    const exact = this.#get('SELECT * FROM runner_sessions WHERE instance_uid = ? AND channel_id = ?', uid, ch);
-    if (exact || ch !== 'general') return exact || null;
-    return this.#get("SELECT * FROM runner_sessions WHERE instance_uid = ? AND channel_id = ''", uid) || null;
+    const row = !ch
+      ? this.#get('SELECT * FROM runner_sessions WHERE instance_uid = ? ORDER BY updated_at DESC LIMIT 1', uid)
+      : this.#get('SELECT * FROM runner_sessions WHERE instance_uid = ? AND channel_id = ?', uid, ch)
+        || (ch === 'general' && this.#get("SELECT * FROM runner_sessions WHERE instance_uid = ? AND channel_id = ''", uid));
+    return row ? { ...row, reportedContext: parse(row.reported_context_json, null) } : null;
   }
 
   listSessions(uid) { return this.#all('SELECT * FROM runner_sessions WHERE instance_uid = ? ORDER BY updated_at DESC', uid); }
 
-  setSession(uid, agentId, provider, sessionId, promptHash = '', channelId = '') {
+  setSession(uid, agentId, provider, sessionId, promptHash = '', channelId = '', reportedContext = null) {
     this.#insert('runner_sessions', {
       instance_uid: uid, channel_id: String(channelId || ''), agent_id: agentId,
       provider, session_id: sessionId, prompt_hash: promptHash, updated_at: nowIso(),
-    }, { conflict: 'instance_uid, channel_id', update: ['provider', 'session_id', 'prompt_hash', 'updated_at'] });
+      reported_context_json: reportedContext?.sessionId === sessionId ? JSON.stringify(reportedContext) : '',
+    }, { conflict: 'instance_uid, channel_id', update: ['provider', 'session_id', 'prompt_hash', 'updated_at', 'reported_context_json'] });
   }
 
   clearSession(uid, channelId = null) {

@@ -1,5 +1,6 @@
 // Managed agents UI: live run cards (streaming text, tool activity, inline approvals), the Agents
 // setup dialog (per-agent model / effort / speed / context / approval mode), and memory notes.
+import { contextReading } from './context-usage.js';
 import { api, showToast } from './api.js';
 import { iconSvg } from './icons.js';
 import { escHtml as esc, renderMarkdown } from './markdown.js';
@@ -378,10 +379,7 @@ const RUN_EVENT_HANDLERS = {
     mergeFileEdit(run, ev.fileEdit);
   },
   usage_live(run, ev) {
-    run.usage_live = {
-      pct: ev.pct ?? (ev.contextWindow > 0 ? Math.round(((ev.contextUsed || 0) / ev.contextWindow) * 100) : null),
-      contextUsed: ev.contextUsed ?? ev.context_used ?? 0, contextWindow: ev.contextWindow ?? ev.context_window ?? 0, costUsd: ev.costUsd ?? ev.cost_usd ?? 0,
-    };
+    run.usage_live = { ...ev, costUsd: ev.costUsd ?? ev.cost_usd ?? 0 };
     patchCard(ev.run_id);
     notifyRunnerChange();
     return false;
@@ -694,7 +692,8 @@ function liveOutputHtml(run) {
 function cardHtml(run) {
   const [uiMode, runIdEsc] = [rs.ctx?.state?.uiMode || 'full', esc(run.run_id)];
   const metaParts = [run.provider, run.model || 'default model', MODE_LABELS[run.approvalMode] || run.approvalMode];
-  if (run.usage_live?.pct != null) metaParts.push(`ctx ${Math.min(100, Math.max(0, Math.round(run.usage_live.pct)))}%`);
+  const context = contextReading(run.usage_live);
+  if (context) metaParts.push(`ctx ${context.label}`);
   if (run.usage_live?.costUsd >= 0.0001) metaParts.push(`$${Number(run.usage_live.costUsd).toFixed(run.usage_live.costUsd < 0.01 ? 4 : 2)}`);
   const text = run.text ? renderMarkdown(run.text, knownAgents()) : `<span class="run-thinking">${run.status === 'awaiting_approval' ? 'Waiting for your approval' : 'Thinking'}…</span>`;
   const thinkingBlock = run.thinking

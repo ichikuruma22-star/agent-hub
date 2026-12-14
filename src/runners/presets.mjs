@@ -300,10 +300,12 @@ function isLocalModelOpts({ preset = '', baseUrl = '', isLocal = false } = {}) {
   return (!p || p === 'custom') && Boolean(baseUrl && LOCAL_URL_RE.test(String(baseUrl).trim()));
 }
 
+const requests1m = (model, opts) => /\[1m\]$/i.test(String(model || '').trim()) || opts.context === '1m';
+
 /** Look up per-1M-token USD pricing and context window for `model`. */
 export function getModelPricing(model, opts = {}) {
   const raw = String(model || '').trim();
-  const has1mSuffix = /\[1m\]$/i.test(raw) || opts.context === '1m';
+  const has1mSuffix = requests1m(raw, opts);
   const lookup = raw.replace(/\[1m\]$/i, '').trim() || PROVIDER_DEFAULT_MODELS[String(opts.provider || '').toLowerCase()] || '';
   const local = isLocalModelOpts(opts);
   const findEntry = (name) => MODEL_PRICING.find((e) => e.match.test(name)) || null;
@@ -315,6 +317,12 @@ export function getModelPricing(model, opts = {}) {
 }
 
 export const getContextWindow = (model, opts = {}) => getModelPricing(model, opts).contextWindow;
+
+export function resolveContextWindow(model, opts = {}, reported = 0) {
+  const value = typeof reported === 'string' ? Number(reported) : reported;
+  if (Number.isSafeInteger(value) && value > 0) return { contextWindow: value, contextWindowSource: 'provider' };
+  return { contextWindow: getContextWindow(model, opts), contextWindowSource: requests1m(model, opts) ? 'configured' : 'estimate' };
+}
 
 /** Estimate turn cost in USD from normalized or provider-native usage objects. */
 export function estimateTurnCost(model, usage, opts = {}) {

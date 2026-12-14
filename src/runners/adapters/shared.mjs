@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import readline from 'node:readline';
 import { killTree } from '../env.mjs';
-import { estimateTurnCost, getContextWindow } from '../presets.mjs';
+import { estimateTurnCost, resolveContextWindow } from '../presets.mjs';
 
 export function tomlString(s) {
   const str = String(s);
@@ -72,7 +72,7 @@ export function emitUsageEvent(
   emitter.emit('usage', {
     inputTokens, cachedTokens, outputTokens,
     contextUsed: additiveCache ? inputTokens + cachedTokens : inputTokens,
-    contextWindow: contextWindow || getContextWindow(model, pricingOpts),
+    ...resolveContextWindow(model, pricingOpts, contextWindow),
     costUsd: estimateTurnCost(model, costUsage, pricingOpts),
     model,
   });

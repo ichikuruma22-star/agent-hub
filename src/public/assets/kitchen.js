@@ -1,6 +1,7 @@
 // "Restaurant + Chef + Native Kitchen" UX (#900):
 // 1) Inline Composer Kitchen Bar — tweak model/effort/speed/context/mode right above the message box.
 // 2) Agent Kitchen Inspector Drawer — inspect any managed or external native-app session in #rightPanel.
+import { contextReading } from './context-usage.js';
 import { iconSvg } from './icons.js';
 import { escHtml } from './markdown.js';
 import { mentionPattern, mentionText } from './mentions.js';
@@ -99,7 +100,7 @@ function buildChefModelList(c, s, providerInfo) {
 /** Render the compact inline Kitchen Bar above the room composer (gates controls by native harness). */
 export function renderKitchenBar({
   chef = null, managedAgents = [], providerInfo = null, liveRun = null, runnersEnabled = false,
-  usage = null, uiMode = 'full', gitStatus = null, channelWorktree = null, worktrees = [], planMode = false, contextPct = null,
+  usage = null, uiMode = 'full', gitStatus = null, channelWorktree = null, worktrees = [], planMode = false, context = contextReading(liveRun?.usage_live),
 } = {}) {
   if (!runnersEnabled) return '';
 
@@ -178,11 +179,11 @@ export function renderKitchenBar({
   const planToggle = btn(`kitchen-plan-pill${isPlan ? ' is-plan' : ''}`, {
     'data-toggle-plan-mode': c.id, 'aria-pressed': String(isPlan), title: 'Toggle Plan (read-only) vs Build mode (press Tab on empty composer)',
   }, isPlan ? 'Plan' : 'Build');
-  const liveCtxPct = contextPct != null ? Number(contextPct) : liveRun?.usage_live?.pct != null ? Number(liveRun.usage_live.pct) : null;
-  const ctxPill = liveCtxPct != null && Number.isFinite(liveCtxPct)
-    ? btn(`kitchen-ctx-pill${liveCtxPct >= 80 ? ' is-warn' : ''}`, {
-        'data-compact-agent': c.id, title: `Context ${Math.round(liveCtxPct)}% used — click to compact session (/compact)`,
-      }, `${iconSvg('scissors')}<span>ctx ${Math.min(100, Math.max(0, Math.round(liveCtxPct)))}%</span>`)
+  const ctxPill = context
+    ? btn(`kitchen-ctx-pill ${context.tone}`.trim(), {
+        'data-context-agent': c.id, 'aria-haspopup': 'dialog',
+        title: `${context.previous ? 'Last turn' : 'Context'} · ${context.detail}`,
+      }, `<span>ctx ${escHtml(context.label)}</span>${context.pct == null ? '' : `<progress class="usage-meter ${context.tone}" aria-hidden="true" max="100" value="${context.pct}"></progress>`}`)
     : '';
 
   const usd = usage ? fmtUsd(usage.total_cost_usd ?? usage.totals?.spent_usd ?? 0) || '$0.00' : '';

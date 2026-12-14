@@ -1,6 +1,6 @@
 // Claude Code adapter: one long-lived `claude -p` process per managed agent speaking stream-json.
 import crypto from 'node:crypto';
-import { estimateTurnCost, getContextWindow } from '../presets.mjs';
+import { estimateTurnCost, resolveContextWindow } from '../presets.mjs';
 import { claudeProtectedDenyRules } from '../protected.mjs';
 import { claudeReadOnlyDenyRules } from '../workspace.mjs';
 import { StdioSession, emitToolResult, emitUsageEvent, toolDuration } from './shared.mjs';
@@ -13,6 +13,18 @@ export const claudePermissionMode = (approvalMode) => PERMISSION_MODE[approvalMo
 export function claudeModelArg(config) {
   const model = String(config.model || '').trim();
   return !model ? null : config.context === '1m' && !/\[1m\]$/i.test(model) ? `${model}[1m]` : model;
+}
+
+// modelUsage can also include helper models. Only use an unambiguous match for the active one.
+function reportedWindow(modelUsage, model) {
+  if (!modelUsage || typeof modelUsage !== 'object' || Array.isArray(modelUsage)) return 0;
+  if (Object.hasOwn(modelUsage, model)) return modelUsage[model]?.contextWindow;
+  const normalize = (name) => String(name).toLowerCase().replace(/^anthropic\//, '').replace(/\[1m\]$/, '');
+  const active = normalize(model);
+  const alias = /^(opus|sonnet|haiku|fable)$/.test(active);
+  const matches = Object.keys(modelUsage).filter((key) =>
+    !active || normalize(key) === active || (alias && normalize(key).startsWith(`claude-${active}-`)));
+  return matches.length === 1 ? modelUsage[matches[0]]?.contextWindow : 0;
 }
 
 /** Build the CLI argument list for a Claude managed agent. */
@@ -57,6 +69,8 @@ export class ClaudeSession extends StdioSession {
     this.currentThinking = '';
     this.lastStepUsage = null;
     this.currentTextBlockKey = null;
+    this.reportedContext = opts.resumeContext || null;
+    this.contextMode = opts.config.context || 'default';
   }
 
   start() {
@@ -90,6 +104,7 @@ export class ClaudeSession extends StdioSession {
   sendTurn(text, turnOpts = {}) {
     if (!this.alive) this.start();
     const overrides = turnOpts?.overrides && typeof turnOpts.overrides === 'object' ? turnOpts.overrides : null;
+    this.contextMode = /\[1m\]$/i.test(overrides?.model || this.config.model) ? '1m' : this.config.context || 'default';
     if (overrides) {
       const nextMode = overrides.planMode === true ? 'plan' : overrides.approvalMode || null;
       if (nextMode && nextMode !== this.activeApprovalMode) {
@@ -136,8 +151,15 @@ export class ClaudeSession extends StdioSession {
     return true;
   }
 
+  #cachedWindow(model) {
+    const report = this.reportedContext;
+    return report && this.sessionId && report.sessionId === this.sessionId && report.model === model && report.context === this.contextMode
+      ? report.contextWindow : 0;
+  }
+
   #emitLiveUsage(usage) {
-    emitUsageEvent(this, { model: this.activeModel || this.config.model || '', usage, pricingOpts: { provider: 'claude', context: this.config.context }, additiveCache: true });
+    const model = this.activeModel || this.config.model || '';
+    emitUsageEvent(this, { model, usage, pricingOpts: { provider: 'claude', context: this.contextMode }, contextWindow: this.#cachedWindow(model), additiveCache: true });
   }
 
   #onEvent(ev) {
@@ -147,7 +169,7 @@ export class ClaudeSession extends StdioSession {
           this.sessionId = ev.session_id || this.sessionId;
           if (ev.model) this.activeModel = ev.model;
           this.emit('session', {
-            sessionId: this.sessionId, model: ev.model || '', tools: ev.tools || [],
+            sessionId: this.sessionId, model: ev.model || '', tools: ev.tools || [], reportedContext: this.reportedContext,
             inventory: {
               version: ev.claude_code_version || '', model: ev.model || '', cwd: ev.cwd || '', permissionMode: ev.permissionMode || '',
               tools: ev.tools || [], mcpServers: (ev.mcp_servers || []).map((m) => ({ name: m.name, status: m.status })),
@@ -248,9 +270,15 @@ export class ClaudeSession extends StdioSession {
       case 'result': {
         this.busy = false;
         this.sessionId = ev.session_id || this.sessionId;
-        const modelUsageEntry = ev.modelUsage && typeof ev.modelUsage === 'object' ? Object.values(ev.modelUsage).find((m) => Number(m?.contextWindow) > 0) : null;
         const model = this.activeModel || this.config.model || '';
-        const pricingOpts = { provider: 'claude', context: this.config.context };
+        const pricingOpts = { provider: 'claude', context: this.contextMode };
+        const cached = this.#cachedWindow(model);
+        const reported = resolveContextWindow(model, pricingOpts, reportedWindow(ev.modelUsage, model));
+        const window = reported.contextWindowSource === 'provider' || !cached ? reported : resolveContextWindow(model, pricingOpts, cached);
+        if (model && this.sessionId && window.contextWindowSource === 'provider' && window.contextWindow !== cached) {
+          this.reportedContext = { sessionId: this.sessionId, model, context: this.contextMode, contextWindow: window.contextWindow };
+          this.emit('session', { sessionId: this.sessionId, model, reportedContext: this.reportedContext });
+        }
         const reportedCost = Number(ev.total_cost_usd || 0);
         const lastStepUsage = this.lastStepUsage;
         this.#resetTurn(true);
@@ -260,7 +288,7 @@ export class ClaudeSession extends StdioSession {
           ok: !ev.is_error, resultText: typeof ev.result === 'string' ? ev.result : '',
           costUsd: reportedCost > 0 ? reportedCost : estimateTurnCost(model, ev.usage, pricingOpts),
           usage: ev.usage || null, lastStepUsage,
-          contextWindow: Number(modelUsageEntry?.contextWindow || 0) || getContextWindow(model, pricingOpts),
+          ...window,
           model, sessionId: this.sessionId, error, denials: ev.permission_denials || [],
         });
         return;
