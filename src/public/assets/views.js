@@ -1,3 +1,4 @@
+import { contextReading } from './context-usage.js';
 import { iconSvg } from './icons.js';
 import { MAX_SCREENSHOTS, screenshotUrl } from './chat-images.js';
 import { escHtml, renderMarkdown } from './markdown.js';
@@ -1637,8 +1638,8 @@ function renderRunMeta(meta, { uiMode = 'full' } = {}) {
   if (diffLabel) parts.push(diffLabel);
   if (meta.duration_ms) parts.push(`${(meta.duration_ms / 1000).toFixed(1)}s`);
   if (meta.cost_usd >= 0.0001) parts.push(`$${Number(meta.cost_usd).toFixed(meta.cost_usd < 0.01 ? 4 : 2)}`);
-  const ctxPct = meta.usage_live?.pct ?? (meta.context_window > 0 && meta.context_used > 0 ? Math.round((meta.context_used / meta.context_window) * 100) : null);
-  if (ctxPct != null && Number.isFinite(Number(ctxPct))) parts.push(`ctx ${Math.min(100, Math.max(0, Number(ctxPct)))}%`);
+  const context = contextReading(meta);
+  if (context) parts.push(`ctx ${context.label}`);
   if (meta.memory_used) parts.push(`${meta.memory_used} memory ${meta.memory_used === 1 ? 'note' : 'notes'}`);
   const title = tools.map((t) => `${t.status === 'error' ? 'x' : 'ok'} ${t.name} ${t.summary || ''}`).join('\n');
 

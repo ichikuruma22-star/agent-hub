@@ -1,6 +1,6 @@
 // Generic Agent Client Protocol (ACP v1) stdio adapter for Oh My Pi (`omp acp`),
 // Antigravity (`agy acp`), and custom ACP stdio agents (Gemini CLI, OpenCode, Goose, ...).
-import { estimateTurnCost, getContextWindow } from '../presets.mjs';
+import { estimateTurnCost, resolveContextWindow } from '../presets.mjs';
 import { StdioSession, emitToolResult, emitUsageEvent, extractTextContent, normalizePlanItems, toolDuration, wrapSystemPrompt } from './shared.mjs';
 import { summarizeToolInput } from './summaries.mjs';
 
@@ -75,7 +75,7 @@ export class AcpSession extends StdioSession {
     const opts = this.#pricingOpts();
     return {
       ok, resultText: this.turnText, costUsd: estimateTurnCost(model, usage, opts), usage,
-      ...(includeCtx ? { lastStepUsage: usage, contextWindow: getContextWindow(model, opts) } : {}),
+      ...(includeCtx ? { lastStepUsage: usage, ...resolveContextWindow(model, opts, usage?.contextWindow || this.lastUsage?.contextWindow) } : {}),
       model, sessionId: this.sessionId, diff: this.turnDiffs.join('\n'), error, denials: [],
     };
   }

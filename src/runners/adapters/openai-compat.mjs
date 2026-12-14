@@ -1,7 +1,7 @@
 // Bring-your-own OpenAI-compatible endpoint with streaming SSE, autonomous in-process Agent Hub MCP
 // tool calling, model fallback chains, and automatic chat-only / stream_options fallbacks.
 import { EventEmitter } from 'node:events';
-import { estimateTurnCost, getContextWindow } from '../presets.mjs';
+import { estimateTurnCost, resolveContextWindow } from '../presets.mjs';
 import { redactSecrets } from '../schema.mjs';
 import { emitToolResult, emitUsageEvent, extractTextContent } from './shared.mjs';
 import { summarizeToolInput } from './summaries.mjs';
@@ -377,7 +377,7 @@ export class OpenAICompatSession extends EventEmitter {
       this.emit('turn_end', {
         ok, resultText, costUsd: estimateTurnCost(lastModel, totalUsage, pricingOpts),
         usage: totalUsage, lastStepUsage: lastRoundUsage || totalUsage,
-        contextWindow: getContextWindow(lastModel, pricingOpts), model: lastModel, sessionId: null, error, denials: [], ...(extra || {}),
+        ...resolveContextWindow(lastModel, pricingOpts), model: lastModel, sessionId: null, error, denials: [], ...(extra || {}),
       });
     };
 

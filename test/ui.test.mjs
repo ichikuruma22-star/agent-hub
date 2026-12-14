@@ -143,6 +143,7 @@ import {
   scopeChannelKey,
   toggleMutedChannel,
 } from '../src/public/assets/ux.js';
+import { channelContext, contextReading } from '../src/public/assets/context-usage.js';
 import { renderDetectedClients, renderKitchenBar, renderKitchenInspector, renderRunDiff, renderRunOutput, renderSetupDetectedBar, resolveActiveChef } from '../src/public/assets/kitchen.js';
 import { buildBoardModel, renderBoardView, renderDiskAlert, renderJobsPanel, renderUsagePanel } from '../src/public/assets/board.js';
 import { formatDesktopNotification, shouldNotifyDesktop } from '../src/public/assets/notifications.js';
@@ -694,6 +695,44 @@ test('inline Kitchen Bar targets mentioned chef, gates controls by native harnes
   assert.match(claudeBar, /data-kitchen-field="speed"/);
   assert.match(claudeBar, /data-kitchen-field="context"/);
   assert.match(claudeBar, /Timed YOLO…/);
+});
+
+test('context meter distinguishes estimates from reported windows on streams, snapshots and replies', () => {
+  const chef = { config: { id: 'writer', model: 'opus', provider: 'claude' }, state: {} };
+  const live = { contextUsed: 223458, contextWindow: 200000, contextPct: 100, contextWindowSource: 'estimate' };
+  const bar = (usage) => renderKitchenBar({ chef, managedAgents: [chef], runnersEnabled: true, liveRun: { usage_live: usage } });
+  assert.match(bar(live), /tokens used/);
+  assert.doesNotMatch(bar(live), /112%|100%|is-warn|data-compact-agent/);
+  assert.equal(contextReading({ ...live, contextWindowSource: 'provider' }).pct, null);
+  assert.equal(contextReading({ ...live, contextUsed: 10000 }).pct, null);
+  const confirmed = { ...live, contextWindow: 1000000, contextWindowSource: 'provider' };
+  assert.match(bar(confirmed), /data-context-agent="writer"/);
+  assert.match(bar(confirmed), /ctx 22%/);
+  assert.match(bar(confirmed), /value="22"/);
+  assert.equal(contextReading({ usage_live: confirmed }).label, '22%');
+  assert.equal(contextReading({ ...confirmed, contextWindowSource: 'configured' }).label, '≈22%');
+  assert.equal(contextReading({ context_used: 200, context_window: 1000 }).label, '≈20%');
+  assert.equal(contextReading({ pct: 112 }), null);
+  assert.equal(contextReading({ pct: 40 }).label, '≈40%');
+  assert.equal(contextReading({ contextUsed: 0, contextPct: 0 }), null);
+  for (const [pct, tone] of [[69, ''], [70, 'is-warn'], [85, 'is-high'], [95, 'is-exceeded']]) {
+    assert.equal(contextReading({ ...confirmed, contextUsed: pct * 10000 }).tone, tone);
+  }
+});
+
+test('composer context follows the selected agent, channel and model', () => {
+  const agent = { id: 'writer', model: 'opus' };
+  const meta = { model: 'claude-opus-4-6', requested_model: 'opus', usage_live: { contextPct: 23.9 } };
+  const messages = [
+    { sender: 'writer', channel: 'general', meta },
+    { sender: 'other', channel: 'general', meta: { usage_live: { pct: 91 } } },
+    { sender: 'writer', channel: 'other', meta: { usage_live: { pct: 92 } } },
+  ];
+  const live = { agent: 'writer', channel: 'other', usage_live: { pct: 93 } };
+  assert.equal(channelContext(agent, 'general', live, messages).pct, 24);
+  assert.equal(channelContext(agent, 'other', live, messages).pct, 93);
+  assert.equal(channelContext(agent, 'other', { agent: 'writer', channel: 'other' }, messages), null);
+  assert.equal(channelContext({ ...agent, model: 'sonnet' }, 'general', live, messages), null);
 });
 
 test('Agent Kitchen Inspector renders native harness telemetry for managed and external sessions safely', () => {

@@ -4629,7 +4629,13 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   padding: 3px 8px;
   transition: background 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
 }
-.kitchen-ctx-pill { padding: 3px 7px; }
+.context-counts { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin: 0; }
+.context-counts dt { color: var(--text-secondary); }
+.context-counts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.kitchen-ctx-pill { padding: 3px 7px; gap: 6px; }
+.kitchen-ctx-pill .usage-meter { width: 36px; height: 5px; }
+.kitchen-ctx-pill.is-high { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent-border); }
+.kitchen-ctx-pill.is-exceeded { color: var(--red); background: var(--red-soft); border-color: var(--red-border); }
 .kitchen-ctx-pill:hover, .kitchen-mcp-pill:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);

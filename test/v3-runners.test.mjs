@@ -382,6 +382,11 @@ rl.on('line', (line) => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') return out({ id: m.id, result: { userAgent: 'test/1.0' } });
   if (m.method === 'thread/start') return out({ id: m.id, result: { thread: { id: 'thr_1' }, model: 'gpt-5-codex' } });
+  if (m.method === 'turn/start' && m.params.model === 'gpt-4o-mini') {
+    out({ id: m.id, result: { turn: { id: 't2', status: 'inProgress' } } });
+    out({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { last: { inputTokens: 200 } } } });
+    return out({ method: 'turn/completed', params: { turn: { id: 't2', status: 'completed' } } });
+  }
   if (m.method === 'turn/start') {
     out({ id: m.id, result: { turn: { id: 't1', status: 'inProgress' } } });
     out({ method: 'item/started', params: { item: { id: 'c_fail', type: 'commandExecution', command: 'exit 1' } } });
@@ -428,12 +433,20 @@ process.stdin.on('end', () => {
     sess.on('usage', (u) => usages.push(u));
     await sess.sendTurn('run checks');
     const end = await endP;
+    const switchedP = new Promise((resolve) => sess.once('turn_end', resolve));
+    await sess.sendTurn('switch model', { overrides: { model: 'gpt-4o-mini' } });
+    const switched = await switchedP;
     await sess.stop();
 
     assert.equal(results.find((r) => r.id === 'c_fail')?.ok, false, 'non-zero exitCode must be ok:false');
     assert.equal(results.find((r) => r.id === 'c_ok')?.ok, true, 'zero exitCode must be ok:true');
-    assert.equal(usages.length, 1);
+    assert.equal(usages.length, 2);
     assert.equal(usages[0].contextWindow, 400000);
+    assert.equal(usages[0].contextWindowSource, 'provider');
+    assert.equal(end.contextWindowSource, 'provider');
+    assert.equal(usages[1].contextWindowSource, 'estimate');
+    assert.equal(switched.contextWindowSource, 'estimate');
+    assert.equal(switched.contextWindow, 128000);
     assert.ok(end.costUsd > 0, 'Codex turn cost must be estimated > 0');
 
     // B. PerTurnSession codex exec
@@ -513,6 +526,8 @@ test('Bug #10: openai-compat sends stream_options, falls back when rejected, flu
     assert.ok(end.costUsd > 0, 'deepseek-v4-pro cost must be > 0');
     assert.equal(usages.length, 1);
     assert.equal(usages[0].contextWindow, 1_000_000);
+    assert.equal(usages[0].contextWindowSource, 'estimate');
+    assert.equal(end.contextWindowSource, 'estimate');
   } finally {
     server.close();
   }
@@ -1201,6 +1216,7 @@ rl.on('line', (line) => {
     assert.equal(end.ok, true);
     assert.equal(end.resultText, 'hasImg=true');
     assert.equal(end.contextWindow, 200000);
+    assert.equal(end.contextWindowSource, 'provider');
     assert.ok(events.some((e) => e.kind === 'thinking_delta' && e.delta === 'Checking image...'));
     assert.ok(events.some((e) => e.kind === 'thinking' && e.text === 'Checking image...'));
     const toolStarts = events.filter((e) => e.kind === 'tool');
@@ -1214,6 +1230,75 @@ rl.on('line', (line) => {
     assert.ok(events.some((e) => e.kind === 'usage' && e.contextUsed === 700));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Claude context reports follow the active model across live turns and resume, and clear on reset', async () => {
+  const model = 'claude-sonnet-4-6';
+  const usage = { input_tokens: 3458, cache_read_input_tokens: 200000, cache_creation_input_tokens: 20000, output_tokens: 42 };
+  let session, activeModel = model;
+  // Drive the real stream-json parser and pause between message_start and result to inspect snapshots.
+  class TestClaude extends ClaudeSession {
+    spawnChild(args, { onLine }) {
+      this.child = {};
+      this.feed = (event) => onLine(JSON.stringify(event));
+      this.feed({ type: 'system', subtype: 'init', session_id: this.sessionId || 'test-session', model: activeModel });
+    }
+    writeJson(msg) {
+      if (msg.type === 'user') this.feed({ type: 'stream_event', event: { type: 'message_start', message: { model: activeModel, usage } } });
+    }
+    async stop() { this.child = null; }
+  }
+  const { hub, url, owner, cleanup } = await startHub({
+    runnerSessionFactory: (_, opts) => {
+      session = new TestClaude({ ...opts, command: { prefixArgs: [] } });
+      return session;
+    },
+  });
+  const runner = hub.runtime.runner;
+  const sse = sseCollector(url);
+  await sse.ready;
+  try {
+    const created = await owner('POST', '/api/runner/agents', { id: 'meter', provider: 'claude', model: 'sonnet', hubTools: false, contextMessages: 0 });
+    assert.equal(created.status, 201);
+    let turn = 0;
+    const run = async (source, capacity, modelUsage) => {
+      const post = await owner('POST', '/api/messages', { channel: 'general', sender: 'human', body: `@meter check ${++turn}` });
+      assert.equal(post.status, 201);
+      const start = await sse.waitFor((e) => e.event === 'run_started' && e.data.run.trigger_seq === post.json.message.seq);
+      const id = start.data.run.run_id;
+      const live = await sse.waitFor((e) => e.event === 'run_event' && e.data.run_id === id && e.data.type === 'usage_live');
+      for (const u of [live.data, runner.liveRuns()[0].usage_live, runner.getRunEvents(id).usage_live]) {
+        assert.equal(u.contextUsed, 223458);
+        assert.equal(u.contextWindowSource, source);
+        assert.equal(u.contextWindow, capacity);
+        if (capacity === 1_000_000) assert.equal(u.contextPct, 22.3);
+      }
+      session.feed({ type: 'result', session_id: session.sessionId, result: 'done', usage, modelUsage });
+      const finished = await sse.waitFor((e) => e.event === 'run_finished' && e.data.run_id === id);
+      const meta = hub.db.getMessage(finished.data.message_seq).meta;
+      assert.equal(meta.requested_model, 'sonnet');
+      assert.deepEqual(meta.usage_live, finished.data.usage_live);
+      return finished.data.usage_live;
+    };
+    const models = { 'claude-haiku-4-5': { contextWindow: 200000 }, [model]: { contextWindow: 1_000_000 } };
+    const first = await run('estimate', 200000, models);
+    assert.equal(first.contextWindowSource, 'provider');
+    assert.equal(first.contextWindow, 1_000_000);
+    assert.equal(first.contextPct, 22.3);
+    assert.equal((await run('provider', 1_000_000)).contextWindowSource, 'provider');
+    assert.equal((await runner.hibernateIdleSessions({ idleMs: 0 })).hibernated, 1);
+    assert.equal((await run('provider', 1_000_000, { [model]: { contextWindow: 500000 } })).contextWindow, 500000);
+    activeModel = 'claude-opus-4-6';
+    assert.equal((await run('estimate', 200000, models)).contextWindowSource, 'estimate');
+    activeModel = model;
+    runner.updateAgent('meter', { context: '1m' });
+    assert.equal((await run('configured', 1_000_000, models)).contextWindowSource, 'provider');
+    runner.resetSession('meter', 'general');
+    assert.equal((await run('configured', 1_000_000, { [model]: { contextWindow: -1 } })).contextWindowSource, 'configured');
+  } finally {
+    sse.close();
+    await cleanup();
   }
 });
 

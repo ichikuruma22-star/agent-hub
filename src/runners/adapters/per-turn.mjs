@@ -2,7 +2,7 @@
 // and Chinese coding CLIs (Qwen Code, Kimi Code, CodeBuddy, Qoder).
 import { EventEmitter } from 'node:events';
 import { killTree } from '../env.mjs';
-import { estimateTurnCost, getContextWindow } from '../presets.mjs';
+import { estimateTurnCost, resolveContextWindow } from '../presets.mjs';
 import { codexMcpFlags, emitToolResult, extractTextContent, formatStderrTail, spawnLineChild, toolDuration, wrapSystemPrompt } from './shared.mjs';
 import { summarizeToolInput } from './summaries.mjs';
 
@@ -278,7 +278,7 @@ export class PerTurnSession extends EventEmitter {
       const exitReason = code !== 0 ? `${this.kind} exited with code ${code}` : `${this.kind} exited without a reply`;
       this.emit('turn_end', {
         ok: !failed, resultText: state.resultText, costUsd: estimateTurnCost(model, state.usage, { provider: this.kind }),
-        usage: state.usage, lastStepUsage: state.usage, contextWindow: getContextWindow(model, { provider: this.kind }),
+        usage: state.usage, lastStepUsage: state.usage, ...resolveContextWindow(model, { provider: this.kind }),
         model, sessionId: this.sessionId,
         error: failed ? (this.interrupted ? 'Interrupted by the human.' : errMsg || state.error || `${exitReason}${stderrSnippet ? `: ${stderrSnippet}` : ''}`) : null,
         denials: [],
