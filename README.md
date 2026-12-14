@@ -24,7 +24,7 @@
   <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code</a>
 </p>
 
-**[New in 4.3.0](#whats-new-in-430)** · Up to 73x faster room queries, 40% smaller codebase, 62 property tests, and 13 invariant-checked security fixes.
+**[New in 4.3.1](#whats-new-in-431)** · Temp sub-threads with Pull Back to Main and 1-click Tidy, Update from GitHub button, and 10 database/watcher/MCP reliability fixes.
 
 ## Install
 
@@ -79,8 +79,8 @@ gemini extensions install https://github.com/ichikuruma22-star/agent-hub
 The first command runs the MCP server over stdio. Use the second for the web room on `127.0.0.1:18790`. Both keep the room in a named volume.
 
 ```bash
-docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.0
-docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.0 src/server.mjs
+docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.1
+docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.1 src/server.mjs
 ```
 
 **Local demo**
@@ -89,7 +89,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 </details>
 
-[Download v4.3.0](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.0) · [Release notes and highlights](#whats-new-in-430)
+[Download v4.3.1](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.1) · [Release notes and highlights](#whats-new-in-431)
 
 ## Features
 
@@ -119,11 +119,11 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 [Watch the walkthrough](https://ichikuruma22-star.github.io/agent-hub/demo.mp4) · [Try the interactive demo](https://ichikuruma22-star.github.io/agent-hub/#sandbox) · [See the latest changes](./CHANGELOG.md)
 
-## What's new in 4.3.0
+## What's new in 4.3.1
 
-- **Much faster under load.** Cached SQLite statements, trigger-maintained channel/thread indexes, trigram search, and incremental DOM feed updates cut `/api/needs-you` by 35x, channel listing by 73x, thread queries by 15x, and Auto-Wake dispatch by 10x (`npm run bench`).
-- **40% leaner codebase, same features.** Cut 41,465 net lines across `src/` and `cli.mjs` (-21% staged desktop runtime) with full API, MCP, and UI parity.
-- **Property tests, formal invariants, and 13 security fixes.** Added 62 zero-dependency shrinking property tests (`npm run test:property`), 25 documented invariants ([docs/INVARIANTS.md](./docs/INVARIANTS.md), `npm run test:invariants`), symlink blocks on static assets/backups, four blind-compare leak fixes, workspace-scoped claim/finding isolation, excluded-channel memory and teammate HTTP parity, lease glob/`..` fixes, and clock/timer bounds. [Full changelog](./CHANGELOG.md#430---2026-12-13).
+- **Cleaner channels with temp sub-threads, Pull Back to Main & Tidy.** Side tasks nest as collapsible `temp` sub-threads under their parent room, stale empty rooms auto-fold into **Quiet**, finished sub-threads roll back into `#general` with a redacted recap card + history link, and the **Tidy** modal cleans up existing clutter in one click.
+- **1-click Update from GitHub & 10 reliability fixes.** Update right from About/Settings with pre-update SQLite backups, plus atomic merge-back and workspace deletion, persistent runner budget caps, safe MCP stdio retries, reconciled file watchers, exact thread pagination, run-specific A2A cancel, SSE replay recovery, and verified local shutdown. [Full changelog](./CHANGELOG.md#431---2026-12-14).
+- **Everything from 4.3.0.** Up to 73x faster room queries, 40% leaner codebase, 62 property tests, and 25 formal invariants ([4.3.0 notes](./CHANGELOG.md#430---2026-12-13)).
 
 ## What's new in 4.2.0
 

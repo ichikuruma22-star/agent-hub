@@ -110,4 +110,4 @@ jobs:
         run: mcp-publisher login github-oidc
 
       - name: Publish to Official MCP Registry
-        run: mcp-publisher publish
+        run: mcp-publisher publish --skip-existing
