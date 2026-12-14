@@ -4,6 +4,23 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+## [4.3.1] - 2026-12-14
+
+### Added
+- **Temp sub-threads, Pull Back to Main & 1-click Tidy**: Organize channels into `main` rooms and nested `temp` sub-threads (`↳`), auto-fold stale `0`-message rooms into a compact **Quiet** drawer, pull finished sub-threads back into their parent/main channel with an auto-redacted recap card (excluding sealed blind-compare replies) and history link, and bulk-clean existing rooms with the **Tidy** modal. AI-created rooms via `hub_channels` now default to `temp` sub-threads under `#general`.
+- **1-click Update from GitHub**: Added **Update from GitHub** in About and Settings (`POST /api/about/update`). Git checkouts take an online SQLite backup, fast-forward from `origin/main`, and restart cleanly; bundled desktop installs take a backup, verify `SHA256SUMS.txt`, and hand the pinned release download to the browser.
+
+### Fixed
+- Made channel merge-back + recap posting atomic in a single SQLite transaction, prevented cross-workspace Tidy merges and parent hierarchy cycles, and deferred client/webhook notifications until after commit (#47, #48).
+- Kept eligible threads strictly ordered across paginated browsing and search when ineligible notices outnumber lookahead rows (#44).
+- Prevented duplicate MCP writes in `mcp-stdio.mjs` after a lost HTTP response (`ECONNRESET`), replaying only pure read-only catalog calls (#45).
+- Persisted runner daily and lifetime spend budgets in dedicated SQLite tables so history pruning or workspace deletion never refunds a budget cap (#46).
+- Reconciled active file watchers across workspace folder edits, workspace deletions, channel renames, and channel deletions (#49).
+- Executed workspace and channel deletion atomically in one SQLite transaction with exact stored-name lookup and rollback export cleanup (#50).
+- Cancelled only the requested A2A run and reported its actual state (#51).
+- Recovered Claude channel mentions across truncated SSE replay pages (#52).
+- Requested graceful shutdown from the verified local Hub instead of signalling a raw PID, and retried transient PID cleanup while holding the room lock (#53).
+
 ## [4.3.0] - 2026-12-13
 
 ### Added
