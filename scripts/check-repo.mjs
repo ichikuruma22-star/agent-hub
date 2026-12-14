@@ -173,14 +173,15 @@ async function checkDownloads() {
     const current = file.endsWith('.md')
       ? content.split(/\r?\n/).filter(line => /\[(?:New in |Download v|[\d.]+ 新功能与下载)/.test(line)).join('\n')
       : content;
-    const tags = [...current.matchAll(/https:\/\/github\.com\/[^"\s)]+\/releases\/tag\/[^"\s)]+/g)];
-    if (!tags.length || tags.some(m => m[0] !== `${releases}/tag/${tag}`)) {
+    const tags = [...current.matchAll(/(?:href="|\]\()([^"\s)]+\/releases\/tag\/[^"\s)]+)/g)]
+      .map(m => m[1]).filter(url => url.includes(`/${repo}/releases/tag/`));
+    if (!tags.length || tags.some(url => url !== `${releases}/tag/${tag}`)) {
       errors.push(`${file}: expected release link for ${tag}`);
     }
   }
   for (const file of ['docs/replay-demo.js', 'README.md', 'README.zh-CN.md']) {
-    const images = [...read(file).matchAll(/ghcr\.io\/ichikuruma22-star\/agent-hub:([\w.-]+)/g)];
-    if (!images.length || images.some(m => m[1] !== version)) {
+    const images = read(file).split(/[\s`'"]+/).filter(word => word.includes(`/${repo}:`));
+    if (!images.length || images.some(image => image !== `ghcr.io/${repo}:${version}`)) {
       errors.push(`${file}: expected the Docker image for ${version}`);
     }
   }
