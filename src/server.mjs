@@ -5177,18 +5177,23 @@ function createOwnedHubServer(options, config, roomLock) {
     })],
     ['POST', /^\/api\/channels\/([^/]+)\/compact$/, withOwner(ownerApi('Compacting channel context'), async (c, m) => {
       const ch = requireChannel(m[1]);
-      const body = await readOptionalJson(c.req);
+      const body = await readJsonObject(c.req);
       const explicitAgent = body.agent_id || body.agent ? normalizeAgent(body.agent_id || body.agent, config.aliases) : '';
+      if (body.expected_revision !== undefined && !explicitAgent) throw new HttpError(400, 'A session revision requires an agent');
+      if (explicitAgent && !runner) throw new HttpError(404, 'Managed agents are disabled');
       const requestedSummary = String(body.summary || '').trim();
       const compacted = [];
       if (runner) {
         if (explicitAgent) {
-          compacted.push(await runner.compactSession(explicitAgent, ch.name, { summary: requestedSummary, maxMessages: body.max_messages }));
+          compacted.push(await runner.compactSession(explicitAgent, ch.name, {
+            summary: requestedSummary, maxMessages: body.max_messages, expectedRevision: body.expected_revision,
+          }));
         } else {
-          for (const a of runner.listAgents().filter((x) => !x.config?.channels?.length || x.config.channels.includes(ch.name))) {
-            if (a.running) continue;
-            try { compacted.push(await runner.compactSession(a.config.id, ch.name, { summary: requestedSummary, maxMessages: body.max_messages })); }
-            catch { /* skip busy or incompatible agent */ }
+          const { contexts } = runner.channelContext(ch.name);
+          for (const target of contexts.filter((row) => row.can_compact)) {
+            compacted.push(await runner.compactSession(target.agent_id, ch.name, {
+              summary: requestedSummary, maxMessages: body.max_messages, expectedRevision: target.revision,
+            }));
           }
         }
       }

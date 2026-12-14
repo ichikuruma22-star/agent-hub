@@ -42,7 +42,10 @@ export class CodexAppServerSession extends StdioSession {
     this.itemFiles = new Map();
     this.lastTurnDiff = '';
     this.lastUsage = null;
-    this.reportedContext = null;
+    this.lastStepUsage = null;
+    this.reportedContext = opts.resumeContext || null;
+    this.earlyNotifications = null;
+    this.turnReady = false;
     this.initInfo = null;
     this.lastError = '';
   }
@@ -60,7 +63,7 @@ export class CodexAppServerSession extends StdioSession {
     const model = this.activeModel || this.config.model || '';
     return {
       ok, resultText: this.turnText, costUsd: estimateTurnCost(model, this.lastUsage, { provider: 'codex' }),
-      usage: this.lastUsage, lastStepUsage: this.lastUsage,
+      usage: this.lastUsage, lastStepUsage: this.lastStepUsage,
       ...resolveContextWindow(model, { provider: 'codex' }, this.modelContextWindow),
       model, sessionId: this.sessionId, diff: this.lastTurnDiff, error, denials: [],
     };
@@ -91,6 +94,11 @@ export class CodexAppServerSession extends StdioSession {
     this.itemFiles.clear();
     this.lastTurnDiff = '';
     this.lastUsage = null;
+    this.lastStepUsage = null;
+    this.compactionItems = new Set();
+    this.legacyCompacted = false;
+    this.earlyNotifications = null;
+    this.turnReady = false;
     this.lastError = '';
 
     const overrides = turnOpts?.overrides && typeof turnOpts.overrides === 'object' ? turnOpts.overrides : {};
@@ -108,17 +116,26 @@ export class CodexAppServerSession extends StdioSession {
         if (img?.path) input.push({ type: 'localImage', path: img.path });
         else if (img?.base64 && img?.mime) input.push({ type: 'image', url: `data:${img.mime};base64,${img.base64}` });
       }
+      // RPC replies and notifications can arrive in the same read. Wait for
+      // the authoritative turn id before accepting early usage or completion.
+      this.earlyNotifications = [];
       const turnRes = await this.#request('turn/start', {
         threadId: this.sessionId, input, cwd: effectiveCwd, model: effectiveModel || null, effort: effectiveEffort || null,
         ...(serviceTier ? { serviceTier } : {}),
         approvalPolicy: codexApprovalPolicy(effectiveMode),
         sandboxPolicy: codexSandboxPolicy(effectiveMode, effectiveCwd, this.config.addDirs, this.readOnlyDirs),
       });
+      if (!this.busy) return;
       if (turnRes?.turn?.id) this.activeTurnId = turnRes.turn.id;
       const turnResModel = turnRes?.turn?.model || turnRes?.model || turnRes?.thread?.model || '';
       if (turnResModel) this.activeModel = turnResModel;
+      const early = this.earlyNotifications;
+      this.earlyNotifications = null;
+      this.turnReady = true;
+      for (const [method, params] of early) this.#onNotification(method, params);
       if (turnRes?.turn?.status && turnRes.turn.status !== 'inProgress') this.#finishTurn(turnRes.turn);
     } catch (err) {
+      this.earlyNotifications = null;
       if (this.busy) { this.busy = false; this.emit('turn_end', this.#buildTurnEnd(false, err.message || 'codex app-server turn failed')); }
     }
   }
@@ -145,7 +162,7 @@ export class CodexAppServerSession extends StdioSession {
         const model = this.activeModel || this.config.model || '';
         this.threadReady = true;
         this.emit('session', {
-          sessionId: this.sessionId, model,
+          sessionId: this.sessionId, model, reportedContext: this.reportedContext,
           inventory: {
             version: this.initInfo?.userAgent || res?.thread?.cliVersion || '', model, cwd: res?.cwd || this.cwd,
             permissionMode: typeof res?.approvalPolicy === 'string' ? res.approvalPolicy : approvalPolicy,
@@ -219,15 +236,26 @@ export class CodexAppServerSession extends StdioSession {
   }
 
   #onNotification(method, params) {
-    switch (method) {
-      case 'thread/started':
-      case 'turn/started': {
-        if (params.thread?.id) this.sessionId = params.thread.id;
-        if (params.turn?.id) this.activeTurnId = params.turn.id;
-        const model = params.turn?.model || params.model || params.thread?.model || '';
-        if (model) this.activeModel = model;
+    if (method === 'thread/started') return; // The thread/start RPC identifies our thread.
+    if ((params.threadId && params.threadId !== this.sessionId) || (params.thread?.id && params.thread.id !== this.sessionId)) return;
+    if (!['warning', 'configWarning', 'error'].includes(method)) {
+      if (!this.busy || !this.threadReady) return;
+      if (this.earlyNotifications) {
+        this.earlyNotifications.push([method, params]);
         return;
       }
+      if (!this.turnReady) return;
+    }
+    if (method === 'turn/started' && !this.activeTurnId) this.activeTurnId = params.turn?.id || params.turnId;
+    if ((params.turnId && params.turnId !== this.activeTurnId) || (params.turn?.id && params.turn.id !== this.activeTurnId)) return;
+    switch (method) {
+      case 'model/rerouted':
+      case 'turn/started': {
+        this.#setModel(params.toModel || params.turn?.model || params.model || params.thread?.model);
+        return;
+      }
+      case 'thread/compacted':
+        return this.#compacted();
       case 'item/agentMessage/delta':
         if (params.itemId) this.streamedItems.add(params.itemId);
         if (params.delta) this.emitText(params.delta, params.itemId || null);
@@ -267,6 +295,7 @@ export class CodexAppServerSession extends StdioSession {
       }
       case 'item/completed': {
         const item = params.item || {};
+        if (item.type === 'contextCompaction') return this.#compacted(item.id || 'compaction');
         const durationMs = toolDuration(this.toolStartedAt, item.id);
         if (item.type === 'agentMessage') {
           if (!this.streamedItems.has(item.id) && item.text) this.emitText(item.text, item.id || null);
@@ -297,14 +326,17 @@ export class CodexAppServerSession extends StdioSession {
         return;
       case 'thread/tokenUsage/updated': {
         const usageModel = params.turn?.model || params.model || params.thread?.model || params.tokenUsage?.model || '';
-        if (usageModel) this.activeModel = usageModel;
-        const last = params.tokenUsage?.last || params.tokenUsage?.total || null;
-        if (last) this.lastUsage = last;
-        const ctxWin = Number(params.tokenUsage?.modelContextWindow || params.modelContextWindow || 0);
-        if (Number.isSafeInteger(ctxWin) && ctxWin > 0) {
+        this.#setModel(usageModel);
+        // tokenUsage.total is cumulative for the thread. It isn't the last input.
+        const last = params.tokenUsage?.last;
+        const input = last?.inputTokens ?? last?.input_tokens;
+        if (Number.isSafeInteger(input) && input >= 0) this.lastUsage = this.lastStepUsage = last;
+        const ctxWin = params.tokenUsage?.modelContextWindow ?? params.modelContextWindow;
+        if (Number.isSafeInteger(ctxWin) && ctxWin > 0 && ctxWin !== this.modelContextWindow) {
           this.reportedContext = { sessionId: this.sessionId, model: this.activeModel, contextWindow: ctxWin };
+          this.emit('session', { sessionId: this.sessionId, model: this.activeModel, reportedContext: this.reportedContext });
         }
-        emitUsageEvent(this, { model: this.activeModel || this.config.model || '', usage: this.lastUsage, pricingOpts: { provider: 'codex' }, contextWindow: this.modelContextWindow, includeReasoning: true });
+        emitUsageEvent(this, { model: this.activeModel || this.config.model || '', usage: this.lastStepUsage, pricingOpts: { provider: 'codex' }, contextWindow: this.modelContextWindow, includeReasoning: true });
         return;
       }
       case 'turn/completed':
@@ -322,11 +354,31 @@ export class CodexAppServerSession extends StdioSession {
     }
   }
 
+  #setModel(model) {
+    if (!model || model === this.activeModel) return;
+    this.activeModel = model;
+    this.lastStepUsage = null;
+  }
+
+  #compacted(itemId = '') {
+    // Older servers emit thread/compacted for the same completed item.
+    if (itemId) {
+      if (this.compactionItems.has(itemId)) return;
+      this.compactionItems.add(itemId);
+      if (this.legacyCompacted && this.compactionItems.size === 1) return;
+    } else {
+      if (this.legacyCompacted || this.compactionItems.size) return;
+      this.legacyCompacted = true;
+    }
+    this.lastStepUsage = null;
+    this.emit('context_compacted', { automatic: true });
+  }
+
   #finishTurn(turn) {
     if (!this.busy) return;
     this.busy = false;
     this.activeTurnId = null;
-    if (turn?.model) this.activeModel = turn.model;
+    this.#setModel(turn?.model);
     const status = turn.status || 'completed';
     const ok = status === 'completed';
     const details = [];

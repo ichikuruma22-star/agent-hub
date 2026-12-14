@@ -384,11 +384,12 @@ async function voicePushToTalk({ page, url, db }) {
 }
 
 async function contextMeter({ page, url, db, broadcast }) {
-  const config = { id: 'writer', provider: 'claude', model: 'opus', fallbackModels: ['sonnet'], enabled: true, approvalMode: 'ask' };
+  const config = { id: 'writer', uid: 'writer-1', provider: 'claude', model: 'opus', fallbackModels: ['opus', 'sonnet'], enabled: true, approvalMode: 'ask' };
   const usage = { contextUsed: 223458, contextWindow: 1000000, contextWindowSource: 'provider' };
   const run = { run_id: 'r1', agent: 'writer', channel: 'general', model: 'opus', provider: 'claude', status: 'running', started_at: new Date().toISOString() };
   let busy = true;
   const compactions = [];
+  let revision = 'turn-1';
   db.postMessage({ sender: 'writer', channel: 'general', body: 'Previous turn', meta: { managed: true, model: 'opus', provider: 'claude', usage_live: usage } });
   await page.route('**/api/config/public', async route => {
     const response = await route.fetch();
@@ -396,14 +397,27 @@ async function contextMeter({ page, url, db, broadcast }) {
   });
   await page.route('**/api/runner/**', route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/runner/agents/writer/compact') compactions.push(route.request().postDataJSON());
+    if (path === '/api/runner/context') {
+      const saved = { agent_id: 'writer', instance_uid: config.uid, channel: 'general', run_id: 'r1',
+        model: 'opus', revision, has_session: true, can_compact: true, usage_live: usage };
+      const contexts = !busy && revision && config.model === 'opus' ? [saved] : [];
+      return route.fulfill({ json: { channel: 'general', workspace_id: 'default', contexts } });
+    }
+    if (path === '/api/runner/agents/writer/compact') {
+      compactions.push(route.request().postDataJSON());
+      if (compactions.length === 1) {
+        return route.fulfill({ status: 500, json: { error: 'Could not save the excerpts. The session has been kept.' } });
+      }
+      revision = null;
+      return route.fulfill({ json: { ok: true, memory_id: 1 } });
+    }
     if (path.endsWith('/agents/writer') && route.request().method() === 'PATCH') {
       Object.assign(config, route.request().postDataJSON());
       return route.fulfill({ json: { agent: { config, state: { status: 'idle' } } } });
     }
     const agents = [
       { config, state: { status: busy ? 'running' : 'idle', session_id: 'test' } },
-      { config: { ...config, id: 'editor' }, state: { status: 'idle' } },
+      { config: { ...config, id: 'editor', uid: 'editor-1' }, state: { status: 'idle' } },
     ];
     const estimate = { ...usage, contextWindow: 200000, contextWindowSource: 'estimate', contextPct: 100 };
     const runs = busy && path.endsWith('/live') ? [{ ...run, usage_live: estimate }] : [];
@@ -414,10 +428,18 @@ async function contextMeter({ page, url, db, broadcast }) {
   const meter = page.locator('[data-context-agent="writer"]');
   await meter.filter({ hasText: 'tokens' }).waitFor();
   assert.doesNotMatch(await meter.getAttribute('title'), /%/);
-  broadcast('run_event', { run_id: run.run_id, agent: run.agent, channel: run.channel, type: 'usage_live', ...usage });
+  const update = sample => broadcast('run_event', { run_id: run.run_id, agent: run.agent, channel: run.channel, type: 'usage_live', ...sample });
+  await page.locator('[data-kitchen-field="model"]').focus();
+  update(usage);
+  await meter.filter({ hasText: '22%' }).waitFor();
+  assert.ok(await page.locator('[data-kitchen-field="model"]').evaluate(el => el === document.activeElement));
+  assert.equal(await page.getByText(/Automatically compacted/).count(), 0);
+  update({ ...usage, autoCompactedAt: new Date().toISOString() });
   await meter.filter({ hasText: '22%' }).click();
   const dialog = page.locator('#turnActionDialog');
+  await dialog.getByText(/Automatically compacted/).waitFor();
   assert.match(await dialog.innerText(), /22%/);
+  assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
   assert.equal(await dialog.locator('button[type="submit"]').count(), 0);
   await dialog.getByText('Close', { exact: true }).click();
   busy = false;
@@ -433,17 +455,40 @@ async function contextMeter({ page, url, db, broadcast }) {
   assert.ok(await runner.evaluate(el => el === document.activeElement));
   await runner.selectOption('writer');
   await meter.waitFor();
+  await page.locator('.kitchen-session-dot').waitFor();
   await meter.click();
   assert.match(await dialog.innerText(), /Last turn/);
+  const submit = dialog.getByRole('button', { name: 'Save excerpts and restart' });
+  await submit.waitFor();
+  revision = 'turn-2';
+  broadcast('runners_updated', { agents: [{ config, state: { status: 'idle' } }, { config: { ...config, id: 'editor', uid: 'editor-1' }, state: {} }] });
+  await dialog.getByText(/changed or expired/).waitFor();
+  assert.equal(await submit.count(), 0);
   assert.deepEqual(compactions, []);
-  await dialog.getByRole('button', { name: 'Compact session' }).click();
-  await dialog.waitFor({ state: 'hidden' });
-  assert.deepEqual(compactions, [{ channel: 'general' }]);
+  await page.keyboard.press('Escape');
   const model = page.locator('[data-kitchen-field="model"]');
   await model.focus();
   await model.selectOption('sonnet');
   await meter.waitFor({ state: 'detached' });
   assert.ok(await model.evaluate(el => el === document.activeElement));
+  await model.selectOption('opus');
+  await meter.click();
+  // Two submits while saving must send a single request. A failed save must
+  // leave the session available for a deliberate second attempt.
+  await dialog.locator('form').evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
+  await dialog.getByText(/session has been kept/).waitFor();
+  const expected = { channel: 'general', expected_revision: 'turn-2' };
+  assert.deepEqual(compactions, [expected]);
+  await dialog.getByText('Close', { exact: true }).click();
+  await meter.click();
+  await submit.click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(compactions, [expected, expected]);
+  await meter.waitFor({ state: 'detached' });
+  await page.reload();
+  await runner.waitFor();
+  assert.equal(await meter.count(), 0);
+  assert.equal(await page.locator('.kitchen-session-dot').isVisible(), false);
 }
 
 for (const engine of [chromium, webkit]) {

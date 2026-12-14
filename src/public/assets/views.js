@@ -1639,7 +1639,8 @@ function renderRunMeta(meta, { uiMode = 'full' } = {}) {
   if (meta.duration_ms) parts.push(`${(meta.duration_ms / 1000).toFixed(1)}s`);
   if (meta.cost_usd >= 0.0001) parts.push(`$${Number(meta.cost_usd).toFixed(meta.cost_usd < 0.01 ? 4 : 2)}`);
   const context = contextReading(meta);
-  if (context) parts.push(`ctx ${context.label}`);
+  if (context) parts.push(`${context.kind} ${context.label}`);
+  if (meta.usage_live?.autoCompactedAt) parts.push('Automatically compacted');
   if (meta.memory_used) parts.push(`${meta.memory_used} memory ${meta.memory_used === 1 ? 'note' : 'notes'}`);
   const title = tools.map((t) => `${t.status === 'error' ? 'x' : 'ok'} ${t.name} ${t.summary || ''}`).join('\n');
 

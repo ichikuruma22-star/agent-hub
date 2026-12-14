@@ -17,13 +17,13 @@ export function claudeModelArg(config) {
 
 // modelUsage can also include helper models. Only use an unambiguous match for the active one.
 function reportedWindow(modelUsage, model) {
-  if (!modelUsage || typeof modelUsage !== 'object' || Array.isArray(modelUsage)) return 0;
+  if (!model || !modelUsage || typeof modelUsage !== 'object' || Array.isArray(modelUsage)) return 0;
   if (Object.hasOwn(modelUsage, model)) return modelUsage[model]?.contextWindow;
   const normalize = (name) => String(name).toLowerCase().replace(/^anthropic\//, '').replace(/\[1m\]$/, '');
   const active = normalize(model);
   const alias = /^(opus|sonnet|haiku|fable)$/.test(active);
   const matches = Object.keys(modelUsage).filter((key) =>
-    !active || normalize(key) === active || (alias && normalize(key).startsWith(`claude-${active}-`)));
+    normalize(key) === active || (alias && normalize(key).startsWith(`claude-${active}-`)));
   return matches.length === 1 ? modelUsage[matches[0]]?.contextWindow : 0;
 }
 
@@ -157,15 +157,32 @@ export class ClaudeSession extends StdioSession {
       ? report.contextWindow : 0;
   }
 
-  #emitLiveUsage(usage) {
+  #observeUsage({ model: reportedModel, usage }, delta = false) {
+    if (reportedModel && reportedModel !== this.activeModel) {
+      this.activeModel = reportedModel;
+      this.lastStepUsage = null;
+    }
+    if (!usage) return;
+    // An output-only delta is not a fresh input count.
+    const hasInput = usage.input_tokens != null || usage.cache_creation_input_tokens != null || usage.cache_read_input_tokens != null;
+    if (!hasInput && !this.lastStepUsage) return;
+    this.lastStepUsage = delta || !hasInput ? { ...this.lastStepUsage, ...usage } : { ...usage };
     const model = this.activeModel || this.config.model || '';
-    emitUsageEvent(this, { model, usage, pricingOpts: { provider: 'claude', context: this.contextMode }, contextWindow: this.#cachedWindow(model), additiveCache: true });
+    emitUsageEvent(this, { model, usage: this.lastStepUsage, pricingOpts: { provider: 'claude', context: this.contextMode }, contextWindow: this.#cachedWindow(model), additiveCache: true });
   }
 
   #onEvent(ev) {
+    // Child and nested helper streams share the parent's transport. Keep
+    // permission requests and tool results, but never treat their messages
+    // as parent output, session metadata or billing/context samples.
+    const child = ev.parent_tool_use_id || ev.event?.parent_tool_use_id || ev.message?.parent_tool_use_id;
+    if (child && ['stream_event', 'assistant', 'result', 'system'].includes(ev.type)) return;
     switch (ev.type) {
       case 'system':
-        if (ev.subtype === 'init') {
+        if (ev.subtype === 'compact_boundary' && this.busy && (!ev.session_id || ev.session_id === this.sessionId)) {
+          this.lastStepUsage = null;
+          this.emit('context_compacted', { automatic: ev.compact_metadata?.trigger === 'auto' });
+        } else if (ev.subtype === 'init') {
           this.sessionId = ev.session_id || this.sessionId;
           if (ev.model) this.activeModel = ev.model;
           this.emit('session', {
@@ -185,11 +202,9 @@ export class ClaudeSession extends StdioSession {
         if (e.type === 'message_start') {
           this.currentMessageId = e.message?.id || null;
           this.currentTextBlockKey = null;
-          if (e.message?.model) this.activeModel = e.message.model;
-          if (e.message?.usage) { this.lastStepUsage = { ...e.message.usage }; this.#emitLiveUsage(this.lastStepUsage); }
+          this.#observeUsage(e.message || {});
         } else if (e.type === 'message_delta' && e.usage) {
-          this.lastStepUsage = { ...(this.lastStepUsage || {}), ...e.usage };
-          this.#emitLiveUsage(this.lastStepUsage);
+          this.#observeUsage(e, true);
         } else if (e.type === 'content_block_start') {
           const cb = e.content_block || {};
           const blockKey = e.index !== undefined ? `${this.currentMessageId || 'msg'}:${e.index}` : null;
@@ -228,8 +243,7 @@ export class ClaudeSession extends StdioSession {
 
       case 'assistant': {
         const msg = ev.message || {};
-        if (msg.model) this.activeModel = msg.model;
-        if (msg.usage) { this.lastStepUsage = { ...msg.usage }; this.#emitLiveUsage(this.lastStepUsage); }
+        this.#observeUsage(msg);
         for (let idx = 0; idx < (msg.content || []).length; idx++) {
           const block = msg.content[idx];
           if (block.type === 'text' && !this.textSeenForMessage.has(msg.id)) this.emitText(block.text, msg.id ? `${msg.id}:${idx}` : null);

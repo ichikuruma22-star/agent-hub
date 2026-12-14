@@ -581,16 +581,6 @@ export class RunnerManager {
     return Promise.all(stops);
   }
 
-  async #clearAgentSession(st, ch) {
-    if (ch) {
-      await this.#stopChannelSession(st, ch);
-      this.store.clearSession(st.config.uid, ch);
-    } else {
-      await this.#stopAllSessions(st);
-      this.store.clearSession(st.config.uid);
-    }
-  }
-
   #cancelQueue(st, { status = 'cancelled', error = '', filter = null } = {}) {
     const kept = [];
     let dropped = 0;
@@ -861,6 +851,7 @@ export class RunnerManager {
     const stranded = [];
     this.store.deleteSessionChannel(name);
     for (const st of this.agents.values()) {
+      if (st.current?.channel === name) st.current.discardContext = true;
       if (!st.current) this.#stopChannelSession(st, name);
       else st.sessionsByChannel?.delete(name);
       if (st.config.channels.includes(name)) {
@@ -887,6 +878,14 @@ export class RunnerManager {
     this.#applyBudgetCap(st, { clearPause: patch?.clearBudgetPause === true });
     const credsOrModelChanged =
       config.apiKeyRef !== prev.apiKeyRef || config.apiKeyEnv !== prev.apiKeyEnv || config.model !== prev.model || config.baseUrl !== prev.baseUrl;
+    if (credsOrModelChanged || config.provider !== prev.provider || config.context !== prev.context || config.transport !== prev.transport) {
+      this.#invalidateContext(st);
+    } else if (config.noChannels || config.channels.length) {
+      for (const { channel_id } of this.store.listSessions(config.uid)) {
+        const channel = channel_id || 'general';
+        if (config.noChannels || !config.channels.includes(channel)) this.#invalidateContext(st, channel);
+      }
+    }
     if (patch?.enabled === true || patch?.clearAuthPause === true || credsOrModelChanged) {
       this.#clearAuthPause(st, { sync: false, resetBreaker: true });
     }
@@ -988,6 +987,7 @@ export class RunnerManager {
     for (const st of this.agents.values()) {
       const { id, role } = st.config;
       if (id !== cleanId && !(role === cleanId && !(roster?.members || []).includes(id))) continue;
+      this.#invalidateContext(st, cleanCh);
       const dropped = this.#cancelQueue(st, { error: `Removed from #${cleanCh}`, filter: (item) => item.msg?.channel === cleanCh });
       totalDropped += dropped;
       let interrupted = false;
@@ -1004,48 +1004,113 @@ export class RunnerManager {
     return { ok: true, interrupted: interruptedAny, dropped: totalDropped, affected };
   }
 
-  resetSession(id, channel = null) {
+  #invalidateContext(st, channel = null) {
+    this.store.invalidateContext(st.config.uid, channel);
+    if (st.current && (!channel || st.current.channel === channel)) st.current.discardContext = true;
+  }
+
+  #contextAllowed(st, channel) {
+    const c = st.config;
+    return !c.noChannels && (!c.channels.length || c.channels.includes(channel)) && this.#isAllowedByChannelRoster(st, channel);
+  }
+
+  #contextChannel(channel) {
+    if (!/^[a-z0-9_-]{1,64}$/.test(channel || '') || channel === 'all') throw new RunnerHttpError(400, 'Choose a channel to inspect context');
+    // An unseeded room creates #general lazily. Reads and stale actions must not create it.
+    if (channel === 'general' && !this.db.getChannel(channel)) return { name: 'general', workspace_id: 'default' };
+    return this.#requireOpenChannel(channel);
+  }
+
+  channelContext(channel, { workspaceId, boundAgent, canManage = true } = {}) {
+    const ch = this.#contextChannel(channel);
+    const workspace = ch.workspace_id || 'default';
+    if (workspaceId && workspaceId !== workspace) throw new RunnerHttpError(404, 'Channel does not belong to this workspace');
+    if (boundAgent && !this.db.isAgentAllowedInChannel(ch.name, boundAgent, { workspaceId: workspace })) {
+      throw new RunnerHttpError(403, 'You do not have access to this channel');
+    }
+    const contexts = [];
+    for (const st of this.agents.values()) {
+      const c = st.config;
+      if (!this.#contextAllowed(st, ch.name)) continue;
+      const saved = this.store.getSession(c.uid, ch.name);
+      const live = st.current?.channel === ch.name ? st.current : null;
+      const hasSession = Boolean(saved?.session_id && saved.provider === c.provider);
+      if (!live && !hasSession) continue;
+      const reading = live ? null : saved.reading;
+      const usage = live ? (live.discardContext ? null : live.usageLive) : reading?.usage_live;
+      const busy = Boolean(st.current || st.finalizing);
+      const revision = canManage && !busy ? saved?.context_revision : null;
+      contexts.push({
+        agent_id: c.id, instance_uid: c.uid, channel: ch.name, revision,
+        running: Boolean(live), has_session: hasSession, can_compact: Boolean(revision),
+        run_id: live?.run_id || reading?.run_id || null, model: usage?.model || live?.turnModel || reading?.model || c.model,
+        observed_at: usage?.observedAt || null, usage_live: usage || null,
+      });
+    }
+    return { channel: ch.name, workspace_id: workspace, contexts };
+  }
+
+  #requireSession(st, channel, expectedRevision) {
+    const ch = this.#contextChannel(channel);
+    if (!this.#contextAllowed(st, ch.name)) throw new RunnerHttpError(403, 'This agent does not have access to this channel');
+    const saved = this.store.getSession(st.config.uid, ch.name);
+    if (!saved?.session_id || saved.provider !== st.config.provider ||
+      (expectedRevision !== undefined && expectedRevision !== saved.context_revision)) {
+      throw new RunnerHttpError(409, 'This session has changed or ended. Review the current context and try again.');
+    }
+    return saved;
+  }
+
+  async resetSession(id, channel = null, expectedRevision = undefined) {
     const st = this.#requireAgent(id);
-    if (st.current) throw new RunnerHttpError(409, 'agent is running; interrupt it first');
-    const ch = channel ? String(channel).trim() : null;
-    this.#clearAgentSession(st, ch).catch(() => {});
+    if (st.current || st.finalizing) throw new RunnerHttpError(409, 'agent is running; interrupt it first');
+    const ch = channel ? cleanChannel(channel) : null;
+    if (channel && !ch) throw new RunnerHttpError(400, 'Invalid channel');
+    if (expectedRevision !== undefined) this.#requireSession(st, ch, expectedRevision);
+    this.store.clearSession(st.config.uid, ch);
+    const stopping = ch ? this.#stopChannelSession(st, ch) : this.#stopAllSessions(st);
     this.#clearAuthPause(st, { sync: false });
     this.#syncAgentRow(st.config, st.budgetPaused ? 'offline' : 'online', st);
     this.#broadcastAgents();
+    await stopping;
     return { ok: true, channel: ch };
   }
 
-  async compactSession(agentId, channel = '', { summary = '', maxMessages = 16 } = {}) {
+  async compactSession(agentId, channel = '', { summary = '', maxMessages = 16, expectedRevision } = {}) {
     const st = this.#requireAgent(agentId);
-    if (st.current) throw new RunnerHttpError(409, 'agent is running; interrupt it first before compacting');
-    const ch = String(channel || '').trim();
+    if (st.current || st.finalizing) throw new RunnerHttpError(409, 'agent is running; interrupt it first before compacting');
+    const ch = cleanChannel(channel);
+    const saved = this.#requireSession(st, ch, expectedRevision);
     let compactSummary = redactSecrets(String(summary || '').trim()).slice(0, 3000);
     if (!compactSummary) {
-      const recent = ch
-        ? this.db.filterMessagesForViewer(this.db.readMessages({ channel: ch, limit: Math.max(1, Math.min(Number(maxMessages) || 16, 40)) }), agentId)
-        : [];
+      const recent = this.db.filterMessagesForViewer(
+        this.db.readMessages({ channel: ch, limit: Math.max(1, Math.min(Number(maxMessages) || 16, 40)) }), agentId,
+      );
       const lines = recent
         .filter((m) => !m.meta?.managed_notice)
         .slice(-12)
         .map((m) => `- @${m.sender} (#${m.seq}): ${String(m.body || '').replace(/\s+/g, ' ').trim().slice(0, 180)}`);
-      const recentRuns = this.store.listRuns({ agent: agentId, limit: 5 }).filter((r) => !ch || r.channel === ch);
+      const recentRuns = this.store.listRuns({ agent: agentId, limit: 5 }).filter((r) => r.instance_uid === st.config.uid && r.channel === ch);
       const runLine = recentRuns.length ? `Recent runs: ${recentRuns.map((r) => `${r.id} (${r.status}, $${Number(r.cost_usd || 0).toFixed(4)})`).join(', ')}.` : '';
       compactSummary = redactSecrets(
-        [`Session compacted${ch ? ` in #${ch}` : ''} at ${nowIso()}.`, runLine, ...(lines.length ? ['Key recent context:', ...lines] : [])].filter(Boolean).join('\n'),
+        [`Session compacted in #${ch} at ${nowIso()}.`, runLine, ...(lines.length ? ['Key recent context:', ...lines] : [])].filter(Boolean).join('\n'),
       ).slice(0, 3500);
     }
-    let note = null;
-    if (compactSummary) {
-      try {
-        note = this.store.addMemory({
-          agent_id: agentId, owner_uid: st.config.uid, scope: 'private', content: compactSummary,
-          tags: ['compaction', ...(ch ? [`channel:${ch}`] : [])], source: 'compaction',
-        });
-      } catch { /* ignore */ }
+    let note;
+    try {
+      note = this.store.compactSession(st.config.uid, ch, saved.context_revision, {
+        agent_id: agentId, owner_uid: st.config.uid, scope: 'private', content: compactSummary,
+        tags: ['compaction', `channel:${ch}`], source: 'compaction',
+      });
+    } catch (err) {
+      this.#pushLog(st, 'compaction', redactSecrets(err.message));
+      throw new RunnerHttpError(500, 'Could not save the excerpts. The session has been kept.');
     }
-    await this.#clearAgentSession(st, ch || null);
+    if (!note) throw new RunnerHttpError(409, 'This session has changed. Review the current context and try again.');
+    const stopping = this.#stopChannelSession(st, ch);
     this.#broadcastAgents();
-    return { ok: true, agent_id: agentId, channel: ch || null, summary: compactSummary, memory_id: note?.id ?? null, compacted_at: nowIso() };
+    await stopping;
+    return { ok: true, agent_id: agentId, channel: ch, summary: compactSummary, memory_id: note.id, compacted_at: nowIso() };
   }
 
   // ---------------- Visible editable prompt queue & per-channel overrides ----------------
@@ -1132,6 +1197,7 @@ export class RunnerManager {
     const st = this.#requireAgent(agentId);
     const ch = String(channel || 'general').trim() || 'general';
     if (!overrides || typeof overrides !== 'object' || !Object.keys(overrides).length) {
+      if (st.channelOverrides.get(ch)?.model) this.#invalidateContext(st, ch);
       st.channelOverrides.delete(ch);
       this.#broadcastAgents();
       return { ok: true, agent_id: agentId, channel: ch, overrides: null };
@@ -1149,6 +1215,7 @@ export class RunnerManager {
     }
     if (overrides.planMode !== undefined) clean.planMode = Boolean(overrides.planMode);
     if (overrides.worktreeCwd !== undefined) clean.worktreeCwd = String(overrides.worktreeCwd || '').trim();
+    if ((st.channelOverrides.get(ch)?.model || st.config.model) !== (clean.model || st.config.model)) this.#invalidateContext(st, ch);
     st.channelOverrides.set(ch, clean);
     this.#broadcastAgents();
     return { ok: true, agent_id: agentId, channel: ch, overrides: clean };
@@ -1829,9 +1896,13 @@ export class RunnerManager {
     st.session = session;
     st.sessionKey = fullKey;
     session.on('session', ({ sessionId, inventory, reportedContext }) => {
+      const ctx = st.current;
+      if (!ctx || ctx.session !== session || st.deleted || ctx.discardContext) return;
       if (inventory) st.inventory = inventory;
-      if (sessionId) this.store.setSession(c.uid, c.id, c.provider, sessionId, promptHash, ch, reportedContext);
-      if (st.current?.channel === ch) st.current.session_id = sessionId;
+      if (sessionId) {
+        this.store.setSession(c.uid, c.id, c.provider, sessionId, promptHash, ctx.channel, reportedContext, ctx.contextRevision);
+        ctx.session_id = sessionId;
+      }
     });
     const listeners = {
       text: ({ delta }) => this.#onText(st, delta),
@@ -1841,6 +1912,7 @@ export class RunnerManager {
       tool_result: (r) => this.#onToolResult(st, r),
       plan: (p) => this.#onPlan(st, p),
       usage: (u) => this.#onUsage(st, u),
+      context_compacted: (event) => this.#onCompaction(st, event),
       output: (o) => this.#onOutput(st, o),
       diff: (d) => this.#onDiff(st, d),
       permission: (p) => this.#onPermission(st, p, session),
@@ -1851,7 +1923,11 @@ export class RunnerManager {
         if (st.session === session) st.session = null;
       },
     };
-    for (const [ev, fn] of Object.entries(listeners)) session.on(ev, fn);
+    for (const [ev, fn] of Object.entries(listeners)) {
+      session.on(ev, (event) => {
+        if (ev === 'exit' || ev === 'log' || st.current?.session === session) fn(event);
+      });
+    }
     for (const text of st.mcpPlan?.warnings || []) st.logs.push({ at: nowIso(), stream: 'warning', text });
     return session;
   }
@@ -2019,7 +2095,7 @@ export class RunnerManager {
     if (c.provider === 'codex') {
       return c.transport === 'exec'
         ? new PerTurnSession({ ...common, kind: 'codex', codexMcp })
-        : new CodexAppServerSession({ ...common, codexMcp, readOnlyDirs });
+        : new CodexAppServerSession({ ...common, codexMcp, readOnlyDirs, resumeContext });
     }
     if (
       c.provider === 'omp' ||
@@ -2271,6 +2347,7 @@ export class RunnerManager {
 
     const ctx = {
       run_id: run.id, hop, msg, channel: msg.channel, startedSeq, gitBaselinePromise: null,
+      contextRevision: crypto.randomUUID(),
       text: '', thinking: '', activity: [], timeline: [], events: [], eventsTruncated: false, eventSeq: 0,
       plan: [], usageLive: null, approvals: [], output: { chunks: [], bytes: 0, truncated: false },
       status: 'running', started: Date.now(), session_id: null, session: null, interrupted: false,
@@ -2282,9 +2359,10 @@ export class RunnerManager {
       resolvedWorktreeCwd: '', effectiveCwd: c.cwd || this.config.rootDir || '',
       checkpointBefore: '', checkpointAfter: '', tempImageFiles: [],
     };
+    this.store.invalidateContext(c.uid, ctx.channel, ctx.contextRevision);
     st.current = ctx;
     const view = {
-      run_id: run.id, agent: c.id, provider: c.provider, model: turnModel, effort: turnEffort,
+      run_id: run.id, agent: c.id, instance_uid: c.uid, provider: c.provider, model: turnModel, effort: turnEffort,
       approvalMode: effectiveMode, planMode, taintGuarded, channel: msg.channel,
       reply_to: msg.reply_to ?? msg.seq, trigger_seq: msg.seq, text: '', thinking: '',
       activity: ctx.activity, timeline: ctx.timeline, plan: ctx.plan, usage_live: null,
@@ -2369,20 +2447,20 @@ export class RunnerManager {
     return ev;
   }
 
-  #buildUsageLive(c, model, { inputTokens, cachedTokens, outputTokens, contextUsed, contextWindow, contextWindowSource, costUsd, usage = null }) {
+  #buildUsageLive(c, model, { inputTokens, cachedTokens, outputTokens, contextUsed, contextWindow, contextWindowSource, contextKind = 'input', costUsd, usage = null }) {
     const pricingOpts = { provider: c.provider, preset: c.preset, baseUrl: c.baseUrl, context: c.context };
     const window = Number.isSafeInteger(contextWindow) && contextWindow > 0
       ? { contextWindow, contextWindowSource: contextWindowSource || 'estimate' }
       : resolveContextWindow(model, pricingOpts);
     const win = window.contextWindow;
-    const used = Math.max(0, Math.round(Number(contextUsed || 0)));
-    const contextPct = win > 0 ? Math.min(100, Number(((used / win) * 100).toFixed(1))) : 0;
+    const used = Number.isSafeInteger(contextUsed) && contextUsed > 0 ? contextUsed : 0;
+    const contextPct = win > 0 && used <= win ? Number(((used / win) * 100).toFixed(1)) : null;
     const turnCost = Number(costUsd) > 0
       ? roundUsd(costUsd)
       : estimateTurnCost(model, usage || { input_tokens: inputTokens, cached_tokens: cachedTokens, output_tokens: outputTokens }, pricingOpts);
     const priorToday = this.store.agentDailySpend(c.id, todayUtcIso()).spent_usd || 0;
     return {
-      contextUsed: used, ...window, contextPct, inputTokens, cachedTokens, outputTokens,
+      model, observedAt: nowIso(), contextKind, contextUsed: used, ...window, contextPct, inputTokens, cachedTokens, outputTokens,
       costUsd: turnCost, dailyCostUsd: roundUsd(priorToday + turnCost), budgetUsd: c.maxBudgetUsd ?? c.dailyBudgetUsd ?? null,
     };
   }
@@ -2495,6 +2573,16 @@ export class RunnerManager {
     this.#recordRunEvent(st, 'plan', { items });
   }
 
+  #onCompaction(st, { automatic } = {}) {
+    const ctx = st.current;
+    if (!ctx) return;
+    // A boundary makes the last input obsolete. Keep the provider event even
+    // when there is no post-compaction token count.
+    if (automatic) ctx.autoCompactedAt = nowIso();
+    this.#recordRunEvent(st, 'context_compacted', { automatic: Boolean(automatic) });
+    this.#onUsage(st, { model: ctx.usageLive?.model, contextUsed: 0 });
+  }
+
   #onUsage(st, u) {
     const ctx = st.current;
     if (!ctx || !u) return;
@@ -2502,8 +2590,10 @@ export class RunnerManager {
     const payload = this.#buildUsageLive(st.config, u.model || ctx.turnModel || st.config.model || '', {
       inputTokens, cachedTokens: Math.max(0, Math.round(Number(u.cachedTokens ?? 0))),
       outputTokens: Math.max(0, Math.round(Number(u.outputTokens ?? 0))),
-      contextUsed: Number(u.contextUsed ?? inputTokens), contextWindow: u.contextWindow, contextWindowSource: u.contextWindowSource, costUsd: u.costUsd,
+      contextUsed: Number(u.contextUsed ?? inputTokens), contextKind: u.contextKind,
+      contextWindow: u.contextWindow, contextWindowSource: u.contextWindowSource, costUsd: u.costUsd,
     });
+    if (ctx.autoCompactedAt) payload.autoCompactedAt = ctx.autoCompactedAt;
     ctx.usageLive = payload;
     this.#setLive(ctx, { usage_live: payload });
     this.#recordRunEvent(st, 'usage_live', payload);
@@ -2734,7 +2824,7 @@ export class RunnerManager {
       const errStr = !r.ok ? String(r.error || 'unknown error').trim().slice(0, 800) : '';
       const errInfo = !r.ok ? classifyTurnError(`${rawBody}\n${errStr}`) : null;
       const fatalAuth = !r.ok && !ctx.interrupted && errInfo?.kind === 'auth';
-      const turnModel = r.model || ctx.turnModel || c.model || '';
+      const turnModel = r.model || ctx.usageLive?.model || ctx.turnModel || c.model || '';
 
       const failRecord = (logText) => {
         this.store.updateRun(ctx.run_id, { status: 'error', model: turnModel, error_kind: errInfo.kind, error: errStr, ended_at: nowIso() });
@@ -2829,14 +2919,26 @@ export class RunnerManager {
 
       const finalDiff = (r.diff ? summarizeUnifiedDiff(r.diff, { source: c.provider }) : null) || ctx.diff || null;
       const tokens = extractTokenCounts(r.usage);
-      const lastStepTokens = extractTokenCounts(r.lastStepUsage || r.usage);
+      // Provider totals bill a whole turn, sometimes many model calls. An
+      // explicit null lastStepUsage means there was no current input sample.
+      const live = ctx.usageLive?.model === turnModel ? ctx.usageLive : null;
+      const lastInput = r.lastStepUsage ? extractTokenCounts(r.lastStepUsage).input_tokens : null;
+      const contextUsed = r.contextUsed ?? lastInput ?? live?.contextUsed ?? (r.lastStepUsage === undefined ? tokens.input_tokens : 0);
       const finalUsageLive = this.#buildUsageLive(c, turnModel, {
         inputTokens: tokens.input_tokens, cachedTokens: tokens.cached_tokens, outputTokens: tokens.output_tokens,
-        contextUsed: lastStepTokens.input_tokens || ctx.usageLive?.contextUsed || 0,
-        contextWindow: Number(r.contextWindow || ctx.usageLive?.contextWindow || 0),
-        contextWindowSource: r.contextWindow ? r.contextWindowSource : ctx.usageLive?.contextWindowSource,
+        contextUsed, contextKind: r.contextKind || live?.contextKind,
+        contextWindow: Number(r.contextWindow || live?.contextWindow || 0),
+        contextWindowSource: r.contextWindow ? r.contextWindowSource : live?.contextWindowSource,
         costUsd: r.costUsd, usage: r.usage,
       });
+      if (live && live.contextUsed === contextUsed) finalUsageLive.observedAt = live.observedAt;
+      if (ctx.autoCompactedAt) finalUsageLive.autoCompactedAt = ctx.autoCompactedAt;
+      const sessionId = r.sessionId || ctx.session_id || ctx.session?.sessionId;
+      if (sessionId && !ctx.discardContext && status === 'done' && this.#contextAllowed(st, ctx.channel)) {
+        this.store.finishSessionTurn(c.uid, ctx.channel, sessionId, ctx.contextRevision, {
+          run_id: ctx.run_id, model: turnModel, usage_live: finalUsageLive.contextUsed || ctx.autoCompactedAt ? finalUsageLive : null,
+        });
+      }
       const timelineCompact = ctx.timeline.slice(-LIMITS.timeline).map((e) =>
         e.type !== 'tool'
           ? e
@@ -3078,6 +3180,10 @@ export class RunnerManager {
         'POST /api/runner/stop-all': async () => ok(this.stopAll({ pause: Boolean((await readOpt()).pause) })),
         'POST /api/runner/resume': () => ok(this.resume()),
         'GET /api/runner/live': () => ok({ runs: this.liveRuns() }),
+        'GET /api/runner/context': () => ok(this.channelContext(sp.get('channel'), {
+          workspaceId: sp.get('workspace_id'), boundAgent,
+          canManage: !boundAgent && (actor === 'human' || (actor !== 'teammate' && this.config.runners?.apiAdmin)),
+        })),
         'GET /api/runner/runs': () => ok({ runs: this.store.listRuns({ agent: sp.get('agent'), limit: sp.get('limit') }) }),
         'GET /api/runner/approvals': () => ok({ approvals: this.store.listApprovals({ status: sp.get('status') || 'pending', agent: sp.get('agent') }) }),
         'GET /api/runner/rules': () => ok({ rules: this.store.listApprovalRules({ agent: sp.get('agent') }) }),
@@ -3219,10 +3325,11 @@ export class RunnerManager {
       return undefined;
     }
     if (m === 'POST' && action === 'interrupt') return this.interrupt(id);
-    if (m === 'POST' && action === 'reset') return this.resetSession(id, (await readOpt()).channel || null);
-    if (m === 'POST' && action === 'compact') {
-      const b = await readOpt();
-      return this.compactSession(id, b.channel || '', { summary: b.summary || '' });
+    if (m === 'POST' && (action === 'reset' || action === 'compact')) {
+      const b = await readJsonBody(req);
+      if (Array.isArray(b) || (b.channel != null && typeof b.channel !== 'string')) throw new RunnerHttpError(400, 'Invalid session request');
+      if (action === 'reset') return this.resetSession(id, b.channel || null, b.expected_revision);
+      return this.compactSession(id, b.channel || '', { summary: b.summary || '', expectedRevision: b.expected_revision });
     }
     if (action === 'worktree') {
       const st = this.#requireAgent(id);
