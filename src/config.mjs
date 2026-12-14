@@ -417,6 +417,11 @@ export function readExistingToken(config) {
   }
 }
 
+export function roomInstanceId(dataDir) {
+  const folder = process.platform === 'win32' ? dataDir.toLowerCase() : dataDir;
+  return crypto.createHash('sha256').update(folder).digest('hex').slice(0, 20);
+}
+
 export function timingSafeTokenEqual(provided, expected) {
   if (typeof provided !== 'string' || typeof expected !== 'string') return false;
   const a = Buffer.from(provided);
