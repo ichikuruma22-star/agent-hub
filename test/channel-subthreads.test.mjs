@@ -692,3 +692,98 @@ test('a slow transcript download holds a consistent snapshot without blocking wr
   const next = await get('channel=lab&format=preview');
   assert.equal((await next.json()).message_count, n);
 });
+
+test('transcript privacy masks credentials across fields, nested JSON and interleaved command chunks', async t => {
+  const { db, get } = await transcriptRoom(t);
+  const key = 'sk-proj-' + 'S'.repeat(34);
+  const gitToken = 'ghp_' + 'Y'.repeat(36);
+  const hubToken = 'ahinv_' + 'f'.repeat(48);
+  const secret = 'only-for-this-fixture';
+  const nested = JSON.stringify({ data: JSON.stringify({ client_secret: 'do not print this' }) });
+  const body = [
+    'API_KEY=' + key, 'again ' + key, 'password=' + secret, nested,
+    '-----BEGIN PRIVATE KEY-----', 'synthetic-material', '-----END PRIVATE KEY-----',
+    'postgres://user:database-pass@host', '<private>internal comment</private>',
+    '--token cli-sensitive-value', 'https://example.org/?access_token=url-secret&ok=1',
+    '{"pass\\u0077ord":"encoded-secret"}', 'Authorization: Bearer authorization-value',
+    'Keep this ordinary token count and task-long-enough-to-look-like-a-key.',
+  ].join('\n');
+  db.updateWorkspace('default', { name: hubToken });
+  const seq = db.postMessage({ channel: 'lab', sender: 'writer', subject: gitToken, body, meta: {
+    model: 'xai-' + 'X'.repeat(28), attachments: [{ filename: 'file-' + key, id: hubToken }],
+    run_id: 'one', tools: [{ name: 'shell', summary: 'DB_PASSWORD="quoted value"' }],
+    timeline: [{ type: 'tool', summary: 'DB_PASSWORD="quoted value"', output: '-----BEGIN RSA PRIVATE KEY-----\ntruncated-secret' }],
+  } }).seq;
+  db.db.exec('CREATE TABLE runner_runs (id TEXT, channel TEXT, agent_id TEXT, reply_seq INTEGER, output_json TEXT)');
+  const chunks = [
+    { stream: 'stdout', text: 'start ' + key.slice(0, 6) },
+    { stream: 'stderr', text: 'unrelated warning' },
+    { stream: 'stdout', text: key.slice(6, 22) },
+    { stream: 'stdout', text: key.slice(22) + ' end' },
+  ];
+  db.db.prepare('INSERT INTO runner_runs VALUES(?,?,?,?,?)').run('one', 'lab', 'writer', seq, JSON.stringify({ chunks }));
+  const query = 'channel=lab&tools=1&format=';
+  const original = db.db.prepare('SELECT * FROM messages WHERE seq=?').get(seq);
+  const markers = [];
+  for (const format of ['json', 'md']) {
+    const text = await (await get(query + format)).text();
+    for (const item of ['sk-proj', 'SSSSSS', 'YYYYYY', 'XXXXXX', hubToken, secret, 'do not print this', 'synthetic-material',
+      'database-pass', 'internal comment', 'cli-sensitive-value', 'url-secret', 'encoded-secret', 'authorization-value',
+      'quoted value', 'truncated-secret']) assert.equal(text.includes(item), false, item);
+    assert.match(text, /Keep this ordinary token count and task-long-enough-to-look-like-a-key/);
+    assert.match(text, /unrelated warning/);
+    if (format === 'json') {
+      const data = JSON.parse(text);
+      assert.equal(data.redaction.enabled, true);
+      assert.equal(data.redaction.policy, 'agent-hub/redaction/v1');
+      assert.equal(data.redaction.categories.private_key, 2);
+      assert.equal(data.redaction.replacements, Object.values(data.redaction.categories).reduce((a, b) => a + b, 0));
+      assert.equal(data.redaction.replacements, text.match(/\[REDACTED:/g).length);
+      const m = data.messages[0];
+      assert.equal(m.command_output.length, 4);
+      assert.match(m.command_output[0].text, /^start \[REDACTED:API_KEY:/);
+      assert.equal(m.command_output[2].text, '');
+      assert.equal(m.command_output[3].text, ' end');
+    } else assert.match(text, /## Redaction report[\s\S]*Replacements: \d+/);
+    const ids = [...text.matchAll(/REDACTED:API_KEY:([0-9a-f]{8})/g)].map(m => m[1]);
+    // Markdown renders model information before the body. The repeated key
+    // should be the same in both body occurrences, filename and output.
+    assert.equal(ids.length, 5);
+    assert.equal(ids.filter(x => x === ids[1]).length, 4);
+    markers.push(ids[1]);
+  }
+  assert.notEqual(markers[0], markers[1]);
+  const raw = await (await get(query + 'json&redact=0')).json();
+  assert.equal(raw.messages[0].body, body);
+  assert.equal(raw.redaction.enabled, false);
+  assert.equal(raw.redaction.replacements, 0);
+  assert.deepEqual(db.db.prepare('SELECT * FROM messages WHERE seq=?').get(seq), original);
+});
+
+test('participant aliases, email and path filters work independently of credential masking', async t => {
+  const { db, get } = await transcriptRoom(t);
+  const body = 'Ask @bob and @BOB. Email sam@example.org. See "/Users/Sam/Work Files/data.csv" or C:\\Users\\Sam\\test.txt and ~/demo. https://example.org/home/demo password=keepme';
+  db.postMessage({ channel: 'lab', sender: 'alice', body });
+  db.postMessage({ channel: 'lab', sender: 'bob', body: 'Thanks @alice' });
+  const query = 'channel=lab&format=json&redact=0';
+  const result = await (await get(query + '&emails=1')).json();
+  assert.equal(result.messages[0].body.includes('sam@example.org'), false);
+  assert.match(result.messages[0].body, /@bob.*\/Users\/Sam/);
+  const url = query + '&paths=1&emails=1&anonymise=1';
+  for (const format of ['md', 'json']) {
+    const response = await get(url.replace('format=json', 'format=' + format));
+    assert.doesNotMatch(response.headers.get('content-disposition'), /lab/);
+    const text = await response.text();
+    assert.doesNotMatch(text, /alice|bob|sam@|Work Files|data.csv|Users|test.txt|~\/demo/i);
+    assert.match(text, /@participant-2 and @participant-2/);
+    assert.match(text, /https:\/\/example.org\/home\/demo password=keepme/);
+    if (format === 'json') {
+      const data = JSON.parse(text);
+      assert.deepEqual(data.messages.map(m => m.sender), data.participants.map(p => p.id));
+      assert.equal(data.redaction.categories.path, 3);
+      assert.equal(data.redaction.categories.email, 1);
+    }
+  }
+  assert.equal((await get(query + '&redact=1')).status, 400);
+  assert.equal((await get(query + '&paths=maybe')).status, 400);
+});

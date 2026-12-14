@@ -8711,9 +8711,17 @@ function openTranscriptDialog(channel, ch) {
     ...(!isTeammateSession() ? [['tools', 'Tool activity and command output', false]] : []),
     ['usage', 'Token usage and costs', false],
   ];
+  const privacy = [
+    ['redact', 'Redact recognised credentials', true],
+    ['anonymise', 'Anonymise participants and @mentions', false],
+    ['paths', 'Redact local file paths', false],
+    ['emails', 'Redact email addresses', false],
+  ];
+  const checkboxes = items => items.map(([key, label, checked]) =>
+    `<label class="check-row"><input type="checkbox" name="${key}" ${checked ? 'checked' : ''}> ${label}</label>`).join('');
   const url = (form, format) => {
     const params = new URLSearchParams({ channel, workspace_id: workspace, format });
-    for (const [key] of fields) params.set(key, form.elements.namedItem(key).checked ? '1' : '0');
+    for (const [key] of [...fields, ...privacy]) params.set(key, form.elements.namedItem(key).checked ? '1' : '0');
     return '/api/transcript?' + params;
   };
   const form = openTurnActionDialog({
@@ -8725,10 +8733,9 @@ function openTranscriptDialog(channel, ch) {
         <label class="check-row"><input type="radio" name="format" value="md" checked> Markdown (.md)</label>
         <label class="check-row"><input type="radio" name="format" value="json"> JSON (.json)</label>
       </fieldset>
-      <fieldset><legend>Include</legend>
-        ${fields.map(([key, label, checked]) => `<label class="check-row"><input type="checkbox" name="${key}" ${checked ? 'checked' : ''}> ${label}</label>`).join('')}
-      </fieldset>
-      <div class="modal-desc hidden" data-output-warning>Saved tool output may contain sensitive information. Review it before sharing.</div>
+      <fieldset><legend>Include</legend>${checkboxes(fields)}</fieldset>
+      <fieldset><legend>Privacy</legend>${checkboxes(privacy)}</fieldset>
+      <div class="modal-desc" data-privacy-note role="note">Redaction can miss secrets. Review the file before sharing.</div>
       <div class="form-actions">
         <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Cancel</button>
         <button type="submit" class="btn-primary btn-sm" disabled>Export transcript</button>
@@ -8760,7 +8767,14 @@ function openTranscriptDialog(channel, ch) {
     }
   }
   on(form.elements.namedItem('system'), 'change', preview);
-  on(form.elements.namedItem('tools'), 'change', e => setHidden(form.querySelector('[data-output-warning]'), !e.target.checked));
+  on(form, 'change', () => {
+    const note = form.querySelector('[data-privacy-note]');
+    const disabled = !form.elements.namedItem('redact').checked;
+    const tools = form.elements.namedItem('tools')?.checked;
+    note.classList.toggle('privacy-warning', disabled || Boolean(tools));
+    setText(note, (disabled ? 'Credential redaction is off.' : 'Redaction can miss secrets.') +
+      (tools ? ' Tool output can contain sensitive data.' : '') + ' Review the file before sharing.');
+  });
   preview();
 }
 

@@ -2,16 +2,18 @@ import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { setImmediate } from 'node:timers/promises';
 import { blindVisibleSql, statusError } from './db.mjs';
+import { transcriptPrivacy } from './transcript-privacy.mjs';
 
+const privacyDefaults = { redact: true, anonymise: false, paths: false, emails: false };
 const defaults = { timestamps: true, replies: true, system: true, attachments: true, tools: false, usage: false };
 
 function options(sp) {
   for (const key of sp.keys()) {
-    if (!['channel', 'workspace_id', 'format', ...Object.keys(defaults)].includes(key) || sp.getAll(key).length !== 1) {
+    if (!['channel', 'workspace_id', 'format', ...Object.keys(defaults), ...Object.keys(privacyDefaults)].includes(key) || sp.getAll(key).length !== 1) {
       throw statusError(400, 'Invalid transcript parameters');
     }
   }
-  const includes = { ...defaults };
+  const includes = { ...defaults, ...privacyDefaults };
   for (const key of Object.keys(includes)) {
     if (!sp.has(key)) continue;
     if (!['0', '1'].includes(sp.get(key))) throw statusError(400, 'Invalid transcript option');
@@ -63,7 +65,7 @@ function message(row, includes, outputFor) {
       if (data?.output_json) {
         const output = parse(data.output_json);
         record.command_output = array(output.chunks).filter(c => str(c?.text)).map(c => ({
-          tool: str(c.tool), stream: str(c.stream), text: c.text, timestamp: includes.timestamps ? str(c.at) : undefined,
+          id: str(c.id), tool: str(c.tool), stream: str(c.stream), text: c.text, timestamp: includes.timestamps ? str(c.at) : undefined,
         }));
         record.output_truncated = Boolean(output.truncated);
       }
@@ -130,23 +132,33 @@ function markdown(m) {
   return text;
 }
 
-async function* render(header, rows, outputFor, json) {
+function markdownReport(report) {
+  const enabled = ['anonymise', 'paths', 'emails'].filter(k => report[k]).join(', ') || 'none';
+  const counts = Object.entries(report.categories).map(([name, count]) => '- ' + name + ': ' + count);
+  return [
+    '', '## Redaction report', '',
+    'Policy: ' + report.policy, 'Credential redaction: ' + (report.enabled ? 'on' : 'off'),
+    'Additional filters: ' + enabled, 'Replacements: ' + report.replacements, '', ...counts, '',
+  ].join('\n');
+}
+
+async function* render(header, rows, outputFor, json, privacy) {
   yield json ? JSON.stringify(header).slice(0, -1) + ',"messages":[\n' : markdownHeader(header);
   let count = 0;
   for (const row of rows) {
-    const m = message(row, header.includes, outputFor);
+    const m = privacy.message(message(row, header.includes, outputFor));
     yield json ? (count ? ',\n' : '') + JSON.stringify(m) : markdown(m);
     if (++count % 64 === 0) await setImmediate();
   }
   if (count !== header.message_count) throw new Error('Incomplete transcript');
-  if (json) yield '\n]}\n';
+  yield json ? '\n],"redaction":' + JSON.stringify(privacy.report) + '}\n' : markdownReport(privacy.report);
 }
 
 export async function exportTranscript(db, c, headers) {
   const { sp, boundAgent, res } = c;
   const channel = sp.get('channel');
   const format = sp.get('format') ?? 'md';
-  const includes = options(sp);
+  const { redact, anonymise, paths, emails, ...includes } = options(sp);
   if (!/^[a-z0-9_-]{1,64}$/.test(channel || '') || channel === 'all' || !['md', 'json', 'preview'].includes(format)) {
     throw statusError(400, 'Choose one channel and a valid transcript format');
   }
@@ -189,13 +201,16 @@ export async function exportTranscript(db, c, headers) {
       WHERE ${where} ORDER BY m.seq`);
     const outputFor = includes.tools && reader.prepare("SELECT 1 FROM pragma_table_info('runner_runs') WHERE name='output_json'").get()
       ? reader.prepare('SELECT output_json FROM runner_runs WHERE id=? AND reply_seq=? AND channel=? AND agent_id=?') : null;
+    const privacy = transcriptPrivacy({ redact, anonymise, paths, emails }, header.participants);
+    privacy.header(header);
+    const filename = header.channel === channel && !anonymise ? channel : 'transcript';
     const json = format === 'json';
     const stamp = header.exported_at.replace(/[-:]/g, '').slice(0, 15);
     res.writeHead(200, { ...headers, 'Cache-Control': 'no-store',
       'Content-Type': (json ? 'application/json' : 'text/markdown') + '; charset=utf-8',
-      'Content-Disposition': `attachment; filename="agent-hub-${channel}-${stamp}.${format}"`,
+      'Content-Disposition': `attachment; filename="agent-hub-${filename}-${stamp}.${format}"`,
     });
-    await pipeline(render(header, rows.iterate(params), outputFor, json), res);
+    await pipeline(render(header, rows.iterate(params), outputFor, json, privacy), res);
   } catch (err) {
     if (!res.headersSent) throw err;
     res.destroy();
