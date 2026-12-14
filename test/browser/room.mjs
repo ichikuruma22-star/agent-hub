@@ -384,7 +384,7 @@ async function voicePushToTalk({ page, url, db }) {
 }
 
 async function contextMeter({ page, url, db, broadcast }) {
-  const config = { id: 'writer', provider: 'claude', model: 'opus', enabled: true, approvalMode: 'ask' };
+  const config = { id: 'writer', provider: 'claude', model: 'opus', fallbackModels: ['sonnet'], enabled: true, approvalMode: 'ask' };
   const usage = { contextUsed: 223458, contextWindow: 1000000, contextWindowSource: 'provider' };
   const run = { run_id: 'r1', agent: 'writer', channel: 'general', model: 'opus', provider: 'claude', status: 'running', started_at: new Date().toISOString() };
   let busy = true;
@@ -397,7 +397,14 @@ async function contextMeter({ page, url, db, broadcast }) {
   await page.route('**/api/runner/**', route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/runner/agents/writer/compact') compactions.push(route.request().postDataJSON());
-    const agents = [{ config, state: { status: busy ? 'running' : 'idle', session_id: 'test' } }];
+    if (path.endsWith('/agents/writer') && route.request().method() === 'PATCH') {
+      Object.assign(config, route.request().postDataJSON());
+      return route.fulfill({ json: { agent: { config, state: { status: 'idle' } } } });
+    }
+    const agents = [
+      { config, state: { status: busy ? 'running' : 'idle', session_id: 'test' } },
+      { config: { ...config, id: 'editor' }, state: { status: 'idle' } },
+    ];
     const estimate = { ...usage, contextWindow: 200000, contextWindowSource: 'estimate', contextPct: 100 };
     const runs = busy && path.endsWith('/live') ? [{ ...run, usage_live: estimate }] : [];
     return route.fulfill({ json: { ok: true, agents, runs, approvals: [], providers: [] } });
@@ -416,12 +423,27 @@ async function contextMeter({ page, url, db, broadcast }) {
   busy = false;
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.reload();
+  await meter.waitFor();
+  // Native selects can keep focus after committing a choice.
+  const runner = page.locator('#kitchenChefSelect');
+  await runner.focus();
+  await runner.selectOption('editor');
+  await page.locator('#kitchenBar [data-inspect-agent="editor"]').first().waitFor();
+  assert.equal(await meter.count(), 0);
+  assert.ok(await runner.evaluate(el => el === document.activeElement));
+  await runner.selectOption('writer');
+  await meter.waitFor();
   await meter.click();
   assert.match(await dialog.innerText(), /Last turn/);
   assert.deepEqual(compactions, []);
   await dialog.getByRole('button', { name: 'Compact session' }).click();
   await dialog.waitFor({ state: 'hidden' });
   assert.deepEqual(compactions, [{ channel: 'general' }]);
+  const model = page.locator('[data-kitchen-field="model"]');
+  await model.focus();
+  await model.selectOption('sonnet');
+  await meter.waitFor({ state: 'detached' });
+  assert.ok(await model.evaluate(el => el === document.activeElement));
 }
 
 for (const engine of [chromium, webkit]) {

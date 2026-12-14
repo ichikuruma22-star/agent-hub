@@ -5651,7 +5651,7 @@ function openContextDetails(id) {
   });
 }
 
-function renderKitchenBarUI() {
+function renderKitchenBarUI(committedSelect = null) {
   const wrap = $('kitchenBar');
   if (!wrap) return;
   const snap = runnerSnapshot();
@@ -5675,11 +5675,19 @@ function renderKitchenBarUI() {
   });
   if (!html) { wrap.classList.add('hidden'); lastHtmlCache.set(wrap, ''); return; }
   wrap.classList.remove('hidden');
-  if (html !== lastHtmlCache.get(wrap) && !wrap.contains(document.activeElement)) {
+  // Native selects keep focus after committing. Refresh dependent controls immediately,
+  // while leaving unrelated focus and open pickers alone on background updates.
+  const restore = committedSelect && committedSelect === document.activeElement;
+  if (html !== lastHtmlCache.get(wrap) && (restore || !wrap.contains(document.activeElement))) {
     const expandedFor = wrap.querySelector('.kitchen-options[open]')?.closest('[data-active-chef]')?.dataset.activeChef;
     wrap.innerHTML = html;
     const options = wrap.querySelector('.kitchen-options');
     if (options && expandedFor && expandedFor === chef?.config.id) options.open = true;
+    if (restore) {
+      const field = committedSelect.dataset.kitchenField;
+      const selector = field ? `[data-kitchen-field="${CSS.escape(field)}"]` : '[data-kitchen-select]';
+      wrap.querySelector(selector)?.focus({ preventScroll: true });
+    }
     lastHtmlCache.set(wrap, html);
   }
 }
@@ -9655,7 +9663,7 @@ function bindEvents() {
   });
 
   // Inline Composer Kitchen Bar
-  const repaintKitchenBar = () => { resetHtmlCache('kitchenBar'); renderKitchenBarUI(); };
+  const repaintKitchenBar = (select = null) => { resetHtmlCache('kitchenBar'); renderKitchenBarUI(select); };
   on('kitchenBar', 'change', async (e) => {
     const wtSel = e.target.closest('[data-channel-worktree-select]');
     if (wtSel) {
@@ -9678,7 +9686,7 @@ function bindEvents() {
       return;
     }
     const selChef = e.target.closest('[data-kitchen-select]');
-    if (selChef) { state.selectedChefId = selChef.value; return repaintKitchenBar(); }
+    if (selChef) { state.selectedChefId = selChef.value; return repaintKitchenBar(selChef); }
     const fieldSel = e.target.closest('[data-kitchen-field]');
     if (!fieldSel) return;
     const { chefId, kitchenField: field } = fieldSel.dataset;
@@ -9689,7 +9697,7 @@ function bindEvents() {
       return openAgentsModal(chefId);
     }
     await withToast(async () => { await patchManagedAgent(chefId, { [field]: val }); showToast(`@${chefId} · ${field} updated`, 'success', 2200); });
-    repaintKitchenBar();
+    repaintKitchenBar(fieldSel);
   });
   delegate('kitchenBar', {
     '[data-dismiss-kitchen-discovery]': () => { lsSet('ahub_kitchen_discovery_dismissed', '1'); repaintKitchenBar(); },
