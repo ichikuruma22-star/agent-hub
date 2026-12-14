@@ -1299,8 +1299,19 @@ export function renderMessageHtml(
   }
 
   const hideHead = grouped && !m.subject && !kindBadge && !chBadge && !pinnedBadge && !deliveryBadge && !compareBadge && !m.ack_required && !m.edited_at;
+  const msgMeta = m.meta || {};
+  const msgCpRef = String(msgMeta.checkpoint_before || msgMeta.checkpoint_after || '');
+  const isAiMsg = m.sender && m.sender !== 'system' && m.sender !== state.publicConfig.defaultHuman && !isBlindSealedReply;
+  const undoQuickBtn = isAiMsg && (msgCpRef || Number(msgMeta.diff_files || 0) > 0)
+    ? actBtn(`data-rewind-seq="${m.seq}" data-checkpoint-ref="${escHtml(msgCpRef)}"`, 'Undo file changes or rewind back to before this reply', `${iconSvg('rewind')} Undo`, 'msg-act-undo')
+    : '';
+  const handoffQuickBtn = isAiMsg
+    ? actBtn(`data-quick-handoff-seq="${m.seq}" data-quick-handoff-sender="${escHtml(m.sender)}" data-quick-handoff-ch="${escHtml(m.channel)}"`, 'Hand off this work to another AI', 'Hand off', 'msg-act-handoff')
+    : '';
   const feedActions = [
     wakeActionBtnsHtml,
+    undoQuickBtn,
+    handoffQuickBtn,
     ...QUICK_REACTIONS.slice(0, 3).map((rx) => actBtn(`data-react-seq="${m.seq}" data-reaction="${rx}"`, `React: ${rx}`, rx)),
     readAloudBtn,
     actBtn(`data-reply-seq="${m.seq}" data-reply-sender="${escHtml(m.sender)}"`, 'Reply', iconSvg('reply')),
@@ -3658,6 +3669,142 @@ export function stripMarkdownForSpeech(body) {
     .replace(/\s+/g, ' ')
     .trim();
   return text.length > MAX_SPEECH_CHARS ? text.slice(0, MAX_SPEECH_CHARS).trimEnd() : text;
+}
+
+export function formatBytesCompact(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '0 B';
+  if (n >= 1024 ** 3) return `${(n / (1024 ** 3)).toFixed(2)} GiB`;
+  if (n >= 1024 ** 2) return `${Math.round(n / (1024 ** 2))} MiB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KiB`;
+  return `${Math.round(n)} B`;
+}
+
+export function formatSignedBytesDelta(delta) {
+  const n = Number(delta);
+  if (!Number.isFinite(n) || n === 0) return '0 MiB';
+  const sign = n > 0 ? '+' : '-';
+  return `${sign}${formatBytesCompact(Math.abs(n))}`;
+}
+
+export function renderRamGuardBody(snap, lastFree = null) {
+  if (!snap || typeof snap !== 'object') {
+    return '<p class="panel-sub">Memory telemetry is loading…</p>';
+  }
+  const lvl = String(snap.level || 'healthy');
+  const pct = Number(snap.effective_pct || 0);
+  const phys = snap.host?.physical;
+  const commit = snap.host?.commit;
+  const cgroup = snap.host?.cgroup;
+  const hub = snap.hub || {};
+  const browser = snap.browser || {};
+  const sessions = Array.isArray(snap.sessions) ? snap.sessions : [];
+  const policy = snap.policy || {};
+  const actions = Array.isArray(snap.recent_actions) ? snap.recent_actions : [];
+
+  const levelLabel = lvl === 'critical' ? 'Critical' : lvl === 'high' ? 'High pressure' : lvl === 'elevated' ? 'Elevated' : 'Healthy';
+  const metricCard = (title, value, sub, badgeCls = '') =>
+    `<div class="ram-stat-card${badgeCls ? ` is-${escHtml(badgeCls)}` : ''}">
+      <div class="ram-stat-label">${escHtml(title)}</div>
+      <div class="ram-stat-val">${escHtml(value)}</div>
+      <div class="ram-stat-sub">${escHtml(sub)}</div>
+    </div>`;
+
+  const cards = [
+    metricCard(
+      'Host Physical RAM',
+      phys ? `${phys.used_pct}% used` : 'n/a',
+      phys ? `${formatBytesCompact(phys.available_bytes)} free of ${formatBytesCompact(phys.total_bytes)}` : 'Unavailable',
+      phys && phys.used_pct >= 90 ? 'crit' : phys && phys.used_pct >= 80 ? 'warn' : '',
+    ),
+    commit
+      ? metricCard(
+          commit.enforced ? 'Windows Commit' : 'Commit Accounting',
+          `${commit.used_pct}% used`,
+          `${formatBytesCompact(commit.available_bytes)} free of ${formatBytesCompact(commit.total_bytes)}`,
+          commit.enforced && commit.used_pct >= 90 ? 'crit' : commit.enforced && commit.used_pct >= 80 ? 'warn' : '',
+        )
+      : cgroup
+        ? metricCard(
+            `Container Limit (${cgroup.version})`,
+            `${cgroup.used_pct}% used`,
+            `${formatBytesCompact(cgroup.available_bytes)} free of ${formatBytesCompact(cgroup.limit_bytes)}`,
+            cgroup.used_pct >= 90 ? 'crit' : cgroup.used_pct >= 80 ? 'warn' : '',
+          )
+        : metricCard('Pressure Status', `${pct}% (${levelLabel})`, `Driver: ${snap.driver || 'physical'}`, lvl === 'critical' || lvl === 'high' ? 'crit' : lvl === 'elevated' ? 'warn' : ''),
+    metricCard(
+      'Agent Hub Server',
+      formatBytesCompact(hub.rss_bytes || 0),
+      `Heap ${formatBytesCompact(hub.heap_used_bytes || 0)} · PID ${hub.pid || '—'}`,
+    ),
+    metricCard(
+      'Managed Agents & Browser',
+      formatBytesCompact((snap.totals?.managed_rss_bytes || 0) + (browser.rss_bytes || 0)),
+      `${snap.totals?.managed_sessions || 0} session${(snap.totals?.managed_sessions || 0) === 1 ? '' : 's'} (${snap.totals?.hibernatable_sessions || 0} idle) · Browser ${browser.running ? (browser.busy ? 'busy' : 'idle') : 'off'}`,
+    ),
+  ].join('');
+
+  const policyBanner = policy.memory_paused
+    ? `<div class="ram-policy-banner is-crit">RAM Critical (${pct}%): new dispatches paused automatically until memory drops below 90%. Active turns stay protected.</div>`
+    : policy.concurrency_cap
+      ? `<div class="ram-policy-banner is-warn">RAM High (${pct}%): queued turns are serialized to ${policy.concurrency_cap} at a time to prevent crashes.</div>`
+      : '';
+
+  const freeBanner = lastFree
+    ? `<div class="ram-free-banner">
+        <strong>Last cleanup:</strong> ${escHtml(lastFree.actions?.length ? lastFree.actions.join(' · ') : 'Everything already slim')}
+        <span class="mono-meta"> · Agents ${escHtml(formatSignedBytesDelta(lastFree.delta?.managed_rss_delta_bytes || 0))} · Browser ${escHtml(formatSignedBytesDelta(lastFree.delta?.browser_rss_delta_bytes || 0))}${lastFree.delta?.physical_available_delta_bytes != null ? ` · Host free ${escHtml(formatSignedBytesDelta(lastFree.delta.physical_available_delta_bytes))}` : ''}</span>
+      </div>`
+    : '';
+
+  const sessionRows = sessions.length
+    ? `<div class="ram-section">
+        <h3>Warm Agent Process Trees (${sessions.length})</h3>
+        <div class="ram-session-list">
+          ${sessions.map((s) => {
+            const stateBadge = s.busy
+              ? '<span class="ram-badge is-active">Active (protected)</span>'
+              : s.hibernatable
+                ? `<span class="ram-badge is-idle">Idle ${Math.round((s.idle_ms || 0) / 1000)}s · resumes cleanly</span>`
+                : '<span class="ram-badge">Keep warm</span>';
+            const memTxt = s.rss_bytes > 0
+              ? `${formatBytesCompact(s.rss_bytes)}${s.private_bytes && s.private_bytes !== s.rss_bytes ? ` (priv ${formatBytesCompact(s.private_bytes)})` : ''}`
+              : 'resident';
+            return `<div class="ram-session-row">
+              <div class="ram-session-main">
+                <strong>@${escHtml(s.agent_id)}</strong>
+                <span class="mono-meta">#${escHtml(s.channel)} · ${escHtml(s.provider)}${s.process_count ? ` · ${s.process_count} proc${s.process_count === 1 ? '' : 's'}` : ''}</span>
+              </div>
+              <div class="ram-session-meta">
+                <span class="mono-meta">${escHtml(memTxt)}</span>
+                ${stateBadge}
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>`
+    : '<div class="ram-section"><p class="panel-sub">No warm background agent processes right now — sessions spin up on demand and resume saved context automatically.</p></div>';
+
+  const actionsHtml = actions.length
+    ? `<div class="ram-section">
+        <h3>Recent RAM Guard Activity</h3>
+        <ul class="ram-action-log">
+          ${actions.slice(0, 6).map((a) => `<li><span class="mono-meta">${escHtml(formatRelativeTime(a.ts))}</span> ${escHtml(a.detail)}</li>`).join('')}
+        </ul>
+      </div>`
+    : '';
+
+  const warningsHtml = Array.isArray(snap.warnings) && snap.warnings.length
+    ? `<p class="ram-warnings mono-meta">${escHtml(snap.warnings.join(' · '))}</p>`
+    : '';
+
+  return `<div class="ram-summary-head">
+      <span class="ram-level-pill is-${escHtml(lvl)}">${escHtml(levelLabel)} · ${pct}%</span>
+      <span class="mono-meta">Auto-hibernated: ${Number(policy.auto_hibernated_total || 0)} · Browser cleanups: ${Number(policy.auto_browser_closed_total || 0)}</span>
+    </div>
+    ${policyBanner}${freeBanner}
+    <div class="ram-stats-grid">${cards}</div>
+    ${sessionRows}${actionsHtml}${warningsHtml}`;
 }
 
 export function findThreadMatches(messages, query) {

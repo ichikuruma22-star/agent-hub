@@ -27,7 +27,8 @@ export const SLASH_COMMANDS = [
   cmd('automations', '', 'Open Routines, Cron Inbox & Skills', 'zd'),
   cmd('skills', '', 'Browse and manage reusable /skills', 'zd'),
   cmd('new', '[@agent]', 'Start a fresh native session for the runner'),
-  cmd('stop', '[@agent]', 'Interrupt a running agent'),
+  cmd('stop', '[@agent|all]', 'Interrupt a running agent (or /stop all to stop everyone)'),
+  cmd('ram', '', 'Open RAM Guard memory inspector & 1-click Free RAM', 'z'),
   cmd('inspect', '[@agent]', 'Open the Runner Inspector drawer', 'd'),
   cmd('board', '', 'Open the Command Board view', 'zd'),
   cmd('secrets', '', 'Open the Shared Secrets Vault in Ledger', 'zd'),
@@ -152,6 +153,9 @@ export function parseSlashCommand(rawInput, { defaultAgentId = null, managedIds 
     return { command, compare: true, blind, agentId: null, agents, value: prompt, args: rawArgs };
   }
 
+  if (command === 'stop' && tokens[0]?.toLowerCase() === 'all') {
+    return { command: 'stop', all: true, agentId: null, value: 'all', args: rawArgs };
+  }
   const explicit = tokens[0]?.startsWith('@');
   const agentId = explicit ? tokens[0].slice(1).toLowerCase() : (defaultAgentId || managedIds[0] || null);
   const restJoined = (explicit ? tokens.slice(1) : tokens).join(' ');

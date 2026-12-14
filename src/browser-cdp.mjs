@@ -738,5 +738,13 @@ export function createBrowserCdpManager({
     try { return await closingPromise; } finally { closingPromise = null; }
   }
 
-  return { status, open, snapshot, inspectAt, click, type, screenshot, console: consoleLogs, close };
+  const getPid = () => (child && child.exitCode === null && child.signalCode === null && Number.isInteger(child.pid) ? child.pid : null);
+  const isBusy = () => Boolean(connectPromise || closingPromise || pending.size > 0 || loadWaiters.size > 0);
+  async function closeIfIdle() {
+    if (!isWsOpen() && !getPid()) return { ok: true, closed: false, reason: 'not_running' };
+    if (isBusy()) return { ok: true, closed: false, reason: 'busy' };
+    return close();
+  }
+
+  return { status, open, snapshot, inspectAt, click, type, screenshot, console: consoleLogs, close, getPid, isBusy, closeIfIdle };
 }

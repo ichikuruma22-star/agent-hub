@@ -47,6 +47,7 @@ import {
 } from './mcp-core.mjs';
 import { discoverWorkspaceRepos, initProjectConfig, loadProjectConfig, resolveWorkspaceRepo } from './project-config.mjs';
 import { Keychain, KEY_NAME_RE } from './runners/keychain.mjs';
+import { createRamGuard, normalizeRamMode, RAM_MODES } from './ram-guard.mjs';
 import { prepareHandoff, RunnerManager } from './runners/manager.mjs';
 import { prReviewMessage } from './public/assets/pr-review.js';
 import { ONBOARDING_STARTERS } from './public/assets/starters.js';
@@ -1559,6 +1560,17 @@ function createOwnedHubServer(options, config, roomLock) {
   });
   runtime.autoWake = autoWake;
   if (runner) runner.onAgentDeleted = (id) => autoWake?.onRunnerDeleted?.(id);
+
+  const ramGuard = createRamGuard({
+    runner,
+    db,
+    browserCdp,
+    mode: normalizeRamMode(initialSettings.ramGuardMode, 'balanced'),
+    intervalMs: options.ramGuardIntervalMs ?? 30_000,
+    settleMs: options.ramGuardSettleMs ?? 180,
+    probeImpl: options.ramProbeImpl || null,
+    onUpdate: (snap) => broadcastEvent('ram_update', snap, null, true),
+  });
 
   const readHubMetaJson = (key) => {
     try {
@@ -4140,6 +4152,20 @@ function createOwnedHubServer(options, config, roomLock) {
     'GET /api/usage/windows': withOwner(ownerApi('Viewing live usage windows'), (c) =>
       computeUsageWindowsPayload({ workspaceId: c.sp.get('workspace_id') || null }),
     ),
+    'GET /api/system/ram': withOwner(ownerApi('Viewing RAM Guard telemetry'), async (c) => {
+      const refresh = c.sp.get('refresh') === '1' || c.sp.get('refresh') === 'true';
+      return ramGuard.snapshot({ refresh });
+    }),
+    'POST /api/system/ram/free': withOwner(ownerApi('Freeing idle RAM'), async () => ramGuard.freeNow()),
+    'PATCH /api/system/ram/config': withOwner(ownerApi('Updating RAM Guard settings'), async (c) => {
+      const body = await readJsonBody(c.req);
+      const rawMode = String(body?.mode ?? '').trim().toLowerCase();
+      if (!RAM_MODES.includes(rawMode)) throw new HttpError(400, `mode must be one of: ${RAM_MODES.join(', ')}`);
+      db.updateHubSettings({ ramGuardMode: rawMode });
+      const cfg = ramGuard.setConfig({ mode: rawMode });
+      const snapshot = await ramGuard.snapshot({ refresh: false });
+      return { ok: true, config: cfg, snapshot };
+    }),
     'GET /api/usage': (c) => {
       const runnerAgents = runner ? runner.listAgents() : [];
       const summary = db.getUsageSummary({ workspace_id: c.sp.get('workspace_id') || null, runnerAgents });
@@ -5649,6 +5675,9 @@ function createOwnedHubServer(options, config, roomLock) {
             automationEngine.start();
             void automationEngine?.reload().catch(() => {});
           }
+          if (options.ramGuardAutoStart ?? options.automationsAutoStart !== false) {
+            ramGuard.start();
+          }
           telegramBridge?.start();
           resolve({ host, port: serverPort, url: `http://${host}:${serverPort}` });
         });
@@ -5657,6 +5686,7 @@ function createOwnedHubServer(options, config, roomLock) {
     async close({ removePidFile = false } = {}) {
       hubClosed = true;
       clearInterval(sessionPruneTimer);
+      ramGuard.stop();
       autoWake?.close();
       bridge.stop();
       telegramBridge?.stop();
