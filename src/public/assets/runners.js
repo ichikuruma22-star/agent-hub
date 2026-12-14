@@ -81,7 +81,6 @@ const provider = (id) => rs.info?.providers.find((p) => p.id === id) || null;
 const defaultHuman = () => rs.ctx.state.publicConfig.defaultHuman;
 const knownAgents = () => rs.ctx.state.agents.map((a) => a.id);
 const sortedApprovals = () => [...rs.approvals.values()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-const isNearBottom = (pane, px = 160) => Boolean(pane && pane.scrollHeight - pane.scrollTop - pane.clientHeight < px);
 const inputStateKey = (n) => (n.dataset.denyNote ? `d:${n.dataset.denyNote}` : `q:${n.dataset.qaInput}:${n.dataset.qaQidx}`);
 
 function upsertAgent(saved) {
@@ -398,12 +397,9 @@ export function attachRunnerSSE(es) {
     else rs.approvals.delete(approval.id);
     const run = rs.live.get(approval.run_id);
     if (run) {
-      const pane = $('viewChat');
-      const nearBottom = added && isNearBottom(pane, 200);
       run.approvals = added ? [...(run.approvals || []).filter((a) => a.id !== approval.id), approval] : (run.approvals || []).map((a) => (a.id === approval.id ? approval : a));
       if (added) run.status = 'awaiting_approval';
       patchCard(approval.run_id);
-      if (nearBottom) pane.scrollTop = pane.scrollHeight;
     }
     updateApprovalsPill();
     if (added && document.visibilityState === 'visible') showToast(`@${approval.agent_id} needs approval: ${approval.tool_name}`, 'info', 3200);
@@ -413,7 +409,7 @@ export function attachRunnerSSE(es) {
     run_started({ run }) {
       clearFailedFor(run.agent, run.channel);
       rs.live.set(run.run_id, { ...run, approvals: run.approvals || [], activity: run.activity || [] });
-      renderLiveRuns({ scroll: true });
+      renderLiveRuns();
       notifyRunnerChange();
     },
     run_delta({ run_id, delta }) {
@@ -583,11 +579,10 @@ function replaceCardNode(el, html) {
   return next;
 }
 
-export function renderLiveRuns({ scroll = false } = {}) {
+export function renderLiveRuns() {
   const el = $('liveRuns');
   if (!el) return;
-  const [runs, failed, pane, uiMode] = [visibleRuns(), visibleFailedRuns(), $('viewChat'), rs.ctx?.state?.uiMode || 'full'];
-  const nearBottom = isNearBottom(pane, 160);
+  const [runs, failed, uiMode] = [visibleRuns(), visibleFailedRuns(), rs.ctx?.state?.uiMode || 'full'];
   if (!runs.length && !failed.length) {
     el.replaceChildren();
   } else {
@@ -610,7 +605,6 @@ export function renderLiveRuns({ scroll = false } = {}) {
     desired.forEach(([, node], idx) => { if (el.children[idx] !== node) el.insertBefore(node, el.children[idx] || null); });
   }
   renderRoomIndicators();
-  if (scroll && nearBottom) pane.scrollTop = pane.scrollHeight;
 }
 
 const statusPill = (status) =>
@@ -742,8 +736,6 @@ function patchMarkdownBlocks(container, html) {
 
 function flushStreamFrame() {
   rs.frame = 0;
-  const pane = $('viewChat');
-  const nearBottom = isNearBottom(pane, 160);
   for (const id of rs.dirty) {
     const [run, el] = [rs.live.get(id), document.querySelector(`.run-card[data-run-id="${CSS.escape(id)}"] .run-text`)];
     if (run && el) patchMarkdownBlocks(el, renderMarkdown(run.text || '', knownAgents()));
@@ -755,7 +747,6 @@ function flushStreamFrame() {
     else if (run) patchCard(id);
   }
   rs.dirtyThinking.clear();
-  if (nearBottom && pane) pane.scrollTop = pane.scrollHeight;
 }
 
 function scheduleFlush(set, runId) {

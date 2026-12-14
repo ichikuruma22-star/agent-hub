@@ -52,9 +52,13 @@ async function withRoom(t, engine, check, mode = 'simple') {
   assert.deepEqual(errors, []);
 }
 
-// Let resize observers and their scheduled scroll adjustments finish.
 async function resize(page, height) {
   await page.setViewportSize({ width: 320, height });
+  await settleLayout(page);
+}
+
+// Let resize observers and their scheduled scroll adjustments finish.
+async function settleLayout(page) {
   await page.evaluate(() => new Promise((done) => {
     requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)));
   }));
@@ -97,12 +101,66 @@ async function firstMessage({ page, url, post }) {
   await pane.evaluate(el => { el.scrollTop = 27; });
   await page.waitForFunction(() => document.getElementById('viewChat').scrollTop === 27);
   await resize(page, 530);
+  assert.equal(await pane.evaluate(el => el.scrollTop), 27);
   await resize(page, 274);
+  assert.equal(await pane.evaluate(el => el.scrollTop), 27);
   await send(10);
   await jump.waitFor();
   assert.equal(await pane.evaluate(el => el.scrollTop), 27);
   await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await jump.waitFor({ state: 'hidden' });
+  await atLatest(page);
+}
+
+async function feedGrowth({ page, url, db, post, broadcast }) {
+  const pane = page.locator('#viewChat');
+  const list = page.locator('#messageList');
+  const body = 'An update with enough text to wrap on a narrow screen. '.repeat(5);
+  for (let i = 1; i <= 70; i++) {
+    db.postMessage({ sender: i % 2 ? 'writer' : 'editor', channel: 'general', body: `Post ${i}: ${body}` });
+  }
+  await post('/api/onboarding/dismiss', {});
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+  await list.getByText('Post 70:').waitFor();
+  await atLatest(page);
+  await resize(page, 530);
+  await atLatest(page);
+
+  // Loading a page of history should preserve the visible text, including a partial scroll.
+  await pane.evaluate(el => { el.scrollTop = 13; });
+  const first = list.getByText('Post 11:');
+  const top = await first.evaluate(el => el.getBoundingClientRect().top);
+  await page.locator('#loadOlderBtn').click();
+  await list.getByText('Post 1:').waitFor();
+  assert.ok(Math.abs(await first.evaluate(el => el.getBoundingClientRect().top) - top) < 2);
+
+  // Stop following even within a single row of the end.
+  const scrollBack = () => pane.evaluate(el => { el.scrollTop -= 48; return el.scrollTop; });
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const reading = await scrollBack();
+  await post('/api/messages', { sender: 'editor', channel: 'general', wake: false, body: 'A new post' });
+  await page.locator('#jumpBottomBtn').waitFor();
+  assert.equal(await pane.evaluate(el => el.scrollTop), reading);
+  await page.locator('#jumpBottomBtn').click();
+  await atLatest(page);
+
+  const run = { run_id: 'live', agent: 'writer', channel: 'general', status: 'running', started_at: new Date().toISOString() };
+  const stream = async label => {
+    broadcast('run_delta', { run_id: run.run_id, delta: `${label} ${body}\n\n` });
+    await page.locator('#liveRuns .run-text').getByText(label).waitFor();
+  };
+  broadcast('run_started', { run });
+  await stream('First chunk');
+  await atLatest(page);
+
+  const midway = await scrollBack();
+  await stream('Second chunk');
+  await settleLayout(page);
+  assert.equal(await pane.evaluate(el => el.scrollTop), midway);
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await stream('Third chunk');
   await atLatest(page);
 }
 
@@ -451,6 +509,7 @@ for (const engine of [chromium, webkit]) {
   test(`${engine.name()} • keep routine drafts and history within each project`, { timeout: 35_000 },
     t => withRoom(t, engine, switchProjects, 'full'));
   test(`${engine.name()} • follow new posts until the reader scrolls back`, t => withRoom(t, engine, firstMessage));
+  test(`${engine.name()} • follow reflow and live replies without losing a history position`, t => withRoom(t, engine, feedGrowth));
   test(`${engine.name()} • address same-name agents and compare on a short screen`, t => withRoom(t, engine, compare));
   test(`${engine.name()} • push-to-talk voice drain, vocab aliases, discard, off-button release & loop guard`, { timeout: 35_000 },
     t => withRoom(t, engine, voicePushToTalk, 'full'));
