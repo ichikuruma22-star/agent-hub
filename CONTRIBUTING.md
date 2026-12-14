@@ -43,6 +43,12 @@ The check covers the app, scripts, tests, site and desktop and mobile welcome sc
 
 Full runs also include Rust tests and Clippy, plus Node 24 coverage on Linux. The summary counts only source files loaded by the tests. Download `node-coverage` for the per-file LCOV report.
 
+## Checking download links
+
+Run `npm run check:repo` to check that the desktop installers, checksums, release links and Docker examples agree on a version. This check works offline, including while the next version is being built.
+
+Once GitHub has published the release and uploaded the installers, run `npm run check:repo -- --published`. It checks the local site against the latest public GitHub release and its uploaded assets. Keep the previous links live until the new files are available.
+
 ## Pull Request Checklist
 
 - [ ] `npm test` passes cleanly with zero warnings.
