@@ -5,7 +5,7 @@
  *   2. Verifies README.md internal #anchor links resolve to real headings.
  *   3. Verifies zero inline style= or on*= attributes in HTML shells (strict CSP).
  *   4. Verifies version parity across package.json, src/config.mjs, desktop/, and mobile/.
- *   5. Verifies no private runtime files are tracked or present in the root tree.
+ *   5. Checks the public installer links and Docker examples against the advertised release.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -147,14 +147,64 @@ function checkVersionParity() {
   }
 }
 
+// A release can be staged in package.json while the site still serves the previous build.
+// Keep normal CI offline. After publishing, --published also checks GitHub's actual assets.
+async function checkDownloads() {
+  const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
+  const repo = 'ichikuruma22-star/agent-hub';
+  const releases = `https://github.com/${repo}/releases`;
+  const home = read('docs/index.html');
+  const tag = home.match(/\/releases\/tag\/(v\d+\.\d+\.\d+)"/)?.[1];
+  if (!tag) {
+    errors.push('docs/index.html: missing release tag');
+    return;
+  }
+  const version = tag.slice(1);
+  const links = [...home.matchAll(/href="([^"]+\/releases\/download\/[^"]+)"/g)].map(m => m[1]);
+  const files = ['x64-setup.exe', 'x64_en-US.msi', 'universal.dmg', 'amd64.deb', 'amd64.AppImage']
+    .map(suffix => `Agent.Hub_${version}_${suffix}`).concat('SHA256SUMS.txt');
+  const expected = files.map(file => `${releases}/download/${tag}/${file}`);
+  if (links.length !== expected.length || expected.some(url => !links.includes(url))) {
+    errors.push(`docs/index.html: expected all five ${tag} installers and their checksums exactly once`);
+  }
+  for (const file of ['docs/index.html', 'docs/compare.html', 'README.md', 'README.zh-CN.md']) {
+    const content = read(file);
+    // Only the current announcement and download links matter in the READMEs.
+    const current = file.endsWith('.md')
+      ? content.split(/\r?\n/).filter(line => /\[(?:New in |Download v|[\d.]+ 新功能与下载)/.test(line)).join('\n')
+      : content;
+    const tags = [...current.matchAll(/(?:href="|\]\()([^"\s)]+\/releases\/tag\/[^"\s)]+)/g)]
+      .map(m => m[1]).filter(url => url.includes(`/${repo}/releases/tag/`));
+    if (!tags.length || tags.some(url => url !== `${releases}/tag/${tag}`)) {
+      errors.push(`${file}: expected release link for ${tag}`);
+    }
+  }
+  for (const file of ['docs/replay-demo.js', 'README.md', 'README.zh-CN.md']) {
+    const images = read(file).split(/[\s`'"]+/).filter(word => word.includes(`/${repo}:`));
+    if (!images.length || images.some(image => image !== `ghcr.io/${repo}:${version}`)) {
+      errors.push(`${file}: expected the Docker image for ${version}`);
+    }
+  }
+  if (!process.argv.includes('--published')) return;
+  const response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error(`GitHub release lookup failed (HTTP ${response.status})`);
+  const latest = await response.json();
+  if (latest.tag_name !== tag) errors.push(`Site advertises ${tag}, GitHub publishes ${latest.tag_name}`);
+  const assets = new Set(latest.assets.filter(a => a.state === 'uploaded' && a.size > 0).map(a => a.browser_download_url));
+  for (const url of links) {
+    if (!assets.has(url)) errors.push(`docs/index.html: unavailable in the latest release: ${url}`);
+  }
+}
+
 checkLinksAndAnchors();
 checkHtmlStrictCsp();
 checkCssVariables();
 checkVersionParity();
+await checkDownloads();
 
 if (errors.length) {
   console.error(`Repository integrity check FAILED (${errors.length} issue(s)):`);
   for (const e of errors) console.error(`  - ${e}`);
   process.exit(1);
 }
-console.log('Repository integrity check OK (links, README anchors, strict CSP HTML, CSS tokens, 6-file version parity).');
+console.log('Repository integrity check OK (links, README anchors, strict CSP HTML, CSS tokens, 6-file version parity, downloads).');
