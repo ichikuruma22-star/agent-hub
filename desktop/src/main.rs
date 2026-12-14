@@ -3,6 +3,8 @@
 mod connection_queue;
 mod room;
 mod settings;
+#[cfg(target_os = "macos")]
+mod transcript;
 mod tray;
 
 use connection_queue::{Attempt, ConnectionQueue, Finish};
@@ -676,6 +678,10 @@ fn main() {
                         }
                     });
 
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder.on_download(transcript::handler(current_port.clone()));
+            }
             if sandbox {
                 builder = builder
                     .data_directory(local_data_dir.join("sandbox-webview"))

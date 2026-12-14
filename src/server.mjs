@@ -23,6 +23,7 @@ import {
   normalizeChannel, nowIso, parseAllowedOrigins, resolveDefaultDataDir, roomInstanceId, timingSafeTokenEqual,
 } from './config.mjs';
 import { createRoomStop, removeOwnedPidFile } from './room-stop.mjs';
+import { exportTranscript } from './transcript.mjs';
 import { DEFAULT_FILE_LEASE_TTL_MINUTES, HubDB, extractReplayCsp } from './db.mjs';
 import {
   checkoutBranch, commitChanges, createCheckpoint, createPr, diffCheckpoint, discardFiles,
@@ -4724,6 +4725,8 @@ function createOwnedHubServer(options, config, roomLock) {
       );
       return c.created({ finding, projects: db.listProjects() });
     },
+
+    'GET /api/transcript': c => exportTranscript(db, c, BASE_SECURITY_HEADERS),
 
     'GET /api/export': (c) => {
       const format = (c.sp.get('format') || 'md').toLowerCase();

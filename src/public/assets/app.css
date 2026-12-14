@@ -4916,6 +4916,11 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   max-height: 180px;
   word-break: break-word;
 }
+.transcript-form fieldset { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.transcript-form legend { font-weight: 600; padding: 0 0 8px; }
+.transcript-form .check-row { cursor: pointer; }
+.transcript-form .form-actions { flex-wrap: wrap; }
+.transcript-form [data-output-warning] { color: var(--accent); }
 .turn-action-form { padding-top: 6px; }
 #turnActionDialog:has(.handoff-options, .pr-review-form) { max-width: min(590px, 94vw); }
 .pr-review-items { overflow: auto; max-height: 40vh; }

@@ -23,6 +23,7 @@ export function buildChannelMenuItems(channel, { unread = 0, muted = false, call
     [callbacks.onEditTopic, 'topic', 'Edit topic…', callbacks.onEditTopic],
     [!isGeneral && callbacks.onToggleArchive, archived ? 'unarchive' : 'archive', archived ? 'Unarchive channel' : 'Archive channel…', callbacks.onToggleArchive],
     [callbacks.onCopyName, 'copy-name', `Copy #${(isObj && channel.display_name) || name}`, callbacks.onCopyName],
+    [callbacks.onExport, 'export-transcript', 'Export transcript…', callbacks.onExport],
     [callbacks.onSettings, 'settings', 'Channel settings…', callbacks.onSettings],
   ].filter(([ok]) => ok).map(([, id, label, action]) => ({ id, label, action }));
   if (!isGeneral && callbacks.onDelete) {

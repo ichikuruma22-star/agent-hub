@@ -554,3 +554,141 @@ test('UI rendering: nested sub-threads, Temp/Quiet drawers, Pull-Back banner, me
   const tempMenu = buildChannelMenuItems(channels[2], { callbacks: cbs }).map((i) => i.id);
   assert.deepEqual(tempMenu, ['merge-back', 'promote-main']);
 });
+
+async function transcriptRoom(t) {
+  const dir = tempDir('ahub-transcript-');
+  const token = crypto.randomUUID();
+  const hub = createHubServer({
+    host: '127.0.0.1', port: 0, dataDir: dir, rootDir: dir, homeDir: dir, setupHomeDir: dir,
+    configPath: path.join(dir, 'hub.config.json'), token, seed: false, bridgeEnabled: false,
+    runnersEnabled: false, autoWakeEnabled: false, writePidFile: false, automationsAutoStart: false,
+  });
+  t.after(async () => {
+    await hub.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const { url } = await hub.listen();
+  const login = await fetch(url + '/api/auth/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const get = (query, bearer) => fetch(url + '/api/transcript?' + query, {
+    headers: bearer ? { Authorization: 'Bearer ' + bearer } : { Cookie: cookie },
+  });
+  hub.db.ensureChannel('lab');
+  return { get, db: hub.db };
+}
+
+test('channel transcripts share a complete ordered history, preserve duplicates and filter before counting', async t => {
+  const { db, get } = await transcriptRoom(t);
+  const json = 'channel=lab&format=json';
+  assert.deepEqual((await (await get(json)).json()).messages, []);
+  const empty = await get('channel=lab');
+  assert.match(await empty.text(), /Messages: 0/);
+  const rows = [];
+  for (let i = 0; i < 1005; i++) {
+    const sender = ['human', 'claude', 'codex'][i % 3];
+    rows.push(db.postMessage({ channel: 'lab', sender, body: 'repeat', reply_to: rows[0]?.seq }));
+    if (i === 1) db.postMessage({ channel: 'general', body: 'elsewhere' });
+  }
+  db.ensureChannel('lab-child', '', 'human', { parent_channel: 'lab' });
+  db.postMessage({ channel: 'lab-child', body: 'subchannel' });
+  db.postMessage({ channel: 'lab', body: 'notification', sender: 'system', kind: 'status' });
+  const response = await get(json);
+  assert.match(response.headers.get('content-disposition'), /attachment; filename="agent-hub-lab-.*\.json"/);
+  const data = await response.json();
+  assert.equal(data.schema, 'agent-hub/channel-transcript/v1');
+  assert.equal(data.message_count, 1006);
+  assert.equal(data.participants.length, 4);
+  assert.deepEqual(data.messages.slice(0, -1).map(m => m.seq), rows.map(m => m.seq));
+  assert.equal(data.messages.at(-2).reply_to, rows[0].seq);
+  const md = await (await get('channel=lab&system=0')).text();
+  assert.doesNotMatch(md, /elsewhere|subchannel|notification/);
+  assert.deepEqual([...md.matchAll(/^### #(\d+) /gm)].map(m => +m[1]), rows.map(m => m.seq));
+  assert.deepEqual(await (await get('channel=lab&format=preview&system=0')).json(), { participant_count: 3, message_count: 1005 });
+});
+
+test('transcripts respect scoped access and omit private metadata, deleted text and unavailable reply targets', async t => {
+  const { db, get } = await transcriptRoom(t);
+  const token = db.createParticipantToken({ agent_id: 'reader' }).token;
+  const json = 'channel=lab&format=json';
+  const post = opts => db.postMessage({ channel: 'lab', sender: 'human', ...opts }).seq;
+  const parent = post({ body: 'deleted private' });
+  const hidden = post({ sender: 'hidden', body: 'sealed private' });
+  const body = 'Unicode 🪐\n````\n### #77 · fictional heading\n````';
+  const child = post({ body, reply_to: parent, kind: 'handoff', meta: {
+    model: 'model-a', provider: 'codex', thinking: 'private reasoning', session_id: 'private ID',
+    attachments: [{ filename: 'notes.md', id: 'a1', path: 'private location' }],
+    usage_live: { inputTokens: 123 }, cost_usd: 0.01, run_id: 'run1',
+    timeline: [{ type: 'tool', name: 'check', summary: 'optional summary', input: 'private payload' }],
+  } });
+  post({ sender: 'alex', body: 'another reply', reply_to: hidden, meta: { human_teammate: true } });
+  db.db.prepare("UPDATE messages SET deleted_at='gone' WHERE seq=?").run(parent);
+  db.db.prepare('UPDATE messages SET meta_json=? WHERE seq=?').run('{"blind_sealed":true}', hidden);
+  const scoped = await (await get(json, token)).json();
+  assert.equal(scoped.message_count, 2);
+  assert.deepEqual(scoped.participants, [{ id: 'human', role: 'human' }, { id: 'alex', role: 'human' }]);
+  assert.ok(scoped.messages.every(m => m.reply_unavailable && !m.reply_to));
+  assert.doesNotMatch(JSON.stringify(scoped), /private|optional summary|input_tokens|cost_usd|hidden/);
+  assert.equal(scoped.messages[0].model, 'model-a');
+  assert.equal(scoped.messages[0].attachments[0].filename, 'notes.md');
+  assert.equal(scoped.messages[0].body, body);
+  const markdown = await (await get('channel=lab', token)).text();
+  assert.ok(markdown.includes('`````\n' + body + '\n`````'));
+  assert.doesNotMatch(markdown, /private|optional summary|hidden/);
+  assert.equal((await get(json + '&tools=1', token)).status, 403);
+  db.db.exec('CREATE TABLE runner_runs (id TEXT, channel TEXT, agent_id TEXT, reply_seq INTEGER, output_json TEXT)');
+  const store = db.db.prepare('INSERT INTO runner_runs VALUES(?,?,?,?,?)');
+  const output = text => JSON.stringify({ chunks: [{ text, stream: 'stdout' }], truncated: true });
+  store.run('run1', 'elsewhere', 'human', child, output('wrong room'));
+  store.run('run1', 'lab', 'human', child, output('command text'));
+  const full = await (await get(json + '&tools=1&usage=1&timestamps=0&attachments=0&replies=0')).json();
+  const message = full.messages.find(m => m.seq === child);
+  assert.deepEqual(message.usage, { input_tokens: 123, cost_usd: 0.01 });
+  assert.equal(message.tools[0].summary, 'optional summary');
+  assert.equal(message.command_output[0].text, 'command text');
+  assert.equal(message.output_truncated, true);
+  assert.doesNotMatch(JSON.stringify(message), /private|timestamp|attachments|reply_|wrong room/);
+  db.setChannelMember('lab', 'reader', 'kick');
+  for (const fmt of ['preview', 'md', 'json']) assert.equal((await get('channel=lab&format=' + fmt, token)).status, 403);
+  for (const q of ['channel=all', 'channel=*', 'channel=lab&channel=general', 'channel=lab&limit=1', 'channel=lab&format=csv', '']) {
+    assert.equal((await get(q)).status, 400);
+  }
+  assert.equal((await get(json + '&workspace_id=other')).status, 404);
+});
+
+test('a slow transcript download holds a consistent snapshot without blocking writes', async t => {
+  const { db, get } = await transcriptRoom(t);
+  // Exercise the legacy 50 MiB boundary on demand without making every CI
+  // worker build a very large full-text index.
+  const size = process.env.AGENT_HUB_LARGE_TRANSCRIPT === '1' ? 56 : 6;
+  const n = size * 16;
+  const body = 'a'.repeat(65536);
+  const insert = db.db.prepare("INSERT INTO messages (id,channel,sender,body,created_at) VALUES (?, 'lab','writer',?,?)");
+  db.db.exec('BEGIN');
+  for (let i = 1; i <= n; i++) insert.run('test-' + i, body, new Date().toISOString());
+  db.db.exec('COMMIT');
+  const response = await get('channel=lab&format=json');
+  assert.equal(response.status, 200);
+  db.db.prepare("UPDATE messages SET body='edit' WHERE id=?").run('test-' + n);
+  db.db.prepare("UPDATE messages SET deleted_at='gone' WHERE id=?").run('test-' + (n - 1));
+  db.postMessage({ channel: 'lab', body: 'late arrival' });
+  let bytes = 0, messages = 0, tail = '';
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    const lines = (tail + Buffer.from(chunk).toString()).split('\n');
+    tail = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('{"seq"')) continue;
+      const m = JSON.parse(line.replace(/,$/, ''));
+      assert.equal(m.body.length, body.length);
+      messages++;
+    }
+  }
+  assert.equal(messages, n);
+  assert.ok(bytes > size * 1024 * 1024);
+  const cancelled = await get('channel=lab');
+  await cancelled.body.cancel();
+  const next = await get('channel=lab&format=preview');
+  assert.equal((await next.json()).message_count, n);
+});
