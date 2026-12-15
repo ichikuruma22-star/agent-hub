@@ -56,7 +56,7 @@ const pushMap = (map, key, val) => {
   if (!list) { list = []; map.set(key, list); }
   list.push(val);
 };
-const blindVisibleSql = (a) =>
+export const blindVisibleSql = (a) =>
   `(instr(${a}.meta_json, 'blind_sealed') = 0 OR NOT json_valid(${a}.meta_json) OR COALESCE(json_extract(${a}.meta_json, '$.blind_sealed'), 0) = 0)`;
 const interruptedCaseSql = (a) =>
   `CASE WHEN instr(${a}.meta_json, '"managed"') > 0 AND json_valid(${a}.meta_json)

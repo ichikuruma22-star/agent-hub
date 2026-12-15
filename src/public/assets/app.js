@@ -8801,6 +8801,81 @@ async function downloadAuthenticatedFile(url, fallbackName) {
   });
 }
 
+function openTranscriptDialog(channel, ch) {
+  const workspace = ch.workspace_id || state.workspaceId || 'default';
+  const fields = [
+    ['timestamps', 'Timestamps', true], ['replies', 'Reply references', true],
+    ['system', 'System and status messages', true], ['attachments', 'Attachment references', true],
+    ...(!isTeammateSession() ? [['tools', 'Tool activity and command output', false]] : []),
+    ['usage', 'Token usage and costs', false],
+  ];
+  const privacy = [
+    ['redact', 'Redact recognised credentials', true],
+    ['anonymise', 'Anonymise participants and @mentions', false],
+    ['paths', 'Redact local file paths', false],
+    ['emails', 'Redact email addresses', false],
+  ];
+  const checkboxes = items => items.map(([key, label, checked]) =>
+    `<label class="check-row"><input type="checkbox" name="${key}" ${checked ? 'checked' : ''}> ${label}</label>`).join('');
+  const url = (form, format) => {
+    const params = new URLSearchParams({ channel, workspace_id: workspace, format });
+    for (const [key] of [...fields, ...privacy]) params.set(key, form.elements.namedItem(key).checked ? '1' : '0');
+    return '/api/transcript?' + params;
+  };
+  const form = openTurnActionDialog({
+    title: 'Export transcript',
+    desc: '#' + channelLabel(channel) + ' · Entire channel history',
+    bodyHtml: `<form class="turn-action-form transcript-form">
+      <div class="modal-desc" role="status">Counting messages…</div>
+      <fieldset><legend>Format</legend>
+        <label class="check-row"><input type="radio" name="format" value="md" checked> Markdown (.md)</label>
+        <label class="check-row"><input type="radio" name="format" value="json"> JSON (.json)</label>
+      </fieldset>
+      <fieldset><legend>Include</legend>${checkboxes(fields)}</fieldset>
+      <fieldset><legend>Privacy</legend>${checkboxes(privacy)}</fieldset>
+      <div class="modal-desc" data-privacy-note role="note">Redaction can miss secrets. Review the file before sharing.</div>
+      <div class="form-actions">
+        <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Cancel</button>
+        <button type="submit" class="btn-primary btn-sm" disabled>Export transcript</button>
+      </div>
+    </form>`,
+    onSubmit: f => {
+      if (f.querySelector('[type="submit"]').disabled) return false;
+      // Let the browser stream to disk without buffering a Blob in the renderer.
+      const a = mkEl('a', { href: url(f, f.elements.namedItem('format').value), download: '' });
+      document.body.append(a);
+      a.click();
+      a.remove();
+    },
+  });
+  const submit = form.querySelector('[type="submit"]');
+  const status = form.querySelector('[role="status"]');
+  let request = 0;
+  async function preview() {
+    const version = ++request;
+    submit.disabled = true;
+    setText(status, 'Counting messages…');
+    try {
+      const { message_count: messages, participant_count: people } = await api(url(form, 'preview'));
+      if (version !== request || !form.isConnected) return;
+      setText(status, `${messages.toLocaleString()} message${messages === 1 ? '' : 's'} · ${people.toLocaleString()} participant${people === 1 ? '' : 's'}`);
+      submit.disabled = false;
+    } catch (err) {
+      if (version === request) setText(status, err.message);
+    }
+  }
+  on(form.elements.namedItem('system'), 'change', preview);
+  on(form, 'change', () => {
+    const note = form.querySelector('[data-privacy-note]');
+    const disabled = !form.elements.namedItem('redact').checked;
+    const tools = form.elements.namedItem('tools')?.checked;
+    note.classList.toggle('privacy-warning', disabled || Boolean(tools));
+    setText(note, (disabled ? 'Credential redaction is off.' : 'Redaction can miss secrets.') +
+      (tools ? ' Tool output can contain sensitive data.' : '') + ' Review the file before sharing.');
+  });
+  preview();
+}
+
 function triggerExport(format = 'md') {
   if (format === 'audit-jsonl') return exportAuditLogJsonl();
   const qs = new URLSearchParams({ format, workspace_id: state.workspaceId || 'default' });
@@ -9192,6 +9267,8 @@ function bindEvents() {
       resetHtmlCache('channelList');
     }
   }, true);
+  on(window, 'transcript-saved', () => showToast('Transcript saved to Downloads', 'success'));
+  on(window, 'transcript-failed', () => showToast('Could not save transcript to Downloads', 'error'));
   bindChannelMenu($('channelList'), {
     getChannel: (name) => state.channels.find((c) => c.name === name),
     getUnread: (name) => state.unreadByChannel[name] || 0,
@@ -9239,6 +9316,7 @@ function bindEvents() {
         if (chDlg.name === name && $('channelDialog').open) showChannelConfirm('archive');
       }
     },
+    onExport: openTranscriptDialog,
     onCopyName: (name) => { const lbl = channelLabel(name); copyToClipboard(`#${lbl}`, `Copied #${lbl}`); },
     onSettings: openChannelDialog,
     onDelete: (name) => { openChannelDialog(name); if (chDlg.name === name && $('channelDialog').open) showChannelConfirm('delete'); },

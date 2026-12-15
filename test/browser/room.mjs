@@ -1,7 +1,7 @@
 // Browser-only tests run separately so npm test and the shipped app stay dependency-free.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -549,7 +549,59 @@ async function contextMeter({ page, url, db, broadcast }) {
   assert.equal(await page.locator('.kitchen-session-dot').isVisible(), false);
 }
 
+async function exportTranscript({ page, post, db, url }) {
+  await post('/api/onboarding/dismiss', {});
+  db.postMessage({ sender: 'human', channel: 'general', body: 'unrelated' });
+  db.ensureChannel('review');
+  const first = db.postMessage({ sender: 'human', channel: 'review', body: 'Question' });
+  db.postMessage({ sender: 'writer', channel: 'review', body: 'Answer password=Fixture123', reply_to: first.seq });
+  db.postMessage({ sender: 'system', channel: 'review', body: 'Status', kind: 'status' });
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+  const dialog = page.locator('#turnActionDialog');
+  for (const format of ['md', 'json']) {
+    await page.locator('[data-ch-menu="review"]').click();
+    await page.getByRole('menuitem', { name: 'Export transcript…' }).click();
+    await dialog.getByText('3 messages · 3 participants').waitFor();
+    const redact = dialog.getByLabel('Redact recognised credentials');
+    assert.equal(await redact.isChecked(), true);
+    await redact.uncheck();
+    await dialog.getByText(/Credential redaction is off/).waitFor();
+    await redact.check();
+    if (format === 'json') {
+      await dialog.getByLabel('JSON (.json)').check();
+      await dialog.getByLabel('Anonymise participants and @mentions').check();
+      await dialog.getByLabel('Redact local file paths').check();
+      await dialog.getByLabel('Redact email addresses').check();
+      await dialog.getByLabel('System and status messages').uncheck();
+      await dialog.getByText('2 messages · 2 participants').waitFor();
+      await resize(page, 530);
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    const download = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Export transcript' }).click();
+    const file = await download;
+    assert.equal(await file.failure(), null);
+    assert.ok(file.suggestedFilename().startsWith(format === 'md' ? 'agent-hub-review-' : 'agent-hub-transcript-'));
+    assert.ok(file.suggestedFilename().endsWith('.' + format));
+    const text = readFileSync(await file.path(), 'utf8');
+    assert.doesNotMatch(text, /unrelated|Fixture123/);
+    assert.match(text, /REDACTED:PASSWORD/);
+    if (format === 'json') {
+      const data = JSON.parse(text);
+      assert.equal(data.messages[0].body, 'Question');
+      assert.match(data.messages[1].body, /^Answer password=/);
+      assert.equal(data.messages[1].sender, 'participant-2');
+      assert.equal(data.redaction.paths && data.redaction.emails && data.redaction.anonymise, true);
+      assert.equal(data.redaction.categories.password, 1);
+      assert.equal(data.messages[1].reply_to, first.seq);
+    } else assert.match(text, /Question[\s\S]*Answer[\s\S]*Status/);
+  }
+}
+
 for (const engine of [chromium, webkit]) {
+  test(`${engine.name()} • download an entire channel transcript in both formats`, t => withRoom(t, engine, exportTranscript, 'full'));
   test(`${engine.name()} • inspect context without compacting a running session`, t => withRoom(t, engine, contextMeter, 'full'));
   test(`${engine.name()} • keep routine drafts and history within each project`, { timeout: 35_000 },
     t => withRoom(t, engine, switchProjects, 'full'));

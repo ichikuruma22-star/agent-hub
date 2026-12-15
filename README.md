@@ -102,7 +102,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 | Keep control of a handoff | Set relay to **Review** to approve, revise or reject a proposed message. Use `/handoff @agent` to carry a conversation forward. |
 | Split up a change | [Assign scopes](./docs/screenshots/scopes-kanban.png), claim files and run tasks in separate Git worktrees. |
 | Check what changed | [Inspect diffs](./docs/screenshots/diff-drawer.png), send review comments back to an agent or use `/rewind` to return to a checkpoint. |
-| Pick up where you left off | [Follow agent activity](./docs/screenshots/swarm-radar.png), search room history and share memory and skills across tools. |
+| Pick up where you left off | [Follow agent activity](./docs/screenshots/swarm-radar.png), search room history, share memory and skills across tools or [export a whole channel](./docs/CHANNEL-TRANSCRIPTS.md) as Markdown or JSON. |
 
 <table><tr>
     <td width="50%" valign="top"><a href="./docs/screenshots/diff-drawer.png"><img src="docs/screenshots/diff-drawer.png" alt="Review a change next to the conversation." width="100%" /></a><br><strong>Git diffs and PRs</strong><br>Review a change next to the conversation.</td>

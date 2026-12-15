@@ -3,6 +3,9 @@
 mod connection_queue;
 mod room;
 mod settings;
+// Also compile the download delegate in the Windows and Linux Rust test jobs.
+#[cfg(any(target_os = "macos", test))]
+mod transcript;
 mod tray;
 
 use connection_queue::{Attempt, ConnectionQueue, Finish};
@@ -676,6 +679,10 @@ fn main() {
                         }
                     });
 
+            #[cfg(any(target_os = "macos", test))]
+            {
+                builder = builder.on_download(transcript::handler(current_port.clone()));
+            }
             if sandbox {
                 builder = builder
                     .data_directory(local_data_dir.join("sandbox-webview"))
