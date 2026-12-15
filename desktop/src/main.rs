@@ -3,7 +3,8 @@
 mod connection_queue;
 mod room;
 mod settings;
-#[cfg(target_os = "macos")]
+// Also compile the download delegate in the Windows and Linux Rust test jobs.
+#[cfg(any(target_os = "macos", test))]
 mod transcript;
 mod tray;
 
@@ -678,7 +679,7 @@ fn main() {
                         }
                     });
 
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", test))]
             {
                 builder = builder.on_download(transcript::handler(current_port.clone()));
             }

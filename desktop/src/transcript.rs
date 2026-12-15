@@ -47,7 +47,8 @@ impl Pending {
     fn publish(self) -> std::io::Result<()> {
         let dir = self.stage.path().parent().expect("staged inside Downloads");
         let path = self.path();
-        fs::File::open(&path)?.sync_all()?;
+        // Flushing a file on Windows requires a writable handle. Preserve its contents.
+        fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
         let (stem, ext) = self.name.rsplit_once('.').expect("validated extension");
         for n in 0..1000 {
             let target = if n == 0 {
