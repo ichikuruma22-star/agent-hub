@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { HubDB } from '../src/db.mjs';
 import { MCP_TOOLS, executeTool } from '../src/mcp-core.mjs';
 import { createHubServer } from '../src/server.mjs';
@@ -590,6 +591,8 @@ test('channel transcripts share a complete ordered history, preserve duplicates 
     const sender = ['human', 'claude', 'codex'][i % 3];
     rows.push(db.postMessage({ channel: 'lab', sender, body: 'repeat', reply_to: rows[0]?.seq }));
     if (i === 1) db.postMessage({ channel: 'general', body: 'elsewhere' });
+    // Let HTTP keep-alive timers run while slower Windows hosts populate the fixture.
+    if ((i + 1) % 64 === 0) await setImmediate();
   }
   db.ensureChannel('lab-child', '', 'human', { parent_channel: 'lab' });
   db.postMessage({ channel: 'lab-child', body: 'subchannel' });
