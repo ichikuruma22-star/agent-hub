@@ -97,10 +97,22 @@ function buildChefModelList(c, s, providerInfo) {
   return { p, modelChoices, modelOpts: [...new Set([c.model || '', ...modelChoices])].map((m) => [m, m || 'Default model']) };
 }
 
+export function renderContextMeter(id, context) {
+  if (!context) return '';
+  const label = `${context.kind} ${context.label}`;
+  const title = `${context.previous ? 'Last turn' : 'Current turn'} · ${context.detail}`;
+  const meter = context.pct == null ? '' :
+    `<progress class="usage-meter ${context.tone}" aria-hidden="true" max="100" value="${context.pct}"></progress>`;
+  return btn(`kitchen-ctx-pill ${context.tone}`.trim(), {
+    'data-context-agent': id, 'aria-haspopup': 'dialog', title,
+    'aria-label': `Context window for @${id} · ${label}`,
+  }, `<span>${escHtml(label)}</span>${meter}`);
+}
+
 /** Render the compact inline Kitchen Bar above the room composer (gates controls by native harness). */
 export function renderKitchenBar({
   chef = null, managedAgents = [], providerInfo = null, liveRun = null, runnersEnabled = false,
-  usage = null, uiMode = 'full', gitStatus = null, channelWorktree = null, worktrees = [], planMode = false, context = contextReading(liveRun?.usage_live),
+  usage = null, uiMode = 'full', gitStatus = null, channelWorktree = null, worktrees = [], planMode = false, hasSession = false, context = contextReading(liveRun?.usage_live),
 } = {}) {
   if (!runnersEnabled) return '';
 
@@ -174,17 +186,12 @@ export function renderKitchenBar({
   const budgetTag = s.status === 'budget_paused' || s.budget_paused
     ? `<span class="tag-pill sev-medium budget-paused-pill" title="Runner auto-paused after reaching its dollar budget cap">Budget paused</span>`
     : '';
-  const sessionTag = s.session_id ? `<span class="kitchen-session-dot" title="Native session ${escHtml(s.session_id)}">session</span>` : '';
+  const sessionTag = `<span class="kitchen-session-dot${hasSession ? '' : ' hidden'}" title="Saved session in this channel">session</span>`;
   const isPlan = Boolean(planMode || c.approvalMode === 'plan');
   const planToggle = btn(`kitchen-plan-pill${isPlan ? ' is-plan' : ''}`, {
     'data-toggle-plan-mode': c.id, 'aria-pressed': String(isPlan), title: 'Toggle Plan (read-only) vs Build mode (press Tab on empty composer)',
   }, isPlan ? 'Plan' : 'Build');
-  const ctxPill = context
-    ? btn(`kitchen-ctx-pill ${context.tone}`.trim(), {
-        'data-context-agent': c.id, 'aria-haspopup': 'dialog',
-        title: `${context.previous ? 'Last turn' : 'Context'} · ${context.detail}`,
-      }, `<span>ctx ${escHtml(context.label)}</span>${context.pct == null ? '' : `<progress class="usage-meter ${context.tone}" aria-hidden="true" max="100" value="${context.pct}"></progress>`}`)
-    : '';
+  const ctxPill = renderContextMeter(c.id, context);
 
   const usd = usage ? fmtUsd(usage.total_cost_usd ?? usage.totals?.spent_usd ?? 0) || '$0.00' : '';
   const toks = usage ? fmtTokens(Number(usage.total_input_tokens ?? usage.totals?.input_tokens ?? 0) + Number(usage.total_output_tokens ?? usage.totals?.output_tokens ?? 0)) || '0' : '';
@@ -209,7 +216,7 @@ export function renderKitchenBar({
     `${planToggle}${modeControl}${worktreeControl}${mcpBadge}${budgetTag}${sessionTag}</div>` +
     `<div class="kitchen-bar-actions">${ctxPill}${spendBadge}` +
     `${isBusy ? btn('btn-danger btn-xs', { 'data-kitchen-stop': c.id, title: `Interrupt @${c.id}` }, `${iconSvg('stop')} Stop`) : ''}` +
-    `${secBtn({ 'data-kitchen-reset': c.id, title: `Start a fresh native session for @${c.id}` }, 'New')}` +
+    `${secBtn({ 'data-kitchen-reset': c.id, title: `Start a fresh session for @${c.id} in this channel` }, 'New')}` +
     `${secBtn({ 'data-inspect-agent': c.id, title: `Open Runner Inspector for @${c.id}` }, `${iconSvg('sliders')} Inspector`)}</div></div>`;
 }
 

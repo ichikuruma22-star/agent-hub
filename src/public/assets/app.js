@@ -69,6 +69,7 @@ import { createKeyRegistry, formatKeyCombo } from './keys.js';
 import {
   renderDetectedClients,
   renderKitchenBar,
+  renderContextMeter,
   renderKitchenInspector,
   renderSetupDetectedBar,
   resolveActiveChef,
@@ -184,6 +185,7 @@ import {
   resetManagedAgent,
   retryFailedRun,
   runnerSnapshot,
+  savedContext,
   setChannelOverrides,
   togglePauseRunners,
   updateQueuedTurn,
@@ -2930,6 +2932,27 @@ function isGroupedMsg(prev, m) {
   return !Number.isNaN(prevMs) && !Number.isNaN(curMs) && curMs - prevMs < 3 * 60 * 1000 && sameLocalDay(prev.created_at, m.created_at);
 }
 
+// Remember the last laid-out end. A resize can change both the viewport and the content.
+let chatEnd = 0, chatWidth = 0, followingChat = false;
+const endOfChat = (pane) => pane.scrollHeight - pane.clientHeight;
+function shouldFollowChat(pane) {
+  // Width changes rewrap the feed and can move the browser's scroll anchor.
+  // Otherwise check the offset directly, even before a pending scroll event.
+  if (endOfChat(pane) - pane.scrollTop <= 2) return true;
+  if (state.unreadBelow) return false;
+  return Math.abs(chatEnd - pane.scrollTop) <= 2 ||
+    (followingChat && (pane.clientWidth !== chatWidth || pane.scrollTop > chatEnd));
+}
+
+function syncChatScroll(pane, follow) {
+  // Other views still receive posts, but the hidden pane reports zero dimensions.
+  if (!pane.clientHeight) return;
+  followingChat = follow;
+  chatWidth = pane.clientWidth;
+  chatEnd = endOfChat(pane);
+  if (follow) pane.scrollTop = chatEnd;
+}
+
 function finishFeedPaint(feedLen, { nearBottom = false, stickToBottom = false, welcomeOnly = false } = {}) {
   setHidden('loadOlderWrap', !state.hasMoreMessages || state.messages.length === 0);
   setText('feedStats', `${feedLen} shown`);
@@ -2939,7 +2962,7 @@ function finishFeedPaint(feedLen, { nearBottom = false, stickToBottom = false, w
   if (state.findInThread?.open) applyFindInThreadHighlights({ scroll: false });
   if (nearBottom) {
     const pane = $('viewChat');
-    if (!welcomeOnly) pane.scrollTop = pane.scrollHeight;
+    if (!welcomeOnly) syncChatScroll(pane, true);
     else if (stickToBottom) pane.scrollTop = 0;
     state.unreadBelow = 0;
     setHidden('jumpBottomBtn', true);
@@ -2948,7 +2971,7 @@ function finishFeedPaint(feedLen, { nearBottom = false, stickToBottom = false, w
 
 function renderMessages({ stickToBottom = false } = {}) {
   const pane = $('viewChat');
-  const nearBottom = stickToBottom || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+  const nearBottom = stickToBottom || shouldFollowChat(pane);
   const feed = visibleFeedMessages();
   const welcomeOnly = !feed.length && isFirstRunRoom();
   $('messageList').innerHTML = welcomeOnly ? '' : renderMessageFeed(feed, messageRenderState());
@@ -2969,7 +2992,7 @@ function appendMessageToFeed(msg, { stickToBottom = false } = {}) {
     return renderMessages({ stickToBottom });
   }
   const pane = $('viewChat');
-  const nearBottom = stickToBottom || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+  const nearBottom = stickToBottom || shouldFollowChat(pane);
   listEl.insertAdjacentHTML('beforeend', renderMessageHtml(msg, messageRenderState(), { grouped: isGroupedMsg(prev, msg) }));
   if (msg.reply_to) {
     const parent = state.messages.find((m) => m.seq === msg.reply_to);
@@ -5616,39 +5639,102 @@ function openNewWorktreeQuickDialog() {
 
 // ---------- Inline Composer Kitchen Bar, Kitchen Inspector & Command Board ----------
 
+function contextTime(value) {
+  return Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString([], { dateStyle: 'short', timeStyle: 'medium' }) : '';
+}
+
+function contextDetails(context) {
+  const meter = context.pct == null ? '' :
+    `<progress class="usage-meter ${context.tone}" aria-label="${context.kind}" max="100" value="${context.pct}"></progress>`;
+  const counts = context.capacity ? `<dl class="context-counts">
+    <dt>${context.kind} (tokens)</dt><dd>${context.used.toLocaleString()}</dd>
+    <dt>Estimated remaining</dt><dd>${(context.capacity - context.used).toLocaleString()}</dd>
+    <dt>Capacity</dt><dd>${context.capacity.toLocaleString()}</dd>
+  </dl><div class="modal-desc">${escHtml(context.origin)}</div>` : `<div>${escHtml(context.detail)}</div>`;
+  const updated = contextTime(context.observedAt);
+  const compacted = contextTime(context.autoCompactedAt);
+  return meter + counts +
+    (updated ? `<div class="modal-desc">Measured ${escHtml(updated)}</div>` : '') +
+    (compacted ? `<div class="modal-desc">Automatically compacted · ${escHtml(compacted)}</div>` : '');
+}
+
 function openContextDetails(id) {
   const snap = runnerSnapshot(), channel = composerChannel();
   const agent = snap.agents.find((a) => a.config.id === id);
   const live = snap.live.find((r) => r.agent === id);
-  const context = channelContext(agent?.config, channel, live, state.messages);
+  const context = channelContext(agent?.config, channel, live, savedContext(id, channel, state.workspaceId || 'default'));
   if (!context) return;
-  const busy = live || ['running', 'awaiting_approval'].includes(agent.state?.status);
-  openTurnActionDialog({
+  const { revision } = context;
+  const description = [`@${id}`, `#${channelLabel(channel)}`, context.previous ? 'Last turn' : 'Current turn', context.model].filter(Boolean).join(' · ');
+  const form = openTurnActionDialog({
     title: `Context window · ${context.label}`,
-    desc: [`@${id}`, `#${channel}`, context.previous ? 'Last turn' : 'Current turn', context.previous ? context.model : live?.model].filter(Boolean).join(' · '),
-    bodyHtml: `<form class="turn-action-form">
-      ${context.pct == null ? '' : `<progress class="usage-meter ${context.tone}" aria-label="Context used" max="100" value="${context.pct}"></progress>`}
-      ${context.capacity ? `<dl class="context-counts">
-        <dt>Tokens used</dt><dd>${context.used.toLocaleString()}</dd>
-        <dt>Remaining</dt><dd>${(context.capacity - context.used).toLocaleString()}</dd>
-        <dt>Capacity</dt><dd>${context.capacity.toLocaleString()}</dd>
-      </dl><div class="modal-desc">${escHtml(context.origin)}</div>` : `<div>${escHtml(context.detail)}</div>`}
-      <p class="modal-desc">${busy ? 'Compaction is available when the agent is idle.' :
-        'Compacting saves short excerpts to agent memory and starts a fresh session. Channel messages are kept.'}</p>
+    desc: description,
+    bodyHtml: `<form class="turn-action-form context-review">
+      <div class="context-details">${contextDetails(context)}</div>
+      <p role="status" class="modal-desc">${revision
+        ? 'Restarting saves short excerpts of up to 12 recent messages to agent memory. The next turn starts a fresh session. Channel messages stay here.'
+        : live ? 'You can restart the session when the agent is idle.' : ''}</p>
       <div class="form-actions">
         <button type="button" class="btn-secondary btn-sm" data-cancel-turn-action="1">Close</button>
-        ${busy ? '' : '<button type="submit" class="btn-primary btn-sm">Compact session</button>'}
+        ${revision ? '<button type="submit" class="btn-primary btn-sm">Save excerpts and restart</button>' : ''}
       </div>
     </form>`,
     onSubmit: async (form) => {
-      if (busy) return false;
-      return await withBtnBusy(form.querySelector('[type="submit"]'), 'Compacting…', async () => {
-        await compactAgentSession(id, channel);
-        showToast(`Compacted context for @${id}`, 'success');
+      const submit = form.querySelector('[type="submit"]');
+      if (!revision || !submit || submit.disabled) return false;
+      submit.disabled = true;
+      submit.textContent = 'Saving…';
+      try {
+        await compactAgentSession(id, channel, revision);
+        showToast(`Saved excerpts for @${id} in #${channelLabel(channel)}. The next turn starts fresh.`, 'success');
         return true;
-      }) ?? false;
+      } catch (err) {
+        submit.remove();
+        setText(form.querySelector('[role="status"]'), err.message);
+        return false;
+      }
     },
   });
+  if (!form) return;
+  // Never silently retarget an existing confirmation to a different session.
+  const dialog = $('turnActionDialog');
+  const refresh = (agentId, ch, next) => {
+    if (!dialog.open || !form.isConnected || form.querySelector('[type="submit"]:disabled')) return;
+    if (agentId !== id || ch !== channel || !next || next.runId !== context.runId ||
+        next.previous !== context.previous || next.revision !== revision) {
+      form.querySelector('[type="submit"]')?.remove();
+      setText('turnActionTitle', 'Context reading expired');
+      form.querySelector('.context-details').replaceChildren();
+      setText(form.querySelector('[role="status"]'), 'This reading has changed or expired. Close and reopen the meter to review the latest context.');
+      refreshContextReview = null;
+    } else if (!context.previous) {
+      setText('turnActionTitle', `Context window · ${next.label}`);
+      patchHtml(form.querySelector('.context-details'), contextDetails(next));
+    }
+  };
+  refreshContextReview = refresh;
+  on(dialog, 'close', () => { if (refreshContextReview === refresh) refreshContextReview = null; }, { once: true });
+}
+let refreshContextReview = null;
+
+// A focused native picker must stay mounted while usage events update the meter.
+function patchFocusedMeter(wrap, id, context, hasSession) {
+  const bar = wrap.querySelector('[data-active-chef]');
+  const actions = bar?.querySelector('.kitchen-bar-actions');
+  if (!actions || bar.dataset.activeChef !== id) return;
+  setHidden(bar.querySelector('.kitchen-session-dot'), !hasSession);
+  const old = actions.querySelector('[data-context-agent]');
+  if (!context) { old?.remove(); return; }
+  const template = document.createElement('template');
+  template.innerHTML = renderContextMeter(id, context);
+  const next = template.content.firstElementChild;
+  if (!old) actions.prepend(next);
+  else if (!old.isEqualNode(next)) {
+    old.className = next.className;
+    old.title = next.title;
+    old.setAttribute('aria-label', next.getAttribute('aria-label'));
+    old.replaceChildren(...next.childNodes);
+  }
 }
 
 function renderKitchenBarUI(committedSelect = null) {
@@ -5666,19 +5752,28 @@ function renderKitchenBarUI(committedSelect = null) {
   const chef = resolveActiveChef($('msgInput').value, { selectedChefId: state.selectedChefId, managedAgents: snap.agents });
   const liveRun = chef ? snap.live.find((r) => r.agent === chef.config.id) || null : null;
   const ch = composerChannel();
-  const context = channelContext(chef?.config, ch, liveRun, state.messages);
+  const id = chef?.config.id;
+  const saved = savedContext(id, ch, state.workspaceId || 'default');
+  const hasSession = Boolean(saved?.has_session && saved.instance_uid === chef?.config.uid);
+  const context = channelContext(chef?.config, ch, liveRun, saved);
+  refreshContextReview?.(id, ch, context);
+  if (wrap.contains(document.activeElement) && committedSelect !== document.activeElement) {
+    patchFocusedMeter(wrap, id, context, hasSession);
+    resetHtmlCache(wrap);
+    return;
+  }
   const html = renderKitchenBar({
     chef, managedAgents: snap.agents, providerInfo: snap.info, liveRun, runnersEnabled: snap.enabled,
     usage: state.usageData, uiMode: state.uiMode, gitStatus: state.gitStatus,
     channelWorktree: state.channelWorktrees[ch] || null, worktrees: state.worktrees,
-    planMode: Boolean(state.planModeByChannel[ch]), context,
+    planMode: Boolean(state.planModeByChannel[ch]), context, hasSession,
   });
   if (!html) { wrap.classList.add('hidden'); lastHtmlCache.set(wrap, ''); return; }
   wrap.classList.remove('hidden');
   // Native selects keep focus after committing. Refresh dependent controls immediately,
   // while leaving unrelated focus and open pickers alone on background updates.
   const restore = committedSelect && committedSelect === document.activeElement;
-  if (html !== lastHtmlCache.get(wrap) && (restore || !wrap.contains(document.activeElement))) {
+  if (html !== lastHtmlCache.get(wrap)) {
     const expandedFor = wrap.querySelector('.kitchen-options[open]')?.closest('[data-active-chef]')?.dataset.activeChef;
     wrap.innerHTML = html;
     const options = wrap.querySelector('.kitchen-options');
@@ -6010,11 +6105,12 @@ async function loadMessages({ beforeSeq = null, appendOlder = false } = {}) {
   state.hasMoreMessages = Boolean(data.has_more);
 
   if (appendOlder) {
-    const pane = $('viewChat'), prevHeight = pane.scrollHeight;
+    const pane = $('viewChat'), prevHeight = pane.scrollHeight, prevTop = pane.scrollTop;
     const seen = new Set(state.messages.map((m) => m.seq));
     state.messages = [...(data.messages || []).filter((m) => !seen.has(m.seq)), ...state.messages];
     renderMessages({ stickToBottom: false });
-    pane.scrollTop = pane.scrollHeight - prevHeight;
+    pane.scrollTop = prevTop + pane.scrollHeight - prevHeight;
+    syncChatScroll(pane, false);
   } else {
     state.messages = data.messages || [];
     const unfiltered = state.channel !== 'all' && !state.search.trim() && !state.pinnedOnly && !state.mentionsOnly && state.kindFilter === 'all';
@@ -6327,7 +6423,7 @@ function connectSSE() {
     if (matchesCurrentFeedFilter(msg) && !state.messages.some((m) => m.seq === msg.seq)) {
       const pane = $('viewChat');
       const welcomeOnly = !$('messageList').childElementCount && !$('playbookStrip').classList.contains('hidden');
-      const nearBottom = welcomeOnly || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+      const nearBottom = welcomeOnly || shouldFollowChat(pane);
       state.messages.push(msg);
       appendMessageToFeed(msg, { stickToBottom: nearBottom });
       if (nearBottom && state.channel !== 'all' && msg.channel === state.channel) {
@@ -6618,6 +6714,7 @@ function connectSSE() {
 
   es.onerror = () => {
     es.close(); state.es = null; state.sseHadDrop = true;
+    refreshContextReview?.(null, null, null);
     clearTimeout(state.offlineGraceTimer);
     state.offlineGraceTimer = setTimeout(() => {
       if (!state.es || state.es.readyState !== EventSource.OPEN) {
@@ -6776,8 +6873,9 @@ async function executeSlashCommand(parsed) {
   }
   if (cmd === 'compact') {
     if (parsed.agentId) {
-      await compactAgentSession(parsed.agentId, ch);
-      showToast(`Compacted session context for @${parsed.agentId}`, 'success');
+      const current = savedContext(parsed.agentId, ch, state.workspaceId || 'default');
+      await compactAgentSession(parsed.agentId, ch, current?.revision);
+      showToast(`Saved excerpts for @${parsed.agentId}. The next turn starts fresh.`, 'success');
     } else {
       await postJson(`/api/channels/${encodeURIComponent(ch)}/compact`, { summary: parsed.value || undefined, workspace_id: state.workspaceId });
       showToast(`Compacted context for #${channelLabel(ch)}`, 'success');
@@ -6829,7 +6927,7 @@ async function executeSlashCommand(parsed) {
     await openAgentsModal(parsed.agentId);
     return true;
   }
-  if (cmd === 'new') { await resetManagedAgent(parsed.agentId); return showToast(`@${parsed.agentId} will start a fresh native session`, 'success'), true; }
+  if (cmd === 'new') { await resetManagedAgent(parsed.agentId, ch); return showToast(`@${parsed.agentId} will start a fresh native session`, 'success'), true; }
   if (cmd === 'stop') {
     if (parsed.all) { await stopAllRunningAgents(); return true; }
     await interruptManagedAgent(parsed.agentId);
@@ -9508,23 +9606,35 @@ function bindEvents() {
     }
     updateDocumentTitle();
   }
-  onClick('jumpBottomBtn', () => { chatPane.scrollTop = chatPane.scrollHeight; markVisibleEndRead(); });
-  let previousHeight = chatPane.clientHeight;
-  const atEnd = (h) => chatPane.scrollHeight - chatPane.scrollTop - h <= 2;
+  onClick('jumpBottomBtn', () => { syncChatScroll(chatPane, true); markVisibleEndRead(); });
   chatPane.addEventListener('scroll', () => {
-    const h = chatPane.clientHeight;
-    if (state.view !== 'chat' || !h || !atEnd(h)) return;
-    previousHeight = h;
-    if (state.unreadBelow) markVisibleEndRead();
+    if (state.view !== 'chat' || !chatPane.clientHeight) return;
+    // A resize can clamp to an intermediate end before the composer finishes laying out.
+    const end = endOfChat(chatPane);
+    if (end - chatPane.scrollTop <= 2) {
+      chatEnd = end;
+      followingChat = true;
+      if (state.unreadBelow) markVisibleEndRead();
+    } else followingChat = shouldFollowChat(chatPane);
   }, { passive: true });
   function followChatResize() {
-    const h = chatPane.clientHeight;
-    if (h === previousHeight) return;
-    if (state.view === 'chat' && h > 0 && h < previousHeight && !state.unreadBelow && $('messageList').childElementCount && atEnd(previousHeight)) chatPane.scrollTop = chatPane.scrollHeight;
-    previousHeight = h;
+    if (state.view !== 'chat' || !chatPane.clientHeight) return;
+    const hasPosts = $('messageList').childElementCount || $('liveRuns').childElementCount;
+    const follow = Boolean(hasPosts) && !state.unreadBelow && shouldFollowChat(chatPane);
+    syncChatScroll(chatPane, follow);
   }
-  window.addEventListener('resize', followChatResize);
-  if (typeof ResizeObserver === 'function') new ResizeObserver(followChatResize).observe(chatPane);
+  if (typeof ResizeObserver === 'function') {
+    const observer = new ResizeObserver(followChatResize);
+    for (const el of [chatPane, $('messageList'), $('liveRuns')]) observer.observe(el);
+  } else {
+    const followNextFrame = () => requestAnimationFrame(followChatResize);
+    window.addEventListener('resize', () => requestAnimationFrame(followNextFrame));
+    chatPane.addEventListener('load', followNextFrame, true);
+    const observer = new MutationObserver(followNextFrame);
+    for (const el of [chatPane, $('roomParticipants'), $('composerWrap')]) {
+      observer.observe(el, { childList: true, subtree: true, attributeFilter: ['class', 'rows'] });
+    }
+  }
 
   // Message list interactions
   on('messageList', 'keydown', (e) => {
@@ -9791,7 +9901,7 @@ function bindEvents() {
       repaintKitchenBar();
     },
     '[data-context-agent]': (b) => openContextDetails(b.dataset.contextAgent),
-    '[data-kitchen-reset]': (b) => withToast(async () => { await resetManagedAgent(b.dataset.kitchenReset); showToast(`@${b.dataset.kitchenReset} will start a fresh session`, 'success'); }),
+    '[data-kitchen-reset]': (b) => withToast(async () => { await resetManagedAgent(b.dataset.kitchenReset, composerChannel()); showToast(`@${b.dataset.kitchenReset} will start a fresh session`, 'success'); }),
     '[data-kitchen-stop]': (b) => withToast(async () => { await interruptManagedAgent(b.dataset.kitchenStop); showToast(`Interrupting @${b.dataset.kitchenStop}…`, 'info'); }),
   });
 
@@ -9805,7 +9915,7 @@ function bindEvents() {
     '[data-restore-agent-channel]': (b) => withToast(() => restoreExternalAgent(b.dataset.restoreAgentChannel, b.dataset.channel || null)),
     '[data-remove-agent]': (b) => armDestructiveButton(b) && withToast(() => removeExternalAgent(b.dataset.removeAgent, null)),
     '[data-restore-agent]': (b) => withToast(() => restoreExternalAgent(b.dataset.restoreAgent, null)),
-    '[data-kitchen-reset]': (b) => withToast(async () => { await resetManagedAgent(b.dataset.kitchenReset); showToast(`@${b.dataset.kitchenReset} will start a fresh session`, 'success'); openKitchenInspector(b.dataset.kitchenReset); }),
+    '[data-kitchen-reset]': (b) => withToast(async () => { await resetManagedAgent(b.dataset.kitchenReset, composerChannel()); showToast(`@${b.dataset.kitchenReset} will start a fresh session`, 'success'); openKitchenInspector(b.dataset.kitchenReset); }),
     '[data-kitchen-stop]': (b) => withToast(async () => { await interruptManagedAgent(b.dataset.kitchenStop); showToast(`Interrupting @${b.dataset.kitchenStop}…`, 'info'); }),
     '[data-enable-user-mcp]': (b) => withBtnBusy(b, async () => { const aid = b.dataset.enableUserMcp; await patchManagedAgent(aid, { inheritUserMcp: true }); showToast(`Enabled user MCP inheritance for @${aid}`, 'success', 2600); await openKitchenInspector(aid); }),
     '[data-inspector-retry-run]': (b) => withBtnBusy(b, async () => { await retryFailedRun(b.dataset.inspectorRetryRun); if (state.inspectedAgentId) openKitchenInspector(state.inspectedAgentId); }),

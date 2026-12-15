@@ -64,6 +64,8 @@ export class AcpSession extends StdioSession {
     this.activeEffort = opts.config.effort || '';
     this.activeApprovalMode = opts.config.approvalMode || 'ask';
     this.lastUsage = null;
+    this.windowSample = null;
+    this.promptActive = false;
     this.turnDiffs = [];
   }
 
@@ -75,7 +77,11 @@ export class AcpSession extends StdioSession {
     const opts = this.#pricingOpts();
     return {
       ok, resultText: this.turnText, costUsd: estimateTurnCost(model, usage, opts), usage,
-      ...(includeCtx ? { lastStepUsage: usage, ...resolveContextWindow(model, opts, usage?.contextWindow || this.lastUsage?.contextWindow) } : {}),
+      lastStepUsage: this.lastUsage,
+      ...(includeCtx ? {
+        contextUsed: this.windowSample?.used, contextKind: this.windowSample ? 'window' : 'input',
+        ...resolveContextWindow(model, opts, this.windowSample?.size || this.lastUsage?.contextWindow || usage?.contextWindow),
+      } : {}),
       model, sessionId: this.sessionId, diff: this.turnDiffs.join('\n'), error, denials: [],
     };
   }
@@ -109,6 +115,8 @@ export class AcpSession extends StdioSession {
     this.busy = true;
     this.resetTurnState();
     this.lastUsage = null;
+    this.windowSample = null;
+    this.promptActive = false;
     this.turnDiffs = [];
     this.toolTitles.clear();
 
@@ -125,6 +133,7 @@ export class AcpSession extends StdioSession {
         { type: 'text', text: this.sentInstructions ? rawText : wrapSystemPrompt(this.systemPrompt, rawText) },
         ...(Array.isArray(turnOpts?.images) ? turnOpts.images : []).filter((i) => i?.base64 && i?.mime).map((i) => ({ type: 'image', mimeType: i.mime, data: i.base64 })),
       ];
+      this.promptActive = true;
       const res = await this.#request('session/prompt', { sessionId: this.sessionId, prompt }, 0);
       if (!this.busy) return;
       this.busy = false;
@@ -251,7 +260,10 @@ export class AcpSession extends StdioSession {
   #onMessage(msg) {
     if (this.resolveRpcResponse(msg)) return;
     if (msg.id !== undefined && msg.method) return this.#onAgentRequest(msg);
-    if (msg.method === 'session/update') this.#onSessionUpdate(msg.params?.update || {});
+    // session/load can replay old messages and usage before the next prompt.
+    if (msg.method === 'session/update' && this.busy && this.promptActive && (!msg.params?.sessionId || msg.params.sessionId === this.sessionId)) {
+      this.#onSessionUpdate(msg.params?.update || {});
+    }
   }
 
   #onAgentRequest(msg) {
@@ -287,10 +299,25 @@ export class AcpSession extends StdioSession {
       return;
     }
     if (kind === 'plan') return this.emit('plan', { items: normalizePlanItems(update.entries ?? update.plan ?? update.items) });
+    if (kind === 'usage_update') {
+      const { used, size } = update;
+      if (!Number.isSafeInteger(used) || used < 0 || !Number.isSafeInteger(size) || size <= 0) return;
+      this.windowSample = { used, size };
+      emitUsageEvent(this, {
+        model: this.activeModel || this.config.model || '', usage: this.lastUsage || {}, pricingOpts: this.#pricingOpts(),
+        contextKind: 'window', contextUsed: used, contextWindow: size,
+      });
+      return;
+    }
     if (kind === 'usage' || update.usage) {
       const u = update.usage || update;
-      this.lastUsage = u;
-      emitUsageEvent(this, { model: this.activeModel || this.config.model || '', usage: u, pricingOpts: this.#pricingOpts(), contextWindow: Number(u.contextWindow || 0) });
+      const input = u.inputTokens ?? u.input_tokens ?? u.prompt_tokens;
+      if (Number.isSafeInteger(input) && input >= 0) {
+        this.lastUsage = u;
+        if (!this.windowSample) emitUsageEvent(this, {
+          model: this.activeModel || this.config.model || '', usage: u, pricingOpts: this.#pricingOpts(), contextWindow: u.contextWindow,
+        });
+      }
       if (kind === 'usage') return;
     }
     if (kind === 'tool_call') {

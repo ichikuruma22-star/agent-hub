@@ -8,6 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createHubServer } from '../src/server.mjs';
+import { AcpSession } from '../src/runners/adapters/acp.mjs';
 import { ClaudeSession } from '../src/runners/adapters/claude.mjs';
 import { CodexAppServerSession } from '../src/runners/adapters/codex-app-server.mjs';
 import { OpenAICompatSession } from '../src/runners/adapters/openai-compat.mjs';
@@ -1233,6 +1234,173 @@ rl.on('line', (line) => {
   }
 });
 
+// Drive the real JSON parsers with a synchronous transport. This also exercises
+// notifications arriving before the turn/start promise continuation runs.
+function contextAdapter(Adapter, model, respond) {
+  const session = new Adapter({ command: { prefixArgs: [] }, config: { model, approvalMode: 'ask' } });
+  session.spawnChild = (_, { onLine }) => {
+    session.child = {};
+    session.feed = (msg) => onLine(JSON.stringify(msg));
+  };
+  session.writeJson = (request) => {
+    if (request.id === undefined) return;
+    const result = respond?.(request, session) || {
+      'thread/start': { thread: { id: 'active' }, model },
+      'turn/start': { turn: { id: 'current', status: 'inProgress' } },
+      'session/new': { sessionId: 'active' },
+    }[request.method] || {};
+    session.feed({ id: request.id, result });
+  };
+  session.samples = [];
+  session.on('usage', (sample) => session.samples.push(sample));
+  session.on('turn_end', (result) => { session.result = result; });
+  return session;
+}
+
+test('Claude child and nested streams leave the parent model, counts, tool results and capacity intact', () => {
+  const model = 'claude-opus-4-6';
+  const s = contextAdapter(ClaudeSession, 'opus');
+  const results = [];
+  s.on('tool_result', (r) => results.push(r.id));
+  s.sendTurn('hello');
+  s.feed({ type: 'system', subtype: 'init', session_id: 'parent', model });
+  const usage = { input_tokens: 23458, cache_read_input_tokens: 200000 };
+  s.feed({ type: 'assistant', parent_tool_use_id: null, message: { model, usage } });
+  const message = { model: 'claude-haiku-4-5', usage: { input_tokens: 150000 } };
+  s.feed({ type: 'assistant', parent_tool_use_id: 'child', message });
+  s.feed({ type: 'stream_event', parent_tool_use_id: 'nested', event: { type: 'message_start', message } });
+  s.feed({ type: 'stream_event', parent_tool_use_id: 'nested', event: { type: 'message_delta', usage: { output_tokens: 12 } } });
+  s.feed({ type: 'user', parent_tool_use_id: 'child', message: { content: [{ type: 'tool_result', tool_use_id: 'nested', content: 'done' }] } });
+  s.feed({ type: 'assistant', message: { model, usage: { output_tokens: 10 } } });
+  s.feed({ type: 'result', session_id: 'parent', usage: { input_tokens: 840000 },
+    modelUsage: { [message.model]: { contextWindow: 200000 }, [model]: { contextWindow: 1000000 } } });
+  assert.deepEqual(results, ['nested']);
+  assert.equal(s.samples.at(-1).contextUsed, 223458);
+  assert.ok(s.samples.every((sample) => sample.model === model));
+  assert.deepEqual(s.result.lastStepUsage, { ...usage, output_tokens: 10 });
+  assert.equal(s.result.model, model);
+  assert.equal(s.reportedContext.contextWindow, 1000000);
+  assert.equal(s.reportedContext.model, model);
+});
+
+test('Codex accepts early and unscoped notifications but rejects explicit stale threads and turns', async () => {
+  const model = 'gpt-5';
+  const scope = { threadId: 'active', turnId: 'current' };
+  const report = (s, ids, inputTokens, modelContextWindow = 1000000) => s.feed({
+    method: 'thread/tokenUsage/updated', params: {
+      ...ids, tokenUsage: { last: { inputTokens }, total: { inputTokens: 840000 }, modelContextWindow },
+    },
+  });
+  const s = contextAdapter(CodexAppServerSession, model, ({ method }, adapter) => {
+    if (method !== 'turn/start') return;
+    report(adapter, { ...scope, turnId: 'prior' }, 10000);
+    report(adapter, scope, 220000);
+  });
+  const boundaries = [];
+  s.on('context_compacted', (e) => boundaries.push(e));
+  await s.sendTurn('hello');
+  assert.deepEqual(s.samples.map((u) => u.contextUsed), [220000]);
+  for (const wrong of [{ ...scope, turnId: 'prior' }, { ...scope, threadId: 'helper' }]) {
+    s.feed({ method: 'turn/started', params: { ...wrong, turn: { id: wrong.turnId, model: 'wrong' } } });
+    report(s, { ...wrong, model: 'wrong' }, 96000, 100000);
+    s.feed({ method: 'thread/compacted', params: wrong });
+    s.feed({ method: 'turn/completed', params: { ...wrong, turn: { id: wrong.turnId } } });
+  }
+  assert.equal(s.busy, true);
+  assert.equal(s.activeModel, model);
+  assert.equal(s.modelContextWindow, 1000000);
+  assert.equal(s.samples.length, 1);
+  report(s, {}, 1000);
+  assert.equal(s.samples.at(-1).contextUsed, 1000);
+  assert.equal(boundaries.length, 0, 'a drop is not evidence of compaction');
+  s.feed({ method: 'item/completed', params: { ...scope, item: { id: 'one', type: 'contextCompaction' } } });
+  s.feed({ method: 'thread/compacted', params: scope });
+  s.feed({ method: 'thread/tokenUsage/updated', params: { ...scope, tokenUsage: { total: { inputTokens: 890000 } } } });
+  s.feed({ method: 'turn/completed', params: { ...scope, turn: { id: 'current' } } });
+  assert.deepEqual(boundaries, [{ automatic: true }]);
+  assert.equal(s.result.lastStepUsage, null);
+  assert.equal(s.result.usage.inputTokens, 1000, 'the last billable sample survives compaction');
+  report(s, scope, 400, 800);
+  assert.equal(s.modelContextWindow, 1000000, 'a late event cannot change the next turn');
+});
+
+test('ACP preserves window occupancy and last input separately from prompt billing', async () => {
+  for (const kind of ['usage_update', 'usage', 'no sample']) {
+    const usage = { inputTokens: 840000, outputTokens: 123 };
+    const s = contextAdapter(AcpSession, 'model-1', ({ method }, adapter) => {
+      if (method !== 'session/prompt') return;
+      const feed = (update, sessionId = 'active') => adapter.feed({ method: 'session/update', params: { sessionId, update } });
+      if (kind === 'usage_update') feed({ sessionUpdate: kind, used: 223458, size: 1000000 });
+      if (kind === 'usage') feed({ sessionUpdate: kind, usage: { inputTokens: 223458, contextWindow: 1000000 } });
+      feed({ sessionUpdate: 'usage_update', used: 100, size: 200 }, 'other');
+      feed({ sessionUpdate: 'usage_update', used: -1, size: 200 });
+      return { stopReason: 'end_turn', usage };
+    });
+    await s.sendTurn('hello');
+    assert.deepEqual(s.result.usage, usage);
+    if (kind === 'no sample') {
+      assert.equal(s.samples.length, 0);
+      assert.equal(s.result.lastStepUsage, null);
+    } else {
+      assert.equal(s.samples.at(-1).contextUsed, 223458);
+      assert.equal(s.result.contextUsed ?? s.result.lastStepUsage.inputTokens, 223458);
+      assert.equal(s.result.contextKind, kind === 'usage_update' ? 'window' : 'input');
+      assert.equal(s.result.contextWindow, 1000000);
+      assert.equal(s.result.contextWindowSource, 'provider');
+    }
+  }
+});
+
+test('A saved ACP reading follows its own channel and turn even when the agent runs elsewhere', async () => {
+  let used = 223458;
+  const { hub, url, owner, cleanup } = await startHub({
+    runnerSessionFactory: (_, opts) => {
+      const s = contextAdapter(AcpSession, opts.config.model, ({ method }, adapter) => {
+        if (method !== 'session/prompt') return;
+        if (used !== null) adapter.feed({ method: 'session/update', params: {
+          sessionId: 'active', update: { sessionUpdate: 'usage_update', used, size: 1000000 },
+        } });
+        return { stopReason: 'end_turn', usage: { inputTokens: 840000, outputTokens: 123 } };
+      });
+      s.stop = async () => { s.child = null; };
+      return s;
+    },
+  });
+  const runner = hub.runtime.runner;
+  const sse = sseCollector(url);
+  await sse.ready;
+  try {
+    hub.db.ensureChannel('other');
+    runner.createAgent({ id: 'writer', provider: 'acp', command: ['test-acp'], model: 'model-1', hubTools: false });
+    const run = async (channel) => {
+      const post = await owner('POST', '/api/messages', { sender: 'human', channel, body: '@writer hello' });
+      const done = await sse.waitFor((e) => e.event === 'run_finished' && e.data.trigger_seq === post.json.message.seq);
+      assert.equal(done.data.status, 'done');
+      return runner.channelContext(channel).contexts[0];
+    };
+    const first = await run('general');
+    assert.equal(first.usage_live.contextUsed, 223458);
+    assert.equal(first.usage_live.contextKind, 'window');
+    assert.equal(first.usage_live.inputTokens, 840000);
+    assert.equal(first.has_session, true);
+    const stored = runner.store.getRun(first.run_id);
+    assert.equal(stored.context_used, 223458);
+    assert.equal(stored.input_tokens, 840000);
+    used = 1000;
+    assert.equal((await run('other')).usage_live.contextUsed, 1000);
+    assert.deepEqual(runner.channelContext('general').contexts[0], first);
+    used = null;
+    const missing = await run('general');
+    assert.equal(missing.usage_live, null);
+    assert.notEqual(missing.revision, first.revision);
+    assert.equal(runner.store.getRun(missing.run_id).input_tokens, 840000);
+    assert.equal(runner.store.getRun(missing.run_id).context_used, 0);
+  } finally {
+    sse.close();
+    await cleanup();
+  }
+});
+
 test('Claude context reports follow the active model across live turns and resume, and clear on reset', async () => {
   const model = 'claude-sonnet-4-6';
   const usage = { input_tokens: 3458, cache_read_input_tokens: 200000, cache_creation_input_tokens: 20000, output_tokens: 42 };
@@ -1262,7 +1430,8 @@ test('Claude context reports follow the active model across live turns and resum
     const created = await owner('POST', '/api/runner/agents', { id: 'meter', provider: 'claude', model: 'sonnet', hubTools: false, contextMessages: 0 });
     assert.equal(created.status, 201);
     let turn = 0;
-    const run = async (source, capacity, modelUsage) => {
+    const current = async () => (await owner('GET', '/api/runner/context?channel=general&workspace_id=default')).json.contexts[0];
+    const run = async (source, capacity, modelUsage, beforeResult) => {
       const post = await owner('POST', '/api/messages', { channel: 'general', sender: 'human', body: `@meter check ${++turn}` });
       assert.equal(post.status, 201);
       const start = await sse.waitFor((e) => e.event === 'run_started' && e.data.run.trigger_seq === post.json.message.seq);
@@ -1274,6 +1443,7 @@ test('Claude context reports follow the active model across live turns and resum
         assert.equal(u.contextWindow, capacity);
         if (capacity === 1_000_000) assert.equal(u.contextPct, 22.3);
       }
+      await beforeResult?.();
       session.feed({ type: 'result', session_id: session.sessionId, result: 'done', usage, modelUsage });
       const finished = await sse.waitFor((e) => e.event === 'run_finished' && e.data.run_id === id);
       const meta = hub.db.getMessage(finished.data.message_seq).meta;
@@ -1286,18 +1456,146 @@ test('Claude context reports follow the active model across live turns and resum
     assert.equal(first.contextWindowSource, 'provider');
     assert.equal(first.contextWindow, 1_000_000);
     assert.equal(first.contextPct, 22.3);
+    const snapshot = await current();
+    assert.equal(snapshot.instance_uid, created.json.agent.config.uid);
+    assert.deepEqual(snapshot.usage_live, first);
+    assert.ok(snapshot.observed_at && snapshot.run_id && snapshot.revision);
+    assert.equal(snapshot.can_compact, true);
+    const stale = { channel: 'general', expected_revision: snapshot.revision };
     assert.equal((await run('provider', 1_000_000)).contextWindowSource, 'provider');
+    assert.notEqual((await current()).revision, snapshot.revision, 'a new turn on the same session rotates its revision');
+    assert.equal((await owner('POST', '/api/runner/agents/meter/compact', stale)).status, 409);
     assert.equal((await runner.hibernateIdleSessions({ idleMs: 0 })).hibernated, 1);
+    for (let i = 0; i < 230; i++) hub.db.postMessage({ sender: 'human', channel: 'general', body: `unrelated ${i}` });
+    assert.equal((await current()).usage_live.contextUsed, 223458);
+    assert.equal((await owner('GET', '/api/runner/context?channel=general&workspace_id=other')).status, 404);
     assert.equal((await run('provider', 1_000_000, { [model]: { contextWindow: 500000 } })).contextWindow, 500000);
     activeModel = 'claude-opus-4-6';
     assert.equal((await run('estimate', 200000, models)).contextWindowSource, 'estimate');
     activeModel = model;
     runner.updateAgent('meter', { context: '1m' });
+    assert.equal((await current()).usage_live, null);
     assert.equal((await run('configured', 1_000_000, models)).contextWindowSource, 'provider');
-    runner.resetSession('meter', 'general');
+    await runner.resetSession('meter', 'general');
+    assert.equal(await current(), undefined);
     assert.equal((await run('configured', 1_000_000, { [model]: { contextWindow: -1 } })).contextWindowSource, 'configured');
+    assert.equal((await owner('POST', '/api/runner/agents/meter/reset', stale)).status, 409);
+    const compacted = await run('configured', 1_000_000, models, async () => {
+      assert.equal((await current()).can_compact, false);
+      session.feed({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto' } });
+      assert.ok((await current()).usage_live.autoCompactedAt);
+    });
+    assert.equal(compacted.contextUsed, 0, 'turn totals cannot refill a compacted window');
+    assert.equal(compacted.inputTokens, 223458, 'billing remains intact');
+    assert.ok(compacted.autoCompactedAt);
+    assert.deepEqual((await current()).usage_live, compacted);
+    runner.updateAgent('meter', { model: 'opus' });
+    assert.equal((await current()).usage_live, null);
   } finally {
     sse.close();
+    await cleanup();
+  }
+});
+
+test('A channel restart keeps every session and process if saving a later note fails', async () => {
+  const { hub, owner, cleanup } = await startHub();
+  const runner = hub.runtime.runner;
+  const { store } = runner;
+  const addMemory = store.addMemory;
+  const stopped = [];
+  const ids = ['writer', 'editor'];
+  const revisions = () => runner.channelContext('general').contexts.map((c) => c.revision);
+  const countNotes = () => hub.db.db.prepare("SELECT count(*) n FROM agent_memory WHERE source = 'compaction'").get().n;
+  const restart = () => owner('POST', '/api/channels/general/compact', { summary: 'Keep this decision' });
+  try {
+    for (const id of ids) {
+      const { uid } = runner.createAgent({ id, provider: 'claude', model: 'sonnet', hubTools: false }).config;
+      store.setSession(uid, id, 'claude', 'session-' + id, '', 'general');
+      runner.agents.get(id).sessionsByChannel.set('general', { session: { stop: () => stopped.push(id) } });
+    }
+    const before = revisions();
+    assert.equal(before.length, 2);
+    assert.ok(before.every(Boolean));
+    let saved = 0;
+    store.addMemory = function (note) {
+      const result = addMemory.call(this, note);
+      if (++saved === 2) throw new Error('Second note failed after insert');
+      return result;
+    };
+    assert.equal((await restart()).status, 500);
+    assert.equal(saved, 2);
+    assert.equal(countNotes(), 0);
+    assert.deepEqual(revisions(), before);
+    assert.deepEqual(stopped, []);
+
+    store.addMemory = addMemory;
+    const response = await restart();
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.json.compacted.map((c) => c.agent_id), ids);
+    assert.equal(countNotes(), 2);
+    assert.deepEqual(revisions(), []);
+    assert.deepEqual(stopped, ids);
+  } finally {
+    store.addMemory = addMemory;
+    await cleanup();
+  }
+});
+
+test('Session actions reject stale or missing targets, roll back note failures and clear exactly one session', async () => {
+  const { hub, url, owner, cleanup } = await startHub();
+  const runner = hub.runtime.runner;
+  const { store } = runner;
+  const config = { id: 'writer', provider: 'claude', model: 'sonnet', hubTools: false };
+  const endpoint = '/api/runner/agents/writer/compact';
+  const context = '/api/runner/context?channel=general';
+  const current = async () => (await owner('GET', context)).json.contexts[0];
+  const countNotes = () => hub.db.db.prepare("SELECT count(*) n FROM agent_memory WHERE source = 'compaction'").get().n;
+  try {
+    const { uid } = runner.createAgent(config).config;
+    const save = (ownerUid, channel = 'general') => store.setSession(ownerUid, 'writer', 'claude', 'same-id', '', channel);
+    save(uid);
+    const stale = { channel: 'general', expected_revision: (await current()).revision };
+    runner.deleteAgent('writer');
+    const replacement = runner.createAgent({ ...config, reclaim: true }).config.uid;
+    assert.notEqual(replacement, uid);
+    save(replacement);
+    hub.db.ensureChannel('other');
+    save(replacement, 'other');
+    const active = { channel: 'general', expected_revision: (await current()).revision };
+    assert.equal((await owner('POST', endpoint, stale)).status, 409);
+    assert.equal((await owner('POST', endpoint, { ...active, channel: 'other' })).status, 409);
+    assert.equal((await owner('POST', endpoint, { ...active, expected_revision: null })).status, 409);
+    assert.equal((await owner('POST', '/api/channels/general/compact', { ...stale, agent_id: 'writer' })).status, 409);
+    assert.equal(countNotes(), 0);
+    const token = hub.db.createParticipantToken({ agent_id: 'observer' }).token;
+    const read = () => fetch(url + context, { headers: { authorization: `Bearer ${token}` } });
+    const scoped = (await (await read()).json()).contexts[0];
+    assert.equal(scoped.can_compact, false);
+    assert.equal(scoped.revision, null);
+    hub.db.setChannelMember('general', 'observer', 'kick');
+    assert.equal((await read()).status, 403);
+
+    const addMemory = store.addMemory;
+    store.addMemory = function (note) {
+      addMemory.call(this, note);
+      throw new Error('Injected failure after insert');
+    };
+    assert.equal((await owner('POST', endpoint, active)).status, 500);
+    assert.equal(countNotes(), 0);
+    assert.equal((await current()).revision, active.expected_revision);
+    store.addMemory = addMemory;
+    const replies = await Promise.all([owner('POST', endpoint, active), owner('POST', endpoint, active)]);
+    assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(countNotes(), 1);
+    assert.equal(await current(), undefined);
+    assert.ok(store.getSession(replacement, 'other'));
+    assert.equal((await owner('POST', endpoint, { channel: 'general' })).status, 409);
+    assert.equal(countNotes(), 1);
+    save(replacement);
+    runner.updateAgent('writer', { channels: ['other'] });
+    assert.equal(await current(), undefined);
+    assert.equal((await owner('POST', endpoint, { channel: 'general' })).status, 403);
+  } finally {
     await cleanup();
   }
 });
