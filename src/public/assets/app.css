@@ -1229,7 +1229,10 @@ svg.icon {
   grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--right-w);
   height: 100vh;
   height: 100dvh;
-  width: 100vw;
+  /* Media queries can change before viewport units update. Keep the shell inside
+     the body so a transiently larger feed doesn't clamp the reader's scroll position. */
+  max-height: 100%;
+  width: 100%;
   position: relative;
 }
 .drawer-backdrop {

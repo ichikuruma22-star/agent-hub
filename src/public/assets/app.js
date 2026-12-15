@@ -2930,6 +2930,27 @@ function isGroupedMsg(prev, m) {
   return !Number.isNaN(prevMs) && !Number.isNaN(curMs) && curMs - prevMs < 3 * 60 * 1000 && sameLocalDay(prev.created_at, m.created_at);
 }
 
+// Remember the last laid-out end. A resize can change both the viewport and the content.
+let chatEnd = 0, chatWidth = 0, followingChat = false;
+const endOfChat = (pane) => pane.scrollHeight - pane.clientHeight;
+function shouldFollowChat(pane) {
+  // Width changes rewrap the feed and can move the browser's scroll anchor.
+  // Otherwise check the offset directly, even before a pending scroll event.
+  if (endOfChat(pane) - pane.scrollTop <= 2) return true;
+  if (state.unreadBelow) return false;
+  return Math.abs(chatEnd - pane.scrollTop) <= 2 ||
+    (followingChat && (pane.clientWidth !== chatWidth || pane.scrollTop > chatEnd));
+}
+
+function syncChatScroll(pane, follow) {
+  // Other views still receive posts, but the hidden pane reports zero dimensions.
+  if (!pane.clientHeight) return;
+  followingChat = follow;
+  chatWidth = pane.clientWidth;
+  chatEnd = endOfChat(pane);
+  if (follow) pane.scrollTop = chatEnd;
+}
+
 function finishFeedPaint(feedLen, { nearBottom = false, stickToBottom = false, welcomeOnly = false } = {}) {
   setHidden('loadOlderWrap', !state.hasMoreMessages || state.messages.length === 0);
   setText('feedStats', `${feedLen} shown`);
@@ -2939,7 +2960,7 @@ function finishFeedPaint(feedLen, { nearBottom = false, stickToBottom = false, w
   if (state.findInThread?.open) applyFindInThreadHighlights({ scroll: false });
   if (nearBottom) {
     const pane = $('viewChat');
-    if (!welcomeOnly) pane.scrollTop = pane.scrollHeight;
+    if (!welcomeOnly) syncChatScroll(pane, true);
     else if (stickToBottom) pane.scrollTop = 0;
     state.unreadBelow = 0;
     setHidden('jumpBottomBtn', true);
@@ -2948,7 +2969,7 @@ function finishFeedPaint(feedLen, { nearBottom = false, stickToBottom = false, w
 
 function renderMessages({ stickToBottom = false } = {}) {
   const pane = $('viewChat');
-  const nearBottom = stickToBottom || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+  const nearBottom = stickToBottom || shouldFollowChat(pane);
   const feed = visibleFeedMessages();
   const welcomeOnly = !feed.length && isFirstRunRoom();
   $('messageList').innerHTML = welcomeOnly ? '' : renderMessageFeed(feed, messageRenderState());
@@ -2969,7 +2990,7 @@ function appendMessageToFeed(msg, { stickToBottom = false } = {}) {
     return renderMessages({ stickToBottom });
   }
   const pane = $('viewChat');
-  const nearBottom = stickToBottom || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+  const nearBottom = stickToBottom || shouldFollowChat(pane);
   listEl.insertAdjacentHTML('beforeend', renderMessageHtml(msg, messageRenderState(), { grouped: isGroupedMsg(prev, msg) }));
   if (msg.reply_to) {
     const parent = state.messages.find((m) => m.seq === msg.reply_to);
@@ -6010,11 +6031,12 @@ async function loadMessages({ beforeSeq = null, appendOlder = false } = {}) {
   state.hasMoreMessages = Boolean(data.has_more);
 
   if (appendOlder) {
-    const pane = $('viewChat'), prevHeight = pane.scrollHeight;
+    const pane = $('viewChat'), prevHeight = pane.scrollHeight, prevTop = pane.scrollTop;
     const seen = new Set(state.messages.map((m) => m.seq));
     state.messages = [...(data.messages || []).filter((m) => !seen.has(m.seq)), ...state.messages];
     renderMessages({ stickToBottom: false });
-    pane.scrollTop = pane.scrollHeight - prevHeight;
+    pane.scrollTop = prevTop + pane.scrollHeight - prevHeight;
+    syncChatScroll(pane, false);
   } else {
     state.messages = data.messages || [];
     const unfiltered = state.channel !== 'all' && !state.search.trim() && !state.pinnedOnly && !state.mentionsOnly && state.kindFilter === 'all';
@@ -6327,7 +6349,7 @@ function connectSSE() {
     if (matchesCurrentFeedFilter(msg) && !state.messages.some((m) => m.seq === msg.seq)) {
       const pane = $('viewChat');
       const welcomeOnly = !$('messageList').childElementCount && !$('playbookStrip').classList.contains('hidden');
-      const nearBottom = welcomeOnly || pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
+      const nearBottom = welcomeOnly || shouldFollowChat(pane);
       state.messages.push(msg);
       appendMessageToFeed(msg, { stickToBottom: nearBottom });
       if (nearBottom && state.channel !== 'all' && msg.channel === state.channel) {
@@ -9430,23 +9452,35 @@ function bindEvents() {
     }
     updateDocumentTitle();
   }
-  onClick('jumpBottomBtn', () => { chatPane.scrollTop = chatPane.scrollHeight; markVisibleEndRead(); });
-  let previousHeight = chatPane.clientHeight;
-  const atEnd = (h) => chatPane.scrollHeight - chatPane.scrollTop - h <= 2;
+  onClick('jumpBottomBtn', () => { syncChatScroll(chatPane, true); markVisibleEndRead(); });
   chatPane.addEventListener('scroll', () => {
-    const h = chatPane.clientHeight;
-    if (state.view !== 'chat' || !h || !atEnd(h)) return;
-    previousHeight = h;
-    if (state.unreadBelow) markVisibleEndRead();
+    if (state.view !== 'chat' || !chatPane.clientHeight) return;
+    // A resize can clamp to an intermediate end before the composer finishes laying out.
+    const end = endOfChat(chatPane);
+    if (end - chatPane.scrollTop <= 2) {
+      chatEnd = end;
+      followingChat = true;
+      if (state.unreadBelow) markVisibleEndRead();
+    } else followingChat = shouldFollowChat(chatPane);
   }, { passive: true });
   function followChatResize() {
-    const h = chatPane.clientHeight;
-    if (h === previousHeight) return;
-    if (state.view === 'chat' && h > 0 && h < previousHeight && !state.unreadBelow && $('messageList').childElementCount && atEnd(previousHeight)) chatPane.scrollTop = chatPane.scrollHeight;
-    previousHeight = h;
+    if (state.view !== 'chat' || !chatPane.clientHeight) return;
+    const hasPosts = $('messageList').childElementCount || $('liveRuns').childElementCount;
+    const follow = Boolean(hasPosts) && !state.unreadBelow && shouldFollowChat(chatPane);
+    syncChatScroll(chatPane, follow);
   }
-  window.addEventListener('resize', followChatResize);
-  if (typeof ResizeObserver === 'function') new ResizeObserver(followChatResize).observe(chatPane);
+  if (typeof ResizeObserver === 'function') {
+    const observer = new ResizeObserver(followChatResize);
+    for (const el of [chatPane, $('messageList'), $('liveRuns')]) observer.observe(el);
+  } else {
+    const followNextFrame = () => requestAnimationFrame(followChatResize);
+    window.addEventListener('resize', () => requestAnimationFrame(followNextFrame));
+    chatPane.addEventListener('load', followNextFrame, true);
+    const observer = new MutationObserver(followNextFrame);
+    for (const el of [chatPane, $('roomParticipants'), $('composerWrap')]) {
+      observer.observe(el, { childList: true, subtree: true, attributeFilter: ['class', 'rows'] });
+    }
+  }
 
   // Message list interactions
   on('messageList', 'keydown', (e) => {
