@@ -259,20 +259,24 @@ export class RunnerStore {
     JSON.stringify(reading), crypto.randomUUID(), nowIso(), uid, channel, sessionId, revision);
   }
 
-  // Don't stop a live process or await anything between checking the revision,
-  // writing the note and removing the resume pointer. Roll back both on failure.
-  compactSession(uid, channel, revision, memory) {
+  // A channel restart is one operation, even when it includes several agents.
+  compactSessions(channel, plans) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      if (this.getSession(uid, channel)?.context_revision !== revision) {
-        this.db.exec('ROLLBACK');
-        return null;
+      const notes = [];
+      for (const { revision, memory } of plans) {
+        const uid = memory.owner_uid;
+        if (this.getSession(uid, channel)?.context_revision !== revision) {
+          this.db.exec('ROLLBACK');
+          return null;
+        }
+        const note = this.addMemory(memory);
+        if (!note?.id) throw new Error('Could not save the session note');
+        this.clearSession(uid, channel);
+        notes.push(note);
       }
-      const note = this.addMemory(memory);
-      if (!note?.id) throw new Error('Could not save the session note');
-      this.clearSession(uid, channel);
       this.db.exec('COMMIT');
-      return note;
+      return notes;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;

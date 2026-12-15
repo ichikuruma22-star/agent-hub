@@ -5182,21 +5182,12 @@ function createOwnedHubServer(options, config, roomLock) {
       if (body.expected_revision !== undefined && !explicitAgent) throw new HttpError(400, 'A session revision requires an agent');
       if (explicitAgent && !runner) throw new HttpError(404, 'Managed agents are disabled');
       const requestedSummary = String(body.summary || '').trim();
-      const compacted = [];
-      if (runner) {
-        if (explicitAgent) {
-          compacted.push(await runner.compactSession(explicitAgent, ch.name, {
-            summary: requestedSummary, maxMessages: body.max_messages, expectedRevision: body.expected_revision,
-          }));
-        } else {
-          const { contexts } = runner.channelContext(ch.name);
-          for (const target of contexts.filter((row) => row.can_compact)) {
-            compacted.push(await runner.compactSession(target.agent_id, ch.name, {
-              summary: requestedSummary, maxMessages: body.max_messages, expectedRevision: target.revision,
-            }));
-          }
-        }
-      }
+      const targets = explicitAgent
+        ? [{ agent_id: explicitAgent, revision: body.expected_revision }]
+        : runner?.channelContext(ch.name).contexts.filter((row) => row.can_compact);
+      const compacted = runner ? await runner.compactSessions(ch.name, targets, {
+        summary: requestedSummary, maxMessages: body.max_messages,
+      }) : [];
       let summaryText = compacted[0]?.summary || requestedSummary;
       let note = null;
       if (!compacted.length) {

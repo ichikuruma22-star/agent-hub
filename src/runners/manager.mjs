@@ -1076,10 +1076,39 @@ export class RunnerManager {
     return { ok: true, channel: ch };
   }
 
-  async compactSession(agentId, channel = '', { summary = '', maxMessages = 16, expectedRevision } = {}) {
-    const st = this.#requireAgent(agentId);
-    if (st.current || st.finalizing) throw new RunnerHttpError(409, 'agent is running; interrupt it first before compacting');
+  async compactSession(agentId, channel = '', options = {}) {
+    const [result] = await this.compactSessions(channel, [{ agent_id: agentId, revision: options.expectedRevision }], options);
+    return result;
+  }
+
+  async compactSessions(channel, targets, options = {}) {
+    if (!targets.length) return [];
     const ch = cleanChannel(channel);
+    const states = targets.map(({ agent_id }) => this.#requireAgent(agent_id));
+    const plans = states.map((st, i) => this.#planCompaction(st, ch, targets[i].revision, options));
+    let notes;
+    try {
+      notes = this.store.compactSessions(ch, plans);
+    } catch (err) {
+      this.#pushLog(states[0], 'compaction', redactSecrets(err.message));
+      throw new RunnerHttpError(500, 'Could not save the excerpts. All sessions have been kept.');
+    }
+    if (!notes) throw new RunnerHttpError(409, 'A session has changed. Review the current context and try again.');
+
+    // Detach every old process before yielding. A failed transaction leaves them all running.
+    const stopping = states.map((st) => this.#stopChannelSession(st, ch));
+    this.#broadcastAgents();
+    await Promise.all(stopping);
+    const compactedAt = nowIso();
+    return plans.map(({ memory }, i) => ({
+      ok: true, agent_id: memory.agent_id, channel: ch, summary: memory.content,
+      memory_id: notes[i].id, compacted_at: compactedAt,
+    }));
+  }
+
+  #planCompaction(st, ch, expectedRevision, { summary = '', maxMessages = 16 }) {
+    if (st.current || st.finalizing) throw new RunnerHttpError(409, 'agent is running; interrupt it first before compacting');
+    const agentId = st.config.id;
     const saved = this.#requireSession(st, ch, expectedRevision);
     let compactSummary = redactSecrets(String(summary || '').trim()).slice(0, 3000);
     if (!compactSummary) {
@@ -1096,21 +1125,13 @@ export class RunnerManager {
         [`Session compacted in #${ch} at ${nowIso()}.`, runLine, ...(lines.length ? ['Key recent context:', ...lines] : [])].filter(Boolean).join('\n'),
       ).slice(0, 3500);
     }
-    let note;
-    try {
-      note = this.store.compactSession(st.config.uid, ch, saved.context_revision, {
+    return {
+      revision: saved.context_revision,
+      memory: {
         agent_id: agentId, owner_uid: st.config.uid, scope: 'private', content: compactSummary,
         tags: ['compaction', `channel:${ch}`], source: 'compaction',
-      });
-    } catch (err) {
-      this.#pushLog(st, 'compaction', redactSecrets(err.message));
-      throw new RunnerHttpError(500, 'Could not save the excerpts. The session has been kept.');
-    }
-    if (!note) throw new RunnerHttpError(409, 'This session has changed. Review the current context and try again.');
-    const stopping = this.#stopChannelSession(st, ch);
-    this.#broadcastAgents();
-    await stopping;
-    return { ok: true, agent_id: agentId, channel: ch, summary: compactSummary, memory_id: note.id, compacted_at: nowIso() };
+      },
+    };
   }
 
   // ---------------- Visible editable prompt queue & per-channel overrides ----------------

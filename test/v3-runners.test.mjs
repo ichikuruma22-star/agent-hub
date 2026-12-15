@@ -1497,6 +1497,50 @@ test('Claude context reports follow the active model across live turns and resum
   }
 });
 
+test('A channel restart keeps every session and process if saving a later note fails', async () => {
+  const { hub, owner, cleanup } = await startHub();
+  const runner = hub.runtime.runner;
+  const { store } = runner;
+  const addMemory = store.addMemory;
+  const stopped = [];
+  const ids = ['writer', 'editor'];
+  const revisions = () => runner.channelContext('general').contexts.map((c) => c.revision);
+  const countNotes = () => hub.db.db.prepare("SELECT count(*) n FROM agent_memory WHERE source = 'compaction'").get().n;
+  const restart = () => owner('POST', '/api/channels/general/compact', { summary: 'Keep this decision' });
+  try {
+    for (const id of ids) {
+      const { uid } = runner.createAgent({ id, provider: 'claude', model: 'sonnet', hubTools: false }).config;
+      store.setSession(uid, id, 'claude', 'session-' + id, '', 'general');
+      runner.agents.get(id).sessionsByChannel.set('general', { session: { stop: () => stopped.push(id) } });
+    }
+    const before = revisions();
+    assert.equal(before.length, 2);
+    assert.ok(before.every(Boolean));
+    let saved = 0;
+    store.addMemory = function (note) {
+      const result = addMemory.call(this, note);
+      if (++saved === 2) throw new Error('Second note failed after insert');
+      return result;
+    };
+    assert.equal((await restart()).status, 500);
+    assert.equal(saved, 2);
+    assert.equal(countNotes(), 0);
+    assert.deepEqual(revisions(), before);
+    assert.deepEqual(stopped, []);
+
+    store.addMemory = addMemory;
+    const response = await restart();
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.json.compacted.map((c) => c.agent_id), ids);
+    assert.equal(countNotes(), 2);
+    assert.deepEqual(revisions(), []);
+    assert.deepEqual(stopped, ids);
+  } finally {
+    store.addMemory = addMemory;
+    await cleanup();
+  }
+});
+
 test('Session actions reject stale or missing targets, roll back note failures and clear exactly one session', async () => {
   const { hub, url, owner, cleanup } = await startHub();
   const runner = hub.runtime.runner;
