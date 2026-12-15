@@ -28,7 +28,7 @@ const USAGE_AGG =
   'COALESCE(SUM(cost_usd), 0) AS spent_usd, SUM(runs) AS runs, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens';
 
 const EXTRA_COLUMNS = [
-  ['runner_sessions', ['reported_context_json'], "TEXT NOT NULL DEFAULT ''"],
+  ['runner_sessions', ['reported_context_json', 'context_reading_json', 'context_revision'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_runs', ['instance_uid', 'diff_json', 'output_json', 'timeline_json', 'checkpoint_before', 'checkpoint_after', 'model', 'error_kind'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_runs', ['input_tokens', 'output_tokens', 'cached_tokens', 'context_used', 'context_window'], 'INTEGER NOT NULL DEFAULT 0'],
   ['runner_approvals', ['instance_uid'], "TEXT NOT NULL DEFAULT ''"],
@@ -160,6 +160,7 @@ export class RunnerStore {
     for (const [table, names, def] of EXTRA_COLUMNS) {
       for (const col of names) this.hub.addColumnIfMissing(table, col, def);
     }
+    this.#run("UPDATE runner_sessions SET context_revision = lower(hex(randomblob(16))) WHERE context_revision = ''");
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_agent_memory_owner ON agent_memory(owner_uid, id);
       CREATE INDEX IF NOT EXISTS idx_runner_runs_uid ON runner_runs(instance_uid, started_at);
@@ -228,17 +229,58 @@ export class RunnerStore {
       ? this.#get('SELECT * FROM runner_sessions WHERE instance_uid = ? ORDER BY updated_at DESC LIMIT 1', uid)
       : this.#get('SELECT * FROM runner_sessions WHERE instance_uid = ? AND channel_id = ?', uid, ch)
         || (ch === 'general' && this.#get("SELECT * FROM runner_sessions WHERE instance_uid = ? AND channel_id = ''", uid));
-    return row ? { ...row, reportedContext: parse(row.reported_context_json, null) } : null;
+    return row ? { ...row, reportedContext: parse(row.reported_context_json, null), reading: parse(row.context_reading_json, null) } : null;
   }
 
   listSessions(uid) { return this.#all('SELECT * FROM runner_sessions WHERE instance_uid = ? ORDER BY updated_at DESC', uid); }
 
-  setSession(uid, agentId, provider, sessionId, promptHash = '', channelId = '', reportedContext = null) {
+  setSession(uid, agentId, provider, sessionId, promptHash = '', channelId = '', reportedContext = null, revision = crypto.randomUUID()) {
     this.#insert('runner_sessions', {
       instance_uid: uid, channel_id: String(channelId || ''), agent_id: agentId,
       provider, session_id: sessionId, prompt_hash: promptHash, updated_at: nowIso(),
       reported_context_json: reportedContext?.sessionId === sessionId ? JSON.stringify(reportedContext) : '',
-    }, { conflict: 'instance_uid, channel_id', update: ['provider', 'session_id', 'prompt_hash', 'updated_at', 'reported_context_json'] });
+      context_reading_json: '', context_revision: revision,
+    }, { conflict: 'instance_uid, channel_id', update: ['provider', 'session_id', 'prompt_hash', 'updated_at', 'reported_context_json', 'context_reading_json', 'context_revision'] });
+  }
+
+  // Rotate before a turn starts, even if it is later cancelled or the process exits.
+  // A provider capacity can survive a new turn, but never a model or context change.
+  invalidateContext(uid, channel = null, turnRevision = null) {
+    this.#run(`UPDATE runner_sessions SET context_reading_json = '',
+        context_revision = coalesce(?, lower(hex(randomblob(16)))),
+        reported_context_json = CASE WHEN ? IS NULL THEN '' ELSE reported_context_json END
+      WHERE instance_uid = ? AND (? IS NULL OR channel_id = ? OR (channel_id = '' AND ? = 'general'))`,
+    turnRevision, turnRevision, uid, channel, channel, channel);
+  }
+
+  finishSessionTurn(uid, channel, sessionId, revision, reading) {
+    this.#run(`UPDATE runner_sessions SET context_reading_json = ?, context_revision = ?, updated_at = ?
+      WHERE instance_uid = ? AND channel_id = ? AND session_id = ? AND context_revision = ?`,
+    JSON.stringify(reading), crypto.randomUUID(), nowIso(), uid, channel, sessionId, revision);
+  }
+
+  // A channel restart is one operation, even when it includes several agents.
+  compactSessions(channel, plans) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const notes = [];
+      for (const { revision, memory } of plans) {
+        const uid = memory.owner_uid;
+        if (this.getSession(uid, channel)?.context_revision !== revision) {
+          this.db.exec('ROLLBACK');
+          return null;
+        }
+        const note = this.addMemory(memory);
+        if (!note?.id) throw new Error('Could not save the session note');
+        this.clearSession(uid, channel);
+        notes.push(note);
+      }
+      this.db.exec('COMMIT');
+      return notes;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   clearSession(uid, channelId = null) {
@@ -253,7 +295,7 @@ export class RunnerStore {
 
   renameSessionChannel(fromChannel, toChannel) {
     if (fromChannel && toChannel && fromChannel !== toChannel) {
-      this.#run('UPDATE OR REPLACE runner_sessions SET channel_id = ?, updated_at = ? WHERE channel_id = ?', String(toChannel), nowIso(), String(fromChannel));
+      this.#run('UPDATE OR REPLACE runner_sessions SET channel_id = ?, updated_at = ?, context_revision = lower(hex(randomblob(16))) WHERE channel_id = ?', String(toChannel), nowIso(), String(fromChannel));
     }
   }
 

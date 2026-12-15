@@ -61,7 +61,7 @@ export function emitToolResult(emitter, { id, ok, text = '', summary = text, dur
 
 export function emitUsageEvent(
   emitter,
-  { model, usage, costUsage = usage, pricingOpts = {}, contextWindow = 0, additiveCache = false, includeReasoning = false },
+  { model, usage, costUsage = usage, pricingOpts = {}, contextWindow = 0, contextUsed, contextKind = 'input', additiveCache = false, includeReasoning = false },
 ) {
   if (!usage || typeof usage !== 'object') return;
   const inputTokens = Number(usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? 0);
@@ -71,7 +71,7 @@ export function emitUsageEvent(
   const outputTokens = Number(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? 0) + (includeReasoning ? Number(usage.reasoningOutputTokens ?? 0) : 0);
   emitter.emit('usage', {
     inputTokens, cachedTokens, outputTokens,
-    contextUsed: additiveCache ? inputTokens + cachedTokens : inputTokens,
+    contextKind, contextUsed: contextUsed ?? (additiveCache ? inputTokens + cachedTokens : inputTokens),
     ...resolveContextWindow(model, pricingOpts, contextWindow),
     costUsd: estimateTurnCost(model, costUsage, pricingOpts),
     model,

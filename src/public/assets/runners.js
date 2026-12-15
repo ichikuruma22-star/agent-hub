@@ -162,7 +162,64 @@ export const removeQueuedTurn = (agentId, itemId) =>
   mutateQueue(agentId, jsonApi(agentUrl(agentId, `/queue/${encodeURIComponent(itemId)}`), 'DELETE'), (l) => l.filter((q) => String(q.id) !== String(itemId)));
 export const setChannelOverrides = (agentId, channel, overrides) =>
   jsonApi(agentUrl(agentId, `/overrides${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`), 'PUT', { channel, ...overrides });
-export const compactAgentSession = (agentId, channel = '') => jsonApi(agentUrl(agentId, '/compact'), 'POST', { channel });
+// Cache only the current composer destination. Identity checks also discard
+// delayed replies from a previous workspace, channel or SSE connection.
+let contextCache = null;
+
+async function fetchContexts(channel, workspace) {
+  const query = new URLSearchParams({ channel, workspace_id: workspace });
+  const data = await api(`/api/runner/context?${query}`, { cache: 'no-store' });
+  if (data.channel !== channel || data.workspace_id !== workspace) return new Map();
+  return new Map((data.contexts || []).map(row => [row.agent_id, row]));
+}
+
+function invalidateContexts(id) {
+  if (!contextCache) return;
+  contextCache.dirty = true;
+  if (id) contextCache.rows.delete(id);
+}
+
+export function savedContext(id, channel, workspace) {
+  const stream = rs.ctx?.state.es;
+  if (!id || !channel || !stream || stream !== rs.loadedStream) return null;
+  const old = contextCache;
+  const same = old && old.channel === channel && old.workspace === workspace && old.stream === stream;
+  if (!same || old.dirty) {
+    const entry = { channel, workspace, stream, rows: same ? old.rows : new Map() };
+    contextCache = entry;
+    fetchContexts(channel, workspace).then(rows => {
+      if (entry !== contextCache || entry.dirty || stream !== rs.ctx.state.es) return;
+      entry.rows = rows;
+      notifyRunnerChange();
+    }).catch(err => {
+      if (entry !== contextCache || entry.dirty) return;
+      entry.rows.clear();
+      notifyRunnerChange();
+      if (!err.status || err.status >= 500) setTimeout(() => {
+        if (entry !== contextCache || stream !== rs.ctx.state.es) return;
+        entry.dirty = true;
+        notifyRunnerChange();
+      }, 5000);
+    });
+  }
+  return contextCache.rows.get(id);
+}
+
+export async function compactAgentSession(id, channel, revision) {
+  if (!revision) throw new Error('No matching session to restart. Reopen the context meter.');
+  try {
+    const result = await jsonApi(agentUrl(id, '/compact'), 'POST', { channel, expected_revision: revision });
+    invalidateContexts(id);
+    return result;
+  } catch (err) {
+    // A failed note write leaves the old session intact. Revalidate in place
+    // so a transient empty cache cannot overwrite the error with a stale warning.
+    invalidateContexts();
+    throw err;
+  } finally {
+    notifyRunnerChange();
+  }
+}
 
 export function getNextBlockedTarget(afterApprovalId = null) {
   const pending = sortedApprovals();
@@ -184,14 +241,17 @@ export const openAgentsModal = (agentId = null, quickProvider = null) => openAge
 export async function patchManagedAgent(id, patch) {
   const { agent } = await jsonApi(agentUrl(id), 'PATCH', patch);
   upsertAgent(agent);
+  invalidateContexts(id);
   updateAgentsBadge();
   rs.ctx?.renderRoster?.();
   notifyRunnerChange();
   rs.ctx?.afterAgentsChanged?.();
   return agent;
 }
-export async function resetManagedAgent(id) {
-  await jsonApi(agentUrl(id, '/reset'), 'POST');
+export async function resetManagedAgent(id, channel) {
+  const saved = savedContext(id, channel, rs.ctx.state.workspaceId || 'default');
+  await jsonApi(agentUrl(id, '/reset'), 'POST', { channel, expected_revision: saved?.revision || undefined });
+  invalidateContexts(id);
   const fresh = await api(agentUrl(id)).catch(() => null);
   if (fresh?.agent) { const i = rs.agents.findIndex((a) => a.config.id === id); if (i >= 0) rs.agents[i] = fresh.agent; }
   notifyRunnerChange();
@@ -273,6 +333,7 @@ async function loadRunners(source) {
   rs.live = new Map((live.runs || []).map((r) => [r.run_id, r]));
   rs.approvals = new Map((approvals.approvals || []).map((a) => [a.id, a]));
   rs.loadedStream = source;
+  contextCache = null;
   for (const run of rs.live.values()) run.approvals = (run.approvals || []).map((a) => rs.approvals.get(a.id) || a);
   updateAgentsBadge();
   rs.ctx.renderRoster();
@@ -378,6 +439,9 @@ const RUN_EVENT_HANDLERS = {
     mergeFileEdit(run, ev.fileEdit);
   },
   usage_live(run, ev) {
+    if (ev.autoCompactedAt && !run.usage_live?.autoCompactedAt && visibleRuns().includes(run)) {
+      showToast(`@${run.agent} · #${run.channel} · Automatically compacted by provider`, 'info', 4500);
+    }
     run.usage_live = { ...ev, costUsd: ev.costUsd ?? ev.cost_usd ?? 0 };
     patchCard(ev.run_id);
     notifyRunnerChange();
@@ -407,6 +471,7 @@ export function attachRunnerSSE(es) {
   };
   const handlers = {
     run_started({ run }) {
+      invalidateContexts(run.agent);
       clearFailedFor(run.agent, run.channel);
       rs.live.set(run.run_id, { ...run, approvals: run.approvals || [], activity: run.activity || [] });
       renderLiveRuns();
@@ -444,6 +509,7 @@ export function attachRunnerSSE(es) {
     run_finished(payload) {
       const { run_id } = payload || {};
       const prevRun = rs.live.get(run_id) || null;
+      invalidateContexts(payload.agent || prevRun?.agent);
       for (const store of [rs.live, rs.openSteps, rs.openThinking, rs.openOutput]) store.delete(run_id);
       for (const [id, a] of rs.approvals) if (a.run_id === run_id) rs.approvals.delete(id);
       if (payload?.status === 'error' && !payload?.fallback_retrying) {
@@ -462,6 +528,7 @@ export function attachRunnerSSE(es) {
       notifyRunnerChange();
     },
     runners_updated({ agents, paused }) {
+      invalidateContexts();
       rs.agents = agents || [];
       if (paused !== undefined) rs.paused = Boolean(paused);
       refreshAgentsViews();
@@ -687,7 +754,8 @@ function cardHtml(run) {
   const [uiMode, runIdEsc] = [rs.ctx?.state?.uiMode || 'full', esc(run.run_id)];
   const metaParts = [run.provider, run.model || 'default model', MODE_LABELS[run.approvalMode] || run.approvalMode];
   const context = contextReading(run.usage_live);
-  if (context) metaParts.push(`ctx ${context.label}`);
+  if (context) metaParts.push(`${context.kind} ${context.label}`);
+  if (run.usage_live?.autoCompactedAt) metaParts.push('Automatically compacted');
   if (run.usage_live?.costUsd >= 0.0001) metaParts.push(`$${Number(run.usage_live.costUsd).toFixed(run.usage_live.costUsd < 0.01 ? 4 : 2)}`);
   const text = run.text ? renderMarkdown(run.text, knownAgents()) : `<span class="run-thinking">${run.status === 'awaiting_approval' ? 'Waiting for your approval' : 'Thinking'}…</span>`;
   const thinkingBlock = run.thinking
@@ -1396,6 +1464,7 @@ function bindDialog() {
     }),
     onEditClick('acResetBtn', async (id) => {
       await jsonApi(agentUrl(id, '/reset'), 'POST');
+      invalidateContexts(id);
       showToast(`@${id} will start a fresh conversation next time`, 'success');
     }),
     onEditClick('acMemoryAddBtn', async (id) => {

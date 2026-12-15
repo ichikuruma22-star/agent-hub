@@ -701,14 +701,14 @@ test('context meter distinguishes estimates from reported windows on streams, sn
   const chef = { config: { id: 'writer', model: 'opus', provider: 'claude' }, state: {} };
   const live = { contextUsed: 223458, contextWindow: 200000, contextPct: 100, contextWindowSource: 'estimate' };
   const bar = (usage) => renderKitchenBar({ chef, managedAgents: [chef], runnersEnabled: true, liveRun: { usage_live: usage } });
-  assert.match(bar(live), /tokens used/);
+  assert.match(bar(live), /tokens.*percentage is unavailable/);
   assert.doesNotMatch(bar(live), /112%|100%|is-warn|data-compact-agent/);
   assert.equal(contextReading({ ...live, contextWindowSource: 'provider' }).pct, null);
   assert.equal(contextReading({ ...live, contextUsed: 10000 }).pct, null);
   const confirmed = { ...live, contextWindow: 1000000, contextWindowSource: 'provider' };
   assert.match(bar(confirmed), /data-context-agent="writer"/);
-  assert.match(bar(confirmed), /ctx 22%/);
-  assert.match(bar(confirmed), /value="22"/);
+  assert.match(bar(confirmed), /Last input 22%/);
+  assert.match(bar(confirmed), /value="22\.3458/);
   assert.equal(contextReading({ usage_live: confirmed }).label, '22%');
   assert.equal(contextReading({ ...confirmed, contextWindowSource: 'configured' }).label, '≈22%');
   assert.equal(contextReading({ context_used: 200, context_window: 1000 }).label, '≈20%');
@@ -720,19 +720,36 @@ test('context meter distinguishes estimates from reported windows on streams, sn
   }
 });
 
-test('composer context follows the selected agent, channel and model', () => {
-  const agent = { id: 'writer', model: 'opus' };
-  const meta = { model: 'claude-opus-4-6', requested_model: 'opus', usage_live: { contextPct: 23.9 } };
-  const messages = [
-    { sender: 'writer', channel: 'general', meta },
-    { sender: 'other', channel: 'general', meta: { usage_live: { pct: 91 } } },
-    { sender: 'writer', channel: 'other', meta: { usage_live: { pct: 92 } } },
-  ];
+test('context boundaries use exact ratios and never round a partial window to full or empty', () => {
+  const reading = contextUsed => contextReading({ contextUsed, contextWindow: 1000000, contextWindowSource: 'provider' });
+  for (const [used, label, tone] of [
+    [1, '<1%', ''], [695000, '70%', ''], [845000, '85%', 'is-warn'], [945000, '95%', 'is-high'],
+    [995000, '>99%', 'is-exceeded'], [1000000, '100%', 'is-exceeded'],
+  ]) {
+    assert.equal(reading(used).label, label);
+    assert.equal(reading(used).tone, tone);
+  }
+  assert.equal(reading(1000001).pct, null);
+  for (const malformed of [0, -1, NaN, Infinity, '1.1', true, [1]]) assert.equal(reading(malformed), null);
+  assert.equal(contextReading({ contextKind: 'window', contextUsed: 3, contextWindow: 10 }).kind, 'Context used');
+});
+
+test('composer takes only the matching session, never a historical message or a stale handle', () => {
+  const agent = { id: 'writer', uid: 'writer-1', model: 'opus' };
+  const saved = {
+    agent_id: agent.id, instance_uid: agent.uid, channel: 'general', model: 'claude-opus-4-6',
+    revision: 'turn-a', can_compact: true, usage_live: { contextPct: 23.9 },
+  };
   const live = { agent: 'writer', channel: 'other', usage_live: { pct: 93 } };
-  assert.equal(channelContext(agent, 'general', live, messages).pct, 24);
-  assert.equal(channelContext(agent, 'other', live, messages).pct, 93);
-  assert.equal(channelContext(agent, 'other', { agent: 'writer', channel: 'other' }, messages), null);
-  assert.equal(channelContext({ ...agent, model: 'sonnet' }, 'general', live, messages), null);
+  assert.equal(channelContext(agent, 'general', null, saved).revision, 'turn-a');
+  assert.equal(channelContext(agent, 'general', live, saved).revision, null);
+  assert.equal(channelContext(agent, 'other', live, saved).pct, 93);
+  assert.equal(channelContext(agent, 'other', { ...live, instance_uid: 'retired' }, saved), null);
+  assert.equal(channelContext(agent, 'other', { ...live, usage_live: null }, saved), null);
+  assert.equal(channelContext(agent, 'other', null, saved), null);
+  assert.equal(channelContext({ ...agent, uid: 'writer-2' }, 'general', null, saved), null);
+  assert.equal(channelContext(agent, 'general', null, { ...saved, can_compact: false }).revision, null);
+  assert.equal(channelContext(agent, 'general', null, [{ sender: 'writer', channel: 'general', meta: saved }]), null);
 });
 
 test('Agent Kitchen Inspector renders native harness telemetry for managed and external sessions safely', () => {
