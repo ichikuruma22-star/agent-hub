@@ -5116,3 +5116,24 @@ test('v4.0.0 Pop-Out mode (#popoutChannelBtn, .is-popout-mode), app.js wiring & 
     assert.ok(Number(fm[1]) >= 11, `v4.0.0 CSS font-size ${fm[1]}px must be >= 11px`);
   }
 });
+
+test('failed run card renders avatar column before .run-main and prunes cards for removed agents', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const root = path.resolve(import.meta.dirname, '..');
+
+  const runnersJs = fs.readFileSync(path.join(root, 'src/public/assets/runners.js'), 'utf8');
+  const fnStart = runnersJs.indexOf('function failedCardHtml(');
+  assert.ok(fnStart > 0, 'failedCardHtml exists in runners.js');
+  const fnBody = runnersJs.slice(fnStart, runnersJs.indexOf('function parseSingleNode(', fnStart));
+  const avatarIdx = fnBody.indexOf('<div class="msg-avatar-col">');
+  const mainIdx = fnBody.indexOf('<div class="run-main">');
+  assert.ok(avatarIdx > 0 && mainIdx > avatarIdx, 'failedCardHtml places .msg-avatar-col before .run-main so .run-main lands in the 1fr grid column');
+  assert.match(runnersJs, /function pruneStaleFailedRuns\(/);
+  assert.match(runnersJs, /if\s*\(pruneStaleFailedRuns\(\)\)\s*renderLiveRuns\(\)/);
+
+  const css = fs.readFileSync(path.join(root, 'src/public/assets/app.css'), 'utf8');
+  assert.match(css, /\.run-card\.run-card-failed\s*\{\s*border-style:\s*solid;/);
+  assert.match(css, /\.run-card\.run-card-failed:not\(:has\(>\s*\.msg-avatar-col\)\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+  assert.match(css, /\.failed-run-error\s*\{[\s\S]*?max-height:\s*180px;[\s\S]*?overflow-y:\s*auto;/);
+});
