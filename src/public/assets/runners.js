@@ -332,6 +332,7 @@ async function loadRunners(source) {
   rs.paused = Boolean(agents.paused);
   rs.live = new Map((live.runs || []).map((r) => [r.run_id, r]));
   rs.approvals = new Map((approvals.approvals || []).map((a) => [a.id, a]));
+  pruneStaleFailedRuns();
   rs.loadedStream = source;
   contextCache = null;
   for (const run of rs.live.values()) run.approvals = (run.approvals || []).map((a) => rs.approvals.get(a.id) || a);
@@ -531,6 +532,7 @@ export function attachRunnerSSE(es) {
       invalidateContexts();
       rs.agents = agents || [];
       if (paused !== undefined) rs.paused = Boolean(paused);
+      if (pruneStaleFailedRuns()) renderLiveRuns();
       refreshAgentsViews();
     },
     runner_budget_exceeded(payload) {
@@ -583,6 +585,16 @@ export function renderRoomIndicators() {
   updateIndicator($('roomActivity'), chips, 'data-view-run');
 }
 
+function pruneStaleFailedRuns() {
+  if (!rs.failedRuns.size) return false;
+  const activeIds = new Set(rs.agents.map((a) => a.config?.id).filter(Boolean));
+  let pruned = false;
+  for (const [fid, f] of rs.failedRuns) {
+    if (f.agent && !activeIds.has(f.agent)) { rs.failedRuns.delete(fid); pruned = true; }
+  }
+  return pruned;
+}
+
 function failedCardHtml(f) {
   const agentObj = findAgent(f.agent);
   const provId = agentObj?.config?.provider || '';
@@ -602,19 +614,22 @@ function failedCardHtml(f) {
     : '';
   const canRetry = f.recovery?.can_retry !== false && Boolean(f.trigger_seq);
   const retryLabel = models.length && altModel && altModel !== f.model ? 'Switch & Retry' : 'Retry';
-  return `<article class="run-card run-card-failed ${agentHueClass(f.agent)}" data-failed-run-id="${runIdEsc}" role="alert"><div class="run-main">
-    <div class="msg-head">
-      <span class="msg-sender">@${esc(f.agent)}</span>${pill(ERROR_KIND_LABEL[f.error_kind] || 'Run failed', 'sev-high')}
-      ${f.model ? metaSpan(f.model) : ''}${f.trigger_seq ? btnHtml('tag-pill clickable', `data-jump-seq="${Number(f.trigger_seq)}"`, `↳ #${Number(f.trigger_seq)}`) : ''}
-      <span class="flex-1"></span>${btnHtml('ghost-icon-btn', `data-failed-dismiss="${runIdEsc}" title="Dismiss" aria-label="Dismiss failure card"`, iconSvg('close'))}
+  return `<article class="run-card run-card-failed ${agentHueClass(f.agent)}" data-failed-run-id="${runIdEsc}" role="alert">
+    <div class="msg-avatar-col">${avatar({ id: f.agent }, { provider: provId, preset: agentObj?.config?.preset }, 'error', defaultHuman())}</div>
+    <div class="run-main">
+      <div class="msg-head">
+        <span class="msg-sender">@${esc(f.agent)}</span>${pill(ERROR_KIND_LABEL[f.error_kind] || 'Run failed', 'sev-high')}
+        ${f.model ? metaSpan(f.model) : ''}${f.trigger_seq ? btnHtml('tag-pill clickable', `data-jump-seq="${Number(f.trigger_seq)}"`, `↳ #${Number(f.trigger_seq)}`) : ''}
+        <span class="flex-1"></span>${btnHtml('ghost-icon-btn', `data-failed-dismiss="${runIdEsc}" title="Dismiss" aria-label="Dismiss failure card"`, iconSvg('close'))}
+      </div>
+      <div class="failed-run-error">${esc(String(f.error || '').slice(0, 420))}</div>
+      ${f.recovery?.summary ? `<div class="mono-meta failed-run-hint">${esc(f.recovery.summary)}</div>` : ''}
+      <div class="failed-run-actions">
+        ${modelSelect}${canRetry ? btnHtml('btn-primary btn-xs', `data-failed-retry="${runIdEsc}"`, `${iconSvg('zap')}<span>${retryLabel}</span>`) : ''}
+        ${btnHtml('btn-secondary btn-xs', `data-config-agent="${esc(f.agent)}"`, 'Edit Agent')}
+      </div>
     </div>
-    <div class="failed-run-error">${esc(String(f.error || '').slice(0, 420))}</div>
-    ${f.recovery?.summary ? `<div class="mono-meta failed-run-hint">${esc(f.recovery.summary)}</div>` : ''}
-    <div class="failed-run-actions">
-      ${modelSelect}${canRetry ? btnHtml('btn-primary btn-xs', `data-failed-retry="${runIdEsc}"`, `${iconSvg('zap')}<span>${retryLabel}</span>`) : ''}
-      ${btnHtml('btn-secondary btn-xs', `data-config-agent="${esc(f.agent)}"`, 'Edit Agent')}
-    </div>
-  </div></article>`;
+  </article>`;
 }
 
 function parseSingleNode(html) {

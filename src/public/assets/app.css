@@ -2309,6 +2309,12 @@ svg.icon {
   border-color: var(--amber-border);
   box-shadow: 0 0 0 1px var(--amber-soft);
 }
+.run-card.run-card-failed {
+  border-style: solid;
+}
+.run-card.run-card-failed:not(:has(> .msg-avatar-col)) {
+  grid-template-columns: minmax(0, 1fr);
+}
 .run-main .msg-head .icon, .recovery-banner .icon { width: 12px; height: 12px; }
 .run-thinking {
   color: var(--text-muted);
@@ -5221,10 +5227,12 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 .failed-run-error {
   margin-top: 6px;
-  padding: 7px 9px;
+  padding: 8px 10px;
   border: 1px solid var(--red-border);
   line-height: 1.45;
   white-space: pre-wrap;
+  max-height: 180px;
+  overflow-y: auto;
 }
 .failed-run-hint { margin-top: 5px; }
 .kitchen-simple-model { margin-left: 6px; max-width: 190px; }
