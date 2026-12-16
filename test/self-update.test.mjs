@@ -117,14 +117,16 @@ test('POST /api/about/update in Git mode backs up SQLite, fast-forwards safely, 
   const { url } = await hub.listen();
 
   try {
+    // Synchronous Git commands can outlast idle HTTP connections on slow runners.
+    const jsonHeaders = { 'Content-Type': 'application/json', Connection: 'close' };
     const loginRes = await fetch(`${url}/api/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders,
       body: JSON.stringify({ token }),
     });
     assert.equal(loginRes.status, 200);
     const ownerCookie = String(loginRes.headers.get('set-cookie') || '').split(';')[0];
-    const ownerHeaders = { Cookie: ownerCookie, 'Content-Type': 'application/json' };
+    const ownerHeaders = { ...jsonHeaders, Cookie: ownerCookie };
 
     // 1. Auth boundaries: teammate & scoped token MUST be rejected with 403
     const invite = hub.db.createHumanInvite({ handle: 'guest-mate', display_name: 'Guest', ttl_hours: 24 });
@@ -132,14 +134,14 @@ test('POST /api/about/update in Git mode backs up SQLite, fast-forwards safely, 
 
     const teammateRes = await fetch(`${url}/api/about/update`, {
       method: 'POST',
-      headers: { 'X-Invite-Token': invite.raw_token, 'Content-Type': 'application/json' },
+      headers: { ...jsonHeaders, 'X-Invite-Token': invite.raw_token },
       body: JSON.stringify({ restart: true }),
     });
     assert.equal(teammateRes.status, 403);
 
     const scopedRes = await fetch(`${url}/api/about/update`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${scoped.token}`, 'Content-Type': 'application/json' },
+      headers: { ...jsonHeaders, Authorization: `Bearer ${scoped.token}` },
       body: JSON.stringify({ restart: true }),
     });
     assert.equal(scopedRes.status, 403);

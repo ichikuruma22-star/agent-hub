@@ -1236,7 +1236,8 @@ describe('Bug Class #16 & #17: One-way add_only reactions, A2A history page iden
     });
     const { url: baseUrl } = await hub.listen();
     try {
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+      // Each trial does synchronous SQLite writes that can delay keep-alive timers.
+      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Connection: 'close' };
       const runner = hub.runtime.runner;
       assert.ok(runner, 'runner manager must be active');
       hub.db.createWorkspace({ id: 'ws-b', name: 'Workspace B' });
