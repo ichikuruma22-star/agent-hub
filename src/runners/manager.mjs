@@ -25,7 +25,15 @@ import { KEY_NAME_RE, Keychain } from './keychain.mjs';
 import { ACP_PRESETS, BLOCKED_ENDPOINTS, CLI_PRESETS, MODEL_PRESETS, PRESETS_CHECKED, acpPresetById, blockedEndpoint, blockedKeyKind, cliPresetById, estimateTurnCost, resolveContextWindow } from './presets.mjs';
 import { PROVIDER_TERMS, TERMS_CHECKED, checkTerms, looksLikeClaudeOAuth } from './terms.mjs';
 import { CLI_TOOL_SPECS, detectPresetBinaries, discoverCliModels, readCliVersion, runCliUpdate } from './cli-tools.mjs';
-import { renderWorkflowPrompt, serializeWorkflowTemplates, workflowTemplateById } from './workflows.mjs';
+import {
+  WORKFLOW_PATTERNS,
+  analyzeWorkflowHealth,
+  isBuiltInWorkflowId,
+  normalizeCustomWorkflow,
+  renderWorkflowPrompt,
+  serializeWorkflowTemplates,
+  workflowTemplateById,
+} from './workflows.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MCP_STDIO_PATH = path.resolve(__dirname, '..', '..', 'mcp-stdio.mjs');
@@ -3225,6 +3233,8 @@ export class RunnerManager {
           if (actor === 'teammate' || boundAgent) throw new RunnerHttpError(403, 'workflows are limited to the room owner');
           return ok(await this.listWorkflows({ refresh: sp.get('refresh') === 'true' }));
         },
+        'POST /api/runner/workflows': async () => ok(await this.saveCustomWorkflow(await readJsonBody(req)), 201),
+        'POST /api/runner/workflows/analyze': async () => ok(await this.analyzeWorkflow(await readJsonBody(req))),
         'POST /api/runner/workflows/apply': async () => ok(await this.applyWorkflow(await readJsonBody(req), { defaultHuman, actor }), 201),
         'POST /api/runner/handoff': async () => ok(this.#handoffFromBody(await readJsonBody(req), false)),
         'POST /api/runner/handoff/preview': async () => ok(this.#handoffFromBody(await readJsonBody(req), true)),
@@ -3233,6 +3243,9 @@ export class RunnerManager {
 
       const patterns = [
         [/^\/api\/runner\/keys\/([^/]+)$/, ['PUT', 'DELETE'], ([, k]) => this.#handleKeyRoute(m, decodeURIComponent(k), req, readJsonBody)],
+        [/^\/api\/runner\/workflows\/([a-z0-9][a-z0-9_-]{0,63})$/, ['PUT', 'DELETE'], async ([, id]) => (
+          m === 'DELETE' ? this.deleteCustomWorkflow(id) : this.saveCustomWorkflow(await readJsonBody(req), { existingId: id })
+        )],
         [/^\/api\/runner\/providers\/([a-z0-9_-]+)\/models$/, ['GET'], ([, id]) => this.discoverProviderModels(id, { refresh: sp.get('refresh') === 'true' })],
         [/^\/api\/runner\/providers\/([a-z0-9_-]+)\/update$/, ['POST'], ([, id]) => this.updateProviderCli(id, { source: 'manual' })],
         [/^\/api\/runner\/rules\/([A-Za-z0-9_-]+)$/, ['DELETE'], ([, id]) => {
@@ -3507,18 +3520,70 @@ export class RunnerManager {
 
   async listWorkflows({ refresh = false } = {}) {
     const info = await this.describeProviders({ refresh });
+    const customTemplates = this.store.listWorkflows();
     const templates = serializeWorkflowTemplates(info.providers, {
       checkHandle: (h, base) => this.checkHandle(h, base),
+      customTemplates,
     });
     return {
       templates,
+      patterns: WORKFLOW_PATTERNS,
       providers: info.providers,
       approvalModes: info.approvalModes,
     };
   }
 
+  async analyzeWorkflow(body = {}) {
+    const info = await this.describeProviders();
+    const health = analyzeWorkflowHealth(body, info.providers);
+    return { health };
+  }
+
+  async saveCustomWorkflow(body = {}, { existingId = null } = {}) {
+    if (existingId) {
+      if (isBuiltInWorkflowId(existingId)) throw new RunnerHttpError(400, 'built-in workflow templates cannot be modified; save a custom copy instead');
+      if (!this.store.getWorkflow(existingId)) throw new RunnerHttpError(404, `custom workflow '${existingId}' not found`);
+    } else if (this.store.listWorkflows().length >= 50) {
+      throw new RunnerHttpError(400, 'maximum of 50 saved custom workflows reached');
+    }
+
+    let spec;
+    try {
+      spec = normalizeCustomWorkflow(body, { existingId });
+    } catch (err) {
+      throw new RunnerHttpError(400, err.message);
+    }
+
+    if (!existingId && this.store.getWorkflow(spec.id)) {
+      const base = spec.id.slice(0, 50);
+      let n = 2;
+      while (this.store.getWorkflow(`${base}-${n}`)) n++;
+      spec = { ...spec, id: `${base}-${n}` };
+    }
+
+    const saved = this.store.saveWorkflow(spec);
+    const info = await this.describeProviders();
+    const [serialized] = serializeWorkflowTemplates(info.providers, {
+      checkHandle: (h, base) => this.checkHandle(h, base),
+      customTemplates: [saved],
+    }).filter((t) => t.id === saved.id);
+    return {
+      ok: true,
+      workflow: serialized || saved,
+      health: serialized?.health || analyzeWorkflowHealth(saved, info.providers),
+    };
+  }
+
+  deleteCustomWorkflow(id) {
+    const clean = String(id || '').trim().toLowerCase();
+    if (isBuiltInWorkflowId(clean)) throw new RunnerHttpError(400, 'built-in workflow templates cannot be deleted');
+    if (!this.store.deleteWorkflow(clean)) throw new RunnerHttpError(404, `custom workflow '${clean}' not found`);
+    return { ok: true, id: clean };
+  }
+
   async applyWorkflow(body = {}, { defaultHuman = 'human', actor = 'human' } = {}) {
-    const tpl = workflowTemplateById(body?.templateId ?? body?.template_id);
+    const customTemplates = this.store.listWorkflows();
+    const tpl = workflowTemplateById(body?.templateId ?? body?.template_id, customTemplates);
     if (!tpl) throw new RunnerHttpError(404, `unknown workflow template '${String(body?.templateId || body?.template_id || '')}'`);
 
     const rawOverrides = Array.isArray(body?.agents) ? body.agents : [];
@@ -3526,6 +3591,7 @@ export class RunnerManager {
     const info = await this.describeProviders();
     const suggested = serializeWorkflowTemplates(info.providers, {
       checkHandle: (h, base) => this.checkHandle(h, base),
+      customTemplates,
     }).find((t) => t.id === tpl.id);
 
     const workspaceId = String(body?.workspace_id || body?.workspaceId || 'default').trim() || 'default';

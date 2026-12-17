@@ -4,7 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  WORKFLOW_PATTERNS,
   WORKFLOW_TEMPLATES,
+  analyzeWorkflowHealth,
+  normalizeCustomWorkflow,
   renderWorkflowPrompt,
   suggestWorkflowAssignments,
   workflowTemplateById,
@@ -103,6 +106,90 @@ test('renderWorkflowPrompt interpolates self, channel, workflow name, and siblin
   assert.match(prompt, /#feature-auth/);
   assert.match(prompt, /@dev-1/);
   assert.doesNotMatch(prompt, /\{\{[a-zA-Z0-9_]+\}\}/);
+});
+
+test('normalizeCustomWorkflow enforces guardrails and blocks secrets, role bloat, and built-in overwrites', () => {
+  assert.ok(WORKFLOW_PATTERNS.length >= 4);
+  const valid = normalizeCustomWorkflow({
+    name: 'PR Hardener',
+    pattern: 'review-loop',
+    category: 'review',
+    roles: [
+      {
+        label: 'Implementer',
+        defaultHandle: 'impl',
+        tier: 'coder',
+        approvalMode: 'auto_safe',
+        preferredProvider: 'codex',
+        promptTemplate: 'You are {{self}} in #{{channel}}. Implement the feature, run tests, and @mention {{critic}}.',
+      },
+      {
+        label: 'Critic',
+        defaultHandle: 'critic',
+        tier: 'reasoning',
+        approvalMode: 'read-only',
+        preferredProvider: 'claude',
+        preferredModel: 'opus',
+        promptTemplate: 'You are {{self}} in #{{channel}}. Audit {{impl}}\'s diff read-only and report APPROVED to the human.',
+      },
+    ],
+  });
+  assert.equal(valid.id, 'custom-pr-hardener');
+  assert.equal(valid.custom, true);
+  assert.deepEqual(valid.entryRoles, ['impl']);
+  assert.equal(valid.roles[1].preferredModel, 'opus');
+
+  // Guardrails
+  assert.throws(() => normalizeCustomWorkflow({ name: 'X', roles: valid.roles }), /2 to 64/);
+  assert.throws(() => normalizeCustomWorkflow({ name: 'Solo', roles: [valid.roles[0]] }), /at least 2/);
+  assert.throws(() => normalizeCustomWorkflow({ name: 'Too Many', roles: Array.from({ length: 7 }, (_, i) => ({ ...valid.roles[0], label: `A${i}`, defaultHandle: `a${i}` })) }), /capped at 6/);
+  assert.throws(() => normalizeCustomWorkflow({ name: 'Dup', roles: [valid.roles[0], { ...valid.roles[0], label: 'Two' }] }), /duplicate/);
+  assert.throws(() => normalizeCustomWorkflow({ name: 'Reserved', roles: [{ ...valid.roles[0], defaultHandle: 'human' }, valid.roles[1]] }), /reserved/);
+  assert.throws(() => normalizeCustomWorkflow({ name: 'Yolo', roles: [{ ...valid.roles[0], approvalMode: 'yolo' }, valid.roles[1]] }), /invalid permissions/);
+  assert.throws(() => normalizeCustomWorkflow({ name: 'Short', roles: [{ ...valid.roles[0], promptTemplate: 'do stuff' }, valid.roles[1]] }), /at least 20/);
+  assert.throws(() => normalizeCustomWorkflow({
+    name: 'Secret',
+    roles: [{ ...valid.roles[0], promptTemplate: 'Use sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456 to run tests.' }, valid.roles[1]],
+  }), /secret/i);
+  assert.throws(() => normalizeCustomWorkflow({ ...valid, name: 'Overwrite' }, { existingId: 'builder-reviewer' }), /built-in/);
+});
+
+test('analyzeWorkflowHealth catches multi-writer collisions, unsafe blind writes, missing handoffs, and echo-chamber models', () => {
+  const twoClis = fakeProviders(['claude', 'codex']);
+  // 1) Healthy built-in template scores Strong
+  const healthy = analyzeWorkflowHealth(workflowTemplateById('builder-reviewer'), twoClis);
+  assert.equal(healthy.level, 'strong');
+  assert.ok(healthy.score >= 85);
+
+  // 2) Parallel multi-writer without worktrees + missing handoff + echo-chamber models -> Risky with actionable auto-fixes
+  const risky = analyzeWorkflowHealth({
+    pattern: 'parallel-worktree',
+    category: 'parallel',
+    blindKickoff: false,
+    roles: [
+      { key: 'a', label: 'Writer A', defaultHandle: 'wa', provider: 'claude', model: 'sonnet', approvalMode: 'auto_safe', worktree: false, promptTemplate: 'Edit files freely.' },
+      { key: 'b', label: 'Reviewer', defaultHandle: 'rev', provider: 'claude', model: 'sonnet', approvalMode: 'auto-edits', worktree: false, promptTemplate: 'Edit files too.' },
+    ],
+  }, twoClis);
+  assert.equal(risky.level, 'risky');
+  const ids = new Set(risky.checks.map((c) => c.id));
+  assert.ok(ids.has('multi-writer-collision'));
+  assert.ok(ids.has('reviewer-has-write'));
+  assert.ok(ids.has('missing-handoff-exit'));
+  assert.ok(ids.has('weak-instructions'));
+  assert.ok(ids.has('single-model-echo'));
+
+  // 3) Blind council with writable agent -> Error with read-only fix
+  const badBlind = analyzeWorkflowHealth({
+    pattern: 'blind-council',
+    blindKickoff: true,
+    roles: [
+      { key: 'a', label: 'A', defaultHandle: 'a', approvalMode: 'auto_safe', promptTemplate: 'Inspect codebase and write your independent answer for the human.' },
+      { key: 'b', label: 'B', defaultHandle: 'b', approvalMode: 'read-only', promptTemplate: 'Inspect codebase and write your independent answer for the human.' },
+    ],
+  }, twoClis);
+  assert.equal(badBlind.level, 'risky');
+  assert.ok(badBlind.checks.some((c) => c.id === 'blind-council-writes' && c.fixId === 'make-council-readonly'));
 });
 
 async function withHub(t) {
@@ -298,4 +385,110 @@ test('HTTP workflows API lists templates, launches teams atomically, dedupes def
     body: { templateId: 'builder-reviewer' },
   });
   assert.equal(tmPost.status, 403);
+});
+
+test('HTTP custom workflow CRUD persists in SQLite, analyzes health, launches custom templates, and protects built-ins', async (t) => {
+  const { req } = await withHub(t);
+
+  // 1) List returns guided patterns alongside built-in templates
+  const initial = await req('/api/runner/workflows');
+  assert.equal(initial.status, 200);
+  assert.ok(Array.isArray(initial.data.patterns) && initial.data.patterns.length >= 4);
+
+  // 2) Analyze endpoint scores risky config
+  const analyzed = await req('/api/runner/workflows/analyze', {
+    method: 'POST',
+    body: {
+      pattern: 'blind-council',
+      blindKickoff: true,
+      roles: [
+        { key: 'a', label: 'A', defaultHandle: 'a', approvalMode: 'auto_safe', promptTemplate: 'Write files concurrently without coordinating with anyone.' },
+        { key: 'b', label: 'B', defaultHandle: 'b', approvalMode: 'read-only', promptTemplate: 'Inspect read-only and summarize findings for the human.' },
+      ],
+    },
+  });
+  assert.equal(analyzed.status, 200);
+  assert.equal(analyzed.data.health.level, 'risky');
+
+  // 3) Create custom workflow
+  const created = await req('/api/runner/workflows', {
+    method: 'POST',
+    body: {
+      name: 'Release Checker',
+      pattern: 'review-loop',
+      category: 'security',
+      tagline: 'Verify diffs and security posture before cutting a tag.',
+      roles: [
+        {
+          key: 'prep',
+          label: 'Release Prep',
+          defaultHandle: 'rel-prep',
+          tier: 'coder',
+          approvalMode: 'auto_safe',
+          preferredProvider: 'claude',
+          preferredModel: 'sonnet',
+          promptTemplate: 'You are {{self}} in #{{channel}}. Run tests, inspect changelog, and @mention {{gatekeeper}}.',
+        },
+        {
+          key: 'gatekeeper',
+          label: 'Gatekeeper',
+          defaultHandle: 'gatekeeper',
+          tier: 'reasoning',
+          approvalMode: 'read-only',
+          preferredProvider: 'claude',
+          preferredModel: 'opus',
+          promptTemplate: 'You are {{self}} in #{{channel}}. Review {{prep}}\'s output read-only and report APPROVED to the human.',
+        },
+      ],
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const customId = created.data.workflow.id;
+  assert.equal(customId, 'custom-release-checker');
+  assert.equal(created.data.workflow.custom, true);
+  assert.equal(created.data.health.level, 'strong');
+
+  // 4) Appears in GET /api/runner/workflows and launches cleanly via /apply
+  const listed = await req('/api/runner/workflows');
+  assert.ok(listed.data.templates.some((x) => x.id === customId && x.custom === true));
+
+  const applied = await req('/api/runner/workflows/apply', {
+    method: 'POST',
+    body: { templateId: customId, createChannel: true, channelName: 'rel-v44' },
+  });
+  assert.equal(applied.status, 201, JSON.stringify(applied.data));
+  assert.equal(applied.data.channel, 'rel-v44');
+  assert.deepEqual(applied.data.agents.map((a) => a.config.id), ['rel-prep', 'gatekeeper']);
+
+  // 5) Update custom workflow via PUT
+  const updated = await req(`/api/runner/workflows/${encodeURIComponent(customId)}`, {
+    method: 'PUT',
+    body: {
+      name: 'Release Checker v2',
+      pattern: 'review-loop',
+      category: 'security',
+      roles: created.data.workflow.roles.map((r) => ({
+        key: r.key,
+        label: r.label,
+        defaultHandle: r.defaultHandle,
+        tier: r.tier,
+        approvalMode: r.approvalMode,
+        preferredProvider: r.provider,
+        preferredModel: r.model,
+        promptTemplate: r.promptTemplate,
+      })),
+    },
+  });
+  assert.equal(updated.status, 200, JSON.stringify(updated.data));
+  assert.equal(updated.data.workflow.name, 'Release Checker v2');
+
+  // 6) Cannot overwrite or delete built-in template
+  assert.equal((await req('/api/runner/workflows/builder-reviewer', { method: 'DELETE' })).status, 400);
+  assert.equal((await req('/api/runner/workflows/builder-reviewer', { method: 'PUT', body: { name: 'Hacked', roles: created.data.workflow.roles } })).status, 400);
+
+  // 7) Delete custom workflow cleanly
+  const del = await req(`/api/runner/workflows/${encodeURIComponent(customId)}`, { method: 'DELETE' });
+  assert.equal(del.status, 200);
+  const afterDel = await req('/api/runner/workflows');
+  assert.equal(afterDel.data.templates.some((x) => x.id === customId), false);
 });

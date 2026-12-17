@@ -7605,8 +7605,163 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   gap: 8px;
   margin-left: auto;
 }
+.wf-new-btn {
+  justify-content: center;
+  border-style: dashed;
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+.wf-new-btn.active {
+  background: var(--accent-soft);
+}
+.wf-tpl-badges, .wf-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.wf-custom-pill {
+  border-color: var(--iris-border);
+  background: var(--iris-soft);
+  color: var(--iris);
+}
+.wf-pattern-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.wf-pat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease);
+}
+.wf-pat-card:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+.wf-pat-card.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.wf-pat-card strong {
+  font: 600 13px/1.3 var(--font-sans);
+  color: var(--text-primary);
+}
+.wf-pat-card span {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.wf-pat-tips {
+  margin: 0;
+  padding: 8px 12px 8px 26px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.wf-coach-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+}
+.wf-coach-box.is-strong {
+  border-color: var(--green-border);
+  background: var(--green-soft);
+}
+.wf-coach-box.is-warn {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+.wf-coach-box.is-risky {
+  border-color: var(--red-border);
+  background: var(--red-soft);
+}
+.wf-coach-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.wf-coach-title-row .icon {
+  width: 14px;
+  height: 14px;
+}
+.wf-coach-score {
+  margin-left: auto;
+  font: 600 11.5px var(--font-mono);
+  color: var(--text-secondary);
+}
+.wf-coach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wf-coach-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.wf-coach-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+}
+.wf-coach-item-text strong {
+  font: 600 12.5px/1.3 var(--font-sans);
+  color: var(--text-primary);
+}
+.wf-coach-item-text span {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.wf-coach-sev-error { border-left: 3px solid var(--red); }
+.wf-coach-sev-warn { border-left: 3px solid var(--amber); }
+.wf-coach-sev-tip { border-left: 3px solid var(--blue); }
+.wf-coach-sev-ok { border-left: 3px solid var(--green); }
+.wf-coach-fix-btn {
+  flex: 0 0 auto;
+}
+.wf-roles-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wf-check-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
 @media (max-width: 860px) {
-  .workflows-layout, .wf-explain-grid, .wf-room-bar, .wf-role-grid {
+  .workflows-layout, .wf-explain-grid, .wf-room-bar, .wf-role-grid, .wf-pattern-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .workflows-sidebar {

@@ -630,6 +630,22 @@ async function orchestrationWorkflows({ page, post, db, url }) {
   await page.locator('#topTitle').filter({ hasText: '#wf-browser-demo' }).waitFor();
   assert.match(await page.locator('#msgInput').inputValue(), /^@builder /);
   assert.equal(db.listChannels().some((c) => c.name === 'wf-browser-demo'), true);
+
+  // Reopen dialog -> build a Guided Custom Workflow, trigger Workflow Coach warning, apply 1-click Auto-Fix, save & verify
+  await btn.click();
+  await dlg.waitFor();
+  await dlg.locator('#wfNewCustomBtn').click();
+  await dlg.locator('.wf-pat-card').first().waitFor();
+  await dlg.locator('#wfBName').fill('Docs QA Team');
+  // Intentionally set Planner role to a write mode to trigger the Coach guardrail
+  await dlg.locator('select[data-wf-bfield="approvalMode"][data-wf-idx="0"]').selectOption('auto-edits');
+  await dlg.locator('#wfCoachBox [data-wf-fix="readonly-reviewers"]').waitFor();
+  await dlg.locator('#wfCoachBox [data-wf-fix="readonly-reviewers"]').click();
+  await dlg.locator('#wfCoachBox.is-strong').waitFor();
+  await dlg.locator('#wfSaveCustomBtn').click();
+  await dlg.locator('[data-wf-select="custom-docs-qa-team"]').waitFor();
+  await dlg.locator('#closeWorkflowsBtn').click();
+  await dlg.waitFor({ state: 'detached' });
 }
 
 for (const engine of [chromium, webkit]) {
