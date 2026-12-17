@@ -122,6 +122,10 @@
           <span id="bridgeStat" class="mono-meta">bus: 0 in / 0 out</span>
           <button type="button" id="syncBtn" class="btn-secondary btn-xs" title="Scan configured file-bus inbox">Sync Bus</button>
         </div>
+        <button type="button" id="workflowsBtn" class="btn-secondary btn-sm full-width workflows-btn hidden" title="Browse plug-and-play multi-agent orchestration workflows (/workflows)">
+          <span data-icon="sparkles"></span>
+          <span>Workflows</span>
+        </button>
         <button type="button" id="agentsBtn" class="btn-secondary btn-sm full-width agents-btn hidden" title="Run AI assistants inside Agent Hub">
           <span data-icon="bot"></span>
           <span id="agentsBtnLabel">Agents</span>
@@ -2260,6 +2264,28 @@
         </button>
       </div>
       <div id="visualDialogBody" class="visual-modal-body"></div>
+    </div>
+  </dialog>
+
+  <!-- ORCHESTRATION WORKFLOWS BROWSER & LAUNCHER -->
+  <dialog id="workflowsDialog" class="modal-dialog modal-xwide workflows-dialog" aria-labelledby="workflowsTitle">
+    <div class="modal-card workflows-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="workflowsTitle">Orchestration Workflows</h2>
+          <p class="modal-desc tight">Pick a plug-and-play multi-agent template, adjust auto-suggested models, and launch in one click.</p>
+        </div>
+        <button type="button" id="closeWorkflowsBtn" class="ghost-icon-btn" aria-label="Close orchestration workflows">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="workflows-layout">
+        <aside class="workflows-sidebar" aria-label="Workflow templates">
+          <div id="workflowsFilterBar" class="wf-filter-bar" role="group" aria-label="Filter workflow templates"></div>
+          <div id="workflowsList" class="wf-tpl-list"></div>
+        </aside>
+        <section id="workflowsDetail" class="workflows-detail" aria-label="Workflow configuration"></section>
+      </div>
     </div>
   </dialog>
 
