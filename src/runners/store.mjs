@@ -93,6 +93,9 @@ const SCHEMA_SQL = `
     last_stopped_at TEXT, created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS runner_workflows (
+    id TEXT PRIMARY KEY, spec_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
 `;
 
 const clamp = (val, min, max, fallback) => Math.max(min, Math.min(Number(val) || fallback, max));
@@ -474,6 +477,37 @@ export class RunnerStore {
   }
 
   deleteJob(id) { return this.#deleteBy('runner_jobs', 'id', String(id)); }
+
+  // ---------------- Custom orchestration workflows ----------------
+
+  listWorkflows() {
+    return this.#all('SELECT id, spec_json, created_at, updated_at FROM runner_workflows ORDER BY updated_at DESC, id ASC')
+      .map((r) => {
+        const spec = parse(r.spec_json, null);
+        return spec ? { ...spec, id: r.id, custom: true, created_at: r.created_at, updated_at: r.updated_at } : null;
+      })
+      .filter(Boolean);
+  }
+
+  getWorkflow(id) {
+    const r = this.#get('SELECT id, spec_json, created_at, updated_at FROM runner_workflows WHERE id = ?', String(id));
+    if (!r) return null;
+    const spec = parse(r.spec_json, null);
+    return spec ? { ...spec, id: r.id, custom: true, created_at: r.created_at, updated_at: r.updated_at } : null;
+  }
+
+  saveWorkflow(spec) {
+    const now = nowIso();
+    this.#insert('runner_workflows', {
+      id: spec.id,
+      spec_json: JSON.stringify(spec),
+      created_at: now,
+      updated_at: now,
+    }, { conflict: 'id', update: ['spec_json', 'updated_at'] });
+    return this.getWorkflow(spec.id);
+  }
+
+  deleteWorkflow(id) { return this.#deleteBy('runner_workflows', 'id', String(id)); }
 
   // ---------------- Agent memory ----------------
 
