@@ -190,6 +190,7 @@ import {
   togglePauseRunners,
   updateQueuedTurn,
 } from './runners.js';
+import { initWorkflows, openWorkflowsDialog } from './workflows.js';
 import { blindDraftPlan, renderNotifyBar, resolveRecipients } from './recipients.js';
 import { starterDraft, starterParticipants } from './starters.js';
 import {
@@ -772,7 +773,7 @@ function syncCompanionActions() {
 
 function showAuthDialog() {
   state.diffPrDrafts.clear();
-  for (const id of ['compareReviewDialog', 'threadsDialog', 'feedbackDialog', 'changesDialog', 'turnActionDialog']) $(id)?.close();
+  for (const id of ['compareReviewDialog', 'threadsDialog', 'feedbackDialog', 'changesDialog', 'turnActionDialog', 'workflowsDialog']) $(id)?.close();
   const dlg = $('authDialog');
   const desc = $('authOsDesc');
   if (desc) {
@@ -817,7 +818,8 @@ function syncActorSession() {
   if (isTeammate) {
     $('changesDialog')?.close();
     if ($('threadsDialog')?.open) { $('compareReviewDialog')?.close(); $('threadsDialog').close(); }
-    for (const id of ['needsYouBtn', 'agentsBtn']) setHidden(id, true);
+    for (const id of ['needsYouBtn', 'agentsBtn', 'workflowsBtn']) setHidden(id, true);
+    if ($('workflowsDialog')?.open) $('workflowsDialog').close();
     if ($('onboardingDialog')?.open) $('onboardingDialog').close();
     $('needsYouDrawer')?.close();
     $('needsYouBody')?.replaceChildren();
@@ -6837,7 +6839,8 @@ async function executeSlashCommand(parsed) {
   const cmd = parsed.command;
   const ch = composerChannel();
   const simpleCmds = {
-    help: () => showToast('Commands: /add, /kick, /members, /handoff, /model, /effort, /speed, /context, /mode, /compare, /blind, /diff, /terminal, /compact, /rewind, /fork, /automations, /skills, /new, /stop [all], /ram, /inspect, /board, /secrets, /worktrees, /usage, /claim, /memory, /keys, /feedback, /about', 'info', 6500),
+    help: () => showToast('Commands: /workflows, /add, /kick, /members, /handoff, /model, /effort, /speed, /context, /mode, /compare, /blind, /diff, /terminal, /compact, /rewind, /fork, /automations, /skills, /new, /stop [all], /ram, /inspect, /board, /secrets, /worktrees, /usage, /claim, /memory, /keys, /feedback, /about', 'info', 6500),
+    workflows: () => openWorkflowsDialog(),
     board: () => switchView('board'),
     secrets: () => { switchView('findings'); setLedgerTab('secrets'); },
     worktrees: () => { switchView('claims'); setClaimsViewMode('worktrees'); },
@@ -8655,7 +8658,10 @@ function buildPaletteItems(query) {
     })),
     { group: 'Playbooks', icon: 'sparkles', label: isSimple ? 'Open Starter Prompts' : 'Open Starter Prompts & Playbooks Launcher', meta: isSimple ? '4 starters' : '8 templates', keywords: 'playbooks starters prompts templates workflow', run: () => openPlaybooksDialog() },
     ...(isSimple ? EVERYDAY_STARTERS : [...EVERYDAY_STARTERS, ...PLAYBOOK_TEMPLATES]).map((pb) => ({ group: 'Playbooks', icon: 'sparkles', label: pb.title, meta: pb.badge, keywords: `playbook starter prompt ${pb.tags.join(' ')} ${pb.description}`, run: () => launchPlaybook(pb.id) })),
-    ...(!isTeammate && state.publicConfig.runnersEnabled ? [{ group: 'Agents', icon: 'bot', label: isSimple ? 'Add / Configure Built-in AIs' : 'Add / Configure Built-in Agents', meta: 'runners', keywords: 'agents runners cli acp models', run: () => openAgentsModal() }] : []),
+    ...(!isTeammate && state.publicConfig.runnersEnabled ? [
+      { group: 'Agents', icon: 'sparkles', label: 'Orchestration Workflows & Team Templates', meta: '/workflows', keywords: 'workflows templates orchestration team squad planner builder reviewer council models', run: () => openWorkflowsDialog() },
+      { group: 'Agents', icon: 'bot', label: isSimple ? 'Add / Configure Built-in AIs' : 'Add / Configure Built-in Agents', meta: 'runners', keywords: 'agents runners cli acp models', run: () => openAgentsModal() },
+    ] : []),
     ...(!isTeammate ? [
       { group: 'Agents', icon: 'sparkles', label: 'Run 30-Second Setup Wizard', meta: 'wizard', keywords: 'onboarding first run setup wizard connect all lock guards starter prompts', run: () => openOnboardingWizard({ refresh: true }) },
       { group: 'Agents', icon: 'plug', label: 'Connect AI Apps (36 MCP / CLI apps)', meta: 'setup', keywords: 'connect apps mcp claude codex cursor chatgpt hermes antigravity', run: () => openConnectDialog() },
@@ -10891,6 +10897,30 @@ initRunners({
     }
     syncStopAllPill();
     scheduleSseBurstPaint({ kitchenBar: true, promptQueue: true, channels: true, board: true, radar: true, kitchenInspector: true, docTitle: true, wakeBarsAll: true });
+  },
+});
+initWorkflows({
+  currentChannel: () => composerChannel(),
+  currentWorkspaceId: () => state.workspaceId || 'default',
+  currentWorkspaceCwd: () => currentWorkspace()?.cwd || state.publicConfig.rootDir || '',
+  isTeammate: () => isTeammateSession(),
+  runnersEnabled: () => Boolean(state.publicConfig.runnersEnabled),
+  async onWorkflowApplied(res) {
+    await loadOverview().catch(() => {});
+    if (res?.channel) {
+      state.channel = res.channel;
+      switchView('chat');
+      await loadMessages();
+    }
+    if (!res?.kickoff_seq && res?.kickoff_draft) {
+      const box = $('msgInput');
+      if (box) {
+        box.value = res.kickoff_draft;
+        syncComposerRows(box);
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+      }
+    }
   },
 });
 bootstrap();

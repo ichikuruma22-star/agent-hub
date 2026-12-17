@@ -25,6 +25,7 @@ import { KEY_NAME_RE, Keychain } from './keychain.mjs';
 import { ACP_PRESETS, BLOCKED_ENDPOINTS, CLI_PRESETS, MODEL_PRESETS, PRESETS_CHECKED, acpPresetById, blockedEndpoint, blockedKeyKind, cliPresetById, estimateTurnCost, resolveContextWindow } from './presets.mjs';
 import { PROVIDER_TERMS, TERMS_CHECKED, checkTerms, looksLikeClaudeOAuth } from './terms.mjs';
 import { CLI_TOOL_SPECS, detectPresetBinaries, discoverCliModels, readCliVersion, runCliUpdate } from './cli-tools.mjs';
+import { renderWorkflowPrompt, serializeWorkflowTemplates, workflowTemplateById } from './workflows.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MCP_STDIO_PATH = path.resolve(__dirname, '..', '..', 'mcp-stdio.mjs');
@@ -3220,6 +3221,11 @@ export class RunnerManager {
           return ok({ job: this.jobs.createJob(body, { createdBy: actor === 'human' ? defaultHuman : 'api', start: body.start === true }) }, 201);
         },
         'POST /api/runner/compare': async () => ok(this.dispatchCompare({ ...(await readJsonBody(req)), defaultHuman, actor }), 201),
+        'GET /api/runner/workflows': async () => {
+          if (actor === 'teammate' || boundAgent) throw new RunnerHttpError(403, 'workflows are limited to the room owner');
+          return ok(await this.listWorkflows({ refresh: sp.get('refresh') === 'true' }));
+        },
+        'POST /api/runner/workflows/apply': async () => ok(await this.applyWorkflow(await readJsonBody(req), { defaultHuman, actor }), 201),
         'POST /api/runner/handoff': async () => ok(this.#handoffFromBody(await readJsonBody(req), false)),
         'POST /api/runner/handoff/preview': async () => ok(this.#handoffFromBody(await readJsonBody(req), true)),
       };
@@ -3496,6 +3502,199 @@ export class RunnerManager {
     return {
       compare_id: compareId, ...(posted.message?.meta?.blind_round ? { blind_round: posted.message.meta.blind_round } : {}),
       root_seq: posted.message.seq, channel: ch.name, agents: list, message: posted.message,
+    };
+  }
+
+  async listWorkflows({ refresh = false } = {}) {
+    const info = await this.describeProviders({ refresh });
+    const templates = serializeWorkflowTemplates(info.providers, {
+      checkHandle: (h, base) => this.checkHandle(h, base),
+    });
+    return {
+      templates,
+      providers: info.providers,
+      approvalModes: info.approvalModes,
+    };
+  }
+
+  async applyWorkflow(body = {}, { defaultHuman = 'human', actor = 'human' } = {}) {
+    const tpl = workflowTemplateById(body?.templateId ?? body?.template_id);
+    if (!tpl) throw new RunnerHttpError(404, `unknown workflow template '${String(body?.templateId || body?.template_id || '')}'`);
+
+    const rawOverrides = Array.isArray(body?.agents) ? body.agents : [];
+    const overrideByKey = new Map(rawOverrides.map((a) => [String(a?.roleKey || a?.key || ''), a]));
+    const info = await this.describeProviders();
+    const suggested = serializeWorkflowTemplates(info.providers, {
+      checkHandle: (h, base) => this.checkHandle(h, base),
+    }).find((t) => t.id === tpl.id);
+
+    const workspaceId = String(body?.workspace_id || body?.workspaceId || 'default').trim() || 'default';
+    const createChannel = body?.createChannel === true || body?.create_channel === true;
+    const requestedChannel = String(body?.channelName || body?.channel || (createChannel ? tpl.defaultChannel : 'general')).trim();
+    const targetChannelName = createChannel
+      ? (requestedChannel.toLowerCase().replace(/^#+/, '').replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || tpl.defaultChannel)
+      : this.#requireOpenChannel(requestedChannel || 'general').name;
+
+    const cwd = String(body?.cwd || '').trim();
+    const taskPrompt = String(body?.taskPrompt ?? body?.task_prompt ?? '').trim();
+    if (taskPrompt.length > 16000) throw new RunnerHttpError(400, 'taskPrompt exceeds 16000 characters');
+
+    // Pass 1: resolve unique handles for every role in the workflow before validating prompts/configs.
+    const seenIds = new Set();
+    const planned = tpl.roles.map((roleSpec, idx) => {
+      const def = suggested?.roles?.[idx] || {};
+      const ov = overrideByKey.get(roleSpec.key) || rawOverrides[idx] || {};
+      let desired = cleanHandle(ov.id || def.suggestedHandle || roleSpec.defaultHandle);
+      if (!desired) throw new RunnerHttpError(400, `agent handle is required for role '${roleSpec.label}'`);
+      if (seenIds.has(desired)) throw new RunnerHttpError(400, `duplicate agent handle '@${desired}' in workflow`);
+      // If user left the default handle unchanged and it is already taken, auto-dedupe cleanly; if explicitly taken, report 409.
+      const st = handleStatus(desired, this.#identityCtx());
+      if (!st.free) {
+        if (!ov.id || cleanHandle(ov.id) === roleSpec.defaultHandle) {
+          let next = this.checkHandle(desired, roleSpec.defaultHandle).suggestion;
+          let bump = 2;
+          while (seenIds.has(next) || !handleStatus(next, this.#identityCtx()).free) {
+            next = `${roleSpec.defaultHandle}-${bump++}`;
+          }
+          desired = next;
+        } else {
+          const { suggestion } = this.checkHandle(desired, roleSpec.defaultHandle);
+          throw new RunnerHttpError(st.kind === 'reserved' || st.kind === 'alias' ? 400 : 409, `${st.detail}. Try @${suggestion}.`);
+        }
+      }
+      seenIds.add(desired);
+      return { roleSpec, def, ov, id: desired };
+    });
+
+    const handleMap = Object.fromEntries(planned.map((p) => [p.roleSpec.key, `@${p.id}`]));
+
+    // Pass 2: validate EVERY agent config up front via normalizeAgentConfig so failure is atomic (zero partial creation).
+    const preparedConfigs = planned.map(({ roleSpec, def, ov, id }) => {
+      const providerId = String(ov.provider || def.provider || 'claude').trim();
+      const customPrompt = typeof ov.systemPrompt === 'string' && ov.systemPrompt.trim() ? ov.systemPrompt.trim() : '';
+      const renderedPrompt = customPrompt || renderWorkflowPrompt(roleSpec.promptTemplate, handleMap, {
+        self: `@${id}`,
+        channel: targetChannelName,
+        workflowName: tpl.name,
+      });
+      const candidate = {
+        id,
+        role: id,
+        display_name: String(ov.display_name || `${roleSpec.label} (${tpl.name})`).slice(0, 80),
+        provider: providerId,
+        model: ov.model !== undefined ? String(ov.model).trim() : (def.model || ''),
+        effort: ov.effort !== undefined ? String(ov.effort).trim() : (def.effort || ''),
+        approvalMode: ov.approvalMode || def.approvalMode,
+        worktree: ov.worktree !== undefined ? Boolean(ov.worktree) : Boolean(roleSpec.worktree),
+        cwd: String(ov.cwd ?? cwd).trim(),
+        channels: [targetChannelName],
+        trigger: 'mention',
+        hubTools: true,
+        systemPrompt: renderedPrompt,
+        preset: ov.preset || undefined,
+        baseUrl: ov.baseUrl || undefined,
+        apiKeyEnv: ov.apiKeyEnv || undefined,
+        apiKeyRef: ov.apiKeyRef || undefined,
+        command: ov.command || undefined,
+        confirmYolo: ov.confirmYolo === true,
+      };
+      // Validate strictly before mutating DB/state.
+      normalizeAgentConfig(candidate, null);
+      return candidate;
+    });
+
+    // Pass 3: create channel (if requested) and persist all validated agents.
+    const who = cleanHandle(body?.sender || defaultHuman) || defaultHuman;
+    let createdChannel = false;
+    let resolvedChannel = targetChannelName;
+    if (createChannel) {
+      const existed = Boolean(this.db.getChannel(targetChannelName));
+      const ch = this.db.ensureChannel(
+        targetChannelName,
+        `${tpl.name}: ${tpl.tagline}`,
+        who,
+        { workspace_id: workspaceId },
+      );
+      resolvedChannel = ch.name;
+      createdChannel = !existed;
+      for (const cfg of preparedConfigs) cfg.channels = [resolvedChannel];
+      this.runtime.broadcastEvent?.('channels', { channels: this.db.listChannels() });
+    }
+
+    const createdAgents = [];
+    try {
+      for (const cfg of preparedConfigs) {
+        createdAgents.push(this.createAgent(cfg));
+      }
+    } catch (err) {
+      for (const a of createdAgents) {
+        try { this.deleteAgent(a.config.id); } catch { /* best-effort rollback */ }
+      }
+      throw err;
+    }
+
+    const entryHandles = tpl.entryRoles
+      .map((rk) => planned.find((p) => p.roleSpec.key === rk)?.id)
+      .filter(Boolean);
+    const kickoffPrefix = tpl.blindKickoff && entryHandles.length >= 2
+      ? `/blind ${entryHandles.map((h) => `@${h}`).join(' ')} `
+      : `${entryHandles.map((h) => `@${h}`).join(' ')} `;
+
+    let kickoffSeq = null;
+    if (taskPrompt && entryHandles.length) {
+      if (tpl.blindKickoff && entryHandles.length >= 2) {
+        const cmp = this.dispatchCompare({
+          channel: resolvedChannel,
+          agents: entryHandles,
+          prompt: taskPrompt,
+          sender: who,
+          defaultHuman,
+          actor,
+          blind: true,
+        });
+        kickoffSeq = cmp.root_seq;
+      } else {
+        const posted = this.runtime.postAndBroadcast({
+          channel: resolvedChannel,
+          sender: who,
+          to: entryHandles,
+          kind: 'chat',
+          subject: tpl.name,
+          body: `${entryHandles.map((h) => `@${h}`).join(' ')}\n\n${taskPrompt}`,
+          meta: {
+            actor: actor === 'human' && who === defaultHuman ? 'human' : actor === 'human' ? 'web' : 'api',
+            workflow: { id: tpl.id, name: tpl.name, agents: planned.map((p) => p.id) },
+          },
+          wake: true,
+          client: 'web',
+        });
+        kickoffSeq = posted?.message?.seq ?? null;
+      }
+    } else {
+      const teamSummary = planned.map((p) => `@${p.id} (${p.roleSpec.label})`).join(' · ');
+      this.runtime.postAndBroadcast({
+        channel: resolvedChannel,
+        sender: 'system',
+        to: [],
+        kind: 'system',
+        subject: `Workflow ready: ${tpl.name}`,
+        body: `Workflow **${tpl.name}** is ready in #${resolvedChannel}.\nAgents: ${teamSummary}\nFlow: ${tpl.flowSteps.join(' -> ')}\nMention ${entryHandles.map((h) => `@${h}`).join(' ')} to start.`,
+        meta: { workflow: { id: tpl.id, name: tpl.name, agents: planned.map((p) => p.id) } },
+        wake: false,
+        client: 'web',
+      });
+    }
+
+    return {
+      ok: true,
+      template_id: tpl.id,
+      template_name: tpl.name,
+      channel: resolvedChannel,
+      created_channel: createdChannel,
+      agents: createdAgents,
+      entry_handles: entryHandles,
+      kickoff_seq: kickoffSeq,
+      kickoff_draft: kickoffPrefix,
     };
   }
 

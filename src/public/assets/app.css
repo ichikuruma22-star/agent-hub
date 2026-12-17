@@ -7297,6 +7297,327 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   .brand-ver-btn, .spend-summary-pill, .snapshot-download-link, .channel-group-summary { transition: none; }
 }
 
+/* --- Orchestration Workflows Browser & Team Launcher --- */
+.workflows-btn { margin-bottom: 6px; justify-content: center; }
+.workflows-dialog { max-width: min(1060px, 96vw); width: min(1060px, 96vw); }
+.workflows-card {
+  display: flex;
+  flex-direction: column;
+  max-height: min(86vh, 840px);
+  overflow: hidden;
+}
+.workflows-layout {
+  display: grid;
+  grid-template-columns: 286px minmax(0, 1fr);
+  gap: 16px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  padding-top: 12px;
+}
+.workflows-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  padding-right: 14px;
+  overflow: hidden;
+}
+.wf-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wf-filter-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font: 500 12px var(--font-sans);
+  cursor: pointer;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.wf-filter-chip:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+.wf-filter-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+.wf-tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+  min-height: 0;
+}
+.wf-tpl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease);
+}
+.wf-tpl-card:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+.wf-tpl-card.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.wf-tpl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wf-tpl-name {
+  font: 600 13.5px/1.3 var(--font-sans);
+  color: var(--text-primary);
+}
+.wf-tpl-tagline {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.wf-tpl-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.workflows-detail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.wf-detail-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  padding-right: 4px;
+}
+.wf-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.wf-detail-title {
+  margin: 0 0 4px;
+  font: 600 16px/1.25 var(--font-sans);
+  color: var(--text-primary);
+}
+.wf-detail-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.wf-flow-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+}
+.wf-flow-node {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font: 500 12px var(--font-mono);
+  color: var(--text-primary);
+}
+.wf-flow-node.wf-flow-human {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.wf-flow-arrow {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.wf-explain-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.wf-explain-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.wf-explain-box p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+.wf-explain-label {
+  margin-bottom: 5px;
+  font: 600 11.5px var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.wf-room-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.wf-section-label {
+  font: 600 11.5px var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.wf-roles-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wf-role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.wf-role-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wf-role-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.wf-role-title {
+  font: 600 13.5px var(--font-sans);
+  color: var(--text-primary);
+}
+.wf-role-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.wf-suggest-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  color: var(--green);
+  font-size: 11.5px;
+}
+.wf-suggest-note .icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+.wf-role-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px;
+}
+.wf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.wf-field > span {
+  font: 500 11.5px var(--font-sans);
+  color: var(--text-secondary);
+}
+.wf-prompt-details {
+  border-top: 1px solid var(--border);
+  padding-top: 7px;
+}
+.wf-prompt-details > summary {
+  cursor: pointer;
+  font: 500 12px var(--font-sans);
+  color: var(--text-secondary);
+  user-select: none;
+}
+.wf-prompt-details > summary:hover {
+  color: var(--text-primary);
+}
+.wf-prompt-area {
+  margin-top: 8px;
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.wf-kickoff-box {
+  padding-top: 2px;
+}
+.wf-detail-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.wf-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+@media (max-width: 860px) {
+  .workflows-layout, .wf-explain-grid, .wf-room-bar, .wf-role-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workflows-sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding-right: 0;
+    padding-bottom: 12px;
+    max-height: 220px;
+  }
+}
+
 /* === Keyframe Animations === */
 @keyframes room-working { 50% { box-shadow: 0 0 0 2px var(--agent-hue-border); } }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }

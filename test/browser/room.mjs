@@ -9,7 +9,7 @@ import { chromium, webkit } from 'playwright';
 import { createHubServer } from '../../src/server.mjs';
 import { Keychain, memoryBackend } from '../../src/runners/keychain.mjs';
 
-async function withRoom(t, engine, check, mode = 'simple') {
+async function withRoom(t, engine, check, mode = 'simple', opts = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'ahub-ui-'));
   const token = randomBytes(24).toString('hex');
   let hub, browser;
@@ -25,7 +25,7 @@ async function withRoom(t, engine, check, mode = 'simple') {
     host: '127.0.0.1', port: 0, token, seed: false, writePidFile: false,
     rootDir: root, homeDir: root, setupHomeDir: root, dataDir: path.join(root, 'room'),
     configPath: path.join(root, 'hub.config.json'), skillsHomeDir: root, includeExternalSkills: false,
-    autoWakeEnabled: false, runnersEnabled: false, bridgeEnabled: false, automationsAutoStart: false,
+    autoWakeEnabled: false, runnersEnabled: Boolean(opts.runnersEnabled), bridgeEnabled: false, automationsAutoStart: false,
     secretKeychain: new Keychain({ backend: memoryBackend() }),
   });
   const { url } = await hub.listen();
@@ -600,7 +600,41 @@ async function exportTranscript({ page, post, db, url }) {
   }
 }
 
+async function orchestrationWorkflows({ page, post, db, url }) {
+  await post('/api/onboarding/dismiss', {});
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+
+  const btn = page.locator('#workflowsBtn');
+  await btn.waitFor({ state: 'visible' });
+  await btn.click();
+
+  const dlg = page.locator('#workflowsDialog[open]');
+  await dlg.waitFor();
+  await dlg.locator('.wf-tpl-card').first().waitFor();
+  assert.ok((await dlg.locator('.wf-tpl-card').count()) >= 6);
+
+  // Switch to Builder + Reviewer template and verify explanation + auto-suggested models
+  await dlg.locator('[data-wf-select="builder-reviewer"]').click();
+  await dlg.getByText('How it works').waitFor();
+  await dlg.getByText('When to use it').waitFor();
+  assert.equal(await dlg.locator('.wf-role-card').count(), 2);
+  assert.ok((await dlg.locator('.wf-suggest-note').count()) >= 2);
+
+  // Customize room name and launch without kickoff prompt -> creates team, switches room, pre-fills composer
+  await dlg.locator('#wfChannelName').fill('wf-browser-demo');
+  await dlg.locator('#wfLaunchBtn').click();
+  await dlg.waitFor({ state: 'detached' });
+
+  await page.locator('#topTitle').filter({ hasText: '#wf-browser-demo' }).waitFor();
+  assert.match(await page.locator('#msgInput').inputValue(), /^@builder /);
+  assert.equal(db.listChannels().some((c) => c.name === 'wf-browser-demo'), true);
+}
+
 for (const engine of [chromium, webkit]) {
+  test(`${engine.name()} • browse and launch plug-and-play orchestration workflows`, { timeout: 35_000 },
+    t => withRoom(t, engine, orchestrationWorkflows, 'full', { runnersEnabled: true }));
   test(`${engine.name()} • download an entire channel transcript in both formats`, t => withRoom(t, engine, exportTranscript, 'full'));
   test(`${engine.name()} • inspect context without compacting a running session`, t => withRoom(t, engine, contextMeter, 'full'));
   test(`${engine.name()} • keep routine drafts and history within each project`, { timeout: 35_000 },

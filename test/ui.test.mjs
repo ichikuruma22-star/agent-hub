@@ -5137,3 +5137,28 @@ test('failed run card renders avatar column before .run-main and prunes cards fo
   assert.match(css, /\.run-card\.run-card-failed:not\(:has\(>\s*\.msg-avatar-col\)\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
   assert.match(css, /\.failed-run-error\s*\{[\s\S]*?max-height:\s*180px;[\s\S]*?overflow-y:\s*auto;/);
 });
+
+test('Orchestration Workflows dialog, button, /workflows slash command, and CSP-safe markup are wired', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const root = path.resolve(import.meta.dirname, '..');
+
+  const html = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
+  assert.match(html, /id="workflowsBtn"/);
+  assert.match(html, /id="workflowsDialog"/);
+  assert.match(html, /id="workflowsFilterBar"/);
+  assert.match(html, /id="workflowsList"/);
+  assert.match(html, /id="workflowsDetail"/);
+
+  const workflowsJs = fs.readFileSync(path.join(root, 'src/public/assets/workflows.js'), 'utf8');
+  assert.doesNotMatch(workflowsJs, /\sstyle="/i, 'workflows.js must stay strict-CSP clean (no inline style=)');
+  assert.doesNotMatch(workflowsJs, /\son[a-z]+="/i, 'workflows.js must stay strict-CSP clean (no inline event handlers)');
+
+  const slashJs = fs.readFileSync(path.join(root, 'src/public/assets/slash.js'), 'utf8');
+  assert.match(slashJs, /cmd\('workflows'/);
+
+  const css = fs.readFileSync(path.join(root, 'src/public/assets/app.css'), 'utf8');
+  assert.match(css, /\.workflows-dialog\b/);
+  assert.match(css, /\.workflows-layout\b/);
+  assert.match(css, /\.wf-role-card\b/);
+});

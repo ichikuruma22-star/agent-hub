@@ -12,6 +12,7 @@ export const SLASH_COMMANDS = [
   cmd('kick', '@agent', 'Remove an AI from this room and stop its active run here'),
   cmd('remove', '@agent', 'Alias for /kick — remove an AI from this room'),
   cmd('members', '', 'Show AIs in this room and open the room roster', 'z'),
+  cmd('workflows', '', 'Browse plug-and-play multi-agent orchestration workflows', 'z'),
   cmd('model', '[@agent] <model-id>', 'Switch the active runner’s model (or "default")'),
   cmd('effort', '[@agent] <low|medium|high|xhigh|ultra|max>', 'Change reasoning effort', 'd'),
   cmd('speed', '[@agent] <standard|fast>', 'Toggle standard vs fast speed', 'd'),
