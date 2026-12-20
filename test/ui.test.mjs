@@ -5162,3 +5162,59 @@ test('Orchestration Workflows dialog, button, /workflows slash command, and CSP-
   assert.match(css, /\.workflows-layout\b/);
   assert.match(css, /\.wf-role-card\b/);
 });
+
+test('preview: per-channel auto_notify previews 1 or multiple room AIs on plain drafts and respects explicit mentions', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const root = path.resolve(import.meta.dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
+  assert.match(html, /id="roomAutoNotifyToggle"/);
+  assert.match(html, /id="chDlgAutoNotify"/);
+
+  const agents = [
+    agent('human', { status: 'online' }),
+    agent('gemini', { client: 'cli', status: 'waiting' }),
+    agent('claude', { client: 'claude-code', status: 'waiting' }),
+  ];
+  const base = {
+    agents,
+    managed: {},
+    sender: 'human',
+    defaultHuman: 'human',
+    channel: 'dm-gemini',
+    channelLabel: 'dm-gemini',
+    reachability: {
+      agents: [
+        { id: 'gemini', state: 'listening', external_app: true, status: 'waiting' },
+        { id: 'claude', state: 'listening', external_app: true, status: 'waiting' },
+      ],
+    },
+  };
+
+  // Off by default
+  assert.deepEqual(
+    resolveRecipients('plain draft', { ...base, channelAutoNotify: false, channelRoster: { restricted: true, members: ['gemini'], kicked: [] } }).recipients,
+    [],
+  );
+
+  // Enabled on a 1-AI room
+  const singleCtx = { ...base, channelAutoNotify: true, channelRoster: { channel: 'dm-gemini', restricted: true, members: ['gemini'], kicked: ['claude'], effective_all: ['gemini'] } };
+  const single = resolveRecipients('check the mockup', singleCtx);
+  assert.deepEqual(single.recipients.map((r) => r.id), ['gemini']);
+  assert.equal(single.recipients[0].via, 'auto-notify');
+  assert.equal(single.directRecipients.length, 0);
+  assert.match(renderNotifyBar(single, { uiMode: 'full' }), /@gemini[\s\S]*auto-notify/);
+  assert.ok(blindDraftPlan(single, 'human').hint);
+
+  // Enabled on a 2-AI room: plain draft notifies both; explicit @gemini notifies only gemini
+  const pairCtx = { ...base, channelAutoNotify: true, channelRoster: { channel: 'dm-gemini', restricted: true, members: ['gemini', 'claude'], kicked: [], effective_all: ['claude', 'gemini'] } };
+  assert.deepEqual(resolveRecipients('thoughts?', pairCtx).recipients.map((r) => r.id), ['claude', 'gemini']);
+  assert.deepEqual(resolveRecipients('@gemini thoughts?', pairCtx).recipients.map((r) => r.id), ['gemini']);
+
+  // Slash commands, self-mentions, and unknown mentions stay quiet
+  assert.deepEqual(resolveRecipients('/members', pairCtx).recipients, []);
+  assert.deepEqual(resolveRecipients('note to @human', pairCtx).recipients, []);
+  const typo = resolveRecipients('@gemni thoughts?', pairCtx);
+  assert.deepEqual(typo.recipients, []);
+  assert.equal(typo.problems.length, 1);
+});

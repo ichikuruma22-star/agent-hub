@@ -56,7 +56,7 @@ export function resolveRecipients(
   {
     agents = [], managed = {}, aliases = {}, defaultHuman = 'human', sender = '',
     channel = 'general', channelLabel = '', reachability = null, channelRoster = null,
-    runnersPaused = false, deliveryMode = 'steer', liveRuns = [],
+    channelAutoNotify = false, runnersPaused = false, deliveryMode = 'steer', liveRuns = [],
   } = {},
 ) {
   const byId = new Map();
@@ -167,7 +167,9 @@ export function resolveRecipients(
     pushProblem(token, `${token} starts no run here (${reasons})${fix ? '; mentioning the instance reaches its inbox only' : ''}`, fix);
   };
 
+  let sawAnyMention = false;
   for (const match of mentionText(text).matchAll(mentionPattern())) {
+    sawAnyMention = true;
     const name = match[1].toLowerCase();
     const qual = (match[2] || '').toLowerCase();
     const star = Boolean(match[3]);
@@ -216,24 +218,16 @@ export function resolveRecipients(
     }
   }
 
-  const directRecipients = [...recipients.values()];
-  if (sender === defaultHuman) {
-    for (const inst of Object.values(managed)) {
-      if (inst.config.trigger === 'channel' && eligible(inst)) add(inst.config.id, `listens in #${channel}`, true);
-    }
-  }
-
-  const everyoneRuns = everyone ? Object.values(managed).filter(eligible).length : 0;
-  const everyoneTargets = [];
-  if (everyone) {
-    const seenAll = new Set();
+  const collectRoomAudience = () => {
+    const seen = new Set();
+    const out = [];
     const skipId = (low) => !low || low === 'system' || low === senderLower || low === humanLower;
     const pushTarget = (rawId) => {
       const clean = String(rawId || '').trim();
       const low = clean.toLowerCase();
-      if (skipId(low) || seenAll.has(low) || isRemoved(findAgent(clean, low))) return;
-      seenAll.add(low);
-      everyoneTargets.push(describeRecipient(clean, '', undefined));
+      if (skipId(low) || seen.has(low) || isRemoved(findAgent(clean, low))) return;
+      seen.add(low);
+      out.push(describeRecipient(clean, '', undefined));
     };
     if (Array.isArray(roster?.effective_all)) {
       for (const id of roster.effective_all) pushTarget(id);
@@ -258,7 +252,28 @@ export function resolveRecipients(
       ids.sort((a, b) => String(a).localeCompare(String(b)));
       for (const id of ids) pushTarget(id);
     }
+    return out;
+  };
+
+  const directRecipients = [...recipients.values()];
+  if (sender === defaultHuman) {
+    for (const inst of Object.values(managed)) {
+      if (inst.config.trigger === 'channel' && eligible(inst)) add(inst.config.id, `listens in #${channel}`, true);
+    }
+    if (
+      channelAutoNotify &&
+      !everyone &&
+      !sawAnyMention &&
+      directRecipients.length === 0 &&
+      problems.length === 0 &&
+      !/^\s*\//.test(String(text || ''))
+    ) {
+      for (const target of collectRoomAudience()) add(target.id, 'auto-notify');
+    }
   }
+
+  const everyoneRuns = everyone ? Object.values(managed).filter(eligible).length : 0;
+  const everyoneTargets = everyone ? collectRoomAudience() : [];
 
   return {
     recipients: [...recipients.values()], directRecipients, problems,

@@ -1197,6 +1197,168 @@ test('v3.0.3 @all skips offline non-invited agents, enriched /members exposes of
   }
 });
 
+test('per-channel auto_notify toggle wakes 1 or multiple room AIs without @mention, respects explicit mentions, and preserves across rename/migration', async () => {
+  const ctx = await startRosterHub({ autoWakeEnabled: false, runnersEnabled: false });
+  let geminiAc;
+  let claudeAc;
+  let geminiAc2;
+  let claudeAc2;
+  try {
+    await ctx.req('POST', '/api/agents', { agent: 'gemini', display_name: 'Gemini', client: 'cli', status: 'online' });
+    await ctx.req('POST', '/api/agents', { agent: 'claude', display_name: 'Claude', client: 'claude-code', status: 'online' });
+    await ctx.req('POST', '/api/channels', { name: 'dm-gemini', topic: '1-on-1 with Gemini' });
+    await ctx.req('POST', '/api/channels/dm-gemini/members', { agent_id: 'gemini', action: 'add' });
+    await ctx.req('PUT', '/api/channels/dm-gemini/members/policy', { restricted: true });
+
+    // Owner auth & boolean validation on PATCH /api/channels/:name { auto_notify }
+    const unauth = await ctx.req('PATCH', '/api/channels/dm-gemini', { auto_notify: true }, { asOwner: false });
+    assert.equal(unauth.status, 403, 'non-owner must be blocked from changing channel auto_notify');
+    const badType = await ctx.req('PATCH', '/api/channels/dm-gemini', { auto_notify: 'yes' });
+    assert.equal(badType.status, 400, 'non-boolean auto_notify must return 400');
+
+    // Default auto_notify=false keeps plain messages quiet even in a 1-AI room
+    const quietMsg = await ctx.req('POST', '/api/messages', { channel: 'dm-gemini', body: 'quiet note before toggle' });
+    assert.equal(quietMsg.status, 201);
+    assert.deepEqual(quietMsg.json.message.to, []);
+    assert.deepEqual(quietMsg.json.message.delivered_to, []);
+
+    // Turn ON auto_notify
+    const toggleOn = await ctx.req('PATCH', '/api/channels/dm-gemini', { auto_notify: true });
+    assert.equal(toggleOn.status, 200);
+    assert.equal(toggleOn.json.channel.auto_notify, true);
+
+    // 1. 1-AI room: plain human message wakes gemini's mention-only waiter, not uninvited claude
+    const since1 = ctx.hub.db.getLatestSeq();
+    geminiAc = new AbortController();
+    claudeAc = new AbortController();
+    const gWait1 = fetch(`${ctx.url}/api/wait?agent=gemini&since_seq=${since1}&timeout=3`, {
+      headers: { Authorization: `Bearer ${ctx.token}` },
+      signal: geminiAc.signal,
+    }).then((r) => r.json());
+    const cWait1 = fetch(`${ctx.url}/api/wait?agent=claude&since_seq=${since1}&timeout=1`, {
+      headers: { Authorization: `Bearer ${ctx.token}` },
+      signal: claudeAc.signal,
+    }).then((r) => r.json());
+    await waitFor(
+      () => ctx.hub.runtime.getActiveWaiters().has('gemini') && ctx.hub.runtime.getActiveWaiters().has('claude'),
+      { label: 'gemini and claude waiters registered (1-AI test)' },
+    );
+
+    const dmMsg = await ctx.req('POST', '/api/messages', { channel: 'dm-gemini', body: 'review the latest mockup' });
+    assert.equal(dmMsg.status, 201);
+    assert.deepEqual(dmMsg.json.message.to, ['gemini']);
+    assert.deepEqual(dmMsg.json.message.mentions, []);
+    assert.deepEqual(dmMsg.json.message.meta?.auto_notify_targets, ['gemini']);
+    assert.deepEqual(dmMsg.json.message.delivered_to.map((d) => d.agent), ['gemini']);
+
+    const gWake1 = await gWait1;
+    assert.equal(gWake1.woke, true, 'auto_notify room must wake its eligible AI waiter');
+    assert.ok(gWake1.messages.some((m) => m.seq === dmMsg.json.message.seq));
+    const cWake1 = await cWait1;
+    assert.equal(cWake1.woke, false, 'uninvited claude must NOT wake in restricted auto_notify room');
+
+    // 2. Multi-AI room: add claude so both AIs are in the room; plain post wakes BOTH, explicit @gemini wakes ONLY gemini
+    await ctx.req('POST', '/api/channels/dm-gemini/members', { agent_id: 'claude', action: 'add' });
+    const since2 = ctx.hub.db.getLatestSeq();
+    geminiAc2 = new AbortController();
+    claudeAc2 = new AbortController();
+    const gWait2 = fetch(`${ctx.url}/api/wait?agent=gemini&since_seq=${since2}&timeout=3`, {
+      headers: { Authorization: `Bearer ${ctx.token}` },
+      signal: geminiAc2.signal,
+    }).then((r) => r.json());
+    const cWait2 = fetch(`${ctx.url}/api/wait?agent=claude&since_seq=${since2}&timeout=3`, {
+      headers: { Authorization: `Bearer ${ctx.token}` },
+      signal: claudeAc2.signal,
+    }).then((r) => r.json());
+    await waitFor(
+      () => ctx.hub.runtime.getActiveWaiters().has('gemini') && ctx.hub.runtime.getActiveWaiters().has('claude'),
+      { label: 'gemini and claude waiters registered (2-AI test)' },
+    );
+
+    const pairMsg = await ctx.req('POST', '/api/messages', { channel: 'dm-gemini', body: 'what do you both think?' });
+    assert.equal(pairMsg.status, 201);
+    assert.deepEqual(pairMsg.json.message.to, ['claude', 'gemini']);
+    assert.deepEqual(pairMsg.json.message.meta?.auto_notify_targets, ['claude', 'gemini']);
+    assert.deepEqual(pairMsg.json.message.delivered_to.map((d) => d.agent), ['claude', 'gemini']);
+    assert.equal((await gWait2).woke, true);
+    assert.equal((await cWait2).woke, true);
+
+    const targeted = await ctx.req('POST', '/api/messages', { channel: 'dm-gemini', body: '@gemini check contrast only' });
+    assert.equal(targeted.status, 201);
+    assert.deepEqual(targeted.json.message.to, []);
+    assert.deepEqual(targeted.json.message.mentions, ['gemini']);
+    assert.equal(targeted.json.message.meta?.auto_notify_targets, undefined);
+    assert.deepEqual(targeted.json.message.delivered_to.map((d) => d.agent), ['gemini']);
+
+    // 3. AI replies, status posts, unknown mentions, self-mentions, and default #general never trigger auto_notify
+    const aiReply = await ctx.req('POST', '/api/messages', { channel: 'dm-gemini', sender: 'gemini', body: 'Contrast looks crisp.' });
+    assert.deepEqual(aiReply.json.message.to, []);
+    assert.equal(aiReply.json.message.meta?.auto_notify_targets, undefined);
+
+    const statusPost = await ctx.req('POST', '/api/messages', { channel: 'dm-gemini', kind: 'status', body: 'paused' });
+    assert.deepEqual(statusPost.json.message.to, []);
+
+    const typoPost = await ctx.req('POST', '/api/messages', { channel: 'dm-gemini', body: '@gemni check' });
+    assert.deepEqual(typoPost.json.message.to, []);
+
+    const selfPost = await ctx.req('POST', '/api/messages', { channel: 'dm-gemini', body: 'reminder for @human' });
+    assert.deepEqual(selfPost.json.message.to, []);
+
+    const genPost = await ctx.req('POST', '/api/messages', { channel: 'general', body: 'plain note in general' });
+    assert.deepEqual(genPost.json.message.to, []);
+    assert.deepEqual(genPost.json.message.delivered_to, []);
+
+    // 4. Rename preserves auto_notify, and turning it off stops auto-routing
+    const renamed = await ctx.req('PATCH', '/api/channels/dm-gemini', { name: 'pair-room' });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.json.channel.auto_notify, true);
+
+    const toggleOff = await ctx.req('PATCH', '/api/channels/pair-room', { auto_notify: false });
+    assert.equal(toggleOff.status, 200);
+    assert.equal(toggleOff.json.channel.auto_notify, false);
+    const afterOff = await ctx.req('POST', '/api/messages', { channel: 'pair-room', body: 'quiet again' });
+    assert.deepEqual(afterOff.json.message.to, []);
+    assert.deepEqual(afterOff.json.message.delivered_to, []);
+
+    // 5. Legacy v4302 DB (without channels.auto_notify) upgrades cleanly on open
+    const migDir = makeTempDir('ahub-autonotify-mig-');
+    try {
+      const migPath = path.join(migDir, 'hub.sqlite');
+      const raw = new DatabaseSync(migPath);
+      raw.exec(`
+        CREATE TABLE hub_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE channels (
+          name TEXT PRIMARY KEY, topic TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT 'system',
+          created_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, workspace_id TEXT NOT NULL DEFAULT 'default',
+          display_name TEXT NOT NULL DEFAULT '', members_restricted INTEGER NOT NULL DEFAULT 0,
+          relay_mode TEXT NOT NULL DEFAULT 'auto', kind TEXT NOT NULL DEFAULT 'main',
+          parent_channel TEXT NOT NULL DEFAULT '', merged_into TEXT NOT NULL DEFAULT '',
+          merged_seq INTEGER, merged_at TEXT
+        );
+        INSERT INTO channels (name, topic, created_by, created_at) VALUES ('general', 'Legacy', 'system', '2026-01-01T00:00:00Z');
+        PRAGMA user_version = 4302;
+      `);
+      raw.close();
+      const migrated = new HubDB(migPath);
+      try {
+        assert.equal(migrated.getChannel('general').auto_notify, false);
+        migrated.updateChannel('general', { auto_notify: true });
+        assert.equal(migrated.getChannel('general').auto_notify, true);
+      } finally {
+        migrated.close();
+      }
+    } finally {
+      rmSafe(migDir);
+    }
+  } finally {
+    geminiAc?.abort();
+    claudeAc?.abort();
+    geminiAc2?.abort();
+    claudeAc2?.abort();
+    await ctx.cleanup();
+  }
+});
+
 test('channel roster read isolation hides restricted and kicked rooms from hub_read, session_start, overview, threads, screenshots, and posts', async () => {
   const ctx = await startRosterHub({ autoWakeEnabled: false, runnersEnabled: false });
   try {

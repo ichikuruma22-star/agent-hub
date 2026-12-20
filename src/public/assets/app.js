@@ -1232,6 +1232,7 @@ function openChannelDialog(name, focusField = null) {
   if ($('chDlgKind')) $('chDlgKind').value = isTemp ? 'temp' : 'main';
   setHidden('chDlgParentWrap', !isTemp);
   if (!isGeneral) populateParentChannelSelect($('chDlgParent'), { excludeName: ch.name, selectedValue: ch.parent_channel || defaultChannelForWorkspace() });
+  if ($('chDlgAutoNotify')) $('chDlgAutoNotify').checked = Boolean(ch.auto_notify);
   setText('chDlgInfo', `${ch.message_count || 0} messages${ch.archived ? ' · archived (read-only)' : ''}${isGeneral ? ' · #general cannot be renamed, archived or deleted' : ''}`);
   setText('chDlgArchive', ch.archived ? 'Unarchive' : 'Archive…');
   setHidden('chDlgArchive', isGeneral);
@@ -1340,6 +1341,9 @@ function bindChannelDialog() {
       if (nextKind !== curKind) body.kind = nextKind;
       if (nextParent !== (ch.parent_channel || '')) body.parent_channel = nextParent;
     }
+    if ($('chDlgAutoNotify') && Boolean($('chDlgAutoNotify').checked) !== Boolean(ch.auto_notify)) {
+      body.auto_notify = Boolean($('chDlgAutoNotify').checked);
+    }
     if (!Object.keys(body).length) return $('channelDialog').close();
     try {
       const res = await channelRequest('PATCH', body);
@@ -1349,6 +1353,8 @@ function bindChannelDialog() {
       await refreshChannels();
       renderChannels();
       updateHeader();
+      syncRoomRosterControls();
+      updateNotifyBar();
       showToast(body.name ? `#${chDlg.label} renamed to #${channelLabel(res.channel)}` : 'Channel updated', 'success');
     } catch (err) {
       setText('chDlgErr', err.message);
@@ -2447,6 +2453,15 @@ function syncRoomRosterControls() {
     $('roomRestrictedToggle').checked = Boolean(roster.restricted);
     $('roomRestrictedToggle').disabled = Boolean(state.channelRosterBusy);
   }
+  const chMeta = state.channels.find((c) => c.name === ch);
+  const chAutoNotify = Boolean(chMeta?.auto_notify);
+  if ($('roomAutoNotifyToggle')) {
+    $('roomAutoNotifyToggle').checked = chAutoNotify;
+    $('roomAutoNotifyToggle').disabled = Boolean(state.channelRosterBusy || !ch || ch === 'all' || chMeta?.archived);
+  }
+  setText('roomAutoNotifyHint', chAutoNotify
+    ? `Plain messages notify all AIs in #${chDisplay}`
+    : `Plain messages stay quiet until you @mention`);
   setText('roomPolicyHint', roster.restricted
     ? `In #${chDisplay} · only invited AIs`
     : offlineCount > 0
@@ -2552,6 +2567,36 @@ async function setChannelRestrictedPolicy(restricted, channel = composerChannel(
     onSuccess: () => showToast(nextRestricted ? `#${channelLabel(ch)} now only reaches invited AIs` : `#${channelLabel(ch)} is open to connected AIs`, 'info', 2600),
     errMsg: 'Could not update room policy',
   });
+}
+
+async function setChannelAutoNotify(enabled, channel = composerChannel()) {
+  const ch = String(channel || composerChannel() || 'general').trim();
+  if (!ch || ch === 'all') return false;
+  const nextEnabled = Boolean(enabled);
+  const existing = state.channels.find((c) => c.name === ch);
+  const prevEnabled = Boolean(existing?.auto_notify);
+  if (existing) existing.auto_notify = nextEnabled;
+  syncRoomRosterControls();
+  updateNotifyBar();
+  try {
+    const res = await jsonApi('PATCH', `/api/channels/${encodeURIComponent(ch)}`, { auto_notify: nextEnabled });
+    if (Array.isArray(res?.channels)) state.channels = res.channels;
+    else if (existing && res?.channel) Object.assign(existing, res.channel);
+    showToast(
+      nextEnabled
+        ? `#${channelLabel(ch)} now notifies room AIs without @mention`
+        : `#${channelLabel(ch)} now requires @mention to notify AIs`,
+      'info', 2600,
+    );
+    return true;
+  } catch (err) {
+    if (existing) existing.auto_notify = prevEnabled;
+    showToast(err?.message || 'Could not update auto-notify setting', 'error', 3600);
+    return false;
+  } finally {
+    syncRoomRosterControls();
+    updateNotifyBar();
+  }
 }
 
 async function kickOfflineChannelMembers(channel = composerChannel(), { triggerBtn = null } = {}) {
@@ -6610,7 +6655,7 @@ function connectSSE() {
   });
   es.addEventListener('channels_updated', (ev) => {
     const d = safeJson(ev);
-    if (d?.channels) { state.channels = d.channels; populateChannelAndProjectSelects(); renderChannels(); updateHeader(); }
+    if (d?.channels) { state.channels = d.channels; populateChannelAndProjectSelects(); renderChannels(); updateHeader(); syncRoomRosterControls(); updateNotifyBar(); }
   });
   es.addEventListener('claims_updated', () => {
     loadOverview();
@@ -7069,10 +7114,12 @@ const composerChannel = () => state.channel === 'all' ? $('postChannelSelect').v
 function composerRecipients(body) {
   const ch = composerChannel();
   const snap = runnerSnapshot();
+  const chMeta = state.channels.find((c) => c.name === ch);
   return resolveRecipients([$('subjectInput').value, body].filter(Boolean).join('\n'), {
     agents: state.agents, managed: managedAgentStates(), aliases: state.publicConfig.aliases || {},
     defaultHuman: state.publicConfig.defaultHuman || 'human', sender: $('senderSelect').value || state.currentSender,
     channel: ch, channelLabel: channelLabel(ch), reachability: state.reachability, channelRoster: activeChannelRoster(ch),
+    channelAutoNotify: Boolean(chMeta?.auto_notify),
     runnersPaused: Boolean(snap?.paused), deliveryMode: $('deliveryModeSelect')?.value === 'queue' ? 'queue' : 'steer',
     liveRuns: Array.isArray(snap?.liveRuns) ? snap.liveRuns : Array.isArray(snap?.live) ? snap.live : [],
   });
@@ -10093,6 +10140,7 @@ function bindEvents() {
   // Roster & participants
   on('autoWakeMasterToggle', 'change', (e) => updateAutoWakeConfig({ enabled: Boolean(e.target.checked) }));
   on('roomRestrictedToggle', 'change', (e) => setChannelRestrictedPolicy(Boolean(e.target.checked), composerChannel()));
+  on('roomAutoNotifyToggle', 'change', (e) => setChannelAutoNotify(Boolean(e.target.checked), composerChannel()));
   onClick('rosterOnlyOnlineBtn', (e) => setChannelOnlyOnline(composerChannel(), { triggerBtn: e.currentTarget }));
   onClick('rosterKickOfflineBtn', (e) => kickOfflineChannelMembers(composerChannel(), { triggerBtn: e.currentTarget }));
   onClick('roomAddAiBtn', () => {

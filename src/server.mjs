@@ -4493,10 +4493,15 @@ function createOwnedHubServer(options, config, roomLock) {
         const defGen = db.defaultGeneralChannelName(wsId);
         if (defGen !== lookupName && db.getChannel(defGen)) parentChannel = defGen;
       }
+      if (body.auto_notify !== undefined) {
+        if (typeof body.auto_notify !== 'boolean') throw new HttpError(400, 'auto_notify must be a boolean');
+        if (body.auto_notify) c.requireOwner(ownerApi('Enabling channel auto-notify policy'));
+      }
       const ch = db.ensureChannel(body.name, body.topic || '', c.boundAgent || body.created_by || config.defaultHuman, {
         workspace_id: wsId,
         kind,
         parent_channel: parentChannel,
+        auto_notify: Boolean(body.auto_notify),
       });
       if (Array.isArray(body.agents) && body.agents.length && runner) {
         c.requireOwner(ownerWeb('choosing listening agents'));
@@ -5248,6 +5253,12 @@ function createOwnedHubServer(options, config, roomLock) {
       if (body.kind !== undefined || body.parent_channel !== undefined) {
         c.requireOwner(ownerApi('Reorganizing a channel'));
       }
+      if (body.auto_notify !== undefined) {
+        if (typeof body.auto_notify !== 'boolean') throw new HttpError(400, 'auto_notify must be a boolean');
+        if (Boolean(body.auto_notify) !== Boolean(current.auto_notify)) {
+          c.requireOwner(ownerApi('Changing channel auto-notify policy'));
+        }
+      }
       if (body.name !== undefined && String(body.name).replace(/^#/, '') !== current.name) {
         c.requireOwner(ownerApi('Renaming a channel'));
         const from = current.name;
@@ -5263,6 +5274,7 @@ function createOwnedHubServer(options, config, roomLock) {
           archived: body.archived,
           kind: body.kind,
           parent_channel: body.parent_channel,
+          auto_notify: body.auto_notify,
         }),
         channels: broadcastChannels(),
       };

@@ -876,6 +876,16 @@
             </label>
             <button type="button" id="roomAddAiBtn" class="btn-secondary btn-xs room-add-ai-btn" title="Choose AIs to add to this room">+ Add AI</button>
           </div>
+          <label class="room-policy-row" for="roomAutoNotifyToggle" title="When on, plain messages you send without an @mention automatically notify every AI in this room.">
+            <span class="room-policy-copy">
+              <span class="room-policy-label">Reply without @mention</span>
+              <span id="roomAutoNotifyHint" class="room-policy-hint">Plain messages stay quiet until you @mention</span>
+            </span>
+            <span class="toggle-pill-wrap">
+              <input id="roomAutoNotifyToggle" class="toggle-pill-input" type="checkbox" />
+              <span class="toggle-pill-track" aria-hidden="true"></span>
+            </span>
+          </label>
           <div class="room-roster-actions">
             <button type="button" id="rosterOnlyOnlineBtn" class="btn-secondary btn-xs room-only-online-btn" title="Invite currently online AIs and switch room to Only invited AIs">Keep only online</button>
             <button type="button" id="rosterKickOfflineBtn" class="btn-secondary btn-xs room-kick-offline-btn hidden" title="Kick all offline non-invited agents from this room">Kick all offline</button>
@@ -1271,6 +1281,10 @@
             <select id="chDlgParent" class="field-select compact"></select>
           </label>
         </div>
+        <label class="check-row" for="chDlgAutoNotify">
+          <input id="chDlgAutoNotify" type="checkbox" />
+          <span><strong>Reply without @mention</strong> — plain messages you send automatically notify every AI in this room</span>
+        </label>
         <p id="chDlgInfo" class="modal-desc"></p>
         <div class="ch-dlg-actions">
           <button type="button" id="chDlgDelete" class="btn-danger btn-xs">Delete…</button>
