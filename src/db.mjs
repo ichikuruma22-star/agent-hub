@@ -190,7 +190,7 @@ const AUTO_UPDATE_PROVIDERS = ['claude', 'codex', 'antigravity'];
 const HUB_SETTINGS_DEFAULTS = {
   hubName: '', defaultHuman: '', defaultApprovalMode: 'ask', maxHops: null,
   autoUpdateClis: false, autoUpdateIntervalHours: 24, autoUpdateProviders: AUTO_UPDATE_PROVIDERS,
-  lastCliUpdateCheckAt: null, cliUpdateLog: [], ramGuardMode: 'balanced',
+  lastCliUpdateCheckAt: null, cliUpdateLog: [], ramGuardMode: 'balanced', keepAwake: false,
 };
 
 const MIGRATION_COLUMNS = [
@@ -4346,6 +4346,9 @@ export class HubDB {
       const m = String(patch.ramGuardMode || '').trim().toLowerCase();
       if (!['balanced', 'eco', 'off'].includes(m)) throw statusError(400, 'ramGuardMode must be one of: balanced, eco, off');
       next.ramGuardMode = m;
+    }
+    if (patch.keepAwake !== undefined) {
+      next.keepAwake = Boolean(patch.keepAwake);
     }
     this.#setMeta('hub_settings_v1', JSON.stringify(next));
     return next;

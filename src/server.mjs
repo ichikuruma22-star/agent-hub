@@ -17,6 +17,7 @@ import {
 import { AutoWakeEngine } from './auto-wake.mjs';
 import { AgentBusBridge, TELEGRAM_TOKEN_KEY, TelegramBridge } from './bridge.mjs';
 import { createBrowserCdpManager } from './browser-cdp.mjs';
+import { createKeepAwake } from './keep-awake.mjs';
 import { createComputerUseManager, verifyComputerAuditChain } from './computer-use.mjs';
 import {
   VERSION, compareSemver, ensureDataDir, loadConfig, loadOrCreateToken, normalizeAgent,
@@ -1358,7 +1359,13 @@ function createOwnedHubServer(options, config, roomLock) {
     baseEnv: options.runnerEnv || process.env,
   });
 
-  browserCdp = createBrowserCdpManager(options.browserCdpOptions || {});
+  browserCdp = createBrowserCdpManager({
+    ...(options.browserCdpOptions || {}),
+    getBlockedPorts: () => {
+      const custom = typeof options.browserCdpOptions?.getBlockedPorts === 'function' ? options.browserCdpOptions.getBlockedPorts() : [];
+      return [...(Array.isArray(custom) ? custom : []), ...(serverPort > 0 ? [serverPort] : [])];
+    },
+  });
 
   computerUse = createComputerUseManager({
     db, driver: options.computerUseDriver || null, approvalTimeoutMs: options.computerUseApprovalTimeoutMs,
@@ -1562,6 +1569,8 @@ function createOwnedHubServer(options, config, roomLock) {
   runtime.autoWake = autoWake;
   if (runner) runner.onAgentDeleted = (id) => autoWake?.onRunnerDeleted?.(id);
 
+  let keepAwake = null;
+  const syncKeepAwake = () => keepAwake?.sync();
   const ramGuard = createRamGuard({
     runner,
     db,
@@ -1570,8 +1579,25 @@ function createOwnedHubServer(options, config, roomLock) {
     intervalMs: options.ramGuardIntervalMs ?? 30_000,
     settleMs: options.ramGuardSettleMs ?? 180,
     probeImpl: options.ramProbeImpl || null,
-    onUpdate: (snap) => broadcastEvent('ram_update', snap, null, true),
+    onUpdate: (snap) => {
+      const ka = syncKeepAwake();
+      broadcastEvent('ram_update', { ...snap, keep_awake: ka }, null, true);
+    },
   });
+  keepAwake = createKeepAwake({
+    runner,
+    enabled: Boolean(initialSettings.keepAwake),
+    platform: options.keepAwakePlatform || process.platform,
+    spawnImpl: options.keepAwakeSpawnImpl || null,
+    onUpdate: (ka) => broadcastEvent('keep_awake_update', ka, null, true),
+  });
+  const origBroadcastRunner = runtime.broadcastEvent;
+  if (typeof origBroadcastRunner === 'function') {
+    runtime.broadcastEvent = (type, payload, workspaceId = null, ownerOnly = false) => {
+      if (type === 'run_started' || type === 'run_finished') keepAwake?.sync();
+      return origBroadcastRunner(type, payload, workspaceId, ownerOnly);
+    };
+  }
 
   const readHubMetaJson = (key) => {
     try {
@@ -4155,17 +4181,34 @@ function createOwnedHubServer(options, config, roomLock) {
     ),
     'GET /api/system/ram': withOwner(ownerApi('Viewing RAM Guard telemetry'), async (c) => {
       const refresh = c.sp.get('refresh') === '1' || c.sp.get('refresh') === 'true';
-      return ramGuard.snapshot({ refresh });
+      const snap = await ramGuard.snapshot({ refresh });
+      return { ...snap, keep_awake: keepAwake.sync() };
     }),
-    'POST /api/system/ram/free': withOwner(ownerApi('Freeing idle RAM'), async () => ramGuard.freeNow()),
+    'POST /api/system/ram/free': withOwner(ownerApi('Freeing idle RAM'), async () => {
+      const res = await ramGuard.freeNow();
+      return res?.after ? { ...res, after: { ...res.after, keep_awake: keepAwake.status() } } : res;
+    }),
     'PATCH /api/system/ram/config': withOwner(ownerApi('Updating RAM Guard settings'), async (c) => {
       const body = await readJsonBody(c.req);
-      const rawMode = String(body?.mode ?? '').trim().toLowerCase();
-      if (!RAM_MODES.includes(rawMode)) throw new HttpError(400, `mode must be one of: ${RAM_MODES.join(', ')}`);
-      db.updateHubSettings({ ramGuardMode: rawMode });
-      const cfg = ramGuard.setConfig({ mode: rawMode });
-      const snapshot = await ramGuard.snapshot({ refresh: false });
-      return { ok: true, config: cfg, snapshot };
+      let cfg = null;
+      const hasMode = body?.mode !== undefined;
+      const hasKeepAwake = body?.keep_awake !== undefined || body?.keepAwake !== undefined;
+      if (!hasMode && !hasKeepAwake) throw new HttpError(400, 'mode or keep_awake is required');
+      if (hasMode) {
+        const rawMode = String(body.mode ?? '').trim().toLowerCase();
+        if (!RAM_MODES.includes(rawMode)) throw new HttpError(400, `mode must be one of: ${RAM_MODES.join(', ')}`);
+        db.updateHubSettings({ ramGuardMode: rawMode });
+        cfg = ramGuard.setConfig({ mode: rawMode });
+      }
+      let ka = keepAwake.status();
+      if (hasKeepAwake) {
+        const rawKa = body.keep_awake ?? body.keepAwake;
+        if (typeof rawKa !== 'boolean') throw new HttpError(400, 'keep_awake must be a boolean');
+        db.updateHubSettings({ keepAwake: rawKa });
+        ka = keepAwake.setEnabled(rawKa);
+      }
+      const snapshot = { ...(await ramGuard.snapshot({ refresh: false })), keep_awake: ka };
+      return { ok: true, config: cfg || { mode: snapshot.mode }, keep_awake: ka, snapshot };
     }),
     'GET /api/usage': (c) => {
       const runnerAgents = runner ? runner.listAgents() : [];
@@ -5698,6 +5741,7 @@ function createOwnedHubServer(options, config, roomLock) {
       hubClosed = true;
       clearInterval(sessionPruneTimer);
       ramGuard.stop();
+      keepAwake?.close();
       autoWake?.close();
       bridge.stop();
       telegramBridge?.stop();

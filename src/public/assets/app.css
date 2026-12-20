@@ -7773,6 +7773,160 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   }
 }
 
+/* --- Quiet Handoffs, Pre-Send Quota Strip, Keep-Awake & Local QR Pairing --- */
+.handoff-fold-bar {
+  margin: 6px 0;
+}
+.handoff-fold-btn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 11px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font: 500 12px var(--font-sans);
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
+}
+.handoff-fold-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+.handoff-fold-btn .icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+.handoff-fold-count {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.handoff-fold-trail {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.handoff-fold-cta {
+  margin-left: auto;
+  font: 600 11.5px var(--font-mono);
+  color: var(--accent-text);
+}
+.notify-quota-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 12px;
+}
+.notify-quota-strip.is-crit {
+  border-color: var(--red-border);
+  background: var(--red-soft);
+  color: var(--red);
+}
+.notify-quota-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.notify-quota-text .icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+.notify-quota-btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+.ram-keep-awake-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+}
+.ram-keep-awake-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+}
+.ram-keep-awake-copy strong {
+  font: 600 13px var(--font-sans);
+  color: var(--text-primary);
+}
+.ram-keep-awake-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.remote-qr-details {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  padding: 8px 11px;
+}
+.remote-qr-details > summary {
+  cursor: pointer;
+  font: 600 12px var(--font-sans);
+  color: var(--text-primary);
+  user-select: none;
+}
+.remote-qr-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+}
+.remote-qr-svg {
+  width: 136px;
+  height: 136px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+}
+.remote-qr-svg .qr-bg {
+  fill: #ffffff;
+}
+.remote-qr-svg .qr-fg {
+  fill: #111318;
+}
+.remote-qr-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.remote-qr-copy strong {
+  font: 600 12.5px var(--font-sans);
+  color: var(--text-primary);
+}
+.remote-qr-url {
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
 /* === Keyframe Animations === */
 @keyframes room-working { 50% { box-shadow: 0 0 0 2px var(--agent-hue-border); } }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
