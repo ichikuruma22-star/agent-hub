@@ -21,6 +21,12 @@ Using **Tailscale Serve** gives your phone automatic HTTPS on your private tailn
    ```
 3. Open `https://<machine>.<tailnet>.ts.net` on your phone — Agent Hub automatically sets `HttpOnly; SameSite=Strict; Secure` session cookies for allowlisted HTTPS proxy origins while continuing to reject any unlisted `Host` or cross-origin `Origin` with `403`.
 
+### Quickest Option: 1-Click Quick HTTPS Tunnel & 3-Min QR Sign-In
+Open **Settings -> Connections -> Remote Access** on your desktop:
+1. Click **Start Quick HTTPS Tunnel** (uses your locally installed `cloudflared`; the temporary origin is allowed only while the tunnel is running and is revoked as soon as you stop it or close Agent Hub).
+2. Click **Generate 3-Min Sign-In QR** and scan it with your phone camera. The single-use `/pair?code=...` link burns on first scan and sets an `HttpOnly` owner session cookie without ever putting `secret.token` in a URL or QR code.
+3. On your phone (over HTTPS via Quick Tunnel or Tailscale), tap **Enable Push on This Device** in **Settings -> Connections -> Remote Access** for end-to-end encrypted Web Push alerts (RFC 8291 VAPID, straight from your local Hub) on approvals, proposals, `@mentions`, and failed runs.
+
 ### Alternative: Private Home LAN
 If both devices are on a trusted private home Wi-Fi:
 - Start Agent Hub bound to your LAN IP (e.g. `AGENT_HUB_HOST=192.168.1.50`), open `http://192.168.1.50:18790`, and sign in with `secret.token`.
