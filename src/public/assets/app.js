@@ -6,6 +6,7 @@ import {
   closeBrowserPreview,
   copyToClipboard,
   createInvite,
+  createRemotePairCode,
   decideComputerApproval,
   dismissOnboarding,
   dropRelay,
@@ -26,6 +27,7 @@ import {
   getProjectConfig,
   getRemoteAccess,
   getUsageWindows,
+  getWebPushStatus,
   getWorkspaceRepos,
   handoffAgentRun,
   initProjectConfig,
@@ -38,12 +40,17 @@ import {
   runClaimInWorktree,
   sendBrowserToChat,
   sendPrFeedback,
+  sendTestWebPush,
   setChannelRelayMode,
   setUnauthorizedHandler,
   showToast,
   startIssueWorktree,
+  startRemoteTunnel,
+  stopRemoteTunnel,
+  subscribeWebPush,
   toggleComputerUse,
   typeBrowserPreview,
+  unsubscribeWebPush,
   updateRemoteOrigins,
 } from './api.js';
 import {
@@ -547,6 +554,11 @@ const state = {
   // v3.6.0 Remote Access, ChatGPT Connector & Audit Trail
   remoteAccess: null,
   remoteOriginsBusy: false,
+  remoteTunnelBusy: false,
+  remotePairBusy: false,
+  remotePairCode: null,
+  webPushBusy: false,
+  webPushStatusMsg: '',
   // v3.7.0 Slide-Out Browser Preview, Design Mode & Screenshot Annotator
   browser: {
     open: false,
@@ -6670,6 +6682,21 @@ function connectSSE() {
       if ($('ramDialog')?.open) renderRamDialog();
     }
   });
+  es.addEventListener('remote_tunnel_updated', (ev) => {
+    const t = safeJson(ev);
+    if (t && typeof t === 'object') {
+      state.remoteAccess = { ...(state.remoteAccess || {}), tunnel: t };
+      if (!t.running) state.remotePairCode = null;
+      if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
+    }
+  });
+  es.addEventListener('push_updated', (ev) => {
+    const p = safeJson(ev);
+    if (p && typeof p === 'object') {
+      state.remoteAccess = { ...(state.remoteAccess || {}), push: p };
+      if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
+    }
+  });
   es.addEventListener('mention_delivery', (ev) => {
     const d = safeJson(ev), seq = Number(d?.seq || 0);
     if (!seq || !d?.delivery) return;
@@ -7724,6 +7751,123 @@ async function toggleChatGPTOrigins() {
     state.remoteOriginsBusy = false;
     if ($('settingsDialog')?.open) renderSettingsModal();
     if ($('connectDialog')?.open) renderConnectSnippet();
+  }
+}
+
+function urlBase64ToUint8Array(base64Url) {
+  const padding = '='.repeat((4 - (base64Url.length % 4)) % 4);
+  const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = window.atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+async function handleRemoteTunnel(action) {
+  if (isTeammateSession() || state.remoteTunnelBusy) return;
+  state.remoteTunnelBusy = true;
+  if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
+  try {
+    const res = action === 'stop' ? await stopRemoteTunnel() : await startRemoteTunnel('cloudflared');
+    if (res?.tunnel) state.remoteAccess = { ...(state.remoteAccess || {}), tunnel: res.tunnel };
+    state.remotePairCode = null;
+    showToast(
+      action === 'stop' ? 'Quick HTTPS tunnel stopped' : `Quick HTTPS tunnel live: ${res?.tunnel?.url || ''}`,
+      action === 'stop' ? 'info' : 'success',
+      3600,
+    );
+    await loadRemoteAccess();
+  } catch (err) {
+    showToast(err?.message || 'Could not toggle quick tunnel', 'error', 5000);
+  } finally {
+    state.remoteTunnelBusy = false;
+    if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
+  }
+}
+
+async function handleGeneratePairQr() {
+  if (isTeammateSession() || state.remotePairBusy) return;
+  state.remotePairBusy = true;
+  if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
+  try {
+    const res = await createRemotePairCode();
+    state.remotePairCode = res;
+    showToast('Single-use phone sign-in QR ready (expires in 3m)', 'success', 3200);
+  } catch (err) {
+    showToast(err?.message || 'Could not generate pairing QR', 'error', 4000);
+  } finally {
+    state.remotePairBusy = false;
+    if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
+  }
+}
+
+async function handleWebPushAction(action) {
+  if (isTeammateSession() || state.webPushBusy) return;
+  state.webPushBusy = true;
+  state.webPushStatusMsg = '';
+  if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
+  try {
+    if (action === 'test') {
+      const res = await sendTestWebPush();
+      state.webPushStatusMsg = res?.sent > 0
+        ? `Sent encrypted test alert to ${res.sent} ${res.sent === 1 ? 'device' : 'devices'}.`
+        : 'No push devices reached — make sure notifications are allowed on your device.';
+      showToast(state.webPushStatusMsg, res?.sent > 0 ? 'success' : 'info', 3500);
+    } else if (action === 'unsubscribe') {
+      let endpoint = '';
+      if ('serviceWorker' in navigator && 'PushManager' in window) {
+        const reg = await navigator.serviceWorker.getRegistration('/').catch(() => null);
+        const sub = await reg?.pushManager?.getSubscription?.().catch(() => null);
+        if (sub) {
+          endpoint = sub.endpoint || '';
+          await sub.unsubscribe().catch(() => {});
+        }
+      }
+      await unsubscribeWebPush(endpoint);
+      state.webPushStatusMsg = 'Push alerts disabled.';
+      showToast('Push alerts disabled', 'info', 2600);
+      await loadRemoteAccess();
+    } else if (action === 'subscribe') {
+      if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+        state.webPushStatusMsg = 'Web Push requires HTTPS (Quick Tunnel or Tailscale) or localhost in a Push-capable browser.';
+        showToast(state.webPushStatusMsg, 'info', 4500);
+      } else {
+        const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+        if (perm !== 'granted') {
+          state.webPushStatusMsg = 'Notification permission was denied in browser settings.';
+          showToast(state.webPushStatusMsg, 'error', 4000);
+        } else {
+          const reg = await navigator.serviceWorker.ready;
+          let pubKey = state.remoteAccess?.push?.publicKey || '';
+          if (!pubKey) {
+            const st = await getWebPushStatus().catch(() => null);
+            pubKey = st?.publicKey || '';
+          }
+          if (!pubKey) throw new Error('Could not load VAPID public key');
+          let sub = await reg.pushManager.getSubscription();
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(pubKey),
+            });
+          }
+          const label = /iphone|ipad/i.test(navigator.userAgent) ? 'iPhone/iPad'
+            : /android/i.test(navigator.userAgent) ? 'Android'
+              : /mac/i.test(navigator.userAgent) ? 'macOS Browser'
+                : /win/i.test(navigator.userAgent) ? 'Windows Browser' : 'Browser';
+          await subscribeWebPush(sub.toJSON(), label);
+          state.webPushStatusMsg = `Encrypted push alerts enabled for ${label}.`;
+          showToast(state.webPushStatusMsg, 'success', 3400);
+          await loadRemoteAccess();
+        }
+      }
+    }
+  } catch (err) {
+    state.webPushStatusMsg = err?.message || 'Push action failed';
+    showToast(state.webPushStatusMsg, 'error', 4500);
+  } finally {
+    state.webPushBusy = false;
+    if ($('settingsDialog')?.open && state.settingsTab === 'connections') renderSettingsModal();
   }
 }
 
@@ -9018,6 +9162,11 @@ function renderSettingsModal() {
       creatingInvite: Boolean(state.creatingInvite), inviteError: state.inviteError || '',
       isOwner: !isTeammateSession(), remoteAccess: state.remoteAccess || null,
       togglingChatGPT: Boolean(state.remoteOriginsBusy),
+      remoteTunnelBusy: Boolean(state.remoteTunnelBusy),
+      remotePairBusy: Boolean(state.remotePairBusy),
+      remotePairCode: state.remotePairCode || null,
+      webPushBusy: Boolean(state.webPushBusy),
+      webPushStatusMsg: state.webPushStatusMsg || '',
     }),
     webhooks: () => renderWebhooksSettingsTab({
       webhook: state.settingsWebhook || {}, testResult: state.webhookTestResult || null,
@@ -9087,7 +9236,7 @@ async function createWorkspaceSnapshot() {
 
 async function openSettingsDialog(tab = 'general') {
   if (isTeammateSession()) return;
-  Object.assign(state, { settingsTab: tab || 'general', settingsLastBackup: null, webhookTestResult: null, createdInvite: null, inviteError: '' });
+  Object.assign(state, { settingsTab: tab || 'general', settingsLastBackup: null, webhookTestResult: null, createdInvite: null, inviteError: '', remotePairCode: null, webPushStatusMsg: '' });
   renderSettingsModal();
   if (!$('settingsDialog').open) $('settingsDialog').showModal();
   if (!state.aboutInfo) loadAboutInfo({ allowHealthFallback: false }).then(() => { if ($('settingsDialog')?.open && state.settingsTab === 'tools') renderSettingsModal(); }).catch(() => {});
@@ -9278,6 +9427,10 @@ function bindSettingsDialog() {
     '[data-settings-export]': (b) => triggerExport(b.dataset.settingsExport),
     '[data-export-audit-jsonl]': () => exportAuditLogJsonl(),
     '[data-toggle-chatgpt-origins]': () => toggleChatGPTOrigins(),
+    '[data-remote-tunnel]': (b) => handleRemoteTunnel(b.dataset.remoteTunnel),
+    '[data-remote-pair-qr]': () => handleGeneratePairQr(),
+    '[data-dismiss-pair-qr]': () => { state.remotePairCode = null; renderSettingsModal(); },
+    '[data-webpush-action]': (b) => handleWebPushAction(b.dataset.webpushAction),
     '[data-copy-remote-text]': (b) => copyToClipboard(b.dataset.copyRemoteText, b.dataset.copyLabel || 'Copied'),
     '[data-copy-invite-link]': (b) => copyToClipboard(b.dataset.copyInviteLink, 'Invite link copied'),
     '[data-dismiss-invite-link]': () => { state.createdInvite = null; renderSettingsModal(); },

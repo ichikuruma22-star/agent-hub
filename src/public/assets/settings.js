@@ -426,12 +426,22 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
   if (opts?.isOwner === false) return '';
   const ra = remoteAccess && typeof remoteAccess === 'object' ? remoteAccess : null;
   const busy = Boolean(opts?.busy ?? opts?.togglingChatGPT);
+  const tunnelBusy = Boolean(opts?.tunnelBusy);
+  const pairBusy = Boolean(opts?.pairBusy);
+  const pairCode = opts?.pairCode && typeof opts.pairCode === 'object' ? opts.pairCode : null;
+  const pushBusy = Boolean(opts?.pushBusy);
+  const pushMsg = String(opts?.pushStatusMsg || '').trim();
   const port = resolvePort(ra, opts?.fallbackBaseUrl);
   const localUrl = String(ra?.localUrl || opts?.fallbackBaseUrl || `http://127.0.0.1:${port}`).trim();
   const lanUrls = Array.isArray(ra?.lanUrls) ? ra.lanUrls.map((u) => String(u || '').trim()).filter(Boolean) : [];
   const ts = ra?.tailscale && typeof ra.tailscale === 'object' ? ra.tailscale : null;
   const tsHttpsUrl = ts?.running && ts?.httpsUrl ? String(ts.httpsUrl).trim() : '';
   const tsDnsName = String(ts?.dnsName || '').trim();
+  const tunnel = ra?.tunnel && typeof ra.tunnel === 'object' ? ra.tunnel : {};
+  const tunnelUrl = tunnel.running && tunnel.url ? String(tunnel.url).trim() : '';
+  const cfInstalled = ra?.tunnelAvailable?.cloudflared?.installed;
+  const push = ra?.push && typeof ra.push === 'object' ? ra.push : {};
+  const pushCount = Math.max(0, Number(push.count || 0));
   const allowedOrigins = Array.isArray(ra?.allowedOrigins) ? ra.allowedOrigins : Array.isArray(opts?.fallbackOrigins) ? opts.fallbackOrigins : [];
   const chatgptEnabled = typeof ra?.chatgptOriginsEnabled === 'boolean'
     ? ra.chatgptOriginsEnabled : allowedOrigins.some((o) => String(o || '').trim().toLowerCase() === 'https://chatgpt.com');
@@ -440,6 +450,16 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
 
   const tsMeta = [tsDnsName && !tsHttpsUrl.includes(tsDnsName) ? tsDnsName : '', String(ts?.ip || '').trim()].filter(Boolean).join(' · ');
   const urlRows = [
+    tunnelUrl
+      ? remoteCopyRow({
+          rowCls: 'remote-url-row is-tailscale',
+          mainCls: 'remote-url-main',
+          badgeHtml: '<span class="tag-pill st-active remote-url-badge">Quick Tunnel</span>',
+          code: tunnelUrl,
+          meta: 'Temporary HTTPS (stops automatically when you stop or close Hub)',
+          copyLabel: 'Quick Tunnel HTTPS URL copied',
+        })
+      : '',
     tsHttpsUrl
       ? remoteCopyRow({
           rowCls: 'remote-url-row is-tailscale',
@@ -453,10 +473,10 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
     ...lanUrls.map((url) => remoteCopyRow({ rowCls: 'remote-url-row', mainCls: 'remote-url-main', badgeHtml: '<span class="tag-pill remote-url-badge">LAN</span>', code: url, copyLabel: 'LAN URL copied' })),
   ].join('');
   const tsHintText = ts?.installed
-    ? 'Tailscale is installed but not running. Start Tailscale to get an automatic MagicDNS HTTPS URL for phones and remote teammates.'
-    : 'Tailscale not detected. Install Tailscale for an automatic MagicDNS HTTPS URL across your devices.';
-  const tsHint = !tsHttpsUrl ? `<p class="remote-hint-text">${tsHintText}</p>` : '';
-  const noLanHint = !lanUrls.length ? `<p class="remote-hint-text mono-meta">No LAN interfaces detected right now (loopback: <code>${escHtml(localUrl)}</code>).</p>` : '';
+    ? 'Tailscale is installed but not running. Start Tailscale for a private MagicDNS HTTPS URL, or use Quick Tunnel below.'
+    : 'Tailscale not detected. Start a 1-click Quick Tunnel (via cloudflared) or install Tailscale for remote HTTPS.';
+  const tsHint = !tsHttpsUrl && !tunnelUrl ? `<p class="remote-hint-text">${tsHintText}</p>` : '';
+  const noLanHint = !lanUrls.length && !tunnelUrl ? `<p class="remote-hint-text mono-meta">No LAN interfaces detected right now (loopback: <code>${escHtml(localUrl)}</code>).</p>` : '';
   const chatgptBtnLabel = busy ? 'Updating…' : chatgptEnabled ? 'Disable ChatGPT Origins (chatgpt.com)' : 'Allow ChatGPT Origins (chatgpt.com)';
   const chatgptBtn = btn(
     `${chatgptEnabled ? 'btn-secondary' : 'btn-primary'} btn-xs remote-chatgpt-toggle`,
@@ -464,15 +484,48 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
     `data-toggle-chatgpt-origins="${chatgptEnabled ? 'disable' : 'enable'}" aria-pressed="${chatgptEnabled ? 'true' : 'false'}"${busy ? ' disabled' : ''}`,
   );
 
-  const phoneQrUrl = tsHttpsUrl || lanUrls[0] || '';
-  const phoneQrSvg = phoneQrUrl ? renderQrSvg(phoneQrUrl, { label: `QR code for ${phoneQrUrl}` }) : '';
+  const tunnelBtn = tunnelUrl
+    ? btn('btn-danger btn-xs', `${iconSvg('stop')}<span>${tunnelBusy ? 'Stopping…' : 'Stop Quick Tunnel'}</span>`, `data-remote-tunnel="stop"${tunnelBusy ? ' disabled' : ''}`)
+    : btn('btn-primary btn-xs', `${iconSvg('plug')}<span>${tunnelBusy ? 'Starting Tunnel…' : 'Start Quick HTTPS Tunnel'}</span>`, `data-remote-tunnel="start"${tunnelBusy ? ' disabled' : ''}`);
+  const pairBtn = btn(
+    'btn-secondary btn-xs',
+    `<span>${pairBusy ? 'Generating…' : 'Generate 3-Min Sign-In QR'}</span>`,
+    `data-remote-pair-qr="1"${pairBusy ? ' disabled' : ''}`,
+  );
+  const tunnelInstallHint = !tunnelUrl && cfInstalled === false
+    ? '<p class="remote-hint-text mono-meta">Quick Tunnel uses local <code>cloudflared</code> (install via <code>brew install cloudflared</code> or <code>winget install Cloudflare.cloudflared</code>).</p>'
+    : '';
+
+  const pairUrl = String(pairCode?.pair_url || '').trim();
+  const pairQrSvg = pairUrl ? renderQrSvg(pairUrl, { label: 'Single-use phone sign-in QR code' }) : '';
+  const pairBoxHtml = pairQrSvg
+    ? `<div class="remote-pair-box" role="status" aria-live="polite">
+        <div class="remote-pair-head">
+          <strong>Scan to sign in on phone (single-use · 3m)</strong>
+          <div class="remote-pair-actions">
+            ${btn('btn-secondary btn-xs', `${iconSvg('copy')}<span>Copy Link</span>`, `data-copy-remote-text="${escHtml(pairUrl)}" data-copy-label="Single-use sign-in link copied"`)}
+            ${btn('btn-secondary btn-xs', 'Dismiss', 'data-dismiss-pair-qr="1"')}
+          </div>
+        </div>
+        <div class="remote-qr-body">
+          ${pairQrSvg}
+          <div class="remote-qr-copy">
+            <code class="remote-qr-url">${escHtml(pairUrl)}</code>
+            <span class="mono-meta">Burns on first scan · never contains your master token · rendered 100% locally.</span>
+          </div>
+        </div>
+      </div>`
+    : '';
+
+  const phoneQrUrl = tunnelUrl || tsHttpsUrl || lanUrls[0] || '';
+  const phoneQrSvg = !pairQrSvg && phoneQrUrl ? renderQrSvg(phoneQrUrl, { label: `QR code for ${phoneQrUrl}` }) : '';
   const phoneQrHtml = phoneQrSvg
     ? `<details class="remote-qr-details">
-        <summary>Scan QR code on your phone (${tsHttpsUrl ? 'Tailscale HTTPS' : 'LAN'})</summary>
+        <summary>Plain URL QR code (${tunnelUrl ? 'Quick Tunnel' : tsHttpsUrl ? 'Tailscale HTTPS' : 'LAN'})</summary>
         <div class="remote-qr-body">
           ${phoneQrSvg}
           <div class="remote-qr-copy">
-            <strong>Open on phone in 2 seconds</strong>
+            <strong>Open URL on phone</strong>
             <code class="remote-qr-url">${escHtml(phoneQrUrl)}</code>
             <span class="mono-meta">Rendered 100% locally in your browser (zero external QR services).</span>
           </div>
@@ -480,11 +533,31 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
       </details>`
     : '';
 
+  const pushBadge = pushCount > 0
+    ? `<span class="tag-pill st-active remote-origin-pill">${pushCount} ${pushCount === 1 ? 'device' : 'devices'} subscribed</span>`
+    : '<span class="tag-pill remote-origin-pill">Off</span>';
+  const pushActions = [
+    btn('btn-primary btn-xs', `${iconSvg('checkCircle')}<span>${pushBusy ? 'Working…' : 'Enable Push on This Device'}</span>`, `data-webpush-action="subscribe"${pushBusy ? ' disabled' : ''}`),
+    pushCount > 0 ? btn('btn-secondary btn-xs', 'Send Test Push', `data-webpush-action="test"${pushBusy ? ' disabled' : ''}`) : '',
+    pushCount > 0 ? btn('btn-secondary btn-xs', 'Disable Push', `data-webpush-action="unsubscribe"${pushBusy ? ' disabled' : ''}`) : '',
+  ].filter(Boolean).join('');
+
   return `<section class="settings-card remote-access-card" aria-label="Remote Access, ChatGPT Connector and Audit Log">
-    ${cardHead('<h3>Remote Access, ChatGPT Connector &amp; Audit Trail</h3>', 'Open Agent Hub from your phone over LAN or Tailscale, connect ChatGPT Web &amp; Desktop via HTTPS tunnel, or export a tamper-evident audit log.')}
+    ${cardHead('<h3>Remote Access, Phone Push &amp; Audit Trail</h3>', 'Open Agent Hub from your phone over Quick Tunnel, Tailscale, or LAN with 1-scan sign-in and encrypted push alerts.')}
     <div class="remote-access-block">
-      <div class="remote-block-head"><h4 class="remote-block-title">Phone &amp; LAN URLs</h4>${tsHttpsUrl ? '<span class="tag-pill st-active remote-origin-pill">Tailscale MagicDNS Ready</span>' : ''}</div>
-      ${urlRows ? `<ul class="remote-url-list">${urlRows}</ul>` : ''}${phoneQrHtml}${tsHint}${noLanHint}
+      <div class="remote-block-head"><h4 class="remote-block-title">Phone &amp; LAN URLs</h4>${tunnelUrl ? '<span class="tag-pill st-active remote-origin-pill">Tunnel Live</span>' : tsHttpsUrl ? '<span class="tag-pill st-active remote-origin-pill">Tailscale MagicDNS Ready</span>' : ''}</div>
+      ${urlRows ? `<ul class="remote-url-list">${urlRows}</ul>` : ''}
+      <div class="remote-action-row">${tunnelBtn}${pairBtn}</div>
+      ${pairBoxHtml}${phoneQrHtml}${tunnelInstallHint}${tsHint}${noLanHint}
+    </div>
+    <div class="remote-access-block">
+      <div class="remote-block-head">
+        <h4 class="remote-block-title">Zero-Setup Phone &amp; Browser Push Alerts</h4>
+        ${pushBadge}
+      </div>
+      <p class="remote-hint-text">End-to-end encrypted Web Push (RFC 8291 VAPID) straight from your local Hub. Zero cloud servers or accounts. Alerts only for approvals, proposals, @mentions, and failed runs.</p>
+      <div class="remote-action-row">${pushActions}</div>
+      ${pushMsg ? `<p class="remote-hint-text mono-meta">${escHtml(pushMsg)}</p>` : ''}
     </div>
     <div class="remote-access-block">
       <div class="remote-block-head">
@@ -513,6 +586,7 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
 export function renderConnectionsSettingsTab({
   effective = {}, activeWorkspace = null, invites = [], createdInvite = null, creatingInvite = false,
   inviteError = '', isOwner = true, nowMs = Date.now(), remoteAccess = null, togglingChatGPT = false,
+  remoteTunnelBusy = false, remotePairBusy = false, remotePairCode = null, webPushBusy = false, webPushStatusMsg = '',
 } = {}) {
   const origins = Array.isArray(remoteAccess?.allowedOrigins) ? remoteAccess.allowedOrigins : Array.isArray(effective.allowedOrigins) ? effective.allowedOrigins : [];
   const kvRows = [
@@ -533,7 +607,11 @@ export function renderConnectionsSettingsTab({
       </div>
     </section>
     ${renderTeammateInvitesSection({ invites, createdInvite, creating: creatingInvite, error: inviteError, isOwner, baseUrl: effective.baseUrl || '', nowMs })}
-    ${renderRemoteAccessSection(remoteAccess, { isOwner, busy: togglingChatGPT, fallbackBaseUrl: effective.baseUrl || '', fallbackOrigins: origins })}`;
+    ${renderRemoteAccessSection(remoteAccess, {
+      isOwner, busy: togglingChatGPT, fallbackBaseUrl: effective.baseUrl || '', fallbackOrigins: origins,
+      tunnelBusy: remoteTunnelBusy, pairBusy: remotePairBusy, pairCode: remotePairCode,
+      pushBusy: webPushBusy, pushStatusMsg: webPushStatusMsg,
+    })}`;
 }
 
 export function renderWebhooksSettingsTab({

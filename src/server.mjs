@@ -18,6 +18,8 @@ import { AutoWakeEngine } from './auto-wake.mjs';
 import { AgentBusBridge, TELEGRAM_TOKEN_KEY, TelegramBridge } from './bridge.mjs';
 import { createBrowserCdpManager } from './browser-cdp.mjs';
 import { createKeepAwake } from './keep-awake.mjs';
+import { createPairingCodeStore, createRemoteTunnelManager } from './remote-tunnel.mjs';
+import { createWebPushManager } from './web-push.mjs';
 import { createComputerUseManager, verifyComputerAuditChain } from './computer-use.mjs';
 import {
   VERSION, compareSemver, ensureDataDir, loadConfig, loadOrCreateToken, normalizeAgent,
@@ -746,7 +748,7 @@ function createOwnedHubServer(options, config, roomLock) {
   });
   const token = options.token || loadOrCreateToken(config);
   const uiBuildHash = computeUiBuildHashCached(config.publicDir);
-  const sessionSecret = crypto.createHash('sha256').update(`session:${token}`).digest('hex');
+  const ownerSessionId = crypto.createHash('sha256').update(`session:${token}`).digest('hex');
   // Browsers share cookies across ports. The data folder identifies this Hub even when its preview port changes.
   const instance = roomInstanceId(config.dataDir);
   const cookieName = `ahub_session_${instance}`;
@@ -1165,7 +1167,25 @@ function createOwnedHubServer(options, config, roomLock) {
     try { return secretKeychain.get(WEBHOOK_TOKEN_KEY) || ''; } catch { return ''; }
   };
 
+  const webPush = createWebPushManager({ db, fetchImpl: options.webPushFetchImpl || null });
+  const pairingCodes = createPairingCodeStore({
+    ttlMs: options.pairCodeTtlMs || 180_000,
+    nowFn: options.pairCodeNowFn || Date.now,
+  });
+
+  function dispatchWebPush(event, payload = {}) {
+    try {
+      void webPush.notify({
+        title: payload.title || `${config.hubName} · ${event}`,
+        body: payload.body || '',
+        tag: payload.tag || `ahub-${event}-${payload.channel || 'general'}`,
+        url: payload.url || '/',
+      }).catch(() => {});
+    } catch { /* never block caller on push failure */ }
+  }
+
   function dispatchWebhookNotification(event, payload = {}) {
+    dispatchWebPush(event, payload);
     try {
       const whCfg = db.getWebhookConfig();
       if (!whCfg.enabled || !Array.isArray(whCfg.events) || !whCfg.events.includes(event)) return;
@@ -1595,6 +1615,27 @@ function createOwnedHubServer(options, config, roomLock) {
   if (typeof origBroadcastRunner === 'function') {
     runtime.broadcastEvent = (type, payload, workspaceId = null, ownerOnly = false) => {
       if (type === 'run_started' || type === 'run_finished') keepAwake?.sync();
+      if (type === 'approval_requested') {
+        const ap = payload?.approval || payload || {};
+        dispatchWebPush('approval', {
+          title: `Approval needed · @${ap.agent_id || ap.agent || 'agent'}`,
+          body: `${ap.tool_name || ap.tool || 'Action'}: ${ap.summary || 'Waiting for your approval'}`,
+          tag: `ahub-approval-${ap.id || 'pending'}`,
+        });
+      } else if (type === 'computer_use_approval') {
+        const ap = payload?.approval || payload || {};
+        dispatchWebPush('approval', {
+          title: `Desktop approval · @${ap.agent_id || ap.agent || 'agent'}`,
+          body: `${ap.action || 'Desktop action'} awaiting your approval`,
+          tag: `ahub-cu-${ap.id || 'pending'}`,
+        });
+      } else if (type === 'run_finished' && payload?.status === 'error' && !payload?.fallback_retrying && !payload?.failover_to) {
+        dispatchWebPush('error', {
+          title: `Run failed · @${payload?.agent || 'agent'}`,
+          body: payload?.error || `Turn failed in #${payload?.channel || 'general'}`,
+          tag: `ahub-err-${payload?.agent || 'agent'}`,
+        });
+      }
       return origBroadcastRunner(type, payload, workspaceId, ownerOnly);
     };
   }
@@ -1616,6 +1657,31 @@ function createOwnedHubServer(options, config, roomLock) {
   const allowedOriginSet = new Set();
   const allowedHostPorts = new Set();
   const allowedHttpsHosts = new Set();
+  let activeTunnelOrigin = '';
+  let activeTunnelHost = '';
+
+  function syncTunnelOrigin(rawOrigin) {
+    activeTunnelOrigin = '';
+    activeTunnelHost = '';
+    const valid = validateStrictHttpsOrigin(rawOrigin);
+    if (!valid) return;
+    try {
+      const u = new URL(valid);
+      activeTunnelOrigin = u.origin;
+      activeTunnelHost = u.hostname.toLowerCase();
+    } catch { /* ignore */ }
+  }
+
+  const remoteTunnel = createRemoteTunnelManager({
+    getPort: () => serverPort,
+    spawnImpl: options.tunnelSpawnImpl || spawn,
+    execFileImpl: options.tunnelExecFile || execFile,
+    startTimeoutMs: options.tunnelStartTimeoutMs || 15_000,
+    onChange: (st) => {
+      syncTunnelOrigin(st?.origin || '');
+      broadcastEvent('remote_tunnel_updated', st, null, true);
+    },
+  });
 
   function syncAllowedOrigins(rawList) {
     const clean = parseAllowedOrigins(rawList);
@@ -1920,7 +1986,8 @@ function createOwnedHubServer(options, config, roomLock) {
     if (LOOPBACK_HOST_HEADER_RE.test(h)) return true;
     const parsed = parseHostHeader(req);
     if (!parsed) return false;
-    return isLoopbackHost(parsed.hostname) || (host !== '127.0.0.1' && parsed.hostname === host.toLowerCase()) || allowedHostPorts.has(parsed.key);
+    const tunnelHostOk = Boolean(activeTunnelHost && (parsed.hostname === activeTunnelHost || parsed.key === activeTunnelHost || parsed.key === `${activeTunnelHost}:443`));
+    return tunnelHostOk || isLoopbackHost(parsed.hostname) || (host !== '127.0.0.1' && parsed.hostname === host.toLowerCase()) || allowedHostPorts.has(parsed.key);
   }
 
   function isValidOrigin(req) {
@@ -1929,7 +1996,7 @@ function createOwnedHubServer(options, config, roomLock) {
     try {
       const u = new URL(origin);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-      if (allowedOriginSet.has(u.origin)) return true;
+      if (allowedOriginSet.has(u.origin) || (activeTunnelOrigin && u.origin === activeTunnelOrigin)) return true;
       const hostname = u.hostname.toLowerCase();
       const okHost = isLoopbackHost(hostname) || (host !== '127.0.0.1' && hostname === host.toLowerCase());
       const effectivePort = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
@@ -1939,12 +2006,13 @@ function createOwnedHubServer(options, config, roomLock) {
 
   function isHttpsProxyRequest(req) {
     const origin = (req.headers.origin || '').trim();
-    if (origin && origin.startsWith('https://') && allowedOriginSet.has(origin)) return true;
+    if (origin && origin.startsWith('https://') && (allowedOriginSet.has(origin) || (activeTunnelOrigin && origin === activeTunnelOrigin))) return true;
     const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
     const parsed = parseHostHeader(req);
     if (!parsed) return false;
+    if (activeTunnelHost && (parsed.hostname === activeTunnelHost || parsed.key === activeTunnelHost || parsed.key === `${activeTunnelHost}:443`)) return true;
     if (allowedHttpsHosts.has(parsed.key)) return true;
-    return proto === 'https' && (allowedHostPorts.has(parsed.key) || (isLoopbackHost(parsed.hostname) && allowedHttpsHosts.size > 0));
+    return proto === 'https' && (allowedHostPorts.has(parsed.key) || (isLoopbackHost(parsed.hostname) && (allowedHttpsHosts.size > 0 || Boolean(activeTunnelHost))));
   }
 
   const formatCookie = (req, name, value, sameSite, maxAge = 2592000) =>
@@ -1979,7 +2047,7 @@ function createOwnedHubServer(options, config, roomLock) {
     }
     const cookies = parseCookies(req.headers.cookie || '');
     const sessionCookie = cookies.get(cookieName);
-    if (sessionCookie && timingSafeTokenEqual(sessionCookie, sessionSecret)) {
+    if (sessionCookie && timingSafeTokenEqual(sessionCookie, ownerSessionId)) {
       return { method: 'cookie', actor: 'human', boundAgent: null, tokenId: null };
     }
     const headerInvite = db.verifyHumanInviteToken(req.headers['x-invite-token']);
@@ -2649,6 +2717,14 @@ function createOwnedHubServer(options, config, roomLock) {
     '</main></body></html>',
   ].join('');
 
+  const INVALID_PAIR_HTML = [
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>Pairing Code Expired — Agent Hub</title></head><body><main>',
+    '<h1>Pairing code expired</h1><p>This single-use phone sign-in code is invalid, already used, or expired. Generate a fresh QR code in Settings.</p>',
+    '</main></body></html>',
+  ].join('');
+
   const STATIC_PUBLIC_ROUTES = {
     '/favicon.svg': ['favicon.svg'],
     '/favicon.ico': ['favicon.svg'],
@@ -2696,7 +2772,7 @@ function createOwnedHubServer(options, config, roomLock) {
           const nextQs = nextParams.toString();
           res.writeHead(302, {
             ...BASE_SECURITY_HEADERS, Location: nextQs ? `/?${nextQs}` : '/',
-            ...(valid ? { 'Set-Cookie': sessionCookieHeader(req, sessionSecret) } : {}), 'Cache-Control': 'no-store',
+            ...(valid ? { 'Set-Cookie': sessionCookieHeader(req, ownerSessionId) } : {}), 'Cache-Control': 'no-store',
           });
           res.end();
           return true;
@@ -2716,6 +2792,29 @@ function createOwnedHubServer(options, config, roomLock) {
         res.writeHead(302, {
           ...BASE_SECURITY_HEADERS, Location: '/',
           'Set-Cookie': inviteCookieHeader(req, rawInvite, redeemTeammateInvite(invite)), 'Cache-Control': 'no-store',
+        });
+        res.end();
+        return true;
+      }
+      if (pathname === '/pair') {
+        const rl = checkLoginRateLimit(req);
+        if (!rl.allowed) {
+          sendText(res, 429, 'Too many pairing attempts — please wait a minute and try again.', 'text/plain; charset=utf-8', {
+            'Retry-After': String(rl.retryAfterSec), 'Cache-Control': 'no-store',
+          });
+          return true;
+        }
+        const rawCode = String(urlObj.searchParams.get('code') || '').trim();
+        const redeemed = pairingCodes.redeem(rawCode);
+        if (!redeemed.ok) {
+          sendText(res, 401, INVALID_PAIR_HTML, 'text/html; charset=utf-8', {
+            'Content-Security-Policy': STRICT_HTML_CSP, 'Cache-Control': 'no-store',
+          });
+          return true;
+        }
+        res.writeHead(302, {
+          ...BASE_SECURITY_HEADERS, Location: '/',
+          'Set-Cookie': sessionCookieHeader(req, ownerSessionId), 'Cache-Control': 'no-store',
         });
         res.end();
         return true;
@@ -2746,7 +2845,7 @@ function createOwnedHubServer(options, config, roomLock) {
       if (rejectRateLimited('login')) return true;
       const body = await readJsonBody(req);
       if (!timingSafeTokenEqual(String(body.token || '').trim(), token)) return jsonDone(401, { error: 'Invalid access token' });
-      return jsonDone(200, { ok: true }, { 'Set-Cookie': sessionCookieHeader(req, sessionSecret) });
+      return jsonDone(200, { ok: true }, { 'Set-Cookie': sessionCookieHeader(req, ownerSessionId) });
     }
     if (pathname === '/api/auth/logout') {
       return jsonDone(200, { ok: true }, { 'Set-Cookie': [sessionCookieHeader(req, '', 0), inviteCookieHeader(req, '', 0)] });
@@ -3894,19 +3993,92 @@ function createOwnedHubServer(options, config, roomLock) {
     }),
 
     'GET /api/remote-access': withOwner(ownerApi('Viewing remote access settings'), async () => {
-      const tailscale = options.detectTailscale
-        ? await options.detectTailscale()
-        : await detectTailscaleStatus(options.tailscaleExecFile || execFile);
+      const [tailscale, tunnelAvailable] = await Promise.all([
+        options.detectTailscale
+          ? options.detectTailscale()
+          : detectTailscaleStatus(options.tailscaleExecFile || execFile),
+        remoteTunnel.detect(),
+      ]);
       return {
         ok: true, port: serverPort, localUrl: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${serverPort}`,
         lanUrls: detectLanUrls(serverPort, options.networkInterfacesImpl || os.networkInterfaces),
         tailscale, allowedOrigins: [...config.allowedOrigins],
         chatgptOriginsEnabled: CHATGPT_ORIGINS.every((o) => allowedOriginSet.has(o)),
+        tunnel: remoteTunnel.status(),
+        tunnelAvailable,
+        push: webPush.status(),
+        activePairingCodes: pairingCodes.activeCount(),
         tunnelCommands: {
           tailscaleFunnel: `tailscale funnel ${serverPort}`,
           cloudflared: `cloudflared tunnel --url http://127.0.0.1:${serverPort}`,
         },
       };
+    }),
+    'POST /api/remote-access/tunnel/start': withOwner(ownerApi('Starting remote HTTPS tunnel'), async (c) => {
+      const body = await readJsonObject(c.req, { optional: true });
+      try {
+        const tunnel = await remoteTunnel.start({ provider: body.provider || 'cloudflared' });
+        return { ok: true, tunnel };
+      } catch (err) {
+        throw new HttpError(400, err?.message || 'Failed to start quick tunnel');
+      }
+    }),
+    'POST /api/remote-access/tunnel/stop': withOwner(ownerApi('Stopping remote HTTPS tunnel'), () => ({
+      ok: true, tunnel: remoteTunnel.stop(),
+    })),
+    'POST /api/remote-access/pair-code': withOwner(ownerApi('Generating phone pairing code'), async (c) => {
+      const body = await readJsonObject(c.req, { optional: true });
+      const localUrl = `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${serverPort}`;
+      const lanUrls = detectLanUrls(serverPort, options.networkInterfacesImpl || os.networkInterfaces);
+      let chosen = '';
+      if (typeof body.baseUrl === 'string' && body.baseUrl.trim()) {
+        const candidate = body.baseUrl.trim().replace(/\/+$/, '');
+        const strictHttps = validateStrictHttpsOrigin(candidate);
+        const allowedLocal = candidate === localUrl || lanUrls.includes(candidate);
+        if (strictHttps && (strictHttps === activeTunnelOrigin || allowedOriginSet.has(strictHttps) || /\.ts\.net$/i.test(new URL(strictHttps).hostname))) {
+          chosen = strictHttps;
+        } else if (allowedLocal) {
+          chosen = candidate;
+        } else {
+          throw new HttpError(400, 'baseUrl must match the active tunnel, an allowed HTTPS origin, or a local LAN URL');
+        }
+      } else {
+        const tailscale = options.detectTailscale
+          ? await options.detectTailscale().catch(() => null)
+          : await detectTailscaleStatus(options.tailscaleExecFile || execFile).catch(() => null);
+        chosen = remoteTunnel.activeOrigin() || tailscale?.httpsUrl || lanUrls[0] || localUrl;
+      }
+      const issued = pairingCodes.issue({ baseUrl: chosen });
+      return c.ok({ ok: true, baseUrl: chosen, ...issued }, { 'Cache-Control': 'no-store' });
+    }),
+    'GET /api/push/status': withOwner(ownerApi('Viewing push notifications'), () => ({
+      ok: true, ...webPush.status(),
+    })),
+    'POST /api/push/subscribe': withOwner(ownerApi('Subscribing to push notifications'), async (c) => {
+      const body = await readJsonObject(c.req);
+      const sub = body.subscription && typeof body.subscription === 'object' ? body.subscription : body;
+      try {
+        const res = webPush.subscribe(sub, { label: body.label || '' });
+        broadcastEvent('push_updated', webPush.status(), null, true);
+        return res;
+      } catch (err) {
+        throw new HttpError(400, err?.message || 'Invalid push subscription');
+      }
+    }),
+    'POST /api/push/unsubscribe': withOwner(ownerApi('Unsubscribing from push notifications'), async (c) => {
+      const body = await readJsonObject(c.req, { optional: true });
+      const res = webPush.unsubscribe(body.endpoint || body.id || '');
+      broadcastEvent('push_updated', webPush.status(), null, true);
+      return res;
+    }),
+    'POST /api/push/test': withOwner(ownerApi('Sending test push notification'), async () => {
+      const res = await webPush.notify({
+        title: `${config.hubName} · Push alerts active`,
+        body: 'You will get encrypted phone/browser alerts for approvals, mentions, and failed runs.',
+        tag: 'agent-hub-test',
+        url: '/',
+      });
+      return { ok: res.ok, ...res };
     }),
     'POST /api/remote-access/origins': withOwner(ownerApi('Updating allowed remote origins'), async (c) => {
       const body = await readJsonObject(c.req);
@@ -5742,6 +5914,8 @@ function createOwnedHubServer(options, config, roomLock) {
       clearInterval(sessionPruneTimer);
       ramGuard.stop();
       keepAwake?.close();
+      remoteTunnel.close();
+      pairingCodes.clear();
       autoWake?.close();
       bridge.stop();
       telegramBridge?.stop();

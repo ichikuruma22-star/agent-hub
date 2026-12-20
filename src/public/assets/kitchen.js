@@ -100,7 +100,8 @@ function buildChefModelList(c, s, providerInfo) {
 export function renderContextMeter(id, context) {
   if (!context) return '';
   const label = `${context.kind} ${context.label}`;
-  const title = `${context.previous ? 'Last turn' : 'Current turn'} · ${context.detail}`;
+  const preHint = context.precompactedReady ? ' · background summary ready for instant compaction' : '';
+  const title = `${context.previous ? 'Last turn' : 'Current turn'} · ${context.detail}${preHint}`;
   const meter = context.pct == null ? '' :
     `<progress class="usage-meter ${context.tone}" aria-hidden="true" max="100" value="${context.pct}"></progress>`;
   return btn(`kitchen-ctx-pill ${context.tone}`.trim(), {
