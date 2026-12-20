@@ -33,7 +33,12 @@ export const BASE_BRANCH_RE = /^[a-z0-9][a-z0-9._/-]{0,120}$/i;
 
 const IS_WIN = process.platform === 'win32';
 const BOOTSTRAP_ENV_FILES = Object.freeze(['.env', '.env.local', '.env.development', '.env.test']);
-const BOOTSTRAP_DEP_DIRS = Object.freeze(['node_modules', '.venv', 'venv']);
+const BOOTSTRAP_DEP_DIRS = Object.freeze([
+  'node_modules', '.venv', 'venv', '.pnpm-store', '.yarn/cache',
+  '.next/cache', '.turbo', '.parcel-cache', '.pytest_cache', '.mypy_cache', '.ruff_cache', 'vendor',
+]);
+const MONOREPO_PARENTS = Object.freeze(['packages', 'apps']);
+const MAX_NESTED_DEP_DIRS = 24;
 
 const shortHash = (input, len) => crypto.createHash('sha256').update(input).digest('hex').slice(0, len);
 const clipOut = (text) => String(text || '').trim().slice(0, 600);
@@ -74,7 +79,24 @@ function matchSimpleGlob(pattern, candidate) {
 
 async function normPathForCompare(p) {
   const resolved = path.resolve(String(p || ''));
-  return normPathCompare(await fs.realpath(resolved).catch(() => resolved));
+  try {
+    return normPathCompare(await fs.realpath(resolved));
+  } catch {
+    // When target does not exist yet, resolve nearest existing ancestor so Windows 8.3
+    // short paths (ADMINI~1) and macOS /var -> /private/var symlinks match consistently.
+    const tail = [];
+    for (let cur = resolved, i = 0; i < 40; i += 1) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        const baseReal = await fs.realpath(cur);
+        return normPathCompare(path.join(baseReal, ...tail));
+      } catch { /* keep walking */ }
+    }
+    return normPathCompare(resolved);
+  }
 }
 
 async function hasNoSymlinkSegments(baseDir, relPosix) {
@@ -124,8 +146,47 @@ async function prepareBootstrapEntry(repoRoot, wtPath, safeRel, { wantDir, allow
   return { src, dst };
 }
 
+async function discoverNestedDepDirs(repoRoot) {
+  const found = [];
+  for (const parent of MONOREPO_PARENTS) {
+    const parentAbs = path.join(repoRoot, parent);
+    let entries;
+    try {
+      const st = await fs.lstat(parentAbs);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      entries = await fs.readdir(parentAbs, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (found.length >= MAX_NESTED_DEP_DIRS) break;
+      if (!ent.isDirectory() || ent.isSymbolicLink() || ent.name.startsWith('.')) continue;
+      const candRel = `${parent}/${ent.name}/node_modules`;
+      const candAbs = path.join(parentAbs, ent.name, 'node_modules');
+      try {
+        const nmStat = await fs.lstat(candAbs);
+        if (!nmStat.isSymbolicLink() && nmStat.isDirectory()) found.push(candRel);
+      } catch { /* no node_modules in this workspace package */ }
+    }
+  }
+  return found;
+}
+
+async function copyFileFast(src, dst) {
+  try {
+    // Zero-copy Copy-on-Write clone on APFS / Btrfs / ReFS when supported.
+    await fs.copyFile(src, dst, fs.constants.COPYFILE_EXCL | (fs.constants.COPYFILE_FICLONE || 0));
+    return 'cow';
+  } catch (err) {
+    if (err?.code === 'EEXIST') throw err;
+    await fs.copyFile(src, dst, fs.constants.COPYFILE_EXCL);
+    return 'copy';
+  }
+}
+
 export async function bootstrapWorktree(repoRoot, wtPath, env = process.env, gitCommonDir = '') {
-  const copied = [], linked = [], excludeNeeded = [];
+  const startedAt = Date.now();
+  const excludeNeeded = [];
   let projectConfig = null;
   try { projectConfig = loadProjectConfig(repoRoot); } catch { projectConfig = null; }
 
@@ -155,38 +216,74 @@ export async function bootstrapWorktree(repoRoot, wtPath, env = process.env, git
     } catch { /* best-effort non-fatal */ }
   }
 
-  // 1. Copy untracked regular local files (never follow symlinks, never escape repoRoot, never overwrite tracked/existing)
-  for (const rel of concreteFiles) {
-    try {
+  // 1. Copy untracked regular local files in parallel (CoW reflink when supported, never follow symlinks, never overwrite tracked/existing)
+  const existingFiles = (await Promise.all(
+    concreteFiles.map(async (rel) => {
       const safeRel = sanitizeSafeRelativePath(rel, { allowWildcards: false, allowTrailingSlash: false });
-      const target = safeRel && await prepareBootstrapEntry(repoRoot, wtPath, safeRel, {
-        wantDir: false,
-        allowGit: async (p) => !(await execGit(['ls-files', '--error-unmatch', '--', p], repoRoot, { env })).ok,
-      });
-      if (!target) continue;
-      await fs.copyFile(target.src, target.dst, fs.constants.COPYFILE_EXCL);
-      copied.push(safeRel);
-    } catch { /* best-effort non-fatal */ }
-  }
+      if (!safeRel) return null;
+      const src = path.resolve(repoRoot, safeRel);
+      const exists = await fs.lstat(src).then((s) => !s.isSymbolicLink() && s.isFile(), () => false);
+      return exists ? safeRel : null;
+    }),
+  )).filter(Boolean);
 
-  // 2. Link git-ignored dependency / shared directories (NTFS junction on Windows, dir symlink on POSIX)
-  const sharedDirs = uniqueSafePaths([...BOOTSTRAP_DEP_DIRS, ...(projectConfig?.worktree?.sharedDirectories || [])], { allowWildcards: false, allowTrailingSlash: true });
-  for (const rel of sharedDirs) {
-    try {
-      const target = await prepareBootstrapEntry(repoRoot, wtPath, rel, {
-        wantDir: true,
-        allowGit: async (p) => (await execGit(['check-ignore', '-q', '--', p], repoRoot, { env })).ok,
-      });
-      if (!target) continue;
-      await fs.symlink(target.src, target.dst, IS_WIN ? 'junction' : 'dir');
-      linked.push(rel);
-      // On POSIX, trailing-slash gitignore rules don't match symlinks; add root-anchored exclude when needed.
-      if (gitCommonDir && !(await execGit(['check-ignore', '-q', '--', rel], wtPath, { env })).ok) excludeNeeded.push(`/${rel}`);
-    } catch { /* best-effort non-fatal */ }
+  const copied = (await Promise.all(
+    existingFiles.map(async (safeRel) => {
+      try {
+        const target = await prepareBootstrapEntry(repoRoot, wtPath, safeRel, {
+          wantDir: false,
+          allowGit: async (p) => !(await execGit(['ls-files', '--error-unmatch', '--', p], repoRoot, { env })).ok,
+        });
+        if (!target) return null;
+        await copyFileFast(target.src, target.dst);
+        return safeRel;
+      } catch { return null; /* best-effort non-fatal */ }
+    }),
+  )).filter(Boolean);
+
+  // 2. Link git-ignored dependency / build-cache / monorepo workspace directories in parallel (NTFS junction on Windows, dir symlink on POSIX)
+  const nestedDepDirs = await discoverNestedDepDirs(repoRoot);
+  const sharedDirs = uniqueSafePaths(
+    [...BOOTSTRAP_DEP_DIRS, ...nestedDepDirs, ...(projectConfig?.worktree?.sharedDirectories || [])],
+    { allowWildcards: false, allowTrailingSlash: true },
+  );
+  const existingDirs = (await Promise.all(
+    sharedDirs.map(async (rel) => {
+      const src = path.resolve(repoRoot, rel);
+      const exists = await fs.lstat(src).then((s) => !s.isSymbolicLink() && s.isDirectory(), () => false);
+      return exists ? rel : null;
+    }),
+  )).filter(Boolean);
+
+  const linkResults = await Promise.all(
+    existingDirs.map(async (rel) => {
+      try {
+        const target = await prepareBootstrapEntry(repoRoot, wtPath, rel, {
+          wantDir: true,
+          allowGit: async (p) => (await execGit(['check-ignore', '-q', '--', p], repoRoot, { env })).ok,
+        });
+        if (!target) return null;
+        await fs.symlink(target.src, target.dst, IS_WIN ? 'junction' : 'dir');
+        // On POSIX, trailing-slash gitignore rules don't match symlinks; add root-anchored exclude when needed.
+        const needExclude = Boolean(gitCommonDir && !(await execGit(['check-ignore', '-q', '--', rel], wtPath, { env })).ok);
+        return { rel, exclude: needExclude ? `/${rel}` : '' };
+      } catch { return null; /* best-effort non-fatal */ }
+    }),
+  );
+  const linked = [];
+  for (const r of linkResults) {
+    if (!r) continue;
+    linked.push(r.rel);
+    if (r.exclude) excludeNeeded.push(r.exclude);
   }
 
   if (gitCommonDir && excludeNeeded.length) await ensureInfoExcludeEntries(gitCommonDir, excludeNeeded);
-  return { copied, linked };
+  return {
+    copied,
+    linked,
+    hydrated_ms: Math.max(0, Date.now() - startedAt),
+    strategy: IS_WIN ? 'junction' : 'symlink',
+  };
 }
 
 export function validateSlug(raw, fieldName = 'slug') {

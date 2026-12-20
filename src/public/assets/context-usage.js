@@ -61,5 +61,6 @@ export function channelContext(agent, channel, liveRun, saved) {
     ...reading, previous: !live, model: usage.model || row.model, runId: row.run_id,
     observedAt: usage.observedAt || usage.at || row.observed_at, autoCompactedAt: usage.autoCompactedAt,
     revision: !liveRun && saved?.can_compact ? saved.revision : null,
+    precompactedReady: Boolean(!live && saved?.precompacted_ready),
   };
 }

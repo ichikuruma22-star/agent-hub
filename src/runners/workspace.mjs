@@ -3,7 +3,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { detachUntrackedWorktreeLinks } from '../worktrees.mjs';
+import { bootstrapWorktree, detachUntrackedWorktreeLinks } from '../worktrees.mjs';
 
 const GIT_TIMEOUT_MS = 8000;
 const IS_WIN = process.platform === 'win32';
@@ -120,7 +120,10 @@ export async function ensureAgentWorktree({ repoDir, worktreeDir, agentId, env =
   let add = await runGitAsync(['worktree', 'add', '-B', wtBranch(agentId), worktreeDir, 'HEAD'], top.stdout, env);
   if (!add.ok) add = await runGitAsync(['worktree', 'add', '--detach', worktreeDir, 'HEAD'], top.stdout, env);
   if (!add.ok) throw new Error(`failed to create git worktree: ${add.stderr || 'unknown git error'}`);
-  return { created: true, repo: top.stdout, ...(await inspectWorktree(worktreeDir, env)) };
+  const common = await runGitAsync(['rev-parse', '--git-common-dir'], top.stdout, env);
+  const gitCommonDir = common.ok && common.stdout ? path.resolve(top.stdout, common.stdout) : '';
+  const hydrated = await bootstrapWorktree(top.stdout, worktreeDir, env, gitCommonDir).catch(() => ({ copied: [], linked: [], hydrated_ms: 0 }));
+  return { created: true, repo: top.stdout, bootstrapped: hydrated, ...(await inspectWorktree(worktreeDir, env)) };
 }
 
 /** Legacy synchronous wrapper; prefer async `ensureAgentWorktree`. */

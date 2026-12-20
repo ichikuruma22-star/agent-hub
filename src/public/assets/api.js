@@ -117,10 +117,17 @@ export function createInvite({ handle, display_name, ttl_hours } = {}) {
   return post('/api/invites', payload);
 }
 
-// Remote access & CORS origins
+// Remote access, quick HTTPS tunnel, QR pairing & encrypted Web Push
 export const getRemoteAccess = () => get('/api/remote-access');
 export const updateRemoteOrigins = (payload = {}) =>
   post('/api/remote-access/origins', buildObj(payload, { bool: ['enableChatGPT'], trim: ['addOrigin', 'removeOrigin'] }));
+export const startRemoteTunnel = (provider = 'cloudflared') => post('/api/remote-access/tunnel/start', { provider });
+export const stopRemoteTunnel = () => post('/api/remote-access/tunnel/stop', {});
+export const createRemotePairCode = (baseUrl = '') => post('/api/remote-access/pair-code', baseUrl ? { baseUrl } : {});
+export const getWebPushStatus = () => get('/api/push/status');
+export const subscribeWebPush = (subscription, label = '') => post('/api/push/subscribe', { subscription, label });
+export const unsubscribeWebPush = (endpoint = '') => post('/api/push/unsubscribe', endpoint ? { endpoint } : {});
+export const sendTestWebPush = () => post('/api/push/test', {});
 
 // Headless CDP browser preview
 export const getBrowserStatus = () => get('/api/browser/status');

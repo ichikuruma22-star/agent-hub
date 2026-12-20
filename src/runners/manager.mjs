@@ -17,6 +17,7 @@ import { handleStatus, newInstanceUid, parseRoleMentions, suggestHandle } from '
 import { JobSupervisor } from './jobs.mjs';
 import { collectInputPaths, evaluateAutoSafe, matchesApprovalRule, normalizeApprovalRule, planModeBlockReason, protectedReason, readOnlyDirReason } from './protected.mjs';
 import { eligibleRecentFolders } from './recent-folders.mjs';
+import { buildPrecompactedBrief, evaluatePrecompactThresholds } from './precompact.mjs';
 import { PROVIDERS, describeProviders, normalizeAgentConfig, redactSecrets } from './schema.mjs';
 import { RunnerStore } from './store.mjs';
 import { homeOf, planUserMcp } from './user-mcp.mjs';
@@ -317,6 +318,7 @@ export class RunnerManager {
     this.pendingApprovals = new Map();
     this.hopPauses = new Map();
     this.pendingDiffs = new Set();
+    this.precompacted = new Map();
     this.detectCache = null;
     this.liveModelsCache = new Map();
     this.cliUpdating = new Set();
@@ -360,7 +362,7 @@ export class RunnerManager {
   #newState(config) {
     return {
       config, session: null, sessionKey: '', sessionsByChannel: new Map(), channelOverrides: new Map(),
-      queue: [], current: null, finalizing: false, recentRuns: [], logs: [], inventory: null,
+      queue: [], current: null, finalizing: false, precompacting: false, recentRuns: [], logs: [], inventory: null,
       worktreePath: '', worktreeCache: { value: null, at: 0, refreshing: false },
       budgetPaused: false, budgetPausedReason: '', authPaused: false, authPausedReason: '',
       lastError: '', lastErrorKind: '', lastErrorAt: null, lastFailedRunId: null,
@@ -920,6 +922,7 @@ export class RunnerManager {
     }
     const stopP = this.#stopAllSessions(st).catch(() => {});
     this.agents.delete(id);
+    this.#clearPrecompacted(st.config.uid);
     for (const [k, v] of [...this.hopPauses.entries()]) if (v.target === id) this.hopPauses.delete(k);
     this.store.deleteAgentConfig(id, st.config.uid);
     if (st.config.worktree || st.worktreePath) {
@@ -1013,8 +1016,48 @@ export class RunnerManager {
     return { ok: true, interrupted: interruptedAny, dropped: totalDropped, affected };
   }
 
+  #clearPrecompacted(uid, channel = null) {
+    if (!uid) return;
+    if (channel) {
+      this.precompacted.delete(`${uid}:${channel}`);
+      return;
+    }
+    const prefix = `${uid}:`;
+    for (const key of [...this.precompacted.keys()]) {
+      if (key.startsWith(prefix)) this.precompacted.delete(key);
+    }
+  }
+
+  #prepareBackgroundCompaction(st, channel, expectedRevision, preEval) {
+    if (this.closed || st.deleted || st.current?.channel === channel) return null;
+    const c = st.config;
+    if (!this.#contextAllowed(st, channel)) return null;
+    const saved = this.store.getSession(c.uid, channel);
+    if (!saved?.session_id || saved.provider !== c.provider || saved.context_revision !== expectedRevision) return null;
+    const key = `${c.uid}:${channel}`;
+    const existing = this.precompacted.get(key);
+    if (existing && existing.revision === expectedRevision) return existing;
+    const brief = buildPrecompactedBrief({
+      db: this.db, agentId: c.id, channel, defaultHuman: this.config.defaultHuman,
+    });
+    if (!brief?.content) return null;
+    const entry = {
+      revision: expectedRevision,
+      content: brief.content,
+      contextPct: preEval?.contextPct ?? null,
+      prepared_at: brief.prepared_at,
+      shouldAutoRotate: Boolean(preEval?.shouldAutoRotate),
+    };
+    this.precompacted.set(key, entry);
+    this.#broadcast('context_precompacted', {
+      agent: c.id, channel, context_pct: entry.contextPct, prepared_at: entry.prepared_at, auto_rotate_armed: entry.shouldAutoRotate,
+    });
+    return entry;
+  }
+
   #invalidateContext(st, channel = null) {
     this.store.invalidateContext(st.config.uid, channel);
+    this.#clearPrecompacted(st.config.uid, channel);
     if (st.current && (!channel || st.current.channel === channel)) st.current.discardContext = true;
   }
 
@@ -1049,9 +1092,12 @@ export class RunnerManager {
       const usage = live ? (live.discardContext ? null : live.usageLive) : reading?.usage_live;
       const busy = Boolean(st.current || st.finalizing);
       const revision = canManage && !busy ? saved?.context_revision : null;
+      const pre = this.precompacted.get(`${c.uid}:${ch.name}`);
+      const precompactedReady = Boolean(pre && saved?.context_revision && pre.revision === saved.context_revision);
       contexts.push({
         agent_id: c.id, instance_uid: c.uid, channel: ch.name, revision,
         running: Boolean(live), has_session: hasSession, can_compact: Boolean(revision),
+        precompacted_ready: precompactedReady, precompacted_at: precompactedReady ? pre.prepared_at : null,
         run_id: live?.run_id || reading?.run_id || null, model: usage?.model || live?.turnModel || reading?.model || c.model,
         observed_at: usage?.observedAt || null, usage_live: usage || null,
       });
@@ -1077,6 +1123,7 @@ export class RunnerManager {
     if (channel && !ch) throw new RunnerHttpError(400, 'Invalid channel');
     if (expectedRevision !== undefined) this.#requireSession(st, ch, expectedRevision);
     this.store.clearSession(st.config.uid, ch);
+    this.#clearPrecompacted(st.config.uid, ch);
     const stopping = ch ? this.#stopChannelSession(st, ch) : this.#stopAllSessions(st);
     this.#clearAuthPause(st, { sync: false });
     this.#syncAgentRow(st.config, st.budgetPaused ? 'offline' : 'online', st);
@@ -1103,6 +1150,7 @@ export class RunnerManager {
       throw new RunnerHttpError(500, 'Could not save the excerpts. All sessions have been kept.');
     }
     if (!notes) throw new RunnerHttpError(409, 'A session has changed. Review the current context and try again.');
+    for (const st of states) this.#clearPrecompacted(st.config.uid, ch);
 
     // Detach every old process before yielding. A failed transaction leaves them all running.
     const stopping = states.map((st) => this.#stopChannelSession(st, ch));
@@ -1120,6 +1168,12 @@ export class RunnerManager {
     const agentId = st.config.id;
     const saved = this.#requireSession(st, ch, expectedRevision);
     let compactSummary = redactSecrets(String(summary || '').trim()).slice(0, 3000);
+    if (!compactSummary) {
+      const pre = this.precompacted.get(`${st.config.uid}:${ch}`);
+      if (pre && pre.revision === saved.context_revision && pre.content) {
+        compactSummary = pre.content;
+      }
+    }
     if (!compactSummary) {
       const recent = this.db.filterMessagesForViewer(
         this.db.readMessages({ channel: ch, limit: Math.max(1, Math.min(Number(maxMessages) || 16, 40)) }), agentId,
@@ -2316,7 +2370,7 @@ export class RunnerManager {
   }
 
   async #runNext(st) {
-    if (this.closed || this.paused || this.memoryPaused || st.deleted || st.current || st.finalizing || !st.queue.length) return;
+    if (this.closed || this.paused || this.memoryPaused || st.deleted || st.current || st.finalizing || st.precompacting || !st.queue.length) return;
     if (this.memoryConcurrencyCap != null && this.#activeRunCount() >= this.memoryConcurrencyCap) return;
     if (st.config.provider === 'codex' && this.#codexSerial() && [...this.agents.values()].some((o) => o !== st && o.config.provider === 'codex' && o.current)) return;
     const { msg, hop, run, overrides: queuedOverrides } = st.queue.shift();
@@ -2373,11 +2427,39 @@ export class RunnerManager {
     const { approvalMode: effectiveMode, planMode, taintGuarded, untrustedTrigger } = this.#effectiveApprovalMode(c, msg, overrides);
     const turnModel = (typeof overrides?.model === 'string' && overrides.model.trim()) || c.model || '';
     const turnEffort = (typeof overrides?.effort === 'string' && overrides.effort.trim()) || c.effort || '';
+    let autoCompactedAt = null;
+    if (this.#contextAllowed(st, msg.channel)) {
+      const savedBefore = this.store.getSession(c.uid, msg.channel);
+      if (savedBefore?.session_id && savedBefore.provider === c.provider) {
+        const pre = this.precompacted.get(`${c.uid}:${msg.channel}`);
+        const validPre = pre && pre.revision === savedBefore.context_revision ? pre : null;
+        const preEval = evaluatePrecompactThresholds(savedBefore.reading?.usage_live, c);
+        if (validPre?.shouldAutoRotate || preEval.shouldAutoRotate) {
+          st.precompacting = true;
+          try {
+            await this.compactSession(c.id, msg.channel, {
+              expectedRevision: savedBefore.context_revision,
+              summary: validPre?.content || '',
+            });
+            autoCompactedAt = nowIso();
+            const pctStr = preEval.contextPct != null ? `${Math.round(preEval.contextPct)}%` : 'context limit';
+            this.#notice(msg, `Auto-compacted \`@${c.id}\` (${pctStr}) into a fresh session with its prepared summary.`, `${c.id}:autocompact`);
+          } catch (compactErr) {
+            this.#pushLog(st, 'compaction', `auto-compaction skipped: ${redactSecrets(compactErr?.message || String(compactErr))}`);
+          } finally {
+            st.precompacting = false;
+          }
+          if (this.closed || this.paused || this.memoryPaused || st.deleted) {
+            return skipRun('hub paused or stopped during auto-compaction');
+          }
+        }
+      }
+    }
     const startedSeq = typeof this.db.readMessages === 'function' ? this.db.readMessages({ channel: msg.channel, limit: 1 }).at(-1)?.seq || 0 : 0;
 
     const ctx = {
       run_id: run.id, hop, msg, channel: msg.channel, startedSeq, gitBaselinePromise: null,
-      contextRevision: crypto.randomUUID(),
+      contextRevision: crypto.randomUUID(), autoCompactedAt,
       text: '', thinking: '', activity: [], timeline: [], events: [], eventsTruncated: false, eventSeq: 0,
       plan: [], usageLive: null, approvals: [], output: { chunks: [], bytes: 0, truncated: false },
       status: 'running', started: Date.now(), session_id: null, session: null, interrupted: false,
@@ -2968,6 +3050,12 @@ export class RunnerManager {
         this.store.finishSessionTurn(c.uid, ctx.channel, sessionId, ctx.contextRevision, {
           run_id: ctx.run_id, model: turnModel, usage_live: finalUsageLive.contextUsed || ctx.autoCompactedAt ? finalUsageLive : null,
         });
+        const preEval = evaluatePrecompactThresholds(finalUsageLive, c);
+        if (preEval.shouldPrepare) {
+          const postTurnRev = this.store.getSession(c.uid, ctx.channel)?.context_revision || '';
+          const chName = ctx.channel;
+          if (postTurnRev) setImmediate(() => this.#prepareBackgroundCompaction(st, chName, postTurnRev, preEval));
+        }
       }
       const timelineCompact = ctx.timeline.slice(-LIMITS.timeline).map((e) =>
         e.type !== 'tool'

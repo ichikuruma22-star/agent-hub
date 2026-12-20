@@ -7926,6 +7926,29 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   font-size: 11.5px;
   word-break: break-all;
 }
+.remote-pair-box {
+  margin-top: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  padding: 10px 12px;
+}
+.remote-pair-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.remote-pair-head strong {
+  font: 600 12.5px var(--font-sans);
+  color: var(--text-primary);
+}
+.remote-pair-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 
 /* === Keyframe Animations === */
 @keyframes room-working { 50% { box-shadow: 0 0 0 2px var(--agent-hue-border); } }
