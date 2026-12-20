@@ -127,17 +127,21 @@ test('partitionFoldableHandoffs folds intermediate multi-AI chains without hidin
   assert.equal(folded[2].type, 'msg');
   assert.equal(folded[2].msg.seq, 5);
 
-  // 2) Single AI posting 3 back-to-back updates in a 1-on-1 room is NEVER folded
-  const solo = [mk(1, 'human'), mk(2, 'claude'), mk(3, 'claude'), mk(4, 'claude')];
+  // 2) Plain alternating AI updates with no @mention/handoff signal are NEVER folded
+  const plainUpdates = [mk(1, 'writer'), mk(2, 'editor'), mk(3, 'writer'), mk(4, 'editor')];
+  assert.equal(partitionFoldableHandoffs(plainUpdates, { defaultHuman: 'human', enabled: true }).every((s) => s.type === 'msg'), true);
+
+  // 3) Single AI posting 3 back-to-back updates in a 1-on-1 room is NEVER folded
+  const solo = [mk(1, 'human'), mk(2, 'claude', { mentions: ['codex'] }), mk(3, 'claude', { mentions: ['codex'] }), mk(4, 'claude')];
   const soloRes = partitionFoldableHandoffs(solo, { defaultHuman: 'human', enabled: true });
   assert.equal(soloRes.every((s) => s.type === 'msg'), true);
 
-  // 3) Pinned or alert messages break the fold so critical notices stay visible
+  // 4) Pinned or alert messages break the fold so critical notices stay visible
   const withAlert = [
     mk(1, 'human'),
-    mk(2, 'architect'),
-    mk(3, 'builder', { kind: 'alert' }),
-    mk(4, 'reviewer'),
+    mk(2, 'architect', { mentions: ['builder'] }),
+    mk(3, 'builder', { kind: 'alert', mentions: ['reviewer'] }),
+    mk(4, 'reviewer', { mentions: ['builder'] }),
     mk(5, 'human'),
   ];
   assert.equal(partitionFoldableHandoffs(withAlert, { defaultHuman: 'human', enabled: true }).every((s) => s.type === 'msg'), true);

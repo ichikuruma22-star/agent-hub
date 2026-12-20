@@ -1726,9 +1726,13 @@ function isIntermediateAiHandoff(m, humanIds) {
   if (!FOLDABLE_KINDS.has(kind)) return false;
   if (m.meta?.blind_round || m.meta?.blind_sealed || m.meta?.blind_round_id) return false;
   if (m.meta?.visual_reply || m.meta?.has_screenshot || m.has_screenshot || m.screenshot_count > 0) return false;
-  const mentions = Array.isArray(m.mentions) ? m.mentions : [];
-  if (mentions.some((x) => humanIds.has(String(x || '').trim().toLowerCase()))) return false;
-  return true;
+  const mentions = Array.isArray(m.mentions) ? m.mentions.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean) : [];
+  const toList = Array.isArray(m.to) ? m.to.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean) : [];
+  const allTargets = [...mentions, ...toList];
+  if (allTargets.some((x) => humanIds.has(x))) return false;
+  const targetsOtherAgent = allTargets.some((x) => x !== sender && x !== 'system' && x !== 'all');
+  const isExplicitHandoff = kind === 'handoff' || Number(m.meta?.hop || 0) >= 1 || targetsOtherAgent;
+  return isExplicitHandoff;
 }
 
 /**
