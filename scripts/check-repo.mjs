@@ -145,6 +145,10 @@ function checkVersionParity() {
   for (const [k, v] of Object.entries(versions)) {
     if (v !== pkgVer) errors.push(`Version mismatch: ${k} is "${v}", expected "${pkgVer}"`);
   }
+  const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
+  if (!new RegExp(`^## \\[${pkgVer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]`, 'm').test(changelog)) {
+    errors.push(`CHANGELOG.md: missing "## [${pkgVer}]" section matching package.json version`);
+  }
 }
 
 // A release can be staged in package.json while the site still serves the previous build.
