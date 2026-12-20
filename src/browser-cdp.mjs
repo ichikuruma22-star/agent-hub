@@ -100,7 +100,12 @@ export function findBrowserBinary(env = process.env, platform = process.platform
   return match ? { path: match[0], name: match[1] } : null;
 }
 
-export function validateBrowserUrl(rawUrl, { allowRemote = false } = {}) {
+function effectivePort(parsed) {
+  if (parsed.port) return Number(parsed.port);
+  return parsed.protocol === 'https:' ? 443 : 80;
+}
+
+export function validateBrowserUrl(rawUrl, { allowRemote = false, blockedPorts = [] } = {}) {
   if (typeof rawUrl !== 'string') throw statusError(400, 'URL must be a non-empty string');
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > MAX_URL_LENGTH) throw statusError(400, 'URL must be a non-empty string up to 2048 characters');
@@ -116,6 +121,12 @@ export function validateBrowserUrl(rawUrl, { allowRemote = false } = {}) {
   if (isBlockedBrowserHost(bareHost)) throw statusError(400, `Blocked target address '${host}'`);
   if (!allowRemote && !isLoopbackHost(bareHost)) {
     throw statusError(400, 'Only localhost/loopback URLs are allowed unless allowRemote is explicitly enabled');
+  }
+  if (isLoopbackHost(bareHost) && Array.isArray(blockedPorts) && blockedPorts.length) {
+    const port = effectivePort(parsed);
+    if (blockedPorts.some((p) => Number(p) > 0 && Number(p) === port)) {
+      throw statusError(400, `Blocked loopback port ${port} (Agent Hub cannot preview its own API or debugger port)`);
+    }
   }
   return parsed.href;
 }
@@ -258,9 +269,11 @@ export function createBrowserCdpManager({
   findBinary = findBrowserBinary,
   commandTimeoutMs = 20_000,
   settleDelayMs = 120,
+  getBlockedPorts = null,
 } = {}) {
   let child = null;
   let profileDir = '';
+  let activeDebugPort = 0;
   let ws = null;
   let nextCmdId = 0;
   let viewport = { ...DEFAULT_VIEWPORT };
@@ -480,6 +493,7 @@ export function createBrowserCdpManager({
             throw statusError(503, 'No supported Chromium/Chrome/Edge/Brave browser found. Install Chrome/Edge/Chromium or set AGENT_HUB_BROWSER_PATH.');
           }
           const debugPort = await allocateFreePort();
+          activeDebugPort = debugPort;
           tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-hub-cdp-'));
           const args = [
             ...CHROME_LAUNCH_FLAGS,
@@ -577,12 +591,20 @@ export function createBrowserCdpManager({
   }
 
   async function open({ url, viewport: reqViewport, width, height, allowRemote = false } = {}) {
-    const safeUrl = validateBrowserUrl(url, { allowRemote: Boolean(allowRemote) });
+    const collectBlockedPorts = () => {
+      const ext = typeof getBlockedPorts === 'function' ? getBlockedPorts() : [];
+      const list = Array.isArray(ext) ? [...ext] : [];
+      if (activeDebugPort > 0) list.push(activeDebugPort);
+      return list;
+    };
+    const safeUrl = validateBrowserUrl(url, { allowRemote: Boolean(allowRemote), blockedPorts: collectBlockedPorts() });
     const nextViewport = {
       width: clampInt(reqViewport?.width ?? width, 320, 1920, viewport.width || DEFAULT_VIEWPORT.width),
       height: clampInt(reqViewport?.height ?? height, 320, 1200, viewport.height || DEFAULT_VIEWPORT.height),
     };
     await ensureConnected(nextViewport);
+    // Re-validate after Chromium launch so newly allocated debugPort is also blocked.
+    validateBrowserUrl(safeUrl, { allowRemote: Boolean(allowRemote), blockedPorts: collectBlockedPorts() });
     await sendCdp('Emulation.setDeviceMetricsOverride', { ...nextViewport, deviceScaleFactor: 1, mobile: false });
     viewport = nextViewport;
 
@@ -729,6 +751,7 @@ export function createBrowserCdpManager({
       }
       const activeDir = profileDir;
       profileDir = '';
+      activeDebugPort = 0;
       rmDirSafe(activeDir);
       currentUrl = '';
       currentTitle = '';

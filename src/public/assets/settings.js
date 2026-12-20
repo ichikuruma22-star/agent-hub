@@ -1,6 +1,7 @@
 // Pure, CSP-safe render helpers for the tabbed Settings modal.
 import { iconSvg } from './icons.js';
 import { escHtml } from './markdown.js';
+import { renderQrSvg } from './qr.js';
 import { formatRelativeTime } from './views.js';
 import { renderTelegramBridgeCard } from './automations-ui.js';
 
@@ -358,6 +359,9 @@ export function renderTeammateInvitesSection({ invites = [], createdInvite = nul
   const shareUrl = rawJoin && rawJoin.startsWith('/') && cleanBase ? `${cleanBase}${rawJoin}` : rawJoin;
   const createdHandle = String(createdInvite?.invite?.handle || '').trim();
 
+  const inviteQr = shareUrl && !/\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(shareUrl)
+    ? renderQrSvg(shareUrl, { label: 'QR code for teammate invite link' })
+    : '';
   const createdBoxHtml = shareUrl
     ? `<div class="invite-link-box" role="status" aria-live="polite">
         <div class="invite-link-head">
@@ -365,6 +369,7 @@ export function renderTeammateInvitesSection({ invites = [], createdInvite = nul
           <div class="invite-link-actions">${btn('btn-primary btn-xs', `${iconSvg('copy')}<span>Copy Link</span>`, `data-copy-invite-link="${escHtml(shareUrl)}"`)}${btn('btn-secondary btn-xs', 'Done', 'data-dismiss-invite-link="1"')}</div>
         </div>
         <code class="invite-link-code">${escHtml(shareUrl)}</code>
+        ${inviteQr ? `<details class="remote-qr-details"><summary>Scan invite QR code on phone</summary><div class="remote-qr-body">${inviteQr}<span class="mono-meta">Generated locally on this device (zero cloud).</span></div></details>` : ''}
         <p class="invite-helper-text">Share over LAN or Tailscale. Teammates chat as their own handle and cannot view secrets or owner settings.</p>
       </div>`
     : '';
@@ -459,11 +464,27 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
     `data-toggle-chatgpt-origins="${chatgptEnabled ? 'disable' : 'enable'}" aria-pressed="${chatgptEnabled ? 'true' : 'false'}"${busy ? ' disabled' : ''}`,
   );
 
+  const phoneQrUrl = tsHttpsUrl || lanUrls[0] || '';
+  const phoneQrSvg = phoneQrUrl ? renderQrSvg(phoneQrUrl, { label: `QR code for ${phoneQrUrl}` }) : '';
+  const phoneQrHtml = phoneQrSvg
+    ? `<details class="remote-qr-details">
+        <summary>Scan QR code on your phone (${tsHttpsUrl ? 'Tailscale HTTPS' : 'LAN'})</summary>
+        <div class="remote-qr-body">
+          ${phoneQrSvg}
+          <div class="remote-qr-copy">
+            <strong>Open on phone in 2 seconds</strong>
+            <code class="remote-qr-url">${escHtml(phoneQrUrl)}</code>
+            <span class="mono-meta">Rendered 100% locally in your browser (zero external QR services).</span>
+          </div>
+        </div>
+      </details>`
+    : '';
+
   return `<section class="settings-card remote-access-card" aria-label="Remote Access, ChatGPT Connector and Audit Log">
     ${cardHead('<h3>Remote Access, ChatGPT Connector &amp; Audit Trail</h3>', 'Open Agent Hub from your phone over LAN or Tailscale, connect ChatGPT Web &amp; Desktop via HTTPS tunnel, or export a tamper-evident audit log.')}
     <div class="remote-access-block">
       <div class="remote-block-head"><h4 class="remote-block-title">Phone &amp; LAN URLs</h4>${tsHttpsUrl ? '<span class="tag-pill st-active remote-origin-pill">Tailscale MagicDNS Ready</span>' : ''}</div>
-      ${urlRows ? `<ul class="remote-url-list">${urlRows}</ul>` : ''}${tsHint}${noLanHint}
+      ${urlRows ? `<ul class="remote-url-list">${urlRows}</ul>` : ''}${phoneQrHtml}${tsHint}${noLanHint}
     </div>
     <div class="remote-access-block">
       <div class="remote-block-head">

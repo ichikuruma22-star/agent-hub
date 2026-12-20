@@ -121,6 +121,7 @@ import {
   buildConnectSnippet,
   buildPromptLinkUrl,
   combineQueuedPrompts,
+  computeComposerQuotaWarnings,
   computeMessageWakeState,
   computeRoomRosterBuckets,
   defaultConnectHandle,
@@ -139,6 +140,7 @@ import {
   renderChannelList,
   renderClaimsList,
   renderCompareDeck,
+  renderComposerQuotaStrip,
   renderConnectAppGrid,
   renderConnectCategories,
   renderConnectDetails,
@@ -615,6 +617,8 @@ const state = {
     freeing: false,
     lastFree: null,
   },
+  foldHandoffs: true,
+  expandedHandoffGroups: new Set(),
   // v3.9.0 Multi-Repo Diff Switcher, Project Config Scripts, Handoff, Visual Replies & Prompt Links
   workspaceRepos: [],
   diffSelectedRepo: '',
@@ -2135,7 +2139,8 @@ function syncRamPill() {
   else if (lvl === 'critical') btn.classList.add('is-critical');
   setText('ramPillText', paused ? `RAM ${pct}% · Paused` : `RAM ${pct}%`);
   const sessions = Number(d.totals?.managed_sessions || 0);
-  btn.title = `RAM Guard (${d.mode || 'balanced'}): ${pct}% used (${lvl}) · ${sessions} warm session${sessions === 1 ? '' : 's'} — click for /ram`;
+  const kaNote = d.keep_awake?.holding ? ' · Keep-Awake active' : d.keep_awake?.enabled ? ' · Keep-Awake armed' : '';
+  btn.title = `RAM Guard (${d.mode || 'balanced'}): ${pct}% used (${lvl}) · ${sessions} warm session${sessions === 1 ? '' : 's'}${kaNote} — click for /ram`;
 }
 
 function renderRamDialog() {
@@ -2211,6 +2216,17 @@ async function setRamGuardMode(mode) {
     syncRamPill();
     renderRamDialog();
     showToast(`RAM Guard mode: ${mode}`, 'success', 2200);
+  });
+}
+
+async function setKeepAwakeEnabled(enabled) {
+  if (isTeammateSession()) return;
+  await withToast(async () => {
+    const res = await patchJson('/api/system/ram/config', { keep_awake: Boolean(enabled) });
+    if (res?.snapshot) state.ram.data = res.snapshot;
+    syncRamPill();
+    renderRamDialog();
+    showToast(enabled ? 'Keep-Awake enabled while agents are running' : 'Keep-Awake disabled', 'success', 2400);
   });
 }
 
@@ -6646,6 +6662,14 @@ function connectSSE() {
       if ($('ramDialog')?.open) renderRamDialog();
     }
   });
+  es.addEventListener('keep_awake_update', (ev) => {
+    const ka = safeJson(ev);
+    if (ka && typeof ka === 'object' && state.ram.data) {
+      state.ram.data = { ...state.ram.data, keep_awake: ka };
+      syncRamPill();
+      if ($('ramDialog')?.open) renderRamDialog();
+    }
+  });
   es.addEventListener('mention_delivery', (ev) => {
     const d = safeJson(ev), seq = Number(d?.seq || 0);
     if (!seq || !d?.delivery) return;
@@ -7141,18 +7165,28 @@ function updateNotifyBar() {
       : '';
   const blindHint = missingForBlind ? `<span class="notify-blind-hint" role="status">${escHtml(plan.hint)}</span>` : '';
   const preview = renderNotifyBar(result, { uiMode: state.uiMode });
-  const count = new Set([...result.recipients, ...result.everyoneTargets].map((r) => r.id)).size;
+  const targetIds = [...new Set([...result.recipients, ...result.everyoneTargets].map((r) => r.id))];
+  const quotaWarnings = isTeammateSession()
+    ? []
+    : computeComposerQuotaWarnings({
+        recipientIds: targetIds,
+        managed: managedAgentStates(),
+        usageWindows: state.usageWindows,
+      });
+  const quotaHtml = renderComposerQuotaStrip(quotaWarnings);
+  const count = targetIds.length;
   const summary = count > 1
     ? `<button type="button" class="notify-count btn-secondary btn-xs" data-toggle-notify-list aria-controls="notifyList" aria-expanded="false">${result.everyone ? 'Everyone · ' : ''}${count} recipients ${iconSvg('chevronDown')}</button>`
     : '';
-  const html = summary ? `${summary}<div class="notify-list" id="notifyList">${preview}</div>${blindControlHtml}${blindHint}` : preview + blindControlHtml + blindHint;
+  const baseHtml = summary ? `${summary}<div class="notify-list" id="notifyList">${preview}</div>${blindControlHtml}${blindHint}` : preview + blindControlHtml + blindHint;
+  const html = baseHtml + quotaHtml;
   patchHtml(bar, html);
   state.blindNeedsAgents = missingForBlind;
   $('sendBtn').disabled = missingForBlind || $('msgInput').disabled || sendingMessage;
   bar.classList.toggle('hidden', !html || state.popupMode === 'mention');
   const hasBlocked = result.recipients.some((r) => r.blockedInChannel);
   const emptyAll = Boolean(result.everyone && (!result.everyoneTargets || result.everyoneTargets.length === 0));
-  bar.classList.toggle('has-problem', missingForBlind || result.problems.length > 0 || hasBlocked || emptyAll);
+  bar.classList.toggle('has-problem', missingForBlind || result.problems.length > 0 || hasBlocked || emptyAll || quotaWarnings.length > 0);
 }
 
 function setComposerOptionsOpen(open) {
@@ -9404,6 +9438,10 @@ function bindEvents() {
   onClick('ramPillBtn', () => openRamDialog());
   onClick('ramRefreshBtn', () => loadRamSnapshot({ refresh: true }));
   onClick('ramFreeNowBtn', () => runFreeRamNow());
+  on('ramDialogBody', 'change', (e) => {
+    const kaToggle = e.target.closest?.('[data-keep-awake-toggle]');
+    if (kaToggle) setKeepAwakeEnabled(Boolean(kaToggle.checked));
+  });
   document.querySelectorAll('.ram-mode-btn').forEach((b) => {
     onClick(b, () => setRamGuardMode(b.dataset.ramMode));
   });
@@ -9711,6 +9749,13 @@ function bindEvents() {
   delegate('messageList', {
     ...sharedMsgCardHandlers(),
     '[data-reset-filters]': resetFeedFilters,
+    '[data-toggle-handoff-fold]': (b) => {
+      const key = b.dataset.toggleHandoffFold;
+      if (!key) return;
+      if (state.expandedHandoffGroups.has(key)) state.expandedHandoffGroups.delete(key);
+      else state.expandedHandoffGroups.add(key);
+      renderMessages({ preserveScroll: true });
+    },
     '.mention-tag': (tag, e) => {
       const handle = tag.textContent.trim().replace(/^@/, '').toLowerCase();
       if (!handle) return;
@@ -10128,6 +10173,7 @@ function bindEvents() {
     '[data-toggle-blind-compose]': () => { state.blindCompose = !state.blindCompose; persistCurrentDraft(); updateNotifyBar(); $('msgInput')?.focus(); },
     '[data-add-agent]': async (b) => { await setChannelMember(b.dataset.addAgent, 'add', b.dataset.addChannel || composerChannel(), { triggerBtn: b }); $('msgInput')?.focus(); },
     '[data-open-room-roster]': (b) => openRoomRoster({ expandAdd: b.dataset.openRoomRoster === 'add' }),
+    '[data-quota-handoff]': (b) => openHandoffDialog({ channel: composerChannel(), from_agent: b.dataset.quotaHandoff || '' }),
     '[data-fix-token]': (b) => {
       const box = $('msgInput'), tok = b.dataset.fixToken, idx = box.value.toLowerCase().indexOf(tok.toLowerCase());
       if (idx >= 0) box.value = (box.value.slice(0, idx) + b.dataset.fixTo + box.value.slice(idx + tok.length)).replace(/ {2,}/g, ' ');
@@ -10851,6 +10897,7 @@ async function bootstrap(attempt = 1) {
     loadAttention();
     loadNeedsYou().catch(() => {});
     loadUsageData();
+    if (!isTeammateSession()) loadUsageWindows().catch(() => {});
     loadMcpTraces();
     loadWorkspaceRepos().then(() => loadGitStatus()).catch(() => {});
     loadWorkspaceSkills().catch(() => {});

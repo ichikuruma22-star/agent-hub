@@ -1715,6 +1715,128 @@ function senderIdentity(id, state) {
   return `${name}<span class="msg-sender"${detail ? ` title="${escHtml(detail)}"` : ''}>@${escHtml(id)}</span>`;
 }
 
+const FOLDABLE_KINDS = new Set(['chat', 'handoff']);
+
+function isIntermediateAiHandoff(m, humanIds) {
+  if (!m || m.deleted_at || m.pinned) return false;
+  const sender = String(m.sender || '').trim().toLowerCase();
+  if (!sender || sender === 'system' || humanIds.has(sender)) return false;
+  if (m.meta?.human === true || m.meta?.human_teammate === true) return false;
+  const kind = String(m.kind || 'chat').toLowerCase();
+  if (!FOLDABLE_KINDS.has(kind)) return false;
+  if (m.meta?.blind_round || m.meta?.blind_sealed || m.meta?.blind_round_id) return false;
+  if (m.meta?.visual_reply || m.meta?.has_screenshot || m.has_screenshot || m.screenshot_count > 0) return false;
+  const mentions = Array.isArray(m.mentions) ? m.mentions : [];
+  if (mentions.some((x) => humanIds.has(String(x || '').trim().toLowerCase()))) return false;
+  return true;
+}
+
+/**
+ * Partition consecutive intermediate multi-agent handoff runs (2+ distinct AI senders,
+ * never including the final message in the room or human-facing replies) so noisy
+ * agent-to-agent steps fold cleanly into a 1-click expandable summary row.
+ */
+export function partitionFoldableHandoffs(messages, { defaultHuman = 'human', enabled = true, expandedKeys = null } = {}) {
+  const list = Array.isArray(messages) ? messages : [];
+  if (!enabled || list.length < 3) return list.map((msg) => ({ type: 'msg', msg }));
+  const humanIds = new Set(['human', 'owner', 'user', String(defaultHuman || 'human').trim().toLowerCase()].filter(Boolean));
+  const out = [];
+  let i = 0;
+  while (i < list.length) {
+    // Never fold the final message so the room's latest state is always visible.
+    if (i < list.length - 1 && isIntermediateAiHandoff(list[i], humanIds)) {
+      let j = i;
+      while (j < list.length - 1 && isIntermediateAiHandoff(list[j], humanIds)) j++;
+      const slice = list.slice(i, j);
+      const distinctSenders = [...new Set(slice.map((m) => String(m.sender || '').trim()).filter(Boolean))];
+      if (slice.length >= 2 && distinctSenders.length >= 2) {
+        const key = `${slice[0].seq}-${slice[slice.length - 1].seq}`;
+        const expanded = Boolean(expandedKeys && (typeof expandedKeys.has === 'function' ? expandedKeys.has(key) : false));
+        out.push({ type: 'fold', key, messages: slice, senders: distinctSenders, expanded });
+        i = j;
+        continue;
+      }
+    }
+    out.push({ type: 'msg', msg: list[i] });
+    i++;
+  }
+  return out;
+}
+
+export function computeComposerQuotaWarnings({ recipientIds = [], managed = {}, usageWindows = null } = {}) {
+  const targets = [...new Set((Array.isArray(recipientIds) ? recipientIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
+  if (!targets.length) return [];
+  const warnings = [];
+  const seen = new Set();
+  const pushWarn = (key, item) => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    warnings.push(item);
+  };
+
+  for (const id of targets) {
+    const inst = managed?.[id];
+    if (!inst) continue;
+    if (inst.budgetPaused) {
+      pushWarn(`budget:${id}`, {
+        severity: 'error',
+        agentId: id,
+        text: `@${id} is paused (daily budget reached)`,
+      });
+    } else if (inst.authPaused) {
+      pushWarn(`auth:${id}`, {
+        severity: 'error',
+        agentId: id,
+        text: `@${id} is paused (auth or quota limit)`,
+      });
+    } else {
+      const cap = Number(inst.config?.dailyBudgetUsd ?? 0);
+      const spent = Number(inst.todayUsd ?? 0);
+      if (cap > 0 && spent / cap >= 0.85) {
+        const pct = Math.min(999, Math.round((spent / cap) * 100));
+        pushWarn(`cap:${id}`, {
+          severity: pct >= 100 ? 'error' : 'warn',
+          agentId: id,
+          text: `@${id} at ${pct}% of $${cap.toFixed(2)} daily budget`,
+        });
+      }
+    }
+  }
+
+  const wins = usageWindows?.windows && typeof usageWindows.windows === 'object' ? usageWindows.windows : null;
+  if (wins) {
+    for (const [label, key] of [['5h', 'five_hour'], ['24h', 'day']]) {
+      const w = wins[key] || wins[label];
+      if (!w) continue;
+      const pct = Number(w.budget_pct ?? w.pct ?? 0);
+      if (w.exceeded || pct >= 85) {
+        const resetTxt = w.resets_in_label || (w.resets_at ? `resets ${formatRelativeTime(w.resets_at)}` : '');
+        pushWarn(`win:${label}`, {
+          severity: w.exceeded || pct >= 100 ? 'error' : 'warn',
+          agentId: targets[0],
+          text: `${label} workspace window at ${Math.round(pct)}%${resetTxt ? ` · ${resetTxt}` : ''}`,
+        });
+        break;
+      }
+    }
+  }
+  return warnings.slice(0, 3);
+}
+
+export function renderComposerQuotaStrip(warnings = []) {
+  if (!Array.isArray(warnings) || !warnings.length) return '';
+  const hasErr = warnings.some((w) => w.severity === 'error');
+  const firstAgent = warnings.find((w) => w.agentId)?.agentId || '';
+  const summary = warnings.map((w) => escHtml(w.text)).join(' · ');
+  const handoffBtn = firstAgent
+    ? `<button type="button" class="btn-secondary btn-xs notify-quota-btn" data-quota-handoff="${escHtml(firstAgent)}">${iconSvg('send')}<span>Hand off</span></button>`
+    : '';
+  return `<div class="notify-quota-strip${hasErr ? ' is-crit' : ''}" role="status">`
+    + `<span class="notify-quota-text">${iconSvg('activity')}<span>${summary}</span></span>`
+    + handoffBtn
+    + '</div>';
+}
+
 export function renderMessageFeed(messages, state) {
   if (!messages.length) {
     const activeCh = (state.channels || []).find((c) => c.name === state.channel);
@@ -1740,10 +1862,17 @@ export function renderMessageFeed(messages, state) {
   const knownAgents = state.agents.map((a) => a.id);
   const agentsById = new Map(state.agents.map((a) => [a.id, a]));
   const channelsByName = new Map((state.channels || []).map((c) => [c.name, c]));
-  const unreadDividerSeq = state.channel !== 'all' && !state.search?.trim() && !state.pinnedOnly && !state.mentionsOnly && (!state.kindFilter || state.kindFilter === 'all') && state.unreadDividerSeq
+  const hasFilters = Boolean(state.search?.trim() || state.pinnedOnly || state.mentionsOnly || (state.kindFilter && state.kindFilter !== 'all'));
+  const unreadDividerSeq = state.channel !== 'all' && !hasFilters && state.unreadDividerSeq
     ? Number(state.unreadDividerSeq) : null;
+  const canFold = state.channel !== 'all' && !hasFilters && state.foldHandoffs !== false;
+  const segments = partitionFoldableHandoffs(messages, {
+    defaultHuman: state.publicConfig?.defaultHuman || 'human',
+    enabled: canFold,
+    expandedKeys: state.expandedHandoffGroups,
+  });
 
-  for (const m of messages) {
+  const renderSingle = (m) => {
     const dateLabel = formatDateLabel(m.created_at);
     if (dateLabel && dateLabel !== lastDate) {
       parts.push(`<div class="date-divider"><span>${escHtml(dateLabel)}</span></div>`);
@@ -1763,6 +1892,36 @@ export function renderMessageFeed(messages, state) {
     );
     parts.push(renderMessageHtml(m, state, { grouped, knownAgents, agentsById, channelsByName }));
     prev = m;
+  };
+
+  for (const seg of segments) {
+    if (seg.type === 'msg') {
+      renderSingle(seg.msg);
+      continue;
+    }
+    const first = seg.messages[0];
+    const dateLabel = formatDateLabel(first.created_at);
+    if (dateLabel && dateLabel !== lastDate) {
+      parts.push(`<div class="date-divider"><span>${escHtml(dateLabel)}</span></div>`);
+      lastDate = dateLabel;
+    }
+    const senderTrail = seg.senders.slice(0, 4).map((s) => `@${escHtml(s)}`).join(' → ')
+      + (seg.senders.length > 4 ? ` +${seg.senders.length - 4}` : '');
+    const countLabel = `${seg.messages.length} agent handoff steps`;
+    parts.push(
+      `<div class="handoff-fold-bar${seg.expanded ? ' is-expanded' : ''}" data-handoff-fold-key="${escHtml(seg.key)}">`
+      + `<button type="button" class="handoff-fold-btn" data-toggle-handoff-fold="${escHtml(seg.key)}" aria-expanded="${seg.expanded ? 'true' : 'false'}">`
+      + `${iconSvg(seg.expanded ? 'chevronDown' : 'chevronUp')}`
+      + `<span class="handoff-fold-count">${escHtml(countLabel)}</span>`
+      + `<span class="handoff-fold-trail mono-meta">${senderTrail}</span>`
+      + `<span class="handoff-fold-cta">${seg.expanded ? 'Hide' : 'Show'}</span>`
+      + `</button></div>`,
+    );
+    prev = null;
+    if (seg.expanded) {
+      for (const m of seg.messages) renderSingle(m);
+      prev = null;
+    }
   }
   return parts.join('');
 }
@@ -3800,12 +3959,36 @@ export function renderRamGuardBody(snap, lastFree = null) {
     ? `<p class="ram-warnings mono-meta">${escHtml(snap.warnings.join(' · '))}</p>`
     : '';
 
+  const ka = snap.keep_awake && typeof snap.keep_awake === 'object' ? snap.keep_awake : null;
+  const kaBadge = !ka
+    ? ''
+    : !ka.supported
+      ? '<span class="ram-badge">Unsupported on OS</span>'
+      : ka.holding
+        ? `<span class="ram-badge is-active">Active (${Number(ka.active_runs || 1)} running)</span>`
+        : ka.enabled
+          ? '<span class="ram-badge is-idle">Armed · auto-holds on run</span>'
+          : '<span class="ram-badge">Off</span>';
+  const keepAwakeHtml = ka
+    ? `<label class="ram-keep-awake-row" for="ramKeepAwakeToggle">
+        <span class="ram-keep-awake-copy">
+          <strong>Keep computer awake while agents run</strong>
+          <span class="mono-meta">Prevents OS sleep during active runs and releases automatically once idle.</span>
+        </span>
+        <span class="ram-keep-awake-ctrl">
+          ${kaBadge}
+          <input id="ramKeepAwakeToggle" type="checkbox" data-keep-awake-toggle="1"${ka.enabled ? ' checked' : ''}${ka.supported === false ? ' disabled' : ''} />
+        </span>
+      </label>`
+    : '';
+
   return `<div class="ram-summary-head">
       <span class="ram-level-pill is-${escHtml(lvl)}">${escHtml(levelLabel)} · ${pct}%</span>
       <span class="mono-meta">Auto-hibernated: ${Number(policy.auto_hibernated_total || 0)} · Browser cleanups: ${Number(policy.auto_browser_closed_total || 0)}</span>
     </div>
     ${policyBanner}${freeBanner}
     <div class="ram-stats-grid">${cards}</div>
+    ${keepAwakeHtml}
     ${sessionRows}${actionsHtml}${warningsHtml}`;
 }
 

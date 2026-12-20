@@ -646,6 +646,19 @@ async function orchestrationWorkflows({ page, post, db, url }) {
   await dlg.locator('[data-wf-select="custom-docs-qa-team"]').waitFor();
   await dlg.locator('#closeWorkflowsBtn').click();
   await dlg.waitFor({ state: 'detached' });
+
+  // Verify Quiet Handoffs auto-folds intermediate multi-AI steps and expands on click
+  db.postMessage({ sender: 'builder', channel: 'wf-browser-demo', body: 'Intermediate patch ready @reviewer' });
+  db.postMessage({ sender: 'reviewer', channel: 'wf-browser-demo', body: 'Found one edge case @builder' });
+  db.postMessage({ sender: 'builder', channel: 'wf-browser-demo', body: 'All fixed and verified for @human' });
+  await page.reload();
+  await page.locator('#connIndicator.conn-live').waitFor();
+  await page.locator('[data-ch="wf-browser-demo"]').click();
+  const foldBtn = page.locator('.handoff-fold-btn').first();
+  await foldBtn.waitFor({ state: 'visible' });
+  assert.match(await foldBtn.innerText(), /2 agent handoff steps/);
+  await foldBtn.click();
+  await page.locator('#messageList').getByText('Intermediate patch ready').first().waitFor();
 }
 
 for (const engine of [chromium, webkit]) {
