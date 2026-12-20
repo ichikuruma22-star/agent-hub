@@ -1358,3 +1358,86 @@ test('per-channel auto_notify toggle wakes 1 or multiple room AIs without @menti
     await ctx.cleanup();
   }
 });
+
+test('channel roster read isolation hides restricted and kicked rooms from hub_read, session_start, overview, threads, screenshots, and posts', async () => {
+  const ctx = await startRosterHub({ autoWakeEnabled: false, runnersEnabled: false });
+  try {
+    await ctx.req('POST', '/api/agents', { agent: 'gemini', display_name: 'Gemini', client: 'cli', status: 'online' });
+    await ctx.req('POST', '/api/agents', { agent: 'claude', display_name: 'Claude', client: 'claude-code', status: 'online' });
+
+    // Create a 1-on-1 restricted room for gemini only, plus an open room where claude is kicked
+    await ctx.req('POST', '/api/channels', { name: 'dm-gemini', topic: 'Private 1-on-1 with Gemini' });
+    await ctx.req('POST', '/api/channels/dm-gemini/members', { agent_id: 'gemini', action: 'add' });
+    await ctx.req('PUT', '/api/channels/dm-gemini/members/policy', { restricted: true });
+
+    await ctx.req('POST', '/api/channels', { name: 'design-only', topic: 'Open room without Claude' });
+    await ctx.req('POST', '/api/channels/design-only/members', { agent_id: 'claude', action: 'kick' });
+
+    // Post private messages (including a screenshot in #dm-gemini) and a shared message in #general
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+      'base64',
+    ).toString('base64');
+    const dmPost = await ctx.req('POST', '/api/messages', {
+      channel: 'dm-gemini',
+      body: '@gemini secret mockup feedback',
+      screenshot: tinyPng,
+    });
+    assert.equal(dmPost.status, 201);
+    const dmSeq = dmPost.json.message.seq;
+
+    const kickedPost = await ctx.req('POST', '/api/messages', { channel: 'design-only', body: '@gemini design-only note' });
+    assert.equal(kickedPost.status, 201);
+    const genPost = await ctx.req('POST', '/api/messages', { channel: 'general', body: '@claude shared update' });
+    assert.equal(genPost.status, 201);
+
+    // Issue scoped tokens for claude and gemini
+    const claudeTok = (await ctx.req('POST', '/api/tokens', { agent_id: 'claude', label: 'isolation-claude' })).json.token;
+    const geminiTok = (await ctx.req('POST', '/api/tokens', { agent_id: 'gemini', label: 'isolation-gemini' })).json.token;
+    const asToken = async (tok, method, p, body) => {
+      const res = await fetch(`${ctx.url}${p}`, {
+        method,
+        headers: { Authorization: `Bearer ${tok}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+
+    // 1. Cross-channel GET /api/messages (hub_read) for claude MUST exclude #dm-gemini and #design-only
+    const claudeAll = await asToken(claudeTok, 'GET', '/api/messages?limit=50');
+    assert.equal(claudeAll.status, 200);
+    const claudeChannels = new Set(claudeAll.json.messages.map((m) => m.channel));
+    assert.ok(claudeChannels.has('general'));
+    assert.equal(claudeChannels.has('dm-gemini'), false, 'uninvited claude must not read restricted #dm-gemini via cross-channel read');
+    assert.equal(claudeChannels.has('design-only'), false, 'kicked claude must not read #design-only via cross-channel read');
+
+    // 2. Direct channel read, thread, screenshot, and post by claude into #dm-gemini / #design-only MUST 403
+    assert.equal((await asToken(claudeTok, 'GET', '/api/messages?channel=dm-gemini')).status, 403);
+    assert.equal((await asToken(claudeTok, 'GET', '/api/messages?channel=design-only')).status, 403);
+    assert.equal((await asToken(claudeTok, 'GET', `/api/messages/${dmSeq}/thread`)).status, 403);
+    assert.equal((await asToken(claudeTok, 'GET', `/api/messages/${dmSeq}/screenshot`)).status, 403);
+    assert.equal((await asToken(claudeTok, 'POST', '/api/messages', { channel: 'dm-gemini', body: 'intrusion' })).status, 403);
+    assert.equal((await asToken(claudeTok, 'POST', '/api/messages', { channel: 'design-only', body: 'intrusion' })).status, 403);
+
+    // 3. sessionBootstrap for claude MUST exclude #dm-gemini and #design-only
+    const claudeBoot = ctx.hub.db.sessionBootstrap('claude', new Set(), { recent_limit: 50 });
+    assert.equal(claudeBoot.recent_messages.some((m) => m.channel === 'dm-gemini' || m.channel === 'design-only'), false);
+
+    // 4. Invited gemini and human owner MUST still read #dm-gemini, its thread, and its screenshot normally
+    const geminiDm = await asToken(geminiTok, 'GET', '/api/messages?channel=dm-gemini');
+    assert.equal(geminiDm.status, 200);
+    assert.ok(geminiDm.json.messages.some((m) => m.seq === dmSeq));
+    assert.equal((await asToken(geminiTok, 'GET', `/api/messages/${dmSeq}/thread`)).status, 200);
+    const geminiShot = await fetch(`${ctx.url}/api/messages/${dmSeq}/screenshot`, {
+      headers: { Authorization: `Bearer ${geminiTok}` },
+    });
+    assert.equal(geminiShot.status, 200);
+
+    const ownerAll = await ctx.req('GET', '/api/messages?limit=50');
+    assert.equal(ownerAll.status, 200);
+    assert.ok(ownerAll.json.messages.some((m) => m.channel === 'dm-gemini'));
+    assert.ok(ownerAll.json.messages.some((m) => m.channel === 'design-only'));
+  } finally {
+    await ctx.cleanup();
+  }
+});

@@ -1248,31 +1248,67 @@ export class HubDB {
     return Boolean(raw && raw.includes('removed_at') && safeJsonParse(raw, {})?.removed_at);
   }
 
-  getAgentExcludedChannels(id) {
-    const agentId = normalizeAgent(id, this.aliases);
-    if (this.#isReservedAgent(agentId)) return new Set();
+  #getMetaExcludedChannels(agentId) {
     const raw = this._agentMetaRaw(agentId);
     if (!raw || !raw.includes('excluded_channels')) return new Set();
     const list = safeJsonParse(raw, {})?.excluded_channels;
     return new Set(Array.isArray(list) ? list.map((c) => normalizeChannel(c)).filter(Boolean) : []);
   }
 
+  getAgentExcludedChannels(id) {
+    const agentId = normalizeAgent(id, this.aliases);
+    if (this.#isReservedAgent(agentId)) return new Set();
+    const excluded = this.#getMetaExcludedChannels(agentId);
+    if (this.hasTable('channel_members')) {
+      const rosterId = this.normalizeRosterAgentId(id);
+      const ids = rosterId && rosterId !== agentId ? [rosterId, agentId] : [rosterId || agentId];
+      const rows = ids.length === 1
+        ? this._stmt(`
+            SELECT c.name
+            FROM channels c
+            LEFT JOIN channel_members cm
+              ON cm.workspace_id = c.workspace_id AND cm.channel = c.name AND cm.agent_id = ?
+            WHERE cm.state = 'kicked'
+               OR (c.members_restricted = 1 AND COALESCE(cm.state, '') != 'member')
+          `).all(ids[0])
+        : this._stmt(`
+            SELECT c.name
+            FROM channels c
+            LEFT JOIN channel_members cm
+              ON cm.workspace_id = c.workspace_id AND cm.channel = c.name AND cm.agent_id IN (?, ?)
+            GROUP BY c.name, c.members_restricted
+            HAVING MAX(CASE WHEN cm.state = 'kicked' THEN 1 ELSE 0 END) = 1
+                OR (c.members_restricted = 1 AND MAX(CASE WHEN cm.state = 'member' THEN 1 ELSE 0 END) = 0)
+          `).all(ids[0], ids[1]);
+      for (const r of rows) {
+        if (r?.name) excluded.add(normalizeChannel(r.name));
+      }
+    }
+    return excluded;
+  }
+
   assertAgentAllowed(id, channel = null) {
     const agentId = normalizeAgent(id, this.aliases);
     if (this.#isReservedAgent(agentId)) return;
     const raw = this._agentMetaRaw(agentId);
-    if (!raw) return;
-    const checkRemoved = raw.includes('removed_at');
-    const checkExcluded = Boolean(channel && channel !== 'all' && raw.includes('excluded_channels'));
-    if (!checkRemoved && !checkExcluded) return;
-    const meta = safeJsonParse(raw, {});
-    if (meta?.removed_at) {
-      throw statusError(403, `Agent @${agentId} was removed from this Hub by the owner. Ask the owner to restore it in Settings → Safety.`);
+    const checkRemoved = Boolean(raw && raw.includes('removed_at'));
+    const checkChannel = Boolean(channel && channel !== 'all');
+    if (checkRemoved || (checkChannel && raw && raw.includes('excluded_channels'))) {
+      const meta = safeJsonParse(raw, {});
+      if (meta?.removed_at) {
+        throw statusError(403, `Agent @${agentId} was removed from this Hub by the owner. Ask the owner to restore it in Settings → Safety.`);
+      }
+      if (checkChannel) {
+        const ch = normalizeChannel(channel);
+        if (Array.isArray(meta?.excluded_channels) && meta.excluded_channels.some((c) => normalizeChannel(c) === ch)) {
+          throw statusError(403, `Agent @${agentId} was removed from #${ch} by the owner.`);
+        }
+      }
     }
-    if (checkExcluded) {
+    if (checkChannel && this.hasTable('channel_members')) {
       const ch = normalizeChannel(channel);
-      if (Array.isArray(meta?.excluded_channels) && meta.excluded_channels.some((c) => normalizeChannel(c) === ch)) {
-        throw statusError(403, `Agent @${agentId} was removed from #${ch} by the owner.`);
+      if (this.getChannel(ch) && !this.isAgentAllowedInChannel(ch, id)) {
+        throw statusError(403, `Agent @${agentId} is not allowed in #${ch}.`);
       }
     }
   }
@@ -1902,7 +1938,7 @@ export class HubDB {
       for (const rawId of [...waiters, ...extraOnline]) {
         const id = this.normalizeRosterAgentId(rawId);
         if (this.#isReservedRosterId(id) || seenIds.has(id) || kickedSet.has(id) || disabledManaged.has(id)) continue;
-        if (this.isAgentRemoved(id) || this.getAgentExcludedChannels(id).has(ch)) continue;
+        if (this.isAgentRemoved(id) || this.#getMetaExcludedChannels(normalizeAgent(id, this.aliases)).has(ch)) continue;
         invited.add(id);
       }
       for (const id of [...invited].sort()) this.#upsertChannelMember(wsId, ch, id, 'member', cleanActor, ts);
