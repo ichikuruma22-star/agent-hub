@@ -417,11 +417,13 @@ test('Gap 3 E2E: Quick HTTPS tunnel, single-use /pair QR sign-in, encrypted Web 
 
   const tunnelHost = 'swift-ocean.trycloudflare.com';
   const tunnelUrl = `https://${tunnelHost}`;
+  const testToken = `test-gap3-token-${crypto.randomBytes(12).toString('hex')}`;
 
   const hub = createHubServer({
     dataDir,
     rootDir: dataDir,
     port: 0,
+    token: testToken,
     pairCodeTtlMs: 180_000,
     pairCodeNowFn: () => now,
     tunnelSpawnImpl: () => makeFakeTunnelChild(tunnelUrl),
@@ -441,7 +443,7 @@ test('Gap 3 E2E: Quick HTTPS tunnel, single-use /pair QR sign-in, encrypted Web 
   const loginRes = await fetch(`${url}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: hub.token }),
+    body: JSON.stringify({ token: testToken }),
   });
   assert.equal(loginRes.status, 200);
   const browserOwnerCookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];

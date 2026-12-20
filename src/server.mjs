@@ -748,7 +748,7 @@ function createOwnedHubServer(options, config, roomLock) {
   });
   const token = options.token || loadOrCreateToken(config);
   const uiBuildHash = computeUiBuildHashCached(config.publicDir);
-  const sessionSecret = crypto.createHash('sha256').update(`session:${token}`).digest('hex');
+  const ownerSessionId = crypto.createHash('sha256').update(`session:${token}`).digest('hex');
   // Browsers share cookies across ports. The data folder identifies this Hub even when its preview port changes.
   const instance = roomInstanceId(config.dataDir);
   const cookieName = `ahub_session_${instance}`;
@@ -2047,7 +2047,7 @@ function createOwnedHubServer(options, config, roomLock) {
     }
     const cookies = parseCookies(req.headers.cookie || '');
     const sessionCookie = cookies.get(cookieName);
-    if (sessionCookie && timingSafeTokenEqual(sessionCookie, sessionSecret)) {
+    if (sessionCookie && timingSafeTokenEqual(sessionCookie, ownerSessionId)) {
       return { method: 'cookie', actor: 'human', boundAgent: null, tokenId: null };
     }
     const headerInvite = db.verifyHumanInviteToken(req.headers['x-invite-token']);
@@ -2772,7 +2772,7 @@ function createOwnedHubServer(options, config, roomLock) {
           const nextQs = nextParams.toString();
           res.writeHead(302, {
             ...BASE_SECURITY_HEADERS, Location: nextQs ? `/?${nextQs}` : '/',
-            ...(valid ? { 'Set-Cookie': sessionCookieHeader(req, sessionSecret) } : {}), 'Cache-Control': 'no-store',
+            ...(valid ? { 'Set-Cookie': sessionCookieHeader(req, ownerSessionId) } : {}), 'Cache-Control': 'no-store',
           });
           res.end();
           return true;
@@ -2814,7 +2814,7 @@ function createOwnedHubServer(options, config, roomLock) {
         }
         res.writeHead(302, {
           ...BASE_SECURITY_HEADERS, Location: '/',
-          'Set-Cookie': sessionCookieHeader(req, sessionSecret), 'Cache-Control': 'no-store',
+          'Set-Cookie': sessionCookieHeader(req, ownerSessionId), 'Cache-Control': 'no-store',
         });
         res.end();
         return true;
@@ -2845,7 +2845,7 @@ function createOwnedHubServer(options, config, roomLock) {
       if (rejectRateLimited('login')) return true;
       const body = await readJsonBody(req);
       if (!timingSafeTokenEqual(String(body.token || '').trim(), token)) return jsonDone(401, { error: 'Invalid access token' });
-      return jsonDone(200, { ok: true }, { 'Set-Cookie': sessionCookieHeader(req, sessionSecret) });
+      return jsonDone(200, { ok: true }, { 'Set-Cookie': sessionCookieHeader(req, ownerSessionId) });
     }
     if (pathname === '/api/auth/logout') {
       return jsonDone(200, { ok: true }, { 'Set-Cookie': [sessionCookieHeader(req, '', 0), inviteCookieHeader(req, '', 0)] });
