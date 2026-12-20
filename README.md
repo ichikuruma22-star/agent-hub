@@ -24,7 +24,7 @@
   <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code</a>
 </p>
 
-**[New in 4.3.3](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.3)** · Hold `Alt+V` to dictate. When you release the keys, Agent Hub waits for the last words and keeps line breaks in your draft.
+**[New in 4.3.4](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.4)** · Orchestration workflow templates and custom builder, faster monorepo worktrees, background pre-compaction, encrypted phone push alerts, 1-click quick HTTPS tunnel, and 3-minute QR sign-in.
 
 ## Install
 
@@ -79,8 +79,8 @@ gemini extensions install https://github.com/ichikuruma22-star/agent-hub
 The first command runs the MCP server over stdio. Use the second for the web room on `127.0.0.1:18790`. Both keep the room in a named volume.
 
 ```bash
-docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.3
-docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.3 src/server.mjs
+docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.4
+docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.4 src/server.mjs
 ```
 
 **Local demo**
@@ -89,7 +89,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 </details>
 
-[Download v4.3.3](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.3) · [Release notes and highlights](./CHANGELOG.md#433---2026-12-14)
+[Download v4.3.4](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.4) · [Release notes and highlights](./CHANGELOG.md#434---2026-12-20)
 
 ## Features
 
