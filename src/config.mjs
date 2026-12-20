@@ -9,7 +9,7 @@ import { mentionPattern, mentionText } from './public/assets/mentions.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
 export const PUBLIC_DIR = path.join(__dirname, 'public');
-export const VERSION = '4.3.3';
+export const VERSION = '4.3.4';
 
 export const SUPPORTED_SETUP_CLIENTS = [
   // Core (9)

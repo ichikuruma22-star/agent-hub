@@ -4,6 +4,31 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+## [4.3.4] - 2026-12-20
+
+### Added
+- **Orchestration workflows & guided custom builder** (#65, #66): Browse 6 plug-and-play multi-agent workflow templates via `/workflows` or the Command Palette with automatic cross-provider model suggestions, or build custom SQLite-backed workflows with a live Workflow Coach that flags multi-writer collisions, missing handoffs, and echo-chamber models.
+- **Zero-setup encrypted phone push, 1-click Quick HTTPS Tunnel & 3-min QR sign-in** (#73):
+  - Pure `node:crypto` RFC 8291 (`aes128gcm`) + RFC 8292 (ES256 VAPID) Web Push straight from your local Hub (no cloud relay or Firebase) with Service Worker notifications for approvals, proposals, `@mentions`, and failed runs.
+  - 1-click local `cloudflared` quick HTTPS tunnel with ephemeral Host/Origin allowlisting that clears immediately when stopped.
+  - Single-use, 3-minute expiring QR sign-in links (`/pair?code=...`) burned on first scan to issue an `HttpOnly` owner cookie without exposing `secret.token` in any QR code or URL.
+- **Proactive background pre-compaction** (#73): Prepares a secret-redacted continuation brief in the background at 78% context usage (0ms reuse on `/compact`) and automatically rotates sessions at 92% or your configured `autocompact` limit before overflow.
+- **Channel transcript export** (#59, `@radiatewishbone`): Export complete multi-agent channel transcripts to Markdown or JSON with recognised credentials redacted by default.
+- **Per-channel `auto_notify` ("Reply without `@mention`")** (#70, `@mdeligoz`): Opt in per channel so invited room agents reply to plain messages without needing an explicit `@mention`.
+- **Quiet squad handoffs, pre-send quota warning strip, Auto Keep-Awake & local SVG QR pairing** (#72): Auto-folds intermediate AI-to-AI handoff chains into compact summaries, warns above the composer before sending to agents near budget/cooldown limits, keeps the OS awake while runs are active (opt-in, zero dependencies), and renders local SVG QR codes for phone access and invites.
+
+### Improved
+- **Faster monorepo & per-agent worktree hydration** (#73): Parallelized CoW (`COPYFILE_FICLONE`) file copies and ignored cache/dependency linking (including `.next/cache`, `.turbo`, `.pnpm-store`, `.pytest_cache`, `packages/*/node_modules`, and `apps/*/node_modules`) and wired auto-bootstrap into isolated per-agent runner worktrees.
+- **Provider-reported context windows & cleaner inspection** (#57, #58, `@radiatewishbone`): Separated context inspection from compaction, bound readings to the active channel session, and saved all channel restart notes atomically before stopping sessions.
+- **CI speed & Tauri update** (#66, #67): Deduplicated redundant PR CI triggers on `feat/**` branches and bumped `tauri` in `/desktop`.
+
+### Fixed
+- **Windows worktree junction removal** (#56, `@mtevans37-create`): Unlink untracked junctions/symlinks before `git worktree remove` so shared dependency directories stay intact, plus ancestor canonicalization for Windows 8.3 short paths and macOS `/var` symlinks (#73).
+- **Channel roster isolation** (#71, `@mdeligoz`): Enforced channel roster checks consistently across reads, threads, screenshots, and posts.
+- **Browser preview self-port & CDP guard** (#72): Blocked headless preview from targeting Agent Hub's own port or CDP debugger ports.
+- **Room scroll-follow & failed run card layout** (#60 `@radiatewishbone`, #63): Kept chat anchored to the latest reply across viewport changes while respecting manual scroll-back, rendered avatar columns on failed run cards, and pruned cards for removed agents.
+- **Release link verification & Windows test isolation** (#61, #64): Added offline/online release asset checks in `scripts/check-repo.mjs` and prevented idle HTTP connection reuse across Windows test fixtures.
+
 ## [4.3.3] - 2026-12-14
 
 ### Fixed
