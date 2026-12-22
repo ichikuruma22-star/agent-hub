@@ -369,7 +369,7 @@ export function renderRunDiff(diff, { runId = '' } = {}) {
   ).join('');
   const revertControl = diff.reverted_at ? pill('Reverted')
     : runId && diff.patch && !diff.truncated
-      ? btn('btn-danger btn-xs', { 'data-revert-run-diff': runId, title: 'Undo the file changes from this run' }, 'Revert')
+      ? btn('btn-danger btn-xs', { 'data-revert-run-diff': runId, title: 'Undo every change in this diff' }, 'Revert')
       : '';
   const summary = `${plural(files.length, 'file')} · +${Number(diff.added || 0)} -${Number(diff.deleted || 0)}${diff.truncated ? ' (truncated)' : ''}`;
   return `<div class="kitchen-diff-box"><div class="kitchen-diff-head"><div class="kitchen-diff-head-row">` +

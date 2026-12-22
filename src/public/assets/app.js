@@ -10556,11 +10556,11 @@ function bindEvents() {
       });
     },
     '[data-revert-run-diff]': (b) => {
-      if (!window.confirm('Undo the file changes from this run? If the same lines were changed again since, nothing is undone.')) return;
+      if (!window.confirm('Undo every change in this diff? It can include your own unsaved changes and those of other agents in the same folder. If the same lines were changed again since, nothing is undone.')) return;
       return withBtnBusy(b, async () => {
         const res = await postJson(`/api/runner/runs/${encodeURIComponent(b.dataset.revertRunDiff)}/revert`, { confirm: true });
         if (res.diff) state.inspectedData.diff = res.diff;
-        showToast('Undid the file changes from this run', 'success', 2600);
+        showToast('Undid the changes in this diff', 'success', 2600);
         renderKitchenInspectorUI();
       });
     },
