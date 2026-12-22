@@ -1010,6 +1010,7 @@ async function redraws({ page, post, db, url, broadcast }) {
   await post('/api/onboarding/dismiss', {});
   await post('/api/runner/agents', { id: 'codi', provider: 'codex' });
   db.ensureChannel('general');
+  db.ensureChannel('design');
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.goto(url);
   await page.locator('#connIndicator.conn-live').waitFor();
@@ -1039,6 +1040,17 @@ async function redraws({ page, post, db, url, broadcast }) {
   await option('android').click();
   assert.equal(await card.locator('[data-qa-input]').inputValue(), 'web, ios, android');
 
+  // Looking into another room and back does not answer or empty the question.
+  await card.locator('[data-qa-input]').fill('web, ios, android and tv');
+  await page.locator('#channelList [data-ch="design"]').click();
+  await card.waitFor({ state: 'detached' });
+  broadcast('run_activity', { run_id: 'r1', activity: [step(1), step(2), step(3), step(4)] });
+  await page.locator('#channelList [data-ch="general"]').click();
+  await card.getByText('3 earlier steps').waitFor();
+  assert.equal(await card.locator('[data-qa-input]').inputValue(), 'web, ios, android and tv');
+  assert.equal(await option('ios').getAttribute('aria-pressed'), 'true');
+  assert.ok(await card.locator('.approval-input pre').isVisible());
+
   // Another prompt is queued while one is being changed.
   const queue = (...texts) => broadcast('run_queue', { agent_id: 'codi', queue: texts.map((text, i) => ({ id: `q${i}`, text, mode: 'queue', channel: 'general' })) });
   const strip = page.locator('#promptQueueStrip');
@@ -1059,6 +1071,97 @@ async function redraws({ page, post, db, url, broadcast }) {
   await post('/api/claims', { owner: 'codi', target: 'Pay page', scope_key: 'shop:pay' });
   await details.getByText('Pay page').first().waitFor();
   assert.deepEqual(await typed(note), ['The port is 8080', true, 4, 8]);
+}
+
+/** Settings and memory profiles keep what is typed until it is saved or the dialog is closed. */
+async function unsavedForms({ page, post, url }) {
+  await post('/api/onboarding/dismiss', {});
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+
+  const settings = page.locator('#settingsDialog'), tab = (id) => settings.locator(`[data-settings-tab="${id}"]`).click();
+  // The dialog draws its open tab again once everything is loaded. Type before that.
+  let answer;
+  const held = new Promise((resolve) => { answer = resolve; });
+  await page.route('**/api/webhooks', async (route) => { if (route.request().method() === 'GET') await held; await route.continue(); });
+  await page.locator('#sidebarSettingsBtn').click();
+  await settings.locator('#setHubName').fill('My hub');
+  await tab('webhooks');
+  const hook = settings.locator('[data-settings-webhook-form]'), bot = settings.locator('[data-settings-telegram-form]');
+  await hook.locator('[name="kind"]').selectOption('telegram');
+  await hook.locator('[name="chat_id"]').fill('-100');
+  await hook.locator('.settings-switch').click();
+  await hook.locator('[value="mention"]').uncheck();
+  await bot.locator('[name="allowedChatIds"]').fill('123');
+  await bot.locator('[name="allowedChatIds"]').evaluate((el) => { el.setSelectionRange(1, 2); el.drawnFirst = true; });
+  const loaded = page.waitForResponse('**/api/webhooks');
+  answer();
+  await loaded;
+  await page.waitForFunction(() => !document.querySelector('[data-settings-telegram-form] [name="allowedChatIds"]').drawnFirst);
+  assert.deepEqual(await bot.locator('[name="allowedChatIds"]').evaluate((el) => [el === document.activeElement, el.selectionStart, el.selectionEnd]), [true, 1, 2]);
+  const typedHook = async () => ({
+    kind: await hook.locator('[name="kind"]').inputValue(), chat: await hook.locator('[name="chat_id"]').inputValue(),
+    chatShown: await hook.locator('[name="chat_id"]').isVisible(), on: await hook.locator('.settings-switch').innerText(),
+    mention: await hook.locator('[value="mention"]').isChecked(), blocked: await hook.locator('[value="blocked"]').isChecked(),
+    bot: await bot.locator('[name="allowedChatIds"]').inputValue(),
+  });
+  const asTyped = { kind: 'telegram', chat: '-100', chatShown: true, on: 'On', mention: false, blocked: true, bot: '123' };
+  assert.deepEqual(await typedHook(), asTyped);
+  await tab('data');
+  await tab('general');
+  assert.equal(await settings.locator('#setHubName').inputValue(), 'My hub');
+  await tab('webhooks');
+  assert.deepEqual(await typedHook(), asTyped);
+
+  // Saving one card stores it and leaves the other as it is typed.
+  await hook.locator('.settings-switch').click();
+  await hook.locator('[name="kind"]').selectOption('ntfy');
+  await hook.locator('[name="url"]').fill('https://ntfy.sh/room');
+  await hook.locator('[type="submit"]').click();
+  await page.getByText('Saved. Webhook alerts are off.').waitFor();
+  assert.equal(await hook.locator('[name="url"]').evaluate((el) => el.value === el.defaultValue && el.value), 'https://ntfy.sh/room');
+  assert.equal((await typedHook()).mention, false);
+  assert.equal(await bot.locator('[name="allowedChatIds"]').inputValue(), '123');
+  await tab('general');
+  await settings.locator('#settingsGeneralForm [type="submit"]').click();
+  await page.locator('#hubNameEl').getByText('My hub').waitFor();
+  await settings.locator('#setHubName').fill('Never mind');
+  await page.locator('#closeSettingsBtn').click();
+  await page.locator('#sidebarSettingsBtn').click();
+  assert.equal(await settings.locator('#setHubName').inputValue(), 'My hub');
+  await tab('webhooks');
+  assert.equal(await bot.locator('[name="allowedChatIds"]').inputValue(), '');
+  await page.locator('#closeSettingsBtn').click();
+
+  const openMemory = async () => {
+    await page.locator('#mobileMoreBtn').click();
+    await page.locator('[data-mobile-proxy="memoryBtn"]').click();
+  };
+  await openMemory();
+  const memory = page.locator('#memoryDialog'), text = memory.locator('textarea[name="content"]');
+  const profile = (id) => memory.locator(`[data-mem-tab="${id}"]`).click();
+  await profile('user');
+  await text.fill('Short answers');
+  await profile('workspace');
+  assert.equal(await text.inputValue(), '');
+  await text.fill('Run the tests');
+  await memory.locator('[name="syncDisk"]').uncheck();
+  await profile('notes');
+  await profile('user');
+  assert.equal(await text.inputValue(), 'Short answers');
+  assert.match(await memory.locator('[data-profile-count]').innerText(), /^13 \//);
+  await profile('workspace');
+  assert.equal(await text.inputValue(), 'Run the tests');
+  assert.equal(await memory.locator('[name="syncDisk"]').isChecked(), false);
+  await memory.locator('[type="submit"]').filter({ hasText: 'Save' }).last().click();
+  await page.getByText('Saved Project Memory (MEMORY.md)').waitFor();
+  await page.locator('#closeMemoryBtn').click();
+  await openMemory();
+  await profile('user');
+  assert.equal(await text.inputValue(), '');
+  await profile('workspace');
+  assert.equal(await text.inputValue(), 'Run the tests');
 }
 
 /** Text that was not sent belongs to the room it was typed in, whichever way you leave that room. */
@@ -1511,6 +1614,7 @@ for (const engine of [chromium, webkit]) {
   test(`${engine.name()} • see what one turn changed and keep your place in the diff`, { timeout: 60_000 }, t => withRoom(t, engine, turnDiff, 'full'));
   test(`${engine.name()} • keep what you typed, picked and opened when events draw it again`, { timeout: 35_000 },
     t => withRoom(t, engine, redraws, 'full', { runnersEnabled: true }));
+  test(`${engine.name()} • keep what is typed in Settings and memory until it is saved`, { timeout: 35_000 }, t => withRoom(t, engine, unsavedForms, 'full'));
   test(`${engine.name()} • browse and launch plug-and-play orchestration workflows`, { timeout: 45_000 },
     t => withRoom(t, engine, orchestrationWorkflows, 'full', { runnersEnabled: true }));
   test(`${engine.name()} • show a teammate only what they can use`, t => withRoom(t, engine, teammateView, 'full'));

@@ -368,9 +368,9 @@ export function renderRunDiff(diff, { runId = '' } = {}) {
       : `<div class="diff-line ${e.cls}"><span class="diff-lineno"></span><span class="diff-code">${escHtml(e.text || ' ')}</span></div>`,
   ).join('');
   const revertControl = diff.reverted_at ? pill('Reverted')
-    : runId && diff.patch && !diff.truncated
-      ? btn('btn-danger btn-xs', { 'data-revert-run-diff': runId, title: 'Undo every change in this diff' }, 'Revert')
-      : '';
+    : !runId || !diff.patch || diff.truncated ? ''
+      : diff.revert_blocked ? btn('btn-secondary btn-xs', { 'data-revert-blocked': diff.revert_blocked, title: diff.revert_blocked }, 'Revert')
+        : btn('btn-danger btn-xs', { 'data-revert-run-diff': runId, title: 'Undo every change in this diff' }, 'Revert');
   const summary = `${plural(files.length, 'file')} · +${Number(diff.added || 0)} -${Number(diff.deleted || 0)}${diff.truncated ? ' (truncated)' : ''}`;
   return `<div class="kitchen-diff-box"><div class="kitchen-diff-head"><div class="kitchen-diff-head-row">` +
     `${metaSpan(summary, 'kitchen-diff-stats')}${revertControl}</div>${metaSpan('Click a line to comment', 'diff-review-tip')}</div>` +

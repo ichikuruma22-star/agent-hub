@@ -65,6 +65,7 @@ let probeVersion = 0;
 let handleTimer = 0;
 const indicatorMarkup = new WeakMap();
 const cardMeta = new WeakMap();
+const parkedCards = new Map(); // run cards out of view, kept for what is typed and picked in them
 
 const notifyRunnerChange = () => rs.ctx?.onRunnerStateChanged?.();
 /** Teammates can watch runs. The hub lets only the owner answer, stop or retry them. */
@@ -484,7 +485,7 @@ export function attachRunnerSSE(es) {
       scheduleFlush(rs.dirty, run_id);
     },
     run_activity: ({ run_id, activity }) => withLive(run_id, (r) => { r.activity = activity; }),
-    run_status: ({ run_id, status }) => withLive(run_id, (r) => { r.status = status; }),
+    run_status: ({ run_id, status, approvalMode }) => withLive(run_id, (r) => { r.status = status; if (approvalMode) r.approvalMode = approvalMode; }),
     run_output: ({ run_id, chunk, truncated }) => withLive(run_id, (r) => {
       if (!chunk) return false;
       r.output_tail = [...(r.output_tail || []), chunk].slice(-120);
@@ -704,6 +705,8 @@ export function renderLiveRuns() {
   const el = $('liveRuns');
   if (!el) return;
   const [runs, failed, uiMode] = [visibleRuns(), visibleFailedRuns(), rs.ctx?.state?.uiMode || 'full'];
+  for (const c of el.children) if (c.dataset.runId) parkedCards.set(`r:${c.dataset.runId}`, c);
+  for (const k of parkedCards.keys()) if (!rs.live.has(k.slice(2))) parkedCards.delete(k);
   if (!runs.length && !failed.length) {
     el.replaceChildren();
   } else {
@@ -715,7 +718,10 @@ export function renderLiveRuns() {
     const desired = [];
     const mount = (k, isStale, getHtml, meta) => {
       let node = existing.get(k);
-      if (!node) node = parseSingleNode(getHtml());
+      const parked = node ? null : parkedCards.get(k);
+      parkedCards.delete(k);
+      if (parked) node = replaceCardNode(parked, getHtml());
+      else if (!node) node = parseSingleNode(getHtml());
       else if (isStale(cardMeta.get(node))) node = replaceCardNode(node, getHtml());
       if (node) { cardMeta.set(node, meta); desired.push([k, node]); }
     };

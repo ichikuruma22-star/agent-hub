@@ -1204,6 +1204,7 @@ test('v3.0 Engine: structured timeline + run_events, live overrides without resp
     assert.ok(sse.events.some((e) => e.event === 'run_queue' && e.data.agent_id === 'v3bot'));
 
     // Release hold and verify gamma runs before beta_EDITED, and alpha never runs
+    await until(() => holdFirstTurn); // the folder is looked at before the agent gets the turn
     holdFirstTurn();
     const afterHoldMsgs = [];
     const finHold = await sse.waitFor((e) => e.event === 'run_finished' && e.data.message_seq > fin3.data.message_seq, 8000);
@@ -2274,6 +2275,267 @@ test('v3.0.3 Fix #4 & #5: Suppress empty _Interrupted._ spam and duplicate hub_p
 // ---------------------------------------------------------------------------
 // 16. v3.0.3 Fix #6: Baseline git diff filtering (no false pre-existing untracked files)
 // ---------------------------------------------------------------------------
+async function until(ready) {
+  for (let i = 0; i < 500; i++) {
+    if (ready()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail(`still waiting for ${ready}`);
+}
+
+/** A repository with these files committed, and a hub whose agents run `work[agentId]` as their turn. */
+async function repoWithAgents(files, agents, work, hubOpts = {}) {
+  const repo = fs.realpathSync.native(mkTmp('ahub-run-folder-'));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  git('init', '-q', '-b', 'main');
+  for (const [k, v] of [['user.email', 'test@agent-hub.local'], ['user.name', 'Test'], ['core.autocrlf', 'false']]) git('config', k, v);
+  const put = (name, text, dir = repo) => { fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }); fs.writeFileSync(path.join(dir, name), text); };
+  for (const [name, text] of Object.entries(files)) put(name, text);
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  const ctx = await startHub({
+    rootDir: repo, ...hubOpts,
+    runnerSessionFactory: (_provider, opts) => new MockAdapterSession(async (s, text, turnOpts) => {
+      await work[opts.config.id](s, { cwd: opts.cwd || opts.config.cwd, text, turnOpts });
+      s.emit('turn_end', { ok: true, resultText: 'Done', costUsd: 0, usage: null, sessionId: 's1', error: null, denials: [] });
+    }),
+  });
+  const sse = sseCollector(ctx.url);
+  await sse.ready;
+  for (const [id, config] of Object.entries(agents)) {
+    const res = await ctx.owner('POST', '/api/runner/agents', { id, provider: 'claude', cwd: repo, hubTools: false, contextMessages: 0, ...config });
+    assert.equal(res.status, 201, res.text);
+  }
+  const say = async (body, channel = 'general') => (await ctx.owner('POST', '/api/messages', { channel, sender: 'human', body })).json.message.seq;
+  const finished = async (agent) => (await sse.waitFor((e) => e.event === 'run_finished' && e.data.agent === agent, 15000, `${agent} finished`)).data;
+  const diffOf = async (runId) => {
+    await Promise.all(ctx.hub.runtime.runner.pendingGit);
+    return (await ctx.owner('GET', `/api/runner/runs/${runId}/diff`)).json.diff;
+  };
+  const revert = (runId) => ctx.owner('POST', `/api/runner/runs/${runId}/revert`, { confirm: true });
+  const read = (name, dir = repo) => fs.readFileSync(path.join(dir, name), 'utf8');
+  const cleanup = async () => { sse.close(); await ctx.cleanup(); fs.rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); };
+  return { ...ctx, repo, git, put, read, sse, say, finished, diffOf, revert, cleanup };
+}
+
+test('Revert undoes only what changed during the run, and leaves your own unsaved and staged work alone', async () => {
+  const lines = (n) => Array.from({ length: 12 }, (_, i) => (i === 6 ? `value ${n}` : i === 9 ? '' : `line ${i}`)).join('\n') + '\n';
+  const r = await repoWithAgents(
+    { 'app.js': lines(1), 'README.md': 'intro\n', 'notes.md': 'a\n', 'win.txt': 'one\r\ntwo\r\nthree\r\n' },
+    { writer: {} },
+    { writer: (s, { cwd }) => {
+      fs.writeFileSync(path.join(cwd, 'app.js'), lines(2).replace('line 0', 'my line 0'));
+      fs.writeFileSync(path.join(cwd, 'win.txt'), 'one\r\nTWO\r\nthree\r\n');
+      fs.writeFileSync(path.join(cwd, 'made.txt'), 'new\n');
+    } },
+  );
+  try {
+    r.put('README.md', 'intro\nmy own paragraph\n');
+    r.put('app.js', lines(1).replace('line 0', 'my line 0'));
+    r.put('notes.md', 'b\n');
+    r.git('add', 'notes.md');
+    r.put('notes.md', 'c\n');
+    const before = r.git('status', '--porcelain');
+    await r.say('@writer change it');
+    const { run_id } = await r.finished('writer');
+    const diff = await r.diffOf(run_id);
+    assert.deepEqual(diff.files.map((f) => [f.path, f.added, f.deleted]), [['app.js', 1, 1], ['win.txt', 1, 1], ['made.txt', 0, 0]]);
+    assert.equal(diff.revert_blocked, undefined);
+    assert.equal(r.git('diff', '--cached', '--name-only').trim(), 'notes.md', 'what is staged stays as it was');
+
+    const reverted = await r.revert(run_id);
+    assert.equal(reverted.status, 200, reverted.text);
+    assert.equal(r.read('app.js'), lines(1).replace('line 0', 'my line 0'));
+    assert.equal(r.read('win.txt'), 'one\r\ntwo\r\nthree\r\n');
+    assert.equal(r.read('README.md'), 'intro\nmy own paragraph\n');
+    assert.equal(r.read('notes.md'), 'c\n');
+    assert.equal(r.git('status', '--porcelain'), `${before}?? made.txt\n`);
+  } finally { await r.cleanup(); }
+});
+
+test('Revert is refused when another agent wrote in the same folder at the same time, and works after a hand-off', async () => {
+  let release;
+  const bothIn = new Promise((resolve) => { release = resolve; });
+  let inside = 0;
+  const together = (name) => async (s, { cwd, text }) => {
+    if (!text.includes('TOGETHER')) return fs.writeFileSync(path.join(cwd, name), 'alone\n');
+    if (++inside === 2) release();
+    await bothIn;
+    fs.writeFileSync(path.join(cwd, name), 'together\n');
+  };
+  const r = await repoWithAgents({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' }, { ann: {}, ben: {}, cho: {}, dee: {} }, {
+    ann: together('a.txt'), ben: together('b.txt'),
+    cho: (s, { cwd }) => { fs.writeFileSync(path.join(cwd, 'c.txt'), 'cho\n'); s.emit('text', { delta: '@dee your turn' }); },
+    dee: (s, { cwd }) => fs.writeFileSync(path.join(cwd, 'b.txt'), 'dee\n'),
+  });
+  try {
+    await r.say('@ann @ben TOGETHER');
+    for (const id of ['ann', 'ben']) {
+      const { run_id } = await r.finished(id);
+      assert.match((await r.diffOf(run_id)).revert_blocked, /Another agent worked in this folder/);
+      const refused = await r.revert(run_id);
+      assert.equal(refused.status, 409);
+      assert.match(refused.json.error, /Another agent worked in this folder/);
+    }
+    assert.deepEqual([r.read('a.txt'), r.read('b.txt')], ['together\n', 'together\n']);
+
+    // The reply that sets the next agent to work is posted while the first run is still being recorded.
+    await r.say('@cho start');
+    const [cho, dee] = [await r.finished('cho'), await r.finished('dee')];
+    assert.deepEqual((await r.diffOf(cho.run_id)).files.map((f) => f.path), ['c.txt']);
+    assert.deepEqual((await r.diffOf(dee.run_id)).files.map((f) => f.path), ['b.txt']);
+    assert.equal((await r.revert(cho.run_id)).status, 200);
+    assert.deepEqual([r.read('c.txt'), r.read('b.txt')], ['c\n', 'dee\n']);
+  } finally { await r.cleanup(); }
+});
+
+test('Revert is refused for a run that committed, and for a run recorded by an older version', async () => {
+  const r = await repoWithAgents({ 'a.txt': 'a\n' }, { ann: {} }, {
+    ann: (s, { cwd, text }) => {
+      fs.writeFileSync(path.join(cwd, 'a.txt'), `${text.length}\n`);
+      if (text.includes('COMMIT')) execFileSync('git', ['commit', '-qam', 'by the agent'], { cwd });
+    },
+  });
+  try {
+    await r.say('@ann COMMIT');
+    const { run_id } = await r.finished('ann');
+    const diff = await r.diffOf(run_id);
+    assert.deepEqual(diff.files.map((f) => f.path), ['a.txt']);
+    assert.match(diff.revert_blocked, /committed, or the branch was switched/);
+    assert.equal((await r.revert(run_id)).status, 409);
+
+    const store = r.hub.runtime.runner.store;
+    store.updateRun(run_id, { diff_json: JSON.stringify({ source: 'git', files: diff.files, added: 1, deleted: 1, truncated: false, patch: diff.patch, raw_patch: diff.patch }) });
+    assert.match((await r.diffOf(run_id)).revert_blocked, /older version/);
+    assert.equal((await r.revert(run_id)).status, 409);
+  } finally { await r.cleanup(); }
+});
+
+test('Revert works in the folder of the run: a room worktree, and files outside the agent\'s sub-folder', async () => {
+  const r = await repoWithAgents({ 'app.js': 'one\n', 'packages/web/index.js': 'web\n' }, { ann: {}, web: {} }, {
+    ann: (s, { cwd }) => fs.writeFileSync(path.join(cwd, 'app.js'), 'two\n'),
+    web: (s, { cwd }) => { fs.writeFileSync(path.join(cwd, 'index.js'), 'changed\n'); fs.writeFileSync(path.join(cwd, '../../app.js'), 'also changed\n'); },
+  });
+  try {
+    assert.equal((await r.owner('PATCH', '/api/runner/agents/web', { cwd: path.join(r.repo, 'packages', 'web') })).status, 200);
+    await r.say('@web go');
+    const web = await r.finished('web');
+    assert.deepEqual((await r.diffOf(web.run_id)).files.map((f) => f.path), ['app.js', 'packages/web/index.js']);
+    assert.equal((await r.revert(web.run_id)).status, 200);
+    assert.equal(r.git('status', '--porcelain'), '');
+
+    const bound = await r.owner('PUT', '/api/channels/general/worktree', { create: true, agent: 'ann', slug: 'room' });
+    assert.equal(bound.status, 200, bound.text);
+    const folder = bound.json.worktree.worktree_path;
+    await r.say('@ann go');
+    const ann = await r.finished('ann');
+    await r.diffOf(ann.run_id);
+    r.put('app.js', 'two\n'); // the same change, made by hand in the main folder
+    const reverted = await r.revert(ann.run_id);
+    assert.equal(reverted.status, 200, reverted.text);
+    assert.deepEqual([r.read('app.js', folder), r.read('app.js')], ['one\n', 'two\n']);
+    assert.ok(!JSON.stringify((await r.owner('GET', '/api/runner/runs')).json).includes('"cwd"'), 'run lists do not carry the folder');
+  } finally { await r.cleanup(); }
+});
+
+test('Undo file edits restores the agent\'s own worktree, and waits for an agent that works there', async () => {
+  let turn = 0;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const r = await repoWithAgents({ 'app.js': 'one\n' }, { ann: { worktree: true } }, {
+    ann: async (s, { cwd, text }) => {
+      fs.writeFileSync(path.join(cwd, 'app.js'), `turn ${++turn}\n`);
+      fs.writeFileSync(path.join(cwd, `made-${turn}.txt`), 'new\n');
+      if (text.includes('HOLD')) await held;
+    },
+  });
+  try {
+    await r.say('@ann first');
+    const first = await r.finished('ann');
+    const folder = r.hub.runtime.runner.runFolder(first.run_id);
+    assert.notEqual(path.resolve(folder), path.resolve(r.repo));
+    assert.equal(r.read('app.js', folder), 'turn 1\n');
+    const undo = (seq) => r.owner('POST', '/api/git/checkpoints/rewind', { channel: 'general', ref: first.checkpoint_before, mode: 'files_and_chat', up_to_seq: seq });
+
+    await r.say('@ann HOLD');
+    await r.sse.waitFor((e) => e.event === 'run_started' && e.data.run.run_id !== first.run_id);
+    await until(() => r.read('app.js', folder) === 'turn 2\n');
+    const busy = await undo(first.message_seq);
+    assert.equal(busy.status, 409);
+    assert.match(busy.json.error, /@ann is working in this folder/);
+    release();
+    await r.sse.waitFor((e) => e.event === 'run_finished' && e.data.run_id !== first.run_id);
+
+    const undone = await undo(first.message_seq);
+    assert.equal(undone.status, 200, undone.text);
+    assert.equal(r.read('app.js', folder), 'one\n');
+    assert.deepEqual(fs.readdirSync(folder).filter((f) => f.startsWith('made-')), []);
+    assert.equal(r.read('app.js'), 'one\n');
+    assert.equal(r.git('status', '--porcelain'), '');
+  } finally { release(); await r.cleanup(); }
+});
+
+test('An approved plan can be carried out: its edits ask, and the next turn plans again', async () => {
+  const seen = [];
+  const ask = (s, requestId, toolName, input) => new Promise((resolve) => {
+    s.on('_perm_decision', function answered(d) { if (d.requestId !== requestId) return; s.off('_perm_decision', answered); resolve(d.decision); });
+    s.emit('permission', { requestId, toolName, input, summary: toolName, reason: '', suggestions: [], toolUseId: requestId });
+  });
+  let n = 0;
+  const work = async (s, { cwd, turnOpts }) => {
+    const id = ++n;
+    const edit = (step) => ask(s, `${id}-${step}`, 'Edit', { file_path: path.join(cwd, 'a.txt') });
+    const early = await edit('early');
+    const plan = await ask(s, `${id}-plan`, 'ExitPlanMode', { plan: 'Change a.txt' });
+    seen.push({ mode: turnOpts.overrides.approvalMode, early, plan: plan.behavior, late: await edit('late') });
+  };
+  const r = await repoWithAgents({ 'a.txt': 'a\n' }, { ann: { approvalMode: 'plan' }, auto: { approvalMode: 'plan', autoAcceptPlan: true } }, { ann: work, auto: work });
+  const decide = async (tool, decision, nth) => {
+    const all = () => r.sse.events.filter((e) => e.event === 'approval_requested' && e.data.approval.tool_name === tool);
+    await until(() => all().length >= nth);
+    const { id } = all()[nth - 1].data.approval;
+    const res = await r.owner('POST', `/api/runner/approvals/${id}`, { decision });
+    assert.equal(res.status, 200, res.text);
+  };
+  try {
+    await r.say('@ann do it');
+    await decide('ExitPlanMode', 'allow', 1);
+    await decide('Edit', 'allow', 1);
+    const first = await r.finished('ann');
+    assert.match(seen[0].early.message, /plan mode is read-only/);
+    assert.deepEqual([seen[0].mode, seen[0].plan, seen[0].late.behavior], ['plan', 'allow', 'allow']);
+    assert.ok(r.sse.events.some((e) => e.event === 'run_status' && e.data.run_id === first.run_id && e.data.approvalMode === 'ask'));
+
+    await r.say('@ann and again');
+    await decide('ExitPlanMode', 'deny', 2);
+    await r.sse.waitFor((e) => e.event === 'run_finished' && e.data.agent === 'ann' && e.data.run_id !== first.run_id);
+    assert.deepEqual([seen[1].mode, seen[1].plan, seen[1].late.behavior], ['plan', 'deny', 'deny']);
+
+    await r.say('@auto do it');
+    await decide('Edit', 'deny', 2);
+    await r.finished('auto');
+    assert.deepEqual([seen[2].early.behavior, seen[2].plan, seen[2].late.behavior], ['deny', 'allow', 'deny']);
+    assert.doesNotMatch(seen[2].late.message || '', /plan mode/);
+  } finally { await r.cleanup(); }
+});
+
+test('Claude leaves plan mode when its plan is approved and enters it again for the next turn', () => {
+  const session = new ClaudeSession({ command: { file: process.execPath, prefixArgs: [] }, config: { approvalMode: 'plan', model: '' }, cwd: os.tmpdir(), env: process.env });
+  const sent = [];
+  session.writeJson = (o) => sent.push(o);
+  Object.defineProperty(session, 'alive', { get: () => true });
+  const pending = (id, toolName) => session.pendingPermissions.set(id, { requestId: id, toolName, input: { plan: 'x' }, suggestions: [] });
+  pending('p0', 'ExitPlanMode');
+  session.respondPermission('p0', { behavior: 'deny', message: 'no' });
+  session.sendTurn('still planning', { overrides: { approvalMode: 'plan', planMode: true } });
+  assert.ok(!sent.some((o) => o.type === 'control_request'), 'a refused plan stays in plan mode');
+  pending('p1', 'ExitPlanMode');
+  session.respondPermission('p1', { behavior: 'allow' });
+  assert.deepEqual(sent.at(-1).response.response.updatedPermissions, [{ type: 'setMode', mode: 'default', destination: 'session' }]);
+  session.sendTurn('next', { overrides: { approvalMode: 'plan', planMode: true } });
+  assert.deepEqual(sent.filter((o) => o.type === 'control_request').map((o) => o.request), [{ subtype: 'set_permission_mode', mode: 'plan' }]);
+});
+
 test('v3.0.3 Fix #6: captureGitBaseline suppresses pre-existing untracked/dirty files and RunnerManager skips diff on untouched/failed runs', async () => {
   const repoDir = mkTmp('ahub-v303-baseline-');
   try {
@@ -2294,7 +2556,7 @@ test('v3.0.3 Fix #6: captureGitBaseline suppresses pre-existing untracked/dirty 
     const baseline = await captureGitBaseline(repoDir);
     assert.ok(baseline && baseline.untracked instanceof Set);
     assert.equal(baseline.untracked.size, 3);
-    assert.ok(baseline.patchHash.length === 64);
+    assert.match(baseline.tree, /^[0-9a-f]{40,64}$/);
 
     // 1. Untouched repo against baseline -> MUST return null (zero false "4 files changed"!)
     assert.equal(await captureGitDiff(repoDir, { baseline }), null);
@@ -2316,6 +2578,7 @@ test('v3.0.3 Fix #6: captureGitBaseline suppresses pre-existing untracked/dirty 
     assert.ok(paths.includes('app.js'));
     assert.ok(paths.includes('created_in_run.txt'));
     assert.ok(!paths.includes('watch_local.py'), 'pre-existing untracked files must stay excluded');
+    assert.match(diffTracked.patch, /-export const v = 2;\n\+export const v = 3;/, 'compared with the file as it was before the run, not with the last commit');
 
     // 4. E2E RunnerManager: untouched run AND 0-tool failed run both record diff: null despite pre-existing untracked files
     const { url, owner, cleanup } = await startHub({

@@ -11,7 +11,7 @@ import { ClaudeSession } from './adapters/claude.mjs';
 import { CodexAppServerSession } from './adapters/codex-app-server.mjs';
 import { CURATED_HUB_TOOL_NAMES, HUB_TOOL_ALIASES, OpenAICompatSession, buildOpenAiTools, listModels, testConnection } from './adapters/openai-compat.mjs';
 import { CHINESE_CLI_PROVIDERS, PerTurnSession } from './adapters/per-turn.mjs';
-import { captureGitBaseline, captureGitDiff, redactDiffForDisplay, revertUnifiedDiff, summarizeUnifiedDiff, truncateUtf8Bytes } from './diff.mjs';
+import { captureGitBaseline, captureGitDiff, gitFolderKey, redactDiffForDisplay, revertBlockReason, revertUnifiedDiff, summarizeUnifiedDiff, truncateUtf8Bytes } from './diff.mjs';
 import { buildChildEnv, killTree, resolveAgentCommand, resolveCommand } from './env.mjs';
 import { handleStatus, newInstanceUid, parseRoleMentions, suggestHandle } from './identity.mjs';
 import { JobSupervisor } from './jobs.mjs';
@@ -335,6 +335,7 @@ export class RunnerManager {
     this.pendingApprovals = new Map();
     this.hopPauses = new Map();
     this.pendingGit = new Set(); // git work in an agent's folder; close() waits for it
+    this.folderRecords = new Set(); // runs that just ended and are still recording what they changed
     this.precompacted = new Map();
     this.detectCache = null;
     this.liveModelsCache = new Map();
@@ -1580,6 +1581,7 @@ export class RunnerManager {
     this.pendingApprovals.delete(approvalId);
     const resolved = this.store.resolveApproval(approvalId, { status: decision === 'deny' ? 'denied' : 'allowed', decided_by: by, note: effectiveNote });
     const targetSession = pending.session || st?.current?.session || st?.session;
+    if (record.tool_name === 'ExitPlanMode' && decision !== 'deny' && st?.current?.run_id === record.run_id) this.#leavePlanMode(st.current);
     const forwardedUpdatedInput = updatedInput && typeof updatedInput === 'object' ? updatedInput : undefined;
     const ok = targetSession?.respondPermission(pending.requestId, {
       behavior: decision === 'deny' ? 'deny' : 'allow',
@@ -1589,6 +1591,14 @@ export class RunnerManager {
     });
     this.#afterApproval(st, resolved);
     return { ok: Boolean(ok), approval: resolved, ...(saved_rule ? { saved_rule } : {}) };
+  }
+
+  /** Once a plan is approved the rest of the turn may carry it out. Each edit still asks, as in "Ask first". */
+  #leavePlanMode(ctx) {
+    ctx.effectiveMode = 'ask';
+    ctx.planMode = false;
+    this.#setLive(ctx, { approvalMode: 'ask', planMode: false });
+    this.#broadcast('run_status', { run_id: ctx.run_id, status: this.live.get(ctx.run_id)?.status || 'running', approvalMode: 'ask' });
   }
 
   #afterApproval(st, approval) {
@@ -2354,7 +2364,7 @@ export class RunnerManager {
   #composeTurn(st, msg, { planMode = false, textExcerpts = [] } = {}) {
     const c = st.config;
     const parts = [];
-    if (planMode) parts.push('[Mode: PLAN (read-only) — Inspect, analyze, and propose a plan only. Do not modify files or execute mutating commands.]');
+    if (planMode) parts.push('[Mode: PLAN (read-only) — Inspect, analyze, and propose a plan. Do not modify files or execute mutating commands unless the human approves that plan.]');
     const told = st.toldPorts.get(msg.channel);
     if (told?.note) {
       parts.push(told.note);
@@ -2551,7 +2561,9 @@ export class RunnerManager {
       if (st.current !== ctx || this.closed || st.deleted) return;
       ctx.session = session;
       ctx.effectiveCwd = resolvedCwd || st.worktreePath || c.cwd || this.config.rootDir || '';
+      this.store.updateRun(ctx.run_id, { cwd: ctx.effectiveCwd });
       if (c.provider !== 'openai-compat' && ctx.effectiveCwd) {
+        ctx.folder = this.#enterFolder(c.id);
         ctx.gitBaselinePromise = this.#trackGit(captureGitBaseline(ctx.effectiveCwd, { env: this.baseEnv }).catch(() => null));
       }
 
@@ -2565,6 +2577,10 @@ export class RunnerManager {
             this.#recordRunEvent(st, 'checkpoint', { phase: 'before', ref: ctx.checkpointBefore });
           }
         } catch (hookErr) { this.#pushLog(st, 'warning', `onBeforeTurn error: ${hookErr.message}`); }
+      }
+      if (ctx.folder) {
+        ctx.gitBaseline = await ctx.gitBaselinePromise;
+        await this.#claimFolder(ctx.folder, ctx.gitBaseline?.root || '');
       }
       if (st.current !== ctx || this.closed || st.deleted) return;
 
@@ -2825,7 +2841,10 @@ export class RunnerManager {
       }
     }
     const guard = protectedReason(p.toolName, p.input);
-    if (p.toolName === 'ExitPlanMode' && c.autoAcceptPlan) return replyNow('allow', 'Plan auto-accepted', { name: 'plan' });
+    if (p.toolName === 'ExitPlanMode' && c.autoAcceptPlan) {
+      this.#leavePlanMode(ctx);
+      return replyNow('allow', 'Plan auto-accepted', { name: 'plan' });
+    }
     if (ctx.effectiveMode === 'plan' || ctx.planMode) {
       const planBlock = planModeBlockReason(p.toolName, p.input);
       if (planBlock) return replyNow('deny', `Blocked (plan mode): ${p.summary || p.toolName}`, { message: `Blocked by Agent Hub: ${planBlock}. Switch out of Plan mode to make edits.` });
@@ -2950,21 +2969,48 @@ export class RunnerManager {
     return work;
   }
 
-  #scheduleAsyncDiff(ctx, st, c) {
-    const diffCwd = ctx.effectiveCwd || st.worktreePath || c.cwd;
-    if (!diffCwd || this.closed) return;
-    const runId = ctx.run_id;
-    const baselinePromise = ctx.gitBaselinePromise;
-    this.#trackGit((async () => {
-      const baseline = baselinePromise
-        ? await Promise.race([baselinePromise, new Promise((resolve) => setTimeout(() => resolve(null), 500).unref?.())])
-        : null;
-      if (this.closed) return;
-      const gitDiff = await captureGitDiff(diffCwd, { env: this.baseEnv, baseline });
+  // Two runs that write in the same Git checkout at the same time end up in one diff, and nobody can tell whose change is whose.
+  // Both are marked, so that Revert on one of them does not take the other's work along.
+
+  #workingFolders() { return [...this.agents.values()].map((a) => a.current?.folder).filter(Boolean); }
+
+  #enterFolder(agent) {
+    const folder = { agent, root: '', started: false, shared: false, met: this.#workingFolders() };
+    for (const other of folder.met) if (!other.started) other.met.push(folder);
+    return folder;
+  }
+
+  /** From here on the run may write. A run that has just ended here is first allowed to record what it left behind. */
+  async #claimFolder(folder, root) {
+    folder.root = root;
+    if (root) {
+      await Promise.all([...this.folderRecords].filter((r) => r.root === root).map((r) => r.done));
+      for (const other of [...folder.met, ...this.#workingFolders()]) {
+        if (other !== folder && other.started && other.root === root) other.shared = folder.shared = true;
+      }
+    }
+    folder.met = [];
+    folder.started = true;
+  }
+
+  /** Records what the run changed. Called the moment it ends, before its reply can set another agent to work here. */
+  #recordFolder(ctx) {
+    const { folder, gitBaseline: baseline } = ctx;
+    if (!folder?.root) return null;
+    const record = { root: folder.root, done: null };
+    record.done = this.#trackGit(captureGitDiff(ctx.effectiveCwd, { env: this.baseEnv, baseline }).catch(() => null)
+      .then((diff) => (diff && folder.shared ? { ...diff, shared: true } : diff))
+      .finally(() => this.folderRecords.delete(record)));
+    this.folderRecords.add(record);
+    return record.done;
+  }
+
+  #saveRunDiff(runId, agentId, recorded) {
+    this.#trackGit(recorded.then((gitDiff) => {
       if (!gitDiff || this.closed) return;
       this.store.updateRun(runId, { diff_json: JSON.stringify(gitDiff) });
-      this.#broadcastRunDiff(runId, c.id, gitDiff);
-    })());
+      this.#broadcastRunDiff(runId, agentId, gitDiff);
+    }));
   }
 
   async #onTurnEnd(st, r) {
@@ -2983,6 +3029,8 @@ export class RunnerManager {
         return;
       }
       this.#expireRunApprovals(ctx, 'run ended');
+      const finalDiff = (r.diff ? summarizeUnifiedDiff(r.diff, { source: c.provider }) : null) || ctx.diff || null;
+      const recordedDiff = !finalDiff && (r.ok || ctx.activity.length > 0) ? this.#recordFolder(ctx) : null;
 
       // A normal completion can win the race with a run-specific interrupt.
       const cancelled = (ctx.cancelRequested || ctx.requestingCancel) && !r.ok &&
@@ -3086,7 +3134,6 @@ export class RunnerManager {
         this.#syncAgentRow(c, 'offline', st);
       }
 
-      const finalDiff = (r.diff ? summarizeUnifiedDiff(r.diff, { source: c.provider }) : null) || ctx.diff || null;
       const tokens = extractTokenCounts(r.usage);
       // Provider totals bill a whole turn, sometimes many model calls. An
       // explicit null lastStepUsage means there was no current input sample.
@@ -3228,7 +3275,7 @@ export class RunnerManager {
 
       if (this.closed) { this.live.delete(ctx.run_id); return; }
       await this.#enforcePostTurnBudget(st, c, turnWorkspaceId);
-      if (!finalDiff && (r.ok || ctx.activity.length > 0) && c.provider !== 'openai-compat') this.#scheduleAsyncDiff(ctx, st, c);
+      if (recordedDiff) this.#saveRunDiff(ctx.run_id, c.id, recordedDiff);
       this.live.delete(ctx.run_id);
       if (st.budgetPaused || st.authPaused || !c.enabled) this.#syncAgentRow(c, 'offline', st);
       else this.db.touchAgent(c.id, 'online');
@@ -3612,6 +3659,27 @@ export class RunnerManager {
     };
   }
 
+  /** The folder a run worked in. Runs from before this was recorded: the agent's own worktree if it has one, else ''. */
+  runFolder(runId) {
+    const run = this.store.getRun(runId);
+    if (!run) return '';
+    const recorded = this.store.getRunFolder(runId);
+    if (recorded) return recorded;
+    const st = this.#findAgentForRun(run);
+    const wtDir = worktreePathFor(this.config.dataDir, run.agent_id);
+    return st?.worktreePath || (st?.config?.worktree && fs.existsSync(wtDir) ? wtDir : '');
+  }
+
+  /** Undoing files under a working agent would mix with what it writes. */
+  async assertFolderIdle(cwd) {
+    if (!fs.existsSync(cwd)) throw new RunnerHttpError(409, 'The folder this run worked in no longer exists.');
+    await Promise.all([...this.folderRecords].map((r) => r.done));
+    const busy = this.#workingFolders().filter((f) => f.root);
+    const root = busy.length ? await gitFolderKey(cwd, this.baseEnv) : '';
+    const other = root && busy.find((f) => f.root === root);
+    if (other) throw new RunnerHttpError(409, `@${other.agent} is working in this folder. Stop it or wait until it is done.`);
+  }
+
   async revertRun(runId, { confirm = false } = {}) {
     if (!confirm) throw new RunnerHttpError(400, 'reverting a run modifies files on disk; inspect the diff and resend with confirm: true');
     const run = this.store.getRun(runId);
@@ -3620,10 +3688,12 @@ export class RunnerManager {
     if (!diff?.patch) throw new RunnerHttpError(409, 'no unified diff patch was stored for this run');
     if (diff.reverted_at) throw new RunnerHttpError(409, `this run diff was already reverted at ${diff.reverted_at}`);
     if (diff.truncated) throw new RunnerHttpError(409, 'stored diff was truncated at the size cap; revert manually with git');
+    const blocked = revertBlockReason(diff);
+    if (blocked) throw new RunnerHttpError(409, blocked);
     const st = this.#findAgentForRun(run);
     if (st?.current) throw new RunnerHttpError(409, `agent @${st.config.id} is currently running; interrupt it before reverting`);
-    const wtDir = worktreePathFor(this.config.dataDir, run.agent_id);
-    const targetCwd = st?.worktreePath || (st?.config?.worktree && fs.existsSync(wtDir) ? wtDir : st?.config?.cwd || this.config.rootDir);
+    const targetCwd = this.runFolder(runId) || st?.config?.cwd || this.config.rootDir;
+    await this.assertFolderIdle(targetCwd);
     for (const d of this.#effectiveReadOnlyDirs(st?.config)) {
       if (isInsideDir(targetCwd, d)) throw new RunnerHttpError(403, `cannot revert inside pinned read-only folder (${d})`);
     }

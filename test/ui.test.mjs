@@ -1292,6 +1292,8 @@ test('Phase 3D: /compare slash command, side-by-side Compare Deck, ultra effort,
 
   const diff = { files: [{ path: 'a.js', added: 1, deleted: 0 }], added: 1, deleted: 0, truncated: false, patch: '--- a/a.js\n+++ b/a.js\n@@ -1 +1,2 @@\n x\n+y' };
   assert.match(renderRunDiff(diff, { runId: 'run_r1' }), /data-revert-run-diff="run_r1"/);
+  assert.doesNotMatch(renderRunDiff({ ...diff, revert_blocked: 'Another agent worked here.' }, { runId: 'run_r1' }), /data-revert-run-diff/);
+  assert.match(renderRunDiff({ ...diff, revert_blocked: 'Another agent worked here.' }, { runId: 'run_r1' }), /data-revert-blocked="Another agent worked here\."/);
   assert.match(renderRunDiff({ ...diff, reverted_at: '2026-11-28T05:26:00Z' }, { runId: 'run_r1' }), />Reverted</);
   assert.doesNotMatch(renderRunDiff({ ...diff, truncated: true }, { runId: 'run_r1' }), /data-revert-run-diff/, 'never offer automated revert on truncated patches');
 });
