@@ -1013,7 +1013,12 @@ async function redraws({ page, post, db, url, broadcast }) {
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.goto(url);
   await page.locator('#connIndicator.conn-live').waitFor();
-  const typed = (box) => box.evaluate((el) => [el.value, el === document.activeElement, el.selectionStart, el.selectionEnd]);
+  // In one step: a locator finds the field first and uses it later, and it can be drawn again in between.
+  const select = (field, from, to) => page.evaluate(([css, a, b]) => document.querySelector(css).setSelectionRange(a, b), [field, from, to]);
+  const typed = (field) => page.evaluate((css) => {
+    const el = document.querySelector(css);
+    return [el.value, el === document.activeElement, el.selectionStart, el.selectionEnd];
+  }, field);
 
   // The agent asks something and goes on working.
   const step = (n) => ({ name: 'Read', status: 'done', summary: `file ${n}` });
@@ -1039,18 +1044,18 @@ async function redraws({ page, post, db, url, broadcast }) {
   const strip = page.locator('#promptQueueStrip');
   queue('Add the tests');
   await strip.locator('[data-queue-edit]').click();
-  const edit = strip.locator('.queue-edit-form input');
-  await edit.fill('Add the tests first');
-  await edit.evaluate((el) => el.setSelectionRange(4, 7));
+  const edit = '#promptQueueStrip .queue-edit-form input';
+  await page.locator(edit).fill('Add the tests first');
+  await select(edit, 4, 7);
   queue('Add the tests', 'Then the docs');
   await strip.getByText('Then the docs').waitFor();
   assert.deepEqual(await typed(edit), ['Add the tests first', true, 4, 7]);
 
   // A claim loads the open agent details again.
   await page.locator('[data-inspect-agent="codi"]').first().click();
-  const details = page.locator('#kitchenBody'), note = details.locator('[data-kitchen-mem-form] input[name="note"]');
-  await note.fill('The port is 8080');
-  await note.evaluate((el) => el.setSelectionRange(4, 8));
+  const details = page.locator('#kitchenBody'), note = '#kitchenBody [data-kitchen-mem-form] input[name="note"]';
+  await page.locator(note).fill('The port is 8080');
+  await select(note, 4, 8);
   await post('/api/claims', { owner: 'codi', target: 'Pay page', scope_key: 'shop:pay' });
   await details.getByText('Pay page').first().waitFor();
   assert.deepEqual(await typed(note), ['The port is 8080', true, 4, 8]);
