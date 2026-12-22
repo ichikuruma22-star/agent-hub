@@ -60,6 +60,18 @@ test('normalizeAgentConfig refuses secrets and gates yolo behind explicit confir
   const red = redactSecrets('key sk-ant-api03-abcdefghijklmnopqrstuvwxyz and ghp_abcdefghijklmnopqrstuvwxyz123456 done');
   assert.ok(!red.includes('abcdefghijklmnopqrstuvwxyz'), red);
   assert.match(red, /\[redacted sk-a…\].*\[redacted ghp_…\] done/);
+  const pem = '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\nMIIEkeyBODY+/one=\nkeyBODYtwo\n-----END RSA PRIVATE KEY-----';
+  assert.equal(redactSecrets(`a ${pem} b ${pem} c`), 'a [redacted ----…] b [redacted ----…] c', 'the whole key goes, not only its first line');
+  const cutOff = pem.slice(0, pem.indexOf('two'));
+  assert.equal(redactSecrets(cutOff), '[redacted ----…]');
+  assert.equal(redactSecrets(cutOff.replace(/\s+/g, ' ')), '[redacted ----…]', 'also on one line');
+  assert.equal(redactSecrets(`-----BEGIN PRIVATE KEY-----\n${'k'.repeat(64)}\n${'e'.repeat(64)}\nlast`), '[redacted ----…]');
+  const request = 'It fails on a blank line before -----BEGIN PRIVATE KEY----- so please trim the file first, add a test for it, and run the suite\n- keep the old error text\n- do not touch the config';
+  assert.equal(redactSecrets(request), request.replace(/-----BEGIN.*?KEY-----/, '[redacted ----…]'), 'text about a key stays readable');
+  const payload = { preview: cutOff, quote: 'it starts with "-----BEGIN PRIVATE KEY-----"', body: `key: ${pem}`, seq: 4 };
+  assert.deepEqual(JSON.parse(redactSecrets(JSON.stringify(payload))), {
+    preview: '[redacted ----…]', quote: 'it starts with "[redacted ----…]"', body: 'key: [redacted ----…]', seq: 4,
+  }, 'JSON stays readable');
   assert.throws(() => normalizeAgentConfig({ id: 'a', systemPrompt: 'use key sk-ant-api03-abcdefghijklmnopqrstuvwx' }), /looks like a secret/);
   assert.throws(() => normalizeAgentConfig({ id: 'a', apiKeyEnv: 'sk-live-123' }), /apiKeyEnv must be an environment variable NAME/);
   assert.throws(() => normalizeAgentConfig({ id: 'a', env: { MY_API_KEY: 'whatever' } }), /looks like a credential/);
@@ -714,7 +726,7 @@ test('Identity: one handle namespace across external and managed agents, roles, 
     assert.ok(y.json.agent.config.yoloExpiresAt);
     hub.runtime.runner.listAgents().find((x) => x.config.id === 'yolo1').config.yoloExpiresAt = new Date(Date.now() - 1000).toISOString();
     await call('POST', '/api/messages', { channel: 'general', sender: 'human', body: '@yolo1 hello' });
-    await sse.waitFor((e) => e.event === 'message' && e.data.sender === 'system' && /Yolo mode for `yolo1` expired/.test(e.data.body), 15000, 'yolo expiry notice');
+    await sse.waitFor((e) => e.event === 'message' && e.data.sender === 'system' && /Timed full auto for `yolo1` ended/.test(e.data.body), 15000, 'yolo expiry notice');
     await sse.waitFor((e) => e.event === 'run_finished' && e.data.agent === 'yolo1', 15000, 'yolo1 run');
     assert.equal((await call('GET', '/api/runner/agents/yolo1')).json.agent.config.approvalMode, 'ask');
     const spawned = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l).argv);

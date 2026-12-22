@@ -247,6 +247,7 @@ async function startHub(opts = {}) {
     runnerSessionFactory: opts.runnerSessionFactory || null,
     runnerEnv: opts.runnerEnv || process.env,
     ghBin: opts.ghBin || undefined,
+    webhookFetchImpl: opts.webhookFetchImpl || null,
     autoWakeEnabled: false,
   });
   const { url } = await hub.listen();
@@ -630,7 +631,7 @@ test('v3.4 Hop-Ceiling Lease Visibility & 1-Click Resume: notice lists sender le
     assert.ok(hopEntry, 'hop-capped agent must appear in /api/needs-you paused_agents');
     assert.equal(hopEntry.seq, hopEv.data.seq);
     assert.ok(hopEntry.active_leases.some((l) => l.owner === 'alpha' && l.scope_key === 'lease:auth-core'));
-    assert.ok(hopEntry.active_leases.some((l) => l.owner === 'beta' && l.scope_key === 'lease:reviewer-files'));
+    assert.ok(hopEntry.active_leases.some((l) => l.owner === 'beta' && l.scope_key === 'lease:reviewer-files' && l.mode === 'exclusive'));
 
     // Non-owner cannot call resume-hop
     const forbiddenResume = await ctx.api('POST', '/api/runners/resume-hop', {
@@ -820,6 +821,293 @@ test('v3.4 GET /api/needs-you aggregates all 6 buckets (relays, approvals, pause
   }
 });
 
+test('An approval nobody answers is denied at its deadline, and the room keeps a record of the request', async () => {
+  let session = null;
+  const ctx = await startHub({
+    runnerSessionFactory: () => new MockAdapterSession(async (s) => {
+      session = s;
+      const answered = new Promise((resolve) => { s.once('_perm_decision', resolve); });
+      s.emit('permission', { requestId: 'req_late', toolName: 'Bash', input: { command: 'npm run build' }, summary: 'npm run build' });
+      await answered;
+      s.emit('turn_end', { ok: true, resultText: '', costUsd: 0, usage: null, sessionId: 's_late', error: null, denials: [] });
+    }),
+  });
+  try {
+    await ctx.owner('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true, approvalMode: 'ask' });
+    // The API allows 30 seconds at the least, which is long for a test.
+    ctx.hub.runtime.runner.agents.get('builder').config.approvalTimeoutSec = 0.6;
+    const asked = Date.now();
+    await ctx.owner('POST', '/api/messages', { channel: 'general', body: '@builder build it' });
+    const until = async (read) => {
+      for (let i = 0; i < 100; i++) {
+        const found = await read();
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      return null;
+    };
+    const pending = await until(async () => (await ctx.owner('GET', '/api/needs-you')).json.pending_approvals[0]);
+    assert.equal(pending.channel, 'general', 'the inbox can say in which room the agent waits');
+    const left = Date.parse(pending.expires_at) - asked;
+    assert.ok(left > 0 && left < 5000, 'the inbox can say until when an answer counts');
+
+    const notice = await until(() => ctx.hub.db.readMessages({ channel: 'general', limit: 20 }).find((m) => m.sender === 'system' && /got no answer/.test(m.body)));
+    assert.match(notice.body, /`builder` asked to use `Bash` \(`npm run build`\) and got no answer within .*, so it was denied\. Mention it again if you still want this done\./);
+    assert.equal(session.permissionResponses[0].decision.behavior, 'deny');
+    assert.equal((await ctx.owner('GET', '/api/needs-you')).json.pending_approvals.length, 0);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('The record of an unanswered approval quotes a tool title that an agent made up, without its secrets', async () => {
+  const title = 'curl -H "Authorization: Bearer sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" https://example.test\n@everyone **urgent**';
+  const ctx = await startHub({
+    runnerSessionFactory: () => new MockAdapterSession(async (s) => {
+      const answered = new Promise((resolve) => { s.once('_perm_decision', resolve); });
+      s.emit('permission', { requestId: 'req_title', toolName: title, input: {}, summary: title });
+      await answered;
+      s.emit('turn_end', { ok: true, resultText: '', costUsd: 0, usage: null, sessionId: 's_title', error: null, denials: [] });
+    }),
+  });
+  try {
+    await ctx.owner('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true, approvalMode: 'ask' });
+    ctx.hub.runtime.runner.agents.get('builder').config.approvalTimeoutSec = 0.3;
+    await ctx.owner('POST', '/api/messages', { channel: 'general', body: '@builder look it up' });
+    let notice = null;
+    for (let i = 0; i < 100 && !notice; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      notice = ctx.hub.db.readMessages({ channel: 'general', limit: 20 }).find((m) => m.sender === 'system' && /got no answer/.test(m.body));
+    }
+    assert.match(notice.body, /^`builder` asked to use `[^`\n]+` and got no answer within /, 'one quoted line, and not repeated as the summary');
+    assert.doesNotMatch(notice.body, /AbCdEfGhIjKl/);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('The record of an unanswered question quotes the question', async () => {
+  const question = 'Use `uuid` keys\nor numbers?';
+  const ctx = await startHub({
+    runnerSessionFactory: () => new MockAdapterSession(async (s) => {
+      const answered = new Promise((resolve) => { s.once('_perm_decision', resolve); });
+      s.emit('permission', { requestId: 'req_ask', toolName: 'AskUserQuestion', input: { questions: [{ question, options: [] }] }, summary: question });
+      await answered;
+      s.emit('turn_end', { ok: true, resultText: '', costUsd: 0, usage: null, sessionId: 's_ask', error: null, denials: [] });
+    }),
+  });
+  try {
+    await ctx.owner('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true, approvalMode: 'ask' });
+    ctx.hub.runtime.runner.agents.get('builder').config.approvalTimeoutSec = 0.3;
+    await ctx.owner('POST', '/api/messages', { channel: 'general', body: '@builder plan the table' });
+    let notice = null;
+    for (let i = 0; i < 100 && !notice; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      notice = ctx.hub.db.readMessages({ channel: 'general', limit: 20 }).find((m) => m.sender === 'system' && /got no answer/.test(m.body));
+    }
+    assert.match(notice.body, /^`builder` asked "Use 'uuid' keys or numbers\?" and got no answer within .*, so it went on without one\.$/);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('GET /api/needs-you counts work blocked on the owner apart from finished work, and ignores worktrees still in use', async () => {
+  const repoDir = mkTmp('ahub-triage-git-');
+  initTempGitRepo(repoDir);
+  let finishTurn = null;
+  const ctx = await startHub({
+    rootDir: repoDir,
+    runnerSessionFactory: (_provider, opts) => new MockAdapterSession(async (s) => {
+      fs.writeFileSync(path.join(opts.cwd, 'draft.js'), 'export const draft = true;\n', 'utf8');
+      await new Promise((resolve) => { finishTurn = resolve; });
+      fs.writeFileSync(path.join(opts.cwd, 'draft.test.js'), 'export const covered = true;\n', 'utf8');
+      s.emit('text', { delta: 'done' });
+      s.emit('turn_end', { ok: true, resultText: '', costUsd: 0, usage: null, sessionId: 's_triage', error: null, denials: [] });
+    }),
+  });
+  const sse = sseCollector(ctx.url, { cookie: ctx.cookie });
+  const inbox = async () => (await ctx.owner('GET', '/api/needs-you')).json;
+  const worktree = (data, id) => data.unmerged_worktrees.find((w) => w.id === id);
+  // The inbox does not wait for git: a request gets the last known rows and starts the next check.
+  const inboxWith = async (id, matches) => {
+    for (let i = 0; i < 500; i++) {
+      const data = await inbox();
+      if (worktree(data, id) && matches(worktree(data, id))) return data;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    throw new Error(`${id} never got there`);
+  };
+
+  try {
+    await sse.ready;
+    assert.deepEqual((await inbox()).counts, { blocked: 0, review: 0, notices: 0 });
+
+    // A managed agent edits its own worktree without committing: nothing to review until the turn ends,
+    // and a claim it forgets to release must not hide the result afterwards.
+    await ctx.owner('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true, worktree: true });
+    ctx.hub.db.claim({ scope_key: 'draft', target: 'Draft', owner: 'builder', worktree: 'runner:builder' });
+    await ctx.owner('POST', '/api/messages', { channel: 'general', body: '@builder draft it' });
+    for (let i = 0; i < 750 && !finishTurn; i++) await new Promise((r) => setTimeout(r, 40)); // a new worktree takes some 25 git calls
+    assert.ok(finishTurn, 'the managed turn must have started');
+    const during = await inboxWith('runner-builder', (wt) => wt.dirty_count === 1);
+    assert.equal(worktree(during, 'runner-builder').in_progress, true);
+    assert.equal(during.counts.review, 0, 'a running agent has nothing ready to review');
+
+    finishTurn();
+    await sse.waitFor((e) => e.event === 'run_finished' && e.data?.agent === 'builder', 8000, 'run_finished');
+    const reported = sse.events.length;
+    assert.equal(worktree(await inbox(), 'runner-builder').dirty_count, 1, 'the last known rows stay while git looks again');
+    const after = await inboxWith('runner-builder', (wt) => wt.dirty_count === 2); // up to the last edit of the turn
+    await sse.waitFor((e) => e.event === 'attention_updated' && sse.events.indexOf(e) >= reported, 8000, 'attention_updated for the new rows');
+    const draft = worktree(after, 'runner-builder');
+    assert.equal(draft.in_progress, false);
+    assert.equal(draft.ahead, 0, 'uncommitted work is still finished work');
+    assert.deepEqual(after.counts, { blocked: 0, review: 1, notices: 0 });
+
+    // An agent outside the hub says it is done by releasing its claim.
+    ctx.hub.db.touchAgent('codex', 'online');
+    const made = await ctx.owner('POST', '/api/worktrees', { agent: 'codex', slug: 'parser', bootstrap: false });
+    const claimParser = () => ctx.api('POST', '/api/claims', { scope_key: 'parser', target: 'Parser', owner: 'codex', worktree: 'hub:codex-parser' });
+    assert.equal((await claimParser()).status, 200);
+    assert.equal(worktree(await inbox(), 'codex-parser'), undefined, 'an untouched worktree holds nothing to review');
+    fs.writeFileSync(path.join(made.json.worktree.path, 'parser.js'), 'export const p = 1;\n', 'utf8');
+    let checked = false;
+    const refreshing = ctx.owner('GET', '/api/needs-you?refresh=true').then((res) => { checked = true; return res.json; });
+    await inbox();
+    assert.equal(checked, false, 'only the refresh itself waits for git');
+    const refreshed = await refreshing;
+    assert.equal(worktree(refreshed, 'codex-parser')?.in_progress, true);
+    assert.equal((await ctx.owner('GET', '/api/worktrees/codex-parser/diff')).json.worktree.in_progress, true, 'the diff to review says so too');
+    assert.equal(refreshed.counts.review, 1);
+    fs.writeFileSync(path.join(made.json.worktree.path, 'lexer.js'), 'export const l = 1;\n', 'utf8');
+    await ctx.api('POST', '/api/claims/release', { scope_key: 'parser' });
+    const released = await inboxWith('codex-parser', (wt) => wt.dirty_count === 2);
+    assert.equal(worktree(released, 'codex-parser').in_progress, false);
+    assert.deepEqual(released.counts, { blocked: 0, review: 2, notices: 0 });
+
+    // A claim left behind by an agent that quit is not work in progress.
+    await claimParser();
+    assert.equal((await inbox()).counts.review, 1);
+    ctx.hub.db.touchAgent('codex', 'offline');
+    assert.equal((await inbox()).counts.review, 2);
+
+    // A proposal waiting on the owner is blocked work. One addressed to another agent is not.
+    ctx.hub.db.touchAgent('claude', 'online');
+    await ctx.api('POST', '/api/messages', { channel: 'general', sender: 'gemini', kind: 'proposal', subject: 'Drop the v1 schema', body: 'Needs sign-off', to: ['human'] });
+    await ctx.api('POST', '/api/messages', { channel: 'general', sender: 'gemini', kind: 'proposal', subject: 'Peer check', body: 'For claude', to: ['claude'] });
+    const proposed = await inbox();
+    assert.deepEqual(proposed.pending_proposals.map((p) => p.preview), ['Drop the v1 schema']);
+    assert.equal(proposed.pending_proposals[0].channel, 'general');
+    assert.deepEqual(proposed.counts, { blocked: 1, review: 2, notices: 0 });
+    assert.equal(proposed.total_count, 3);
+    await ctx.owner('POST', '/api/channels', { name: 'old-plan' });
+    await ctx.api('POST', '/api/messages', { channel: 'old-plan', sender: 'gemini', kind: 'proposal', subject: 'Stale', body: 'Never answered' });
+    assert.equal((await inbox()).counts.blocked, 2);
+    ctx.hub.db.updateChannel('old-plan', { archived: true });
+    assert.equal((await inbox()).counts.blocked, 1, 'an archived room no longer asks for a decision');
+
+    // A message to the owner waits until they have read that room. A receipt waits until it is given.
+    const say = (body) => ctx.api('POST', '/api/messages', { sender: 'gemini', to: ['human'], ...body });
+    const asked = (await say({ channel: 'general', body: '@human Postgres or SQLite?' })).json.message;
+    const receipt = (await say({ channel: 'work', body: '@human confirm the freeze', ack_required: true })).json.message;
+    await say({ channel: 'work', body: '@human build is green' });
+    const mentioned = await inbox();
+    assert.deepEqual(mentioned.unread_mentions.map((m) => [m.channel, m.sender, m.preview]), [
+      ['general', 'gemini', '@human Postgres or SQLite?'], ['work', 'gemini', '@human build is green'],
+    ]);
+    assert.deepEqual(mentioned.pending_acks.map((m) => m.seq), [receipt.seq], 'a receipt is listed once, not as a mention too');
+    assert.equal(mentioned.counts.blocked, 4);
+    await ctx.owner('POST', '/api/attention/read', { channel: 'general', seq: asked.seq });
+    const readGeneral = await inbox();
+    assert.deepEqual(readGeneral.unread_mentions.map((m) => m.channel), ['work'], 'reading one room leaves the others unread');
+    await ctx.owner('POST', '/api/attention/read', {});
+    const readAll = await inbox();
+    assert.deepEqual([readAll.unread_mentions.length, readAll.pending_acks.length, readAll.counts.blocked], [0, 1, 2]);
+    await ctx.owner('POST', `/api/messages/${receipt.seq}/reactions`, { agent: 'human', reaction: 'ack' });
+    assert.equal((await inbox()).counts.blocked, 1);
+
+    // A scope an agent marked as blocked is worth knowing about, but it is not a question to the owner.
+    await ctx.api('POST', '/api/claims', { scope_key: 'deploy', target: 'Deploy', owner: 'gemini' });
+    await ctx.api('POST', '/api/claims/release', { scope_key: 'deploy', status: 'blocked' });
+    const stuck = await inbox();
+    assert.deepEqual(stuck.blocked_claims.map((cl) => cl.scope_key), ['deploy']);
+    assert.deepEqual([stuck.counts.blocked, stuck.counts.notices], [1, 1]);
+
+    // Making or pruning worktrees does not make the inbox wait for git either.
+    const edit = (made, name) => fs.writeFileSync(path.join(made.json.worktree.path, name), 'export const e = 1;\n', 'utf8');
+    edit(made, 'ast.js');
+    const spare = await ctx.owner('POST', '/api/worktrees', { agent: 'codex', slug: 'spare', bootstrap: false });
+    assert.equal(worktree(await inbox(), 'codex-parser').dirty_count, 2, 'the last known rows stay after a new worktree');
+    edit(spare, 'try.js');
+    const both = (await ctx.owner('GET', '/api/needs-you?refresh=true')).json;
+    assert.deepEqual(['codex-parser', 'codex-spare'].map((id) => worktree(both, id)?.dirty_count), [3, 1]);
+    fs.rmSync(path.join(spare.json.worktree.path, 'try.js'));
+    edit(made, 'cst.js');
+    assert.deepEqual((await ctx.owner('POST', '/api/worktrees/prune', {})).json.pruned.map((wt) => wt.id), ['codex-spare']);
+    const pruned = await inbox();
+    assert.equal(worktree(pruned, 'codex-spare'), undefined, 'a pruned worktree leaves the list at once');
+    assert.equal(worktree(pruned, 'codex-parser').dirty_count, 3, 'and the other rows stay');
+
+    await ctx.owner('DELETE', '/api/worktrees/codex-parser?force=true');
+    assert.equal(worktree(await inbox(), 'codex-parser'), undefined, 'a removed worktree leaves the list at once');
+  } finally {
+    finishTurn?.();
+    sse.close();
+    await ctx.cleanup();
+    rmSafe(repoDir);
+  }
+});
+
+test('GET /api/needs-you holds every proposal nobody else can settle, and keeps a sealed answer sealed', async () => {
+  const pushed = [];
+  const ctx = await startHub({ webhookFetchImpl: async (_url, init) => { pushed.push(String(init.body)); return new Response('ok'); } });
+  const inbox = async () => (await ctx.owner('GET', '/api/needs-you')).json;
+  const proposals = async () => (await inbox()).pending_proposals.map((p) => p.preview).reverse();
+  const propose = (subject, to, body = 'Fine?') =>
+    ctx.api('POST', '/api/messages', { channel: 'general', sender: 'gemini', kind: 'proposal', subject, body, to });
+  try {
+    for (const agent of ['claude', 'codex']) ctx.hub.db.touchAgent(agent, 'online');
+    await ctx.owner('POST', '/api/tokens', { agent: 'codex' });
+    await ctx.owner('POST', '/api/runner/agents', { id: 'apibot', provider: 'openai-compat', model: 'm', baseUrl: 'http://127.0.0.1:9/v1', enabled: false });
+    const { raw_token } = (await ctx.owner('POST', '/api/invites', { handle: 'maya' })).json;
+    await fetch(`${ctx.url}/join?invite=${raw_token}`, { redirect: 'manual' });
+
+    await propose('claude can decide', ['claude']);
+    await propose('claude or codex', ['codex', 'claude']);
+    await propose('own token', ['codex']);
+    await propose('API agent', ['apibot']);
+    await propose('teammate', ['maya'], '@maya is this palette fine?');
+    await propose('nobody has this name', ['owner']);
+    await propose('owner', ['human']);
+    await propose('asks the owner by name', ['claude'], '@human please confirm the licence first');
+    const waiting = ['own token', 'API agent', 'teammate', 'nobody has this name', 'owner', 'asks the owner by name'];
+    assert.deepEqual(await proposals(), waiting);
+    assert.deepEqual((await inbox()).unread_mentions, [], 'a proposal is not listed as a mention too');
+
+    // A teammate decides nothing, so a proposal that names them is a mention.
+    const theirs = (await ctx.api('GET', '/api/attention', undefined, { Authorization: '', 'X-Invite-Token': raw_token })).json;
+    assert.equal(theirs.agent, 'maya');
+    assert.deepEqual(theirs.unread_mentions.map((m) => m.subject), ['teammate']);
+    assert.equal(theirs.count, theirs.proposals.length, 'and it still counts once');
+
+    await ctx.owner('PATCH', '/api/settings', { defaultHuman: 'alex' });
+    assert.deepEqual(await proposals(), waiting, 'proposals to @human stay after the owner took another name');
+    await ctx.owner('PATCH', '/api/settings', { defaultHuman: 'human' });
+
+    await ctx.owner('PUT', '/api/webhooks', { enabled: true, kind: 'generic', url: 'http://127.0.0.1:9/hook', events: ['mention'] });
+    await ctx.owner('POST', '/api/messages', { channel: 'work', body: '@claude @gemini Redis or SQLite?', blind_compare: true });
+    await ctx.api('POST', '/api/messages', { channel: 'work', sender: 'claude', body: '@human use Redis' });
+    assert.deepEqual((await inbox()).unread_mentions.map((m) => [m.sender, m.preview]), [['claude', 'Sealed answer']]);
+    for (let i = 0; i < 100 && !pushed.length; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.match(pushed.join(), /Sealed answer/);
+    assert.doesNotMatch(pushed.join(), /use Redis/, 'the notification keeps it sealed too');
+    await ctx.api('POST', '/api/messages', { channel: 'work', sender: 'gemini', body: 'SQLite' });
+    assert.deepEqual((await inbox()).unread_mentions.map((m) => m.preview), ['@human use Redis'], 'readable once every answer is in');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 5. Native GitHub Issues & PRs REST Routes (mock gh + worktree auto-bootstrap)
 // ---------------------------------------------------------------------------
@@ -885,6 +1173,7 @@ test('v3.4 GitHub Issues & PRs REST routes: list issues/PRs, PR feedback, issue 
     assert.equal(wtSingle.json.blind_round, null);
     assert.match(wtSingle.json.message.body, /@codex/);
     assert.match(wtSingle.json.message.body, /Fix auth token refresh race/);
+    assert.ok(wtSingle.json.message.body.includes(`Dev server port: \`${wtSingle.json.worktree.port}\``), 'the agent learns its port');
 
     // 5. POST /api/git/issues/8/worktree (blind: true with 2 agents -> opens sealed blind compare round!)
     const wtBlind = await ctx.owner('POST', '/api/git/issues/8/worktree', {

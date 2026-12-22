@@ -73,8 +73,11 @@ test('DB migration upgrades legacy v4202 database cleanly and enforces sub-threa
   db.createWorkspace({ id: 'acme', name: 'Acme' });
   assert.throws(() => db.updateChannel('auth-debug', { parent_channel: 'acme__general' }), /same session/);
 
-  // Rename propagates parent_channel pointers
+  // Rename propagates parent_channel pointers, and an agent removed from the room stays out
+  db.upsertAgent({ id: 'codex' });
+  db.removeAgent('codex', { channel: 'auth-debug' });
   const renamed = db.renameChannel('auth-debug', 'auth-triage');
+  assert.throws(() => db.assertAgentAllowed('codex', 'auth-triage'), /removed from #auth-triage/);
   assert.equal(renamed.kind, 'temp');
   assert.equal(renamed.parent_channel, 'general');
   assert.equal(db.getChannel('auth-step2').parent_channel, 'auth-triage');
@@ -501,7 +504,7 @@ test('UI rendering: nested sub-threads, Temp/Quiet drawers, Pull-Back banner, me
   assert.match(html, /data-subthreads-of="general" open/);
   assert.match(html, /channel-row is-temp is-subthread/);
   assert.match(html, /id="tempChannels"/);
-  assert.match(html, /id="quietChannels"/);
+  assert.match(html, /id="quietChannels"[\s\S]*data-open-tidy="1" data-owner-only="1"/, 'the owner can tidy up from the empty rooms');
   assert.match(html, /channel-merged-tag/);
   assert.doesNotMatch(html, /\sstyle=/i);
   assert.doesNotMatch(html, /\son[a-z]+=/i);

@@ -526,6 +526,10 @@ test('5: Managed CLI RunnerManager isolates sealed sibling replies, injects blin
   const codexGate = new Promise((r) => {
     releaseCodex = r;
   });
+  let codexStartedResolve;
+  const codexStarted = new Promise((r) => {
+    codexStartedResolve = r;
+  });
   let claudeFinishedResolve;
   const claudeFinished = new Promise((r) => {
     claudeFinishedResolve = r;
@@ -555,6 +559,7 @@ test('5: Managed CLI RunnerManager isolates sealed sibling replies, injects blin
       }
       if (id === 'codex') {
         if (turnsPerAgent.get(id) === 1) {
+          codexStartedResolve();
           await codexGate;
         }
         const text = 'MANAGED_CODEX_SECRET_8822: independent answer from codex.';
@@ -607,8 +612,10 @@ test('5: Managed CLI RunnerManager isolates sealed sibling replies, injects blin
     assert.equal(promptRes.status, 201);
     const roundId = promptRes.json.message.meta.blind_round.id;
 
-    // Wait for @claude's turn to complete and submit its sealed reply while @codex is still running
+    // Wait for @claude's turn to complete and submit its sealed reply while @codex is still running.
+    // Either one can start first, so wait for @codex too.
     await claudeFinished;
+    await codexStarted;
     await ownerSse.waitFor(
       (e) => e.event === 'blind_round_updated' && e.data?.round?.id === roundId && e.data?.round?.submitted?.includes('claude'),
     );

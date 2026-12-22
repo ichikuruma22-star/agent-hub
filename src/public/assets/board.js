@@ -1,10 +1,11 @@
-// Command Board: at-a-glance mission control across agents, approvals, scopes, handoffs, usage, and jobs.
+// Board: agents, approvals, scopes, handoffs, usage and background jobs on one page.
 import { iconSvg } from './icons.js';
 import { escHtml } from './markdown.js';
 import {
   agentBadges, agentHueClass, avatar, formatRelativeTime, formatTime,
-  messageAcknowledgements, presence, reachBadgeInfo, renderHandoffCard, statusText,
+  messageAcknowledgements, plural, presence, renderHandoffCard, statusBadge,
 } from './views.js';
+import { agentContext } from './mentions.js';
 import { isActiveClaim } from './ux.js';
 
 const STATUS_RANK = {
@@ -13,19 +14,19 @@ const STATUS_RANK = {
 };
 const JOB_STATUS_CLS = { running: 'st-active', scheduled: 'sev-info', failed: 'sev-high', crashed: 'sev-high', interrupted: 'sev-medium' };
 const JOB_FORM_INPUTS = [
-  ['name', 'Job name', 'field-input compact', 'required maxlength="80" placeholder="Job name (e.g. Test Watcher)"'],
-  ['command', 'Command', 'field-input compact mono-input', 'required maxlength="260" placeholder="Command (e.g. node, npm)"'],
-  ['args', 'Arguments', 'field-input compact mono-input', 'maxlength="500" placeholder="Args (space-separated, optional)"'],
-  ['cwd', 'Working folder', 'field-input compact mono-input', 'maxlength="500" placeholder="Working folder (defaults to Hub folder)"'],
+  ['name', 'Job name', 'field-input compact', 'required maxlength="80" placeholder="Name, such as Test watcher"'],
+  ['command', 'Command', 'field-input compact mono-input', 'required maxlength="260" placeholder="Command, such as npm"'],
+  ['args', 'Arguments', 'field-input compact mono-input', 'maxlength="500" placeholder="Arguments (optional)"'],
+  ['cwd', 'Working folder', 'field-input compact mono-input', 'maxlength="500" placeholder="Folder (optional)"'],
 ];
 
-const agentStatus = (agent, managed, liveRun) =>
-  liveRun ? (liveRun.status === 'running' ? 'working' : liveRun.status) : presence(agent, managed);
 const fmtUsdVal = (v) => { const n = Number(v || 0); return n >= 0.0001 ? `$${n.toFixed(n < 0.01 ? 4 : 2)}` : '$0.00'; };
 const fmtTokCompact = (n) => {
   const v = Number(n || 0);
   return v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 1_000 ? `${(v / 1_000).toFixed(1)}k` : String(Math.round(v));
 };
+const RESTART_WORDS = { 'on-failure': 'restarts if it fails', always: 'always restarts', never: 'does not restart' };
+const everyText = (sec) => (sec % 3600 === 0 ? `${sec / 3600}h` : sec % 60 === 0 ? `${sec / 60}m` : `${sec}s`);
 const btn = (cls, attrs, label) => `<button type="button" class="${cls}" ${attrs}>${label}</button>`;
 const jumpBtn = (seq, ch, label, cls = 'btn-secondary btn-xs') =>
   btn(cls, `data-board-jump-msg="${Number(seq)}" data-board-ch="${escHtml(ch)}"`, label);
@@ -51,7 +52,7 @@ export function buildBoardModel({
       const pendingApproval = approvals.find((ap) => ap.agent_id === a.id && ap.status === 'pending') || null;
       return {
         agent: a, reach: reachById.get(a.id), managed: m, run, pendingApproval,
-        status: pendingApproval ? 'awaiting_approval' : agentStatus(a, m, run),
+        status: presence(a, m, null, null, pendingApproval ? { status: 'awaiting_approval' } : run),
         step: run?.activity?.findLast?.((x) => x.status === 'running') || null,
         claimCount: activeClaimCounts.get(a.id) || 0,
       };
@@ -81,20 +82,19 @@ export function buildBoardModel({
   };
 }
 
-/** Render the Cost & Usage Dashboard panel for Command Board (strict CSP, native <progress>). */
+/** Spend and tokens of the last days, folded to one line until opened (strict CSP, native <progress>). */
 export function renderUsagePanel(usage, { paused = false } = {}) {
   if (!usage?.totals) return '';
   const t = usage.totals;
   const days = Number(usage.days || 7);
   const agents = (usage.by_agent || []).filter((a) => a.daily_budget_usd > 0 || a.spent_usd > 0 || a.runs > 0);
-  const hasActivity = Number(t.runs || 0) > 0 || Number(t.spent_usd || 0) > 0 || agents.length > 0;
   const totalIn = Number(t.input_tokens || 0);
   const totalOut = Number(t.output_tokens || 0);
 
   const kpisHtml = `<div class="usage-kpis">${[
-    ['Today', fmtUsdVal(t.today_usd), `${t.today_runs} runs`],
-    [`Last ${days} days`, fmtUsdVal(t.spent_usd), `${t.runs} runs`],
-    [`Tokens (${days}d)`, fmtTokCompact(totalIn + totalOut), `${fmtTokCompact(totalIn)} in · ${fmtTokCompact(totalOut)} out`],
+    ['Today', fmtUsdVal(t.today_usd), plural(t.today_runs, 'run')],
+    [`Last ${days} days`, fmtUsdVal(t.spent_usd), plural(t.runs, 'run')],
+    ['Tokens', fmtTokCompact(totalIn + totalOut), `${fmtTokCompact(totalIn)} in · ${fmtTokCompact(totalOut)} out`],
   ].map(([lbl, val, sub]) => `<div class="usage-kpi"><span class="mono-meta">${lbl}</span><strong>${escHtml(val)}</strong><span class="mono-meta">${escHtml(sub)}</span></div>`).join('')}</div>`;
 
   const agentRows = agents.length
@@ -110,32 +110,24 @@ export function renderUsagePanel(usage, { paused = false } = {}) {
             ${a.exceeded ? '<span class="tag-pill sev-high">Cap hit</span>' : ''}
             <span class="mono-meta">${escHtml(capText)}</span>
           </div>
-          ${cap > 0 ? `<progress class="usage-meter ${meterCls}" value="${pct}" max="100" aria-label="Daily spend for @${escHtml(a.agent_id)} across all workspaces"></progress>` : ''}
-          <div class="usage-agent-meta mono-meta">${a.runs} ${a.runs === 1 ? 'run' : 'runs'}${totalTok > 0 ? ` · ${fmtTokCompact(totalTok)} tokens` : ''}</div>
+          ${cap > 0 ? `<progress class="usage-meter ${meterCls}" value="${pct}" max="100" aria-label="Spent today by @${escHtml(a.agent_id)}, all sessions"></progress>` : ''}
+          <div class="usage-agent-meta mono-meta">${plural(a.runs, 'run')}${totalTok > 0 ? ` · ${fmtTokCompact(totalTok)} tokens` : ''}</div>
         </div>`;
       }).join('')
-    : '<p class="mono-meta">No managed agent spend recorded in this window yet.</p>';
+    : `<p class="mono-meta">Nothing spent in the last ${days} days.</p>`;
+  const daily = (usage.daily || []).some((d) => d.runs > 0 || d.spent_usd > 0) ? usage.daily : [];
+  const daysHtml = daily.length
+    ? `<div class="usage-days">${daily.map((d) =>
+        `<div class="usage-day"><span class="mono-meta">${escHtml(String(d.date || '').slice(5))}</span><strong>${escHtml(fmtUsdVal(d.spent_usd))}</strong><span class="mono-meta">${plural(d.runs, 'run')}</span></div>`).join('')}</div>`
+    : '';
 
-  if (!hasActivity) {
-    return `<details class="board-disclosure board-usage-collapsed" aria-label="Cost and usage dashboard">
-      <summary class="board-disclosure-head">
-        <span class="board-disclosure-title">Cost &amp; Usage (${days}d)</span>
-        <span class="mono-meta">${paused ? 'Paused · ' : ''}${escHtml(fmtUsdVal(t.spent_usd))} · ${Number(t.runs || 0)} runs</span>
-      </summary>
-      <div class="board-disclosure-body">${kpisHtml}<div class="usage-agents">${agentRows}</div></div>
-    </details>`;
-  }
-
-  const dayPills = (usage.daily || []).map((d) =>
-    `<div class="usage-day-pill${d.runs > 0 || d.spent_usd > 0 ? ' has-activity' : ''}">` +
-    `<span class="usage-day-date">${escHtml(String(d.date || '').slice(5))}</span>` +
-    `<strong class="usage-day-val">${escHtml(fmtUsdVal(d.spent_usd))}</strong>` +
-    `<span class="mono-meta">${d.runs}r</span></div>`,
-  ).join('');
-  return `<section class="board-section board-usage" aria-label="Cost and usage dashboard">
-    <div class="board-section-head"><h3>Cost &amp; Usage (${days}d)</h3><span class="mono-meta">${paused ? 'Runners paused · ' : ''}All workspaces · UTC</span></div>
-    ${kpisHtml}<div class="usage-agents">${agentRows}</div>${dayPills ? `<div class="usage-days">${dayPills}</div>` : ''}
-  </section>`;
+  return `<details class="board-disclosure board-usage-collapsed" aria-label="Cost and usage">
+    <summary class="board-disclosure-head">
+      <span class="board-disclosure-title">Cost &amp; Usage (${days}d)</span>
+      <span class="mono-meta">${paused ? 'Agents paused · ' : ''}${escHtml(fmtUsdVal(t.spent_usd))} · ${plural(t.runs, 'run')}</span>
+    </summary>
+    <div class="board-disclosure-body">${kpisHtml}<div class="usage-agents">${agentRows}</div>${daysHtml}<p class="mono-meta">All sessions. Days end at midnight UTC.</p></div>
+  </details>`;
 }
 
 /** Render low-disk health warnings from GET /api/runner/system (hidden when healthy). */
@@ -144,18 +136,18 @@ export function renderDiskAlert(system) {
   if (!warnings.length) return '';
   const critical = system.status === 'critical' || warnings.some((w) => w.level === 'critical');
   return `<section class="board-disk-alert ${critical ? 'is-critical' : 'is-warn'}" role="status" aria-label="Disk space warning">
-    <div class="board-disk-head">${iconSvg('alert')} <strong>${critical ? 'Critical disk space' : 'Low disk space warning'}</strong></div>
+    <div class="board-disk-head">${iconSvg('alert')} <strong>${critical ? 'Critical disk space' : 'Low disk space'}</strong></div>
     <ul>${warnings.map((w) => `<li>${escHtml(w.message || '')}</li>`).join('')}</ul>
   </section>`;
 }
 
-/** Render the supervised background jobs & watchers panel for Command Board (strict CSP). */
+/** Render the background jobs panel of the Board (strict CSP). */
 export function renderJobsPanel(jobs = [], { showForm = false, selectedJobId = null, selectedJobLogs = null } = {}) {
   const list = Array.isArray(jobs) ? jobs : [];
   if (!list.length && !showForm) {
-    return `<section class="board-section board-jobs-compact" aria-label="Supervised background jobs">
-      <span class="board-disclosure-title">Background Jobs</span><span class="mono-meta">0 active</span>
-      ${btn('btn-secondary btn-xs', 'data-board-toggle-job-form="1"', '+ New Job')}
+    return `<section class="board-section board-jobs-compact" aria-label="Background jobs">
+      <span class="board-disclosure-title">Background Jobs</span><span class="mono-meta">Commands Agent Hub keeps running or repeats, such as a test watcher</span>
+      ${btn('btn-secondary btn-xs', 'data-owner-only="1" data-board-toggle-job-form="1"', '+ New Job')}
     </section>`;
   }
   const runningCount = list.filter((j) => j.status === 'running' || j.status === 'scheduled').length;
@@ -163,18 +155,17 @@ export function renderJobsPanel(jobs = [], { showForm = false, selectedJobId = n
     ? `<form id="boardJobForm" class="board-job-form">
         <div class="board-job-grid">
           ${JOB_FORM_INPUTS.map(([n, lbl, cls, attrs]) => `<input name="${n}" aria-label="${lbl}" class="${cls}" type="text" ${attrs} />`).join('')}
-          <select name="restart_policy" class="field-select compact" aria-label="Restart policy">
-            <option value="on-failure">Restart on failure</option>
+          <select name="restart_policy" class="field-select compact" aria-label="When it stops">
+            <option value="on-failure">Restart if it fails</option>
             <option value="always">Always restart</option>
-            <option value="never">Never restart</option>
+            <option value="never">Do not restart</option>
           </select>
-          <input name="interval_sec" aria-label="Interval in seconds" class="field-input compact mono-input"
-            type="number" min="0" max="86400" value="0" placeholder="Interval sec (0 = daemon)"
-            title="0 for continuous daemon, or seconds between runs" />
+          <input name="interval_sec" aria-label="Repeat every, in seconds" class="field-input compact mono-input"
+            type="number" min="1" max="86400" placeholder="Repeat every … seconds (optional)" />
         </div>
         <div class="board-job-form-foot">
-          <label class="check-row"><input name="auto_start" type="checkbox" /><span>Auto-start on Hub boot</span></label>
-          <label class="check-row"><input name="start" type="checkbox" checked /><span>Start immediately</span></label>
+          <label class="check-row"><input name="auto_start" type="checkbox" /><span>Start with Agent Hub</span></label>
+          <label class="check-row"><input name="start" type="checkbox" checked /><span>Start now</span></label>
           <span class="flex-1"></span>
           ${btn('btn-secondary btn-xs', 'data-board-toggle-job-form="0"', 'Cancel')}
           <button type="submit" class="btn-primary btn-xs">Create Job</button>
@@ -187,23 +178,23 @@ export function renderJobsPanel(jobs = [], { showForm = false, selectedJobId = n
         const active = j.status === 'running' || j.status === 'scheduled';
         const id = escHtml(j.id);
         const meta = [
-          j.interval_sec > 0 ? `every ${j.interval_sec}s` : `policy: ${j.restart_policy}`,
+          j.interval_sec > 0 ? `every ${everyText(j.interval_sec)}` : RESTART_WORDS[j.restart_policy] || j.restart_policy,
           j.pid ? `pid ${j.pid}` : '', j.last_exit_code != null ? `exit ${j.last_exit_code}` : '',
-          j.restart_count > 0 ? `${j.restart_count} ${j.interval_sec > 0 ? 'runs' : 'restarts'}` : '', j.auto_start ? 'auto-start' : '',
+          j.restart_count > 0 ? `${j.restart_count} ${j.interval_sec > 0 ? 'runs' : 'restarts'}` : '', j.auto_start ? 'starts with Agent Hub' : '',
         ].filter(Boolean).join(' · ');
         const logsOpen = selectedJobId === j.id;
         const logsBlock = logsOpen
           ? `<div class="job-logs-box">${selectedJobLogs?.length
               ? `<pre class="job-logs-pre">${selectedJobLogs.map((l) =>
                   `<span class="job-log-line is-${escHtml(l.stream || 'stdout')}">${escHtml(`[${formatTime(l.at)}] ${l.text}`)}</span>`).join('\n')}</pre>`
-              : '<p class="mono-meta">No output captured yet.</p>'}</div>`
+              : '<p class="mono-meta">No output yet.</p>'}</div>`
           : '';
         return `<article class="board-job-row" data-job-id="${id}">
           <div class="board-job-main">
             <div class="board-job-head"><strong>${escHtml(j.name)}</strong><span class="tag-pill ${JOB_STATUS_CLS[j.status] || ''}">${escHtml(j.status)}</span><span class="mono-meta">${escHtml(meta)}</span></div>
             <code class="board-job-cmd">${escHtml([j.command, ...(j.args || [])].join(' ').slice(0, 180))}</code>${logsBlock}
           </div>
-          <div class="board-job-actions">
+          <div class="board-job-actions" data-owner-only="1">
             ${active
               ? btn('btn-danger btn-xs', `data-job-action="stop" data-job-id="${id}"`, 'Stop') +
                 btn('btn-secondary btn-xs', `data-job-action="restart" data-job-id="${id}"`, 'Restart')
@@ -213,14 +204,14 @@ export function renderJobsPanel(jobs = [], { showForm = false, selectedJobId = n
           </div>
         </article>`;
       }).join('')
-    : '<p class="mono-meta">No supervised background jobs configured yet. Add watchers, test runners, or periodic scripts managed directly by Agent Hub.</p>';
+    : '<p class="mono-meta">No jobs yet. A job is a command Agent Hub keeps running or repeats, such as a test watcher.</p>';
 
-  return `<section class="board-section board-jobs" aria-label="Supervised background jobs">
+  return `<section class="board-section board-jobs" aria-label="Background jobs">
     <div class="board-section-head">
-      <h3>Background Jobs &amp; Watchers</h3>
+      <h3>Background Jobs</h3>
       <div class="board-jobs-head-right">
-        <span class="mono-meta">${runningCount} active · ${list.length} total</span>
-        ${btn('btn-secondary btn-xs', `data-board-toggle-job-form="${showForm ? '0' : '1'}"`, showForm ? 'Close' : '+ New Job')}
+        <span class="mono-meta">${runningCount} of ${list.length} running</span>
+        ${btn('btn-secondary btn-xs', `data-owner-only="1" data-board-toggle-job-form="${showForm ? '0' : '1'}"`, showForm ? 'Close' : '+ New Job')}
       </div>
     </div>
     ${formHtml}<div class="board-jobs-list">${rowsHtml}</div>
@@ -236,33 +227,30 @@ const capColumnItems = (items, emptyHtml, limit = 4) => {
 
 export function renderBoardView(model, {
   defaultHuman = 'human', channelLabel = (name) => name, runnersEnabled = false, paused = false,
-  usage = null, system = null, jobs = null, showJobForm = false, selectedJobId = null, selectedJobLogs = null,
+  usage = null, system = null, jobs = null, showJobForm = false, selectedJobId = null, selectedJobLogs = null, owner = true,
 } = {}) {
-  const needsCount = model.pendingApprovals.length + model.recovery.length + model.humanMentions.length;
-
   const renderTile = ({ agent: a, managed: m, run, status, step, pendingApproval, claimCount, reach }) => {
     const c = m?.config;
     const id = escHtml(a.id);
-    const badge = !run && ['idle', 'online', 'listening'].includes(status) ? reachBadgeInfo(reach) : null;
-    const statusLabel = badge?.label || statusText(status);
-    const sub = c ? [c.provider, c.model || 'default', c.effort].filter(Boolean).join(' · ') : [a.client, a.model].filter(Boolean).join(' · ') || 'connected agent';
+    const badge = statusBadge(a, status, { reach });
+    const sub = c || a.metadata?.teammate ? agentContext({ ...a, focus: '' }) : [a.client, a.model].filter(Boolean).join(' · ');
     const activityLine = pendingApproval ? `Needs approval: ${pendingApproval.tool_name}`
-      : step ? `${step.name}${step.summary ? ` — ${step.summary}` : ''}`
+      : step ? `${step.name}${step.summary ? `: ${step.summary}` : ''}`
       : run?.text ? 'Writing a reply…'
       : status === 'model_unavailable' ? 'Last run failed. Choose another model in Agents and retry.'
-      : a.focus || a.role || (reach?.inbox_only ? 'Checks messages when connected' : '');
-    const primaryBtn = pendingApproval ? btn('btn-primary btn-xs', `data-board-jump-approval="${escHtml(pendingApproval.id)}"`, `${iconSvg('shield')} Review`)
-      : run ? btn('btn-danger btn-xs', `data-kitchen-stop="${id}"`, `${iconSvg('stop')} Stop`)
+      : a.focus || '';
+    const primaryBtn = pendingApproval ? btn('btn-primary btn-xs', `data-owner-only="1" data-board-jump-approval="${escHtml(pendingApproval.id)}"`, `${iconSvg('shield')} Review`)
+      : run ? btn('btn-danger btn-xs', `data-owner-only="1" data-kitchen-stop="${id}"`, `${iconSvg('stop')} Stop`)
       : btn('btn-secondary btn-xs', `data-board-ping="${id}" aria-label="Mention @${id}"`, '@');
     return `<article class="board-agent-tile ${agentHueClass(a.id)} ${status === 'awaiting_approval' ? 'needs-approval' : ''} ${status === 'offline' ? 'is-offline' : ''}" data-board-agent="${id}">
       <div class="board-tile-head">
         ${avatar(a, c, status, defaultHuman)}
         <div class="board-tile-id"><strong title="@${id}">@${id}</strong><span class="mono-meta">${escHtml([a.display_name !== a.id && a.display_name, sub].filter(Boolean).join(' · '))}</span></div>
-        <span class="presence-pill presence-${escHtml(badge?.cls || status)}" title="${escHtml(badge?.tip || statusLabel)}"><span class="p-dot" aria-hidden="true"></span><span>${escHtml(statusLabel)}</span></span>
+        <span class="presence-pill presence-${escHtml(badge.cls)}" title="${escHtml(badge.tip)}"><span class="p-dot" aria-hidden="true"></span><span>${escHtml(badge.label)}</span></span>
       </div>
-      <p class="board-tile-focus" title="${escHtml(activityLine)}">${escHtml(activityLine.slice(0, 120))}</p>
+      ${activityLine ? `<p class="board-tile-focus" title="${escHtml(activityLine)}">${escHtml(activityLine.slice(0, 120))}</p>` : ''}
       <div class="board-tile-actions">
-        ${agentBadges(a, c, defaultHuman)}
+        ${c?.provider === 'openai-compat' ? agentBadges(a, c, defaultHuman) : ''}
         ${claimCount ? `<span class="tag-pill st-active">${claimCount} ${claimCount === 1 ? 'scope' : 'scopes'}</span>` : ''}
         <span class="flex-1"></span>
         ${primaryBtn}${btn('btn-secondary btn-xs', `data-inspect-agent="${id}"`, `${iconSvg('sliders')} Inspect`)}
@@ -274,7 +262,7 @@ export function renderBoardView(model, {
   const offlineTeam = model.team.filter((t) => t.status === 'offline' || t.status === 'disabled');
   const activeTeamHtml = activeTeam.length
     ? `<div class="board-team-grid">${activeTeam.map(renderTile).join('')}</div>`
-    : '<p class="mono-meta">No agents currently online.</p>';
+    : '<p class="mono-meta">No agents online.</p>';
   const offlineTeamHtml = offlineTeam.length
     ? `<details class="board-disclosure board-offline-fold">
         <summary class="board-disclosure-head">
@@ -286,7 +274,7 @@ export function renderBoardView(model, {
     : '';
   const teamTiles = model.team.length
     ? `${activeTeamHtml}${offlineTeamHtml}`
-    : '<div class="empty-state compact"><h3>No active runners yet</h3><p>Add a managed agent or connect Claude Code, Codex, or Antigravity over MCP.</p></div>';
+    : '<div class="empty-state compact"><h3>No agents yet</h3><p>Add an AI, or connect an app such as Claude Code or Codex.</p></div>';
 
   const needsItems = [
     ...model.pendingApprovals.map((ap) => boardCard({
@@ -294,12 +282,13 @@ export function renderBoardView(model, {
       head: `<span class="tag-pill sev-medium">${iconSvg('shield')} Approval</span><span class="mono-meta">@${escHtml(ap.agent_id)}</span>`,
       title: `${escHtml(ap.tool_name)}${ap.summary ? `: ${escHtml(ap.summary.slice(0, 90))}` : ''}`,
       footLeft: `<span class="mono-meta">${escHtml(formatRelativeTime(ap.created_at))}</span>`,
-      footRight: btn('btn-primary btn-xs', `data-board-jump-approval="${escHtml(ap.id)}"`, 'Review'),
+      footRight: btn('btn-primary btn-xs', `data-owner-only="1" data-board-jump-approval="${escHtml(ap.id)}"`, 'Review'),
     })),
     ...model.recovery.map((r) => boardCard({
       cls: 'board-card-amber',
-      head: `<span class="tag-pill sev-medium">Interrupted</span><span class="mono-meta">@${escHtml(r.agent_id)} · #${escHtml(channelLabel(r.channel))}</span>`,
-      title: r.status === 'not_started' ? 'Queued request never started' : 'Run stopped mid-flight on restart',
+      head: `<span class="tag-pill sev-medium">Unfinished</span><span class="mono-meta">@${escHtml(r.agent_id)} · #${escHtml(channelLabel(r.channel))}</span>`,
+      title: r.status === 'not_started' ? 'This request never started' : 'This run stopped before it finished',
+      sub: r.error ? `<p class="board-card-sub">${escHtml(r.error.slice(0, 110))}</p>` : '',
       footLeft: r.trigger_seq ? jumpBtn(r.trigger_seq, r.channel, `#${Number(r.trigger_seq)}`, 'tag-pill clickable') : '<span></span>',
       footRight: btn('btn-secondary btn-xs', `data-board-go-chat="${escHtml(r.channel)}"`, 'Open room'),
     })),
@@ -308,18 +297,19 @@ export function renderBoardView(model, {
       head: `<span class="tag-pill">@${escHtml(m.sender)}</span><span class="mono-meta">#${escHtml(channelLabel(m.channel))} · #${Number(m.seq)}</span>`,
       title: escHtml((m.subject || m.body || '').slice(0, 120)),
       footLeft: `<span class="mono-meta">${escHtml(formatRelativeTime(m.created_at))}</span>`,
-      footRight: `<div class="board-card-btns">${btn('btn-secondary btn-xs', `data-board-ack="${Number(m.seq)}" aria-label="Acknowledge message #${Number(m.seq)}"`, 'Ack')}${jumpBtn(m.seq, m.channel, 'Jump')}</div>`,
+      footRight: `<div class="board-card-btns">${btn('btn-secondary btn-xs', `data-board-ack="${Number(m.seq)}" aria-label="Acknowledge message #${Number(m.seq)}"`, 'Ack')}${jumpBtn(m.seq, m.channel, 'Open')}</div>`,
     })),
   ];
 
   const activeItems = model.activeWork.map((cl) => {
-    const meta = [`@${cl.owner}`, cl.project || cl.contest || 'general', cl.expires_at ? `until ${formatTime(cl.expires_at)}` : ''].filter(Boolean).join(' · ');
+    const project = cl.project || cl.contest || '';
+    const meta = [`@${cl.owner}`, project !== 'general' && project, cl.expires_at ? `until ${formatTime(cl.expires_at)}` : ''].filter(Boolean).join(' · ');
     const ek = escHtml(cl.scope_key);
     return boardCard({
       cls: agentHueClass(cl.owner), head: `<span class="mono-meta">${escHtml(meta)}</span>`, title: escHtml(cl.target),
       sub: cl.summary ? `<p class="board-card-sub">${escHtml(cl.summary.slice(0, 110))}</p>` : '',
       footLeft: `<span class="mono-meta">${escHtml(formatRelativeTime(cl.updated_at))}</span>`,
-      footRight: `<div class="board-card-btns">${btn('btn-secondary btn-xs', `data-board-claim-status="done" data-key="${ek}"`, 'Done')}${btn('btn-secondary btn-xs', `data-board-claim-status="blocked" data-key="${ek}"`, 'Blocked')}</div>`,
+      footRight: owner || cl.owner === model.viewer ? `<div class="board-card-btns">${btn('btn-secondary btn-xs', `data-board-claim-status="done" data-key="${ek}"`, 'Mark done')}${btn('btn-secondary btn-xs', `data-board-claim-status="blocked" data-key="${ek}"`, 'Mark blocked')}</div>` : '',
     });
   });
 
@@ -359,38 +349,36 @@ export function renderBoardView(model, {
   });
 
   const columns = [
-    ['Requests', `<span class="nav-badge ${needsCount ? '' : 'hidden'}">${needsCount}</span>`, needsItems, 'No mentions, approvals or interrupted runs.'],
-    ['Active Work', `<span class="mono-meta">${activeItems.length}</span>`, activeItems, 'No active scope claims.'],
-    ['Open Handoffs', `<span class="mono-meta">${handoffItems.length}</span>`, handoffItems, 'No open handoffs.'],
-    ['Recently Completed', `<span class="mono-meta">${doneItems.length}</span>`, doneItems, 'No recent completions.'],
+    ['Requests', needsItems, 'No mentions, approvals or interrupted runs.'],
+    ['Active Work', activeItems, 'No active scopes.'],
+    ['Open Handoffs', handoffItems, 'No open handoffs.'],
+    ['Recently Completed', doneItems, 'Nothing finished yet.'],
   ];
   const pinnedHtml = model.pinnedMessages.map((m) =>
     jumpBtn(m.seq, m.channel, `${iconSvg('pin')} <strong>#${Number(m.seq)}</strong> <span>${escHtml((m.subject || m.body || '').slice(0, 72))}</span>`, 'board-pin-chip'),
   ).join('');
 
   const pauseToggleBtn = !runnersEnabled ? ''
-    : paused ? btn('btn-primary btn-xs', 'data-board-resume="1"', `${iconSvg('zap')} Resume all`)
-    : btn('btn-secondary btn-xs', 'data-board-pause="1" title="Pause all managed runners (keeps queues intact)"', `${iconSvg('stop')} Pause all`);
-  const summaryMeta = `${needsCount} ${needsCount === 1 ? 'request' : 'requests'} · ${handoffItems.length} open ${handoffItems.length === 1 ? 'handoff' : 'handoffs'}`;
-  const teamMeta = `${activeTeam.length} shown${offlineTeam.length ? ` · ${offlineTeam.length} offline or disabled` : ''}`;
+    : paused ? btn('btn-primary btn-xs', 'data-owner-only="1" data-board-resume="1"', `${iconSvg('zap')} Resume all`)
+    : btn('btn-secondary btn-xs', 'data-owner-only="1" data-board-pause="1" title="Pause every agent that runs in Agent Hub. Queued work stays queued."', `${iconSvg('stop')} Pause all`);
 
   return `${renderDiskAlert(system)}
     <div class="board-toolbar">
-      <div class="board-toolbar-copy">${paused ? '<span class="tag-pill sev-medium">Runners paused</span> ' : ''}<span class="mono-meta">${summaryMeta}</span></div>
+      <div class="board-toolbar-copy">${paused ? '<span class="tag-pill sev-medium">Agents paused</span>' : ''}</div>
       <div class="board-toolbar-actions">
         ${pauseToggleBtn}
-        ${runnersEnabled ? btn('btn-secondary btn-xs', 'data-open-agents="1"', `${iconSvg('plus')} Add Runner`) : ''}
+        ${runnersEnabled ? btn('btn-secondary btn-xs', 'data-owner-only="1" data-open-agents="1"', `${iconSvg('plus')} Add AI`) : ''}
         ${btn('btn-secondary btn-xs', 'data-board-action="claim"', `${iconSvg('lock')} Claim Scope`)}
         ${btn('btn-secondary btn-xs', 'data-board-action="memory"', 'Memory')}
         ${btn('btn-secondary btn-xs', 'data-board-action="refresh"', `${iconSvg('refresh')} Refresh`)}
       </div>
     </div>
     <section class="board-columns" aria-label="Coordination board">${columns
-      .map(([t, c, items, empty]) => `<div class="board-col"><div class="board-col-head"><h4>${t}</h4>${c}</div><div class="board-col-body">${capColumnItems(items, `<p class="board-col-empty">${empty}</p>`, 4)}</div></div>`)
+      .map(([t, items, empty]) => `<div class="board-col"><div class="board-col-head"><h4>${t}</h4><span class="mono-meta">${items.length}</span></div><div class="board-col-body">${capColumnItems(items, `<p class="board-col-empty">${empty}</p>`, 4)}</div></div>`)
       .join('')}</section>
     ${model.pinnedMessages.length ? `<section class="board-pins" aria-label="Pinned decisions"><span class="board-pins-label">Pinned</span><div class="board-pins-list">${pinnedHtml}</div></section>` : ''}
-    <section class="board-section" aria-label="Team pulse">
-      <div class="board-section-head"><h3>Agents</h3><span class="mono-meta">${teamMeta}</span></div>
+    <section class="board-section" aria-label="Agents">
+      <div class="board-section-head"><h3>Agents</h3><span class="mono-meta">${activeTeam.length}</span></div>
       ${teamTiles}
     </section>
     ${runnersEnabled && usage ? renderUsagePanel(usage, { paused }) : ''}

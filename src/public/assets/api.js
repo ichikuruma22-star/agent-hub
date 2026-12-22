@@ -6,9 +6,17 @@ export function setUnauthorizedHandler(fn) {
   onUnauthorizedCb = fn;
 }
 
+const toastHome = () => document.activeElement?.closest('dialog[open]') || [...document.querySelectorAll('dialog[open]')].at(-1) || document.body;
+
 export function showToast(message, variant = 'info', durationMs = 3400) {
   const region = document.getElementById('toastRegion');
   if (!region) return;
+  // An open dialog covers the rest of the page, so messages move into it until it closes.
+  const home = toastHome();
+  if (home !== region.parentElement) {
+    home.append(region);
+    home.addEventListener('close', () => toastHome().append(region), { once: true });
+  }
   const el = document.createElement('div');
   el.className = `toast toast-${variant}`;
   el.textContent = message;
@@ -89,7 +97,7 @@ export const dropRelay = (id) => post(`/api/relays/${enc(id)}/drop`);
 export const resumeHopCeiling = ({ channel, seq, agent } = {}) =>
   post('/api/runners/resume-hop', { channel: String(channel || 'general'), seq: Number(seq), agent: String(agent || '') });
 export const getNeedsYou = (opts = {}) =>
-  get('/api/needs-you', { workspace_id: opts.workspace_id, channel: opts.channel, include_usage_windows: opts.include_usage_windows || undefined });
+  get('/api/needs-you', { workspace_id: opts.workspace_id, channel: opts.channel, refresh: opts.refresh || undefined });
 
 // GitHub Issues / PRs & worktrees
 const GH_LIST_KEYS = ['workspace', 'channel', 'repo', 'state', 'limit'];

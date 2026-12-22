@@ -81,6 +81,8 @@ async function startMockCdpServer() {
     clicks: [],
     typed: [],
     keys: [],
+    loads: 0,
+    up: false,
     sockets: new Set(),
   };
 
@@ -102,13 +104,26 @@ async function startMockCdpServer() {
       return sendJson(socket, { id, result: {} });
     }
 
-    if (method === 'Page.navigate') {
-      state.url = params.url;
+    if (method === 'Page.navigate' || method === 'Page.reload') {
+      const reload = method === 'Page.reload';
+      // Like Chromium, load nothing for an address with a # on the page that is already open
+      const moves = !reload && params.url.includes('#') && params.url.split('#')[0] === state.url.split('#')[0];
+      if (!reload) state.url = params.url;
+      if (moves) return sendJson(socket, { id, result: { frameId: 'frame-main' } });
+      state.loads += 1;
       let pathPart = '/';
       try {
-        pathPart = new URL(params.url).pathname || '/';
+        pathPart = new URL(state.url).pathname || '/';
       } catch {
         /* ignore */
+      }
+      if (pathPart === '/down' && !state.up) {
+        sendJson(socket, { method: 'Page.frameNavigated', params: { frame: { id: 'frame-main', url: 'chrome-error://chromewebdata/', unreachableUrl: state.url } } });
+        state.url = 'chrome-error://chromewebdata/';
+        if (!reload) return sendJson(socket, { id, result: { frameId: 'frame-main', errorText: 'net::ERR_CONNECTION_REFUSED' } });
+        sendJson(socket, { id, result: {} });
+        sendJson(socket, { method: 'Network.loadingFailed', params: { requestId: 'req-down', errorText: 'net::ERR_CONNECTION_REFUSED' } });
+        return sendJson(socket, { method: 'Page.loadEventFired', params: { timestamp: Date.now() / 1000 } });
       }
       state.title = `Mock Page ${pathPart}`;
       sendJson(socket, { id, result: { frameId: 'frame-main' } });
@@ -165,6 +180,11 @@ async function startMockCdpServer() {
         sendJson(socket, {
           method: 'Network.loadingFailed',
           params: { requestId: 'req-1', errorText: 'net::ERR_CONNECTION_REFUSED' },
+        });
+        // A request the page gave up itself is not an error
+        sendJson(socket, {
+          method: 'Network.loadingFailed',
+          params: { requestId: 'req-3', errorText: 'net::ERR_ABORTED', canceled: true },
         });
         sendJson(socket, {
           method: 'Network.responseReceived',
@@ -391,6 +411,7 @@ async function startMockCdpServer() {
     wsUrl,
     calls,
     state,
+    emit(method, params) { for (const s of state.sockets) sendJson(s, { method, params }); },
     async close() {
       for (const s of state.sockets) {
         try {
@@ -680,6 +701,42 @@ test('v3.7.0 BrowserCdpManager full lifecycle: open, snapshot, inspectAt, click,
     const afterClear = mgr.console({ limit: 50, level: 'all' });
     assert.equal(afterClear.count, 0);
     assert.equal(afterClear.network_errors.length, 0);
+
+    // Loading a page again starts with an empty console, or an error that is already fixed would still count
+    for (let i = 0; i < 2; i++) {
+      const again = await mgr.open({ url: 'http://localhost:4173/dashboard' });
+      assert.deepEqual([again.console_error_count, again.network_error_count], [2, 2]);
+    }
+    assert.equal(mgr.console({ limit: 50 }).count, 4);
+
+    // An address with a # moves within the open page and keeps its errors. Opening the same address again loads the page anew
+    const openPath = async (path) => {
+      const before = mock.state.loads;
+      const { console_error_count } = await mgr.open({ url: `http://localhost:4173${path}` });
+      return [mock.state.loads - before, console_error_count];
+    };
+    mgr.console({ clear: true });
+    assert.deepEqual(await openPath('/dashboard#/a'), [0, 0]);
+    assert.deepEqual(await openPath('/dashboard#/a'), [1, 2]);
+    assert.deepEqual(await openPath('/dashboard#/b'), [0, 2]);
+    // The page moves on by itself, and so does a frame inside it. Opening the first address again leads back to it
+    mock.state.url = 'http://localhost:4173/dashboard#/done';
+    mock.emit('Page.navigatedWithinDocument', { frameId: 'frame-main', url: mock.state.url });
+    mock.emit('Page.navigatedWithinDocument', { frameId: 'frame-child', url: 'http://localhost:4173/dashboard#/b' });
+    assert.deepEqual(await openPath('/dashboard#/b'), [0, 2]);
+    assert.deepEqual([mock.state.url, mgr.status().url], ['http://localhost:4173/dashboard#/b', 'http://localhost:4173/dashboard#/b']);
+    assert.deepEqual(await openPath('/dashboard'), [1, 2], 'without a # the page loads again');
+
+    // An app that is not running: say so, and keep its address instead of Chromium's own error page
+    await assert.rejects(
+      mgr.open({ url: 'http://localhost:4173/down' }),
+      (err) => err.status === 502 && err.message === 'Nothing answers at http://localhost:4173/down. Is the app running?',
+    );
+    assert.deepEqual([mgr.status().url, mgr.status().title, mgr.console().count], ['http://localhost:4173/down', '', 0]);
+    mock.state.up = true;
+    assert.deepEqual(await openPath('/down#/login'), [1, 2], 'a page that never loaded has to load first');
+    mock.state.up = false;
+    await assert.rejects(openPath('/down#/login'), /Nothing answers at http:\/\/localhost:4173\/down#\/login/, 'a reload says so too');
 
     // close
     const closed = await mgr.close();
@@ -1019,6 +1076,13 @@ test('v3.7.0 /api/browser/* owner-only REST routes, send-to-chat with annotation
     });
     assert.equal(readLiveShot.status, 200);
     assert.equal(Buffer.from(await readLiveShot.arrayBuffer()).toString('base64'), FULL_PNG_B64);
+
+    // Without a note the subject alone names the page
+    const noNoteRes = await fetch(`${ctx.url}/api/browser/send-to-chat`, {
+      method: 'POST', headers: ctx.ownerHeaders, body: JSON.stringify({ channel: 'general' }),
+    });
+    const { message: noNote } = await noNoteRes.json();
+    assert.deepEqual([noNote.subject, noNote.body], ['Design note: Mock Page /app', '- **Page:** http://localhost:4173/app']);
 
     // send-to-chat rejects invalid non-PNG annotatedImageDataUrl with 400
     const badImgRes = await fetch(`${ctx.url}/api/browser/send-to-chat`, {

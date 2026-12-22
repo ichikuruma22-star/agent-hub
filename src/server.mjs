@@ -57,9 +57,12 @@ import { prReviewMessage } from './public/assets/pr-review.js';
 import { ONBOARDING_STARTERS } from './public/assets/starters.js';
 import { ACP_PRESETS, CLI_PRESETS, MODEL_PRESETS } from './runners/presets.mjs';
 import { redactSecrets } from './runners/schema.mjs';
+import { isInsideDir } from './runners/workspace.mjs';
+import { isOwnerEvent, roomOfEvent, teammateView } from './teammate-view.mjs';
 import { createTerminalManager, detectPresets } from './terminal.mjs';
 import {
-  createWorktree, getWorktreeDiff, listWorktrees, mergeWorktree, pruneCleanWorktrees, removeWorktree,
+  createWorktree, detectWorktreeKey, getWorktreeDiff, listWorktrees, mergeWorktree, normalizeWorktreeKey,
+  pruneCleanWorktrees, removeWorktree,
 } from './worktrees.mjs';
 import { WEBHOOK_TOKEN_KEY, sendWebhookNotification, validateWebhookConfigInput } from './notify.mjs';
 
@@ -589,7 +592,7 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8', 
 }
 
 const UI_BUILD_HASH_CACHE = new Map(); // publicDir -> { key, hash }
-const WORKTREE_NEEDS_YOU_CACHE = new Map(); // repoHint -> { stamp, unmerged }
+const WORKTREE_NEEDS_YOU_CACHE = new Map(); // repoHint -> { stamp, rows, check }
 
 function findGitDirUpward(startDir) {
   let cur = path.resolve(startDir);
@@ -640,6 +643,37 @@ function computeGitWorktreeStamp(gitDir, dataDir) {
   }
   if (dataDir) parts.push(statMtime(path.join(dataDir, 'runners')));
   return parts.join('|');
+}
+
+/**
+ * Linked worktrees holding work nobody merged. Ones the hub created count from their first uncommitted change.
+ * Listing spawns several git processes, so the result is kept until a commit moves the stamp or an agent finishes.
+ * The inbox does not wait for a new check: it gets the last known rows, and `onChange` runs when they turn out to be outdated.
+ */
+async function listWorktreesToReview(repoHint, gitDir, opts, { refresh = false, onChange } = {}) {
+  const key = `${repoHint}\0${opts.dataDir || ''}`;
+  const stamp = computeGitWorktreeStamp(gitDir, opts.dataDir);
+  let entry = WORKTREE_NEEDS_YOU_CACHE.get(key);
+  if (!entry) {
+    if (WORKTREE_NEEDS_YOU_CACHE.size > 32) WORKTREE_NEEDS_YOU_CACHE.clear();
+    entry = { stamp, rows: null, check: null };
+    WORKTREE_NEEDS_YOU_CACHE.set(key, entry);
+  }
+  if (refresh || !entry.check || entry.stamp !== stamp) {
+    const check = listWorktrees(repoHint, opts).then(({ worktrees }) => {
+      const rows = worktrees.filter((wt) => !wt.is_main && (wt.ahead > 0 || (wt.managed && wt.dirty_count > 0)));
+      if (entry.check !== check) return rows; // a newer check has the last word
+      const outdated = entry.rows && JSON.stringify(entry.rows) !== JSON.stringify(rows);
+      entry.rows = rows;
+      if (outdated) onChange?.();
+      return rows;
+    }).catch(() => {
+      if (entry.check === check) entry.check = null;
+      return entry.rows || [];
+    });
+    Object.assign(entry, { stamp, check });
+  }
+  return refresh || !entry.rows ? entry.check : entry.rows;
 }
 
 function computeUiBuildHashCached(publicDir) {
@@ -739,6 +773,8 @@ function createOwnedHubServer(options, config, roomLock) {
     !fs.existsSync(path.join(config.rootDir, '.git')) &&
     !isPathInsideRoot(path.resolve(config.dataDir), path.resolve(config.rootDir));
   const host = config.host;
+  // 0.0.0.0 is where the hub listens, not an address that an app on this computer can open.
+  const localHost = host === '0.0.0.0' ? '127.0.0.1' : host;
   const port = config.port;
   const db = new HubDB(config.dbPath, {
     aliases: config.aliases,
@@ -880,7 +916,13 @@ function createOwnedHubServer(options, config, roomLock) {
   let sseSubSeq = 0;
   const BACKPRESSURE_DROP_EVENTS = new Set(['run_delta', 'run_event', 'term_chunk', 'mcp_trace']);
 
-  function broadcastEvent(event, data, eventId = null, ownerOnly = false) {
+  const roomOfRun = (id) => (id && (runner?.live.get(id) || runner?.store.getRun(id))?.channel) || null;
+  const viewForTeammate = (data, closed) => teammateView(data, {
+    closed, closedRooms: () => db.listChannels({ includeArchived: true }).filter((c) => closed.has(c.name)),
+    roomExists: (name) => Boolean(db.getChannel(name)), roomOfRun,
+  });
+
+  function broadcastEvent(event, data, eventId = null, ownerOnly = false, closedTo = null) {
     let resolvedId = eventId;
     if (resolvedId != null && /^\d+$/.test(String(resolvedId))) {
       const n = Number(resolvedId);
@@ -896,7 +938,7 @@ function createOwnedHubServer(options, config, roomLock) {
       const chunk = `id: ${resolvedId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
       const droppable = BACKPRESSURE_DROP_EVENTS.has(event);
       const isObj = Boolean(data && typeof data === 'object');
-      const eventChannel = isObj ? data.channel || data.message?.channel || null : null;
+      let eventChannel; // looked up when somebody with limited rooms listens
       const isBlindSealedMsg = (event === 'message' || event === 'message_updated') && isObj && data.meta?.blind_sealed === true;
       const isBlindRoundWithReplies = event === 'blind_round_updated' && isObj && Array.isArray(data.replies);
       let excludedCache = null;
@@ -904,14 +946,19 @@ function createOwnedHubServer(options, config, roomLock) {
         const clientActor = typeof clientInfo === 'string' ? clientInfo : clientInfo?.actor;
         const clientBound = typeof clientInfo === 'object' ? clientInfo?.boundAgent || null : null;
         if (ownerOnly && clientActor !== 'human') continue;
-        if (clientBound && eventChannel) {
-          if (!excludedCache) excludedCache = new Map();
-          let excluded = excludedCache.get(clientBound);
-          if (!excluded) {
-            excluded = db.getAgentExcludedChannels(clientBound);
-            excludedCache.set(clientBound, excluded);
+        if (clientActor === 'teammate' && isOwnerEvent(event)) continue;
+        let excluded = null;
+        if (clientBound && isObj) {
+          if (eventChannel === undefined) eventChannel = roomOfEvent(event, data, roomOfRun);
+          if (eventChannel || clientActor === 'teammate') {
+            if (!excludedCache) excludedCache = new Map();
+            excluded = excludedCache.get(clientBound);
+            if (!excluded) {
+              excluded = db.getAgentExcludedChannels(clientBound);
+              excludedCache.set(clientBound, excluded);
+            }
+            if (excluded.has(eventChannel) || closedTo?.has(clientBound)) continue;
           }
-          if (excluded.has(eventChannel)) continue;
         }
         if (clientBound && isBlindSealedMsg && db.isMessageHiddenForViewer(data, clientBound)) continue;
         if (res.writableEnded || res.destroyed) {
@@ -919,11 +966,10 @@ function createOwnedHubServer(options, config, roomLock) {
           continue;
         }
         if (droppable && res.writableNeedDrain) continue;
-        let outChunk = chunk;
-        if (clientBound && isBlindRoundWithReplies) {
-          const filteredData = { ...data, replies: db.filterMessagesForViewer(data.replies, clientBound) };
-          outChunk = `id: ${resolvedId}\nevent: ${event}\ndata: ${JSON.stringify(filteredData)}\n\n`;
-        }
+        let clientData = data;
+        if (clientBound && isBlindRoundWithReplies) clientData = { ...data, replies: db.filterMessagesForViewer(data.replies, clientBound) };
+        if (clientActor === 'teammate' && isObj) clientData = viewForTeammate(clientData, excluded);
+        const outChunk = clientData === data ? chunk : `id: ${resolvedId}\nevent: ${event}\ndata: ${JSON.stringify(clientData)}\n\n`;
         try { res.write(outChunk); } catch { sseClients.delete(res); }
       }
     }
@@ -931,7 +977,21 @@ function createOwnedHubServer(options, config, roomLock) {
       const uris = resourceUrisForEvent(event, data);
       if (uris.length) notifyResourceUpdated(uris);
     }
-    if (event === 'worktrees_updated') WORKTREE_NEEDS_YOU_CACHE.clear();
+    // Uncommitted edits leave no trace in .git, so also look again whenever an agent stops working in a worktree.
+    const releasedWorktree = event === 'claims_updated' && data?.claim?.worktree && data.claim.status !== 'active';
+    if (event === 'worktrees_updated' || event === 'run_finished' || releasedWorktree) {
+      const doneIds = event !== 'worktrees_updated' ? [] : ['merged', 'removed'].includes(data?.action) ? [data.id] : data?.ids || [];
+      let dropped = false;
+      for (const entry of WORKTREE_NEEDS_YOU_CACHE.values()) {
+        entry.stamp = '';
+        if (!doneIds.length) continue;
+        entry.check = null; // a check that is still running would bring the row back
+        if (!entry.rows?.some((wt) => doneIds.includes(wt.id))) continue;
+        entry.rows = entry.rows.filter((wt) => !doneIds.includes(wt.id));
+        dropped = true;
+      }
+      if (dropped) broadcastAttention();
+    }
     if (event === 'runners_updated' && autoWake && !autoWake.closed) autoWake.broadcastReachability();
   }
 
@@ -1076,14 +1136,14 @@ function createOwnedHubServer(options, config, roomLock) {
   let autoWake = null;
   let computerUse = null;
 
-  function getAttentionPayload({ agent = config.defaultHuman, workspaceId = null } = {}) {
+  function getAttentionPayload({ agent = config.defaultHuman, workspaceId = null, approvals = true } = {}) {
     const cleanAgent = normalizeAgent(agent || config.defaultHuman, config.aliases) || config.defaultHuman;
     const summary = db.getAttentionSummary(cleanAgent, { workspaceId: cleanWorkspaceId(workspaceId) });
     let runnerApprovals = [];
-    if (typeof runner?.store?.listApprovals === 'function') {
+    if (approvals && typeof runner?.store?.listApprovals === 'function') {
       try { runnerApprovals = runner.store.listApprovals({ status: 'pending', limit: 50 }); } catch { runnerApprovals = []; }
     }
-    const computerApprovals = computerUse ? computerUse.listPendingApprovals() : [];
+    const computerApprovals = approvals && computerUse ? computerUse.listPendingApprovals() : [];
     return {
       ...summary,
       runner_approvals: runnerApprovals,
@@ -1273,7 +1333,7 @@ function createOwnedHubServer(options, config, roomLock) {
     } else if (mentionsHuman) {
       dispatchWebhookNotification('mention', {
         title: `@${message.sender} mentioned @${config.defaultHuman} in #${message.channel}`,
-        body: message.body, sender: message.sender, channel: message.channel, seq: message.seq,
+        body: isSealedBlindReply ? 'Sealed answer' : message.body, sender: message.sender, channel: message.channel, seq: message.seq,
       });
     }
     if (telegramBridge) void telegramBridge.notifyMessage(message).catch(() => {});
@@ -1342,7 +1402,7 @@ function createOwnedHubServer(options, config, roomLock) {
     const unresolvedList = Array.isArray(message.meta?.unresolved_mentions) ? message.meta.unresolved_mentions : [];
     const warnings = [
       ...(unresolvedList.length ? [`Unresolved qualified mention(s): ${unresolvedList.map((u) => `@${u}`).join(', ')}`] : []),
-      ...pausedQueued.map((a) => `@${a} queued while managed runners are paused — click Resume to run`),
+      ...pausedQueued.map((a) => `@${a} is queued. It starts when the agents are resumed in Settings, under Safety & Approvals`),
       ...undelivered.map((u) => {
         const desc = u.reason === 'non_waking_kind'
           ? `kind='${message.kind}' messages do not auto-wake agents`
@@ -1389,8 +1449,15 @@ function createOwnedHubServer(options, config, roomLock) {
 
   computerUse = createComputerUseManager({
     db, driver: options.computerUseDriver || null, approvalTimeoutMs: options.computerUseApprovalTimeoutMs,
-    onApprovalChanged: () => {
-      broadcastEvent('computer_approval_updated', computerUse.status(), null, true);
+    onApprovalChanged: ({ action, approval }) => {
+      broadcastEvent('computer_approval_updated', { ...computerUse.status(), action, approval }, null, true);
+      if (action === 'requested') {
+        dispatchWebPush('approval', {
+          title: `Desktop approval · @${approval.agent}`,
+          body: `${approval.action} awaiting your approval`,
+          tag: `ahub-cu-${approval.id}`,
+        });
+      }
       broadcastAttention();
     },
     onAuditEntry: (entry) => broadcastEvent('computer_audit_entry', entry, null, true),
@@ -1512,7 +1579,7 @@ function createOwnedHubServer(options, config, roomLock) {
     skillStorage, skillsHomeDir: options.skillsHomeDir, includeExternalSkills: options.includeExternalSkills !== false,
     postAndBroadcast, broadcastPostedMessage, waitForMessages, waitForProposalDecision, decideProposalAndNotify, broadcastAttention,
     dispatchWebhookNotification, subscribeResource, unsubscribeResource, mcpTraces, secretKeychain,
-    getBaseUrl: () => `http://${host}:${serverPort}`, broadcastEvent, getActiveWaiters, runner: null,
+    getBaseUrl: () => `http://${localHost}:${serverPort}`, broadcastEvent, getActiveWaiters, runner: null,
     onLeaseConflict: (payload) => fireAutomationHook('on_lease_conflict', {
       ...payload, workspaceId: payload?.workspace_id || payload?.workspaceId || 'default',
     }),
@@ -1535,7 +1602,7 @@ function createOwnedHubServer(options, config, roomLock) {
     const runnerEnv = options.runnerEnv || process.env;
     runner = new RunnerManager(runtime, {
       token,
-      getBaseUrl: () => `http://${host}:${serverPort}`,
+      getBaseUrl: () => `http://${localHost}:${serverPort}`,
       maxHops: config.runners.maxHops,
       sessionFactory: options.runnerSessionFactory || null,
       env: runnerEnv,
@@ -1560,7 +1627,7 @@ function createOwnedHubServer(options, config, roomLock) {
             channel: channel || 'general', runId: `${runId}-after`, label: `After @${agentId} turn`,
             meta: { agentId, runId, phase: 'after', status, ok: Boolean(ok) },
           })) || '';
-        if (hubClosed) return null;
+        if (hubClosed) return checkpointAfter ? { checkpointAfter, ref: checkpointAfter } : null;
         const chRow = channel ? db.getChannel(channel) : null;
         fireAutomationHook('on_turn_done', {
           agentId, runId, channel: channel || 'general', workspaceId: chRow?.workspace_id || 'default',
@@ -1622,12 +1689,18 @@ function createOwnedHubServer(options, config, roomLock) {
           body: `${ap.tool_name || ap.tool || 'Action'}: ${ap.summary || 'Waiting for your approval'}`,
           tag: `ahub-approval-${ap.id || 'pending'}`,
         });
-      } else if (type === 'computer_use_approval') {
-        const ap = payload?.approval || payload || {};
-        dispatchWebPush('approval', {
-          title: `Desktop approval · @${ap.agent_id || ap.agent || 'agent'}`,
-          body: `${ap.action || 'Desktop action'} awaiting your approval`,
-          tag: `ahub-cu-${ap.id || 'pending'}`,
+      } else if (type === 'relay_pending') {
+        const { id, from_agent, target_agent, channel } = payload.relay;
+        dispatchWebPush('relay', {
+          title: 'Relay waiting for approval',
+          body: `@${from_agent} → @${target_agent} in #${channel}`,
+          tag: `ahub-relay-${id}`,
+        });
+      } else if (type === 'hop_ceiling') {
+        dispatchWebPush('paused', {
+          title: `@${payload.target} paused`,
+          body: `After ${payload.maxHops} agent-to-agent messages in a row in #${payload.channel}`,
+          tag: `ahub-hop-${payload.channel}-${payload.target}`,
         });
       } else if (type === 'run_finished' && payload?.status === 'error' && !payload?.fallback_retrying && !payload?.failover_to) {
         dispatchWebPush('error', {
@@ -1739,7 +1812,7 @@ function createOwnedHubServer(options, config, roomLock) {
       config, port: serverPort, scope, cwd, homeDir: setupHomeDir, appDataDir: setupAppDataDir,
       env: setupEnv, detectCli, nodePath: process.execPath, stdioPath: path.join(config.rootDir, 'mcp-stdio.mjs'),
       explicitDataDir: isDefaultDataDir ? '' : currentDataDir,
-      explicitUrl: host === '127.0.0.1' && Number(serverPort) === 18790 ? '' : `http://${host}:${serverPort}`,
+      explicitUrl: localHost === '127.0.0.1' && Number(serverPort) === 18790 ? '' : `http://${localHost}:${serverPort}`,
     };
   }
 
@@ -1947,7 +2020,7 @@ function createOwnedHubServer(options, config, roomLock) {
         alerts.push({ agent_id: a.id, kind: 'auth_paused', severity: 'critical', message: `@${a.id} is paused due to an authentication error` });
       }
       if (a.circuit_open) {
-        alerts.push({ agent_id: a.id, kind: 'circuit_open', severity: 'warning', message: `@${a.id} auto-wake circuit breaker is open` });
+        alerts.push({ agent_id: a.id, kind: 'circuit_open', severity: 'warning', message: `@${a.id} is no longer woken automatically, because its last wakes failed.` });
       }
     }
     return {
@@ -2014,6 +2087,17 @@ function createOwnedHubServer(options, config, roomLock) {
     if (allowedHttpsHosts.has(parsed.key)) return true;
     return proto === 'https' && (allowedHostPorts.has(parsed.key) || (isLoopbackHost(parsed.hostname) && (allowedHttpsHosts.size > 0 || Boolean(activeTunnelHost))));
   }
+
+  const lanCandidates = () => detectLanUrls(serverPort, options.networkInterfacesImpl || os.networkInterfaces);
+  // Only addresses another device can open, out of those the Host check accepts.
+  // An allowed address need not belong to this machine's own network cards (Docker, a host name).
+  const reachableLanUrls = () => {
+    const allowed = [...allowedOriginSet].filter((o) => o.startsWith('http://') && !isLoopbackHost(new URL(o).hostname));
+    // Bound to this computer, only a proxy on another port can answer there. The hub's own port usually means a forgotten AGENT_HUB_HOST.
+    if (isLoopbackHost(host)) return allowed.filter((o) => Number(new URL(o).port || 80) !== Number(serverPort));
+    const bound = host === '0.0.0.0' || host === '::' ? [] : [`http://${host}:${serverPort}`];
+    return [...new Set([...bound, ...lanCandidates().filter((url) => allowedOriginSet.has(url)), ...allowed])];
+  };
 
   const formatCookie = (req, name, value, sameSite, maxAge = 2592000) =>
     `${name}=${value}; HttpOnly; SameSite=${sameSite}; Path=/; Max-Age=${maxAge}${isHttpsProxyRequest(req) ? '; Secure' : ''}`;
@@ -2248,7 +2332,7 @@ function createOwnedHubServer(options, config, roomLock) {
   const worktreeOpts = () => ({ env: options.runnerEnv || process.env, dataDir: config.dataDir });
   const UNHANDLED = Symbol('unhandled');
   const baseHooksOpts = (homeDir) => ({
-    hubUrl: `http://${host}:${serverPort}`, cliPath: path.join(config.rootDir, 'cli.mjs'), homeDir,
+    hubUrl: `http://${localHost}:${serverPort}`, cliPath: path.join(config.rootDir, 'cli.mjs'), homeDir,
   });
   const userHooksOpts = () => baseHooksOpts(buildLocalSetupOptions({ scope: 'user' }).homeDir || os.homedir());
   const bindActorOwner = (c, body, extra = {}) => {
@@ -2260,7 +2344,7 @@ function createOwnedHubServer(options, config, roomLock) {
   const getEffectiveSettings = (allowedOrigins = config.allowedOrigins) => ({
     hubName: config.hubName, defaultHuman: config.defaultHuman,
     maxHops: runner ? runner.maxHops : config.runners.maxHops,
-    preset: config.preset, host, port: serverPort, baseUrl: `http://${host}:${serverPort}`,
+    preset: config.preset, host, port: serverPort, baseUrl: `http://${localHost}:${serverPort}`,
     rootDir: process.env.AGENT_HUB_DISPLAY_ROOT || config.rootDir, version: VERSION, uiHash: uiBuildHash,
     allowedOrigins, bridgeEnabled: Boolean(bridge?.enabled), runnersEnabled: Boolean(runner),
     protectedFolders: config.runners.protectedFolders,
@@ -2278,6 +2362,20 @@ function createOwnedHubServer(options, config, roomLock) {
     const cleanWs = cleanWorkspaceId(workspaceId, '');
     const ws = cleanWs ? db.getWorkspace(cleanWs) : null;
     return ws?.cwd || db.getWorkspace('default')?.cwd || config.rootDir || process.cwd();
+  };
+
+  // In use: a managed turn is running there, or an agent that is still around holds a claim on it.
+  // Claims without file paths never expire, so a forgotten one stops counting once its owner is gone.
+  const markWorktreesInUse = (worktrees, activeClaims = db.listClaims({ status: 'active' })) => {
+    const runDirs = runner?.activeWorkdirs() || [];
+    const working = new Set(db.listAgents(getActiveWaiters())
+      .filter((a) => (a.metadata?.managed ? a.status === 'working' : a.status !== 'offline')).map((a) => a.id));
+    const claimedKeys = new Set(activeClaims
+      .filter((cl) => cl.worktree && !cl.expired && working.has(cl.owner)).map((cl) => normalizeWorktreeKey(cl.worktree)));
+    claimedKeys.delete('main');
+    return worktrees.map((wt) => ({
+      ...wt, in_progress: runDirs.some((dir) => isInsideDir(dir, wt.path)) || claimedKeys.has(detectWorktreeKey(wt.path)),
+    }));
   };
 
   const resolveTargetCwd = async ({ cwd = '', channel = '', workspace = '', workspace_id = '', repo = '' } = {}) => {
@@ -2608,9 +2706,9 @@ function createOwnedHubServer(options, config, roomLock) {
     return { ...extra, screenshotDataUrl: shot.dataUrl, console: browserCdp.console({ limit: 30 }) };
   };
 
-  const formatBrowserChatBody = (body, pageUrl, pageTitle) => {
+  const formatBrowserChatBody = (body, pageUrl) => {
     const rnd = (v) => Math.round(Number(v) || 0);
-    const lines = [String(body.note || '').trim().slice(0, 4000) || `**Design inspection**${pageTitle ? ` — ${pageTitle}` : ''}`];
+    const lines = [String(body.note || '').trim().slice(0, 4000)].filter(Boolean); // the subject names the page
     if (pageUrl) lines.push(`- **Page:** ${pageUrl}`);
     if (body.element && typeof body.element === 'object') {
       const el = body.element;
@@ -3126,6 +3224,7 @@ function createOwnedHubServer(options, config, roomLock) {
     sseSubSeq += 1;
     const readyData = JSON.stringify({ latest_seq: latestSeq, version: VERSION, ui_hash: uiBuildHash, ts: nowIso(), truncated });
     res.write(`retry: 3000\nid: ${lastSseMsgSeq}:${sseSubSeq}\nevent: ready\ndata: ${readyData}\n\n`);
+    if (actor === 'teammate') missed = viewForTeammate(missed, sseExcluded);
     for (const msg of missed) {
       res.write(`id: ${msg.seq}\nevent: message\ndata: ${JSON.stringify(stripVisualHtmlFromMessage(msg))}\n\n`);
     }
@@ -3329,6 +3428,7 @@ function createOwnedHubServer(options, config, roomLock) {
         `${mentionPrefix}Work on GitHub Issue #${num}: **${issueTitle}**`,
         ...(issueUrl ? [`URL: ${issueUrl}`] : []),
         `Worktree: \`${created.worktree.path}\` (branch \`${created.worktree.branch}\`)`,
+        `Dev server port: \`${created.worktree.port}\``,
         ...(issueBody ? ['', issueBody.slice(0, 2000)] : []),
       ];
       const posted = postAndBroadcast({
@@ -3449,7 +3549,7 @@ function createOwnedHubServer(options, config, roomLock) {
     const posted = postAndBroadcast({
       channel: normalizeChannel(body.channel || 'general'), sender: config.defaultHuman, to: toList, kind: 'chat',
       subject: pageTitle ? `Design note: ${pageTitle}`.slice(0, 160) : 'Browser design note',
-      body: formatBrowserChatBody(body, pageUrl, pageTitle), screenshots,
+      body: formatBrowserChatBody(body, pageUrl), screenshots,
       meta: {
         actor: actor === 'human' ? 'human' : 'api', browser_inspect: true,
         ...(pageUrl ? { browser_url: pageUrl } : {}),
@@ -3546,7 +3646,7 @@ function createOwnedHubServer(options, config, roomLock) {
         const skipped = listing.clients
           .filter((cl) => cl.detected && cl.supportsAutoConnect === false)
           .map((cl) => ({ client: cl.id, label: cl.label, reason: `${cl.label} requires manual remote MCP connector setup` }));
-        const [backups, errors, hooksInstalled] = [[], [], []];
+        const [backups, errors, hooksInstalled, protectedApps, unprotected] = [[], [], [], [], []];
         if (clientIds.length > 0) {
           for (const r of setupClients({ ...setupOpts, clients: clientIds, dryRun: false, uninstall: false }).results) {
             if (r.backup) backups.push(r.backup);
@@ -3562,6 +3662,7 @@ function createOwnedHubServer(options, config, roomLock) {
           ];
           for (const [shouldInstall, hookClient, label] of hookTargets) {
             if (!shouldInstall) continue;
+            const appName = label.replace(' Lock Guard', '');
             try {
               const hookRes = applyHooksConfig({
                 ...baseHooksOpts(effectiveHome), client: hookClient, action: 'install',
@@ -3572,8 +3673,12 @@ function createOwnedHubServer(options, config, roomLock) {
                 client: hookRes.client, path: hookRes.path, installed: Boolean(hookRes.installed),
                 leaseGuardInstalled: Boolean(hookRes.leaseGuardInstalled), backup: hookRes.backup || null,
               });
+              protectedApps.push(appName);
             } catch (err) {
-              skipped.push({ client: hookClient, label, reason: err?.message || 'Failed to install lock guard hook' });
+              const settingsFile = path.relative(effectiveHome, getHooksStatus(baseHooksOpts(effectiveHome)).clients[hookClient].path).replaceAll('\\', '/');
+              const reason = err instanceof SyntaxError ? `~/${settingsFile} is not valid JSON` : err?.message || 'Failed to install lock guard hook';
+              skipped.push({ client: hookClient, label, reason });
+              unprotected.push(`${appName} was not protected: ${reason}.`);
             }
           }
         }
@@ -3582,11 +3687,10 @@ function createOwnedHubServer(options, config, roomLock) {
           onboarding: true, connected: connected.map((x) => x.client), hooksInstalled: hooksInstalled.map((h) => h.client),
         }, null, true);
         autoWake?.broadcastReachability();
-        const hooksNote = hooksInstalled.length ? `, installed ${hooksInstalled.length} lock guard(s)` : '';
-        const backupsNote = backups.length ? ` (${backups.length} backup(s) saved)` : '';
+        const protection = protectedApps.length ? ` and turned on file protection${unprotected.length ? ` for ${protectedApps.join(' and ')}` : ''}` : '';
         return {
           ok: errors.length === 0, connected, skipped, hooksInstalled, backups,
-          summary: `Connected ${connected.length} app(s)${hooksNote}${backupsNote}.`, ...(errors.length ? { errors } : {}),
+          summary: [`Connected ${connected.length} ${connected.length === 1 ? 'app' : 'apps'}${protection}.`, ...unprotected].join(' '), ...(errors.length ? { errors } : {}),
         };
       },
     ),
@@ -3663,10 +3767,15 @@ function createOwnedHubServer(options, config, roomLock) {
       if (hookAction !== 'install' && hookAction !== 'uninstall') {
         throw new HttpError(400, `Unsupported hooks action '${hookAction}' (expected 'install' or 'uninstall')`);
       }
-      const result = applyHooksConfig({
-        ...userHooksOpts(), client: hookClient, action: hookAction,
-        includeAsyncRewake: body.includeAsyncRewake !== false, nodePath: process.execPath,
-      });
+      let result;
+      try {
+        result = applyHooksConfig({
+          ...userHooksOpts(), client: hookClient, action: hookAction,
+          includeAsyncRewake: body.includeAsyncRewake !== false, nodePath: process.execPath,
+        });
+      } catch (err) {
+        throw new HttpError(400, err?.message || 'The hooks were not changed');
+      }
       broadcastEvent('setup_updated', { hooks: true, client: hookClient, action: hookAction, installed: result.installed }, null, true);
       autoWake?.broadcastReachability();
       return result;
@@ -3676,7 +3785,7 @@ function createOwnedHubServer(options, config, roomLock) {
       const s = db.getHubSettings();
       return {
         hubName: config.hubName, version: VERSION, uiHash: uiBuildHash, preset: config.preset, labels: config.labels,
-        baseUrl: `http://${host}:${serverPort}`, rootDir: process.env.AGENT_HUB_DISPLAY_ROOT || config.rootDir,
+        baseUrl: `http://${localHost}:${serverPort}`, rootDir: process.env.AGENT_HUB_DISPLAY_ROOT || config.rootDir,
         defaultHuman: config.defaultHuman,
         currentActor: c.auth.actor === 'teammate'
           ? { role: 'teammate', handle: c.auth.boundAgent, displayName: c.auth.displayName || c.auth.boundAgent }
@@ -3878,6 +3987,7 @@ function createOwnedHubServer(options, config, roomLock) {
       getAttentionPayload({
         agent: getTargetAgent(c, c.sp.get('agent') || '', config.defaultHuman),
         workspaceId: c.sp.get('workspace_id') || c.sp.get('workspaceId') || null,
+        approvals: c.actor !== 'teammate',
       }),
     'POST /api/attention/read': async (c) => {
       const body = await readJsonBody(c.req);
@@ -3890,9 +4000,9 @@ function createOwnedHubServer(options, config, roomLock) {
       } else {
         targetSeq = db.getLatestSeq(workspaceId);
       }
-      const cursor = db.setCursor(targetAgent, targetSeq);
+      const cursor = body?.channel ? db.setChannelCursor(targetAgent, body.channel, targetSeq) : db.setCursor(targetAgent, targetSeq);
       broadcastAttention();
-      return { ok: true, agent: targetAgent, cursor, ...getAttentionPayload({ agent: targetAgent, workspaceId }) };
+      return { ok: true, agent: targetAgent, cursor, ...getAttentionPayload({ agent: targetAgent, workspaceId, approvals: c.actor !== 'teammate' }) };
     },
 
     'GET /api/mcp/traces': withNoTeammate('MCP protocol traces are limited to the room owner', (c) => {
@@ -4000,8 +4110,8 @@ function createOwnedHubServer(options, config, roomLock) {
         remoteTunnel.detect(),
       ]);
       return {
-        ok: true, port: serverPort, localUrl: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${serverPort}`,
-        lanUrls: detectLanUrls(serverPort, options.networkInterfacesImpl || os.networkInterfaces),
+        ok: true, port: serverPort, localUrl: `http://${localHost}:${serverPort}`,
+        lanUrls: reachableLanUrls(), lanAddress: lanCandidates().map((url) => new URL(url).hostname).find((ip) => ip !== tailscale?.ip) || null,
         tailscale, allowedOrigins: [...config.allowedOrigins],
         chatgptOriginsEnabled: CHATGPT_ORIGINS.every((o) => allowedOriginSet.has(o)),
         tunnel: remoteTunnel.status(),
@@ -4028,8 +4138,8 @@ function createOwnedHubServer(options, config, roomLock) {
     })),
     'POST /api/remote-access/pair-code': withOwner(ownerApi('Generating phone pairing code'), async (c) => {
       const body = await readJsonObject(c.req, { optional: true });
-      const localUrl = `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${serverPort}`;
-      const lanUrls = detectLanUrls(serverPort, options.networkInterfacesImpl || os.networkInterfaces);
+      const localUrl = `http://${localHost}:${serverPort}`;
+      const lanUrls = reachableLanUrls();
       let chosen = '';
       if (typeof body.baseUrl === 'string' && body.baseUrl.trim()) {
         const candidate = body.baseUrl.trim().replace(/\/+$/, '');
@@ -4046,7 +4156,8 @@ function createOwnedHubServer(options, config, roomLock) {
         const tailscale = options.detectTailscale
           ? await options.detectTailscale().catch(() => null)
           : await detectTailscaleStatus(options.tailscaleExecFile || execFile).catch(() => null);
-        chosen = remoteTunnel.activeOrigin() || tailscale?.httpsUrl || lanUrls[0] || localUrl;
+        const tailscaleUrl = allowedOriginSet.has(tailscale?.httpsUrl) ? tailscale.httpsUrl : '';
+        chosen = remoteTunnel.activeOrigin() || tailscaleUrl || lanUrls[0] || localUrl;
       }
       const issued = pairingCodes.issue({ baseUrl: chosen });
       return c.ok({ ok: true, baseUrl: chosen, ...issued }, { 'Cache-Control': 'no-store' });
@@ -4209,7 +4320,6 @@ function createOwnedHubServer(options, config, roomLock) {
         },
         worktreeOpts(),
       );
-      WORKTREE_NEEDS_YOU_CACHE.clear();
       broadcastEvent('worktrees_updated', { action: 'created', id: created.worktree.id, workspace_id: body.workspace_id || 'default' });
       return c.created(created);
     }),
@@ -4219,8 +4329,9 @@ function createOwnedHubServer(options, config, roomLock) {
       const result = await pruneCleanWorktrees(resolveWorktreeRepoRoot(wsId), {
         ...worktreeOpts(), maxAgeMs: Number(body.maxAgeMs ?? body.max_age_ms ?? 0) || 0,
       });
-      WORKTREE_NEEDS_YOU_CACHE.clear();
-      broadcastEvent('worktrees_updated', { action: 'pruned', workspace_id: wsId || 'default', pruned: result.pruned?.length || 0 });
+      broadcastEvent('worktrees_updated', {
+        action: 'pruned', workspace_id: wsId || 'default', pruned: result.pruned.length, ids: result.pruned.map((wt) => wt.id),
+      });
       return result;
     }),
 
@@ -4534,7 +4645,27 @@ function createOwnedHubServer(options, config, roomLock) {
       const wsId = c.sp.get('workspace_id') || '';
       const nowMs = Date.now();
       const pending_relays = db.listPendingRelays({ status: 'pending', limit: 100 });
-      const pending_approvals = typeof runner?.store?.listApprovals === 'function' ? runner.store.listApprovals({ status: 'pending', limit: 100 }) : [];
+      const pending_approvals = (typeof runner?.store?.listApprovals === 'function' ? runner.store.listApprovals({ status: 'pending', limit: 100 }) : [])
+        .map((ap) => ({ ...ap, channel: runner.store.getRun(ap.run_id)?.channel || '' }));
+      // Not waiting on the owner: a proposal that another agent can decide, or one left behind in an archived room.
+      // People, agents with a token of their own and managed API agents cannot decide proposals.
+      const canDecide = (id) => {
+        const meta = db.getAgent(id)?.metadata;
+        return Boolean(meta) && !meta.teammate && !meta.removed_at && !meta.retired_at
+          && !(meta.managed && meta.provider === 'openai-compat') && !db.listParticipantTokens({ agent_id: id }).length;
+      };
+      const waitsOnOwner = (p) => [...p.to, ...p.mentions].some((id) => db.isOwnerOrSystemViewer(id)) || !p.to.some(canDecide);
+      const { proposals, unread_mentions: unread, pending_acks: acks, blocked_claims } = db.getAttentionSummary(config.defaultHuman);
+      const inOpenRooms = (messages) => messages.flatMap((m) => {
+        const room = db.getChannel(m.channel);
+        if (!room || room.archived) return [];
+        const text = m.meta?.blind_sealed === true ? 'Sealed answer' : String(m.subject || m.body).replace(/\s+/g, ' ').trim();
+        return [{ seq: m.seq, channel: m.channel, workspace_id: room.workspace_id || 'default', sender: m.sender, preview: text.slice(0, 160), created_at: m.created_at }];
+      });
+      const pending_proposals = inOpenRooms(proposals.filter(waitsOnOwner));
+      const pending_acks = inOpenRooms(acks);
+      const awaitingAck = new Set(acks.map((m) => m.seq));
+      const unread_mentions = inOpenRooms(unread.filter((m) => !awaitingAck.has(m.seq)));
 
       const activeClaims = db.listClaims({ status: 'active', include_expired: true });
       const claimsByOwner = new Map();
@@ -4554,7 +4685,7 @@ function createOwnedHubServer(options, config, roomLock) {
             seenIds.add(cl.id);
             active_leases.push({
               id: cl.id, scope: leaseScope(cl), scope_key: cl.scope_key || '', target: cl.target || '',
-              paths: Array.isArray(cl.paths) ? cl.paths : [], owner: cl.owner,
+              paths: Array.isArray(cl.paths) ? cl.paths : [], file_path: cl.file_path || '', mode: cl.mode, owner: cl.owner,
               expires_at: cl.expires_at || null, worktree: cl.worktree || '', expired: Boolean(cl.expired),
             });
           }
@@ -4590,22 +4721,11 @@ function createOwnedHubServer(options, config, roomLock) {
         const repoHint = resolveWorktreeRepoRoot(wsId);
         const runnerEnv = options.runnerEnv || process.env;
         const gitDir = runnerEnv?.GIT_DIR ? path.resolve(repoHint, runnerEnv.GIT_DIR) : findGitDirUpward(repoHint);
-        if (gitDir) {
-          const cacheKey = `${repoHint}\0${config.dataDir || ''}`;
-          const stamp = computeGitWorktreeStamp(gitDir, config.dataDir);
-          const cached = WORKTREE_NEEDS_YOU_CACHE.get(cacheKey);
-          if (cached && cached.stamp === stamp) {
-            unmerged_worktrees = cached.unmerged;
-          } else {
-            const wtListing = await listWorktrees(repoHint, worktreeOpts());
-            if (wtListing?.is_git && Array.isArray(wtListing.worktrees)) {
-              unmerged_worktrees = wtListing.worktrees.filter((wt) => !wt.is_main && Number(wt.ahead || 0) > 0);
-            }
-            if (WORKTREE_NEEDS_YOU_CACHE.size > 32) WORKTREE_NEEDS_YOU_CACHE.clear();
-            WORKTREE_NEEDS_YOU_CACHE.set(cacheKey, { stamp, unmerged: unmerged_worktrees });
-          }
-        }
+        if (gitDir) unmerged_worktrees = await listWorktreesToReview(repoHint, gitDir, worktreeOpts(), {
+          refresh: c.sp.get('refresh') === 'true', onChange: () => { if (!hubClosed) broadcastAttention(); },
+        });
       } catch { unmerged_worktrees = []; }
+      unmerged_worktrees = markWorktreesInUse(unmerged_worktrees, activeClaims);
 
       // Yield once on fast cache/non-git paths so an already-destroyed response is observed before sending.
       await Promise.resolve();
@@ -4615,11 +4735,16 @@ function createOwnedHubServer(options, config, roomLock) {
       const { alerts: usage_alerts, generated_at: usage_generated_at } = usage;
       const paused = new Set(paused_agents.map((p) => `${p.agent}:${p.reason}_paused`));
       const extraAlerts = usage_alerts.filter((alert) => !paused.has(`${alert.agent_id}:${alert.kind}`));
+      const blocked = pending_relays.length + pending_approvals.length + computer_approvals.length + pending_proposals.length + paused_agents.length
+        + unread_mentions.length + pending_acks.length;
+      // An expired lease is already free, so it stays in the list and out of the notices.
+      const notices = expiring_leases.filter((cl) => !cl.expired).length + extraAlerts.length + blocked_claims.length;
       return {
         ok: true,
-        total_count: pending_relays.length + pending_approvals.length + computer_approvals.length +
-          paused_agents.length + expiring_leases.length + ready_blind_rounds.length + unmerged_worktrees.length + extraAlerts.length,
-        pending_relays, pending_approvals, computer_approvals, usage_alerts, usage_generated_at,
+        total_count: blocked + expiring_leases.length + extraAlerts.length + blocked_claims.length + ready_blind_rounds.length + unmerged_worktrees.length,
+        counts: { blocked, review: ready_blind_rounds.length + unmerged_worktrees.filter((wt) => !wt.in_progress).length, notices },
+        pending_relays, pending_approvals, computer_approvals, pending_proposals, unread_mentions, pending_acks, blocked_claims,
+        usage_alerts, usage_generated_at,
         ...(c.sp.get('include_usage_windows') === 'true' ? { usage_windows: usage } : {}),
         paused_agents, expiring_leases, ready_blind_rounds, unmerged_worktrees,
       };
@@ -4693,6 +4818,10 @@ function createOwnedHubServer(options, config, roomLock) {
     'GET /api/channels': (c) => ({
       channels: db.listChannels({ includeArchived: c.sp.get('include_archived') === 'true', workspace_id: c.sp.get('workspace_id') || null }),
     }),
+    'POST /api/channels/unread': async (c) => {
+      const { read } = await readJsonObject(c.req);
+      return { unread: db.countUnreadByRoom(read, c.boundAgent || config.defaultHuman) };
+    },
     'POST /api/channels': async (c) => {
       const body = await readJsonBody(c.req);
       if (!body.name || !String(body.name).trim()) throw new HttpError(400, 'name is required');
@@ -4700,6 +4829,7 @@ function createOwnedHubServer(options, config, roomLock) {
       const rawNorm = normalizeChannel(body.name);
       const lookupName = wsId !== 'default' && !rawNorm.startsWith(`${wsId}__`) ? `${wsId}__${rawNorm}`.slice(0, 64) : rawNorm;
       const prior = db.getChannel(lookupName);
+      if (prior && c.actor === 'teammate') db.assertAgentAllowed(c.boundAgent, prior.name);
       if (prior?.archived) throw new HttpError(409, `#${prior.display_name || prior.name} exists and is archived. Unarchive it instead.`);
       const rawKind = body.kind !== undefined && body.kind !== '' ? String(body.kind).trim().toLowerCase() : '';
       const kind = rawKind || (body.parent_channel ? 'temp' : c.boundAgent ? 'temp' : 'main');
@@ -5058,19 +5188,25 @@ function createOwnedHubServer(options, config, roomLock) {
 
     ['GET', /^\/api\/worktrees\/([^/]+)\/diff$/, withNoTeammate(
       'Teammate invite sessions cannot inspect host git diffs',
-      (c, m) => getWorktreeDiff(
-        resolveWorktreeRepoRoot(c.sp.get('workspace_id') || ''),
-        decodeParam(m[1], 'Malformed worktree id'),
-        { base_branch: c.sp.get('base_branch') || '' },
-        worktreeOpts(),
-      ),
+      async (c, m) => {
+        const diff = await getWorktreeDiff(
+          resolveWorktreeRepoRoot(c.sp.get('workspace_id') || ''),
+          decodeParam(m[1], 'Malformed worktree id'),
+          { base_branch: c.sp.get('base_branch') || '' },
+          worktreeOpts(),
+        );
+        return { ...diff, worktree: markWorktreesInUse([diff.worktree])[0] };
+      },
     )],
     ['POST', /^\/api\/worktrees\/([^/]+)\/merge$/, withOwner(ownerApi('Merging git worktrees'), async (c, m) => {
       const body = await readJsonBody(c.req);
       const result = await mergeWorktree(
         resolveWorktreeRepoRoot(body.workspace_id || ''),
         decodeParam(m[1], 'Malformed worktree id'),
-        { strategy: body.strategy || 'merge', remove_after: body.remove_after === true },
+        {
+          strategy: body.strategy || 'merge', remove_after: body.remove_after === true,
+          expected_head: body.expected_head, expected_base: body.expected_base,
+        },
         worktreeOpts(),
       );
       if (!result.ok && result.conflict) {
@@ -5496,12 +5632,14 @@ function createOwnedHubServer(options, config, roomLock) {
     }],
     ['DELETE', /^\/api\/channels\/([^/]+)$/, withOwner(ownerApi('Deleting a channel'), async (_c, m) => {
       const chName = decodeParam(m[1], 'Malformed channel name');
+      const listeners = [...sseClients.values()].map((client) => client.boundAgent).filter(Boolean);
+      const closedTo = new Set(listeners.filter((id) => db.getAgentExcludedChannels(id).has(normalizeChannel(chName))));
       const result = db.deleteChannel(chName, { exportDir: path.join(config.dataDir, 'exports') });
       if (!result) throw new HttpError(404, `Channel '${chName}' not found`);
       await syncAutomations({ channel: chName, action: 'channel_deleted' });
       const stranded = runner ? runner.onChannelDeleted(String(chName).replace(/^#/, '').toLowerCase()) : [];
       const channels = broadcastChannels();
-      broadcastEvent('channel_deleted', { name: chName, messages: result.messages });
+      broadcastEvent('channel_deleted', { name: chName, messages: result.messages }, null, false, closedTo);
       return { ok: true, deleted_messages: result.messages, export_path: result.exportPath, agents_without_channels: stranded, channels };
     })],
 
@@ -5726,6 +5864,7 @@ function createOwnedHubServer(options, config, roomLock) {
         scopeFiles.length ? `Files: ${scopeFiles.map((f) => `\`${f}\``).join(', ')}` : '',
         `Worktree: \`${wt.worktree.id}\` · Branch: \`${wt.worktree.branch}\``,
         `Path: \`${wt.worktree.path}\``,
+        `Dev server port: \`${wt.worktree.port}\``,
       ].filter(Boolean);
       const posted = postAndBroadcast({
         channel: normalizeChannel(body.channel || 'general'), sender: config.defaultHuman || 'human', to: [targetAgent],
@@ -5806,6 +5945,8 @@ function createOwnedHubServer(options, config, roomLock) {
 
       const { actor, boundAgent } = auth;
       const authCtx = boundAgent ? { boundAgent, actor } : { actor };
+      const send = actor !== 'teammate' ? sendJson
+        : (r, status, data, headers) => sendJson(r, status, viewForTeammate(data, db.getAgentExcludedChannels(boundAgent)), headers);
       const requireOwner = (what) => {
         if (actor === 'teammate' || boundAgent || (actor !== 'human' && !config.runners?.apiAdmin)) throw new HttpError(403, what);
       };
@@ -5828,16 +5969,22 @@ function createOwnedHubServer(options, config, roomLock) {
         auth, actor, boundAgent, authCtx, requireOwner, requireLocalOwner, requireBoundMatch,
         forbidTeammate: (msg) => { if (actor === 'teammate') throw new HttpError(403, msg); },
         forbidScoped: (msg) => { if (boundAgent) throw new HttpError(403, msg); },
-        ok: (data, headers) => sendJson(res, 200, data, headers),
-        created: (data, headers) => sendJson(res, 201, data, headers),
-        json: (status, data, headers) => sendJson(res, status, data, headers),
+        ok: (data, headers) => send(res, 200, data, headers),
+        created: (data, headers) => send(res, 201, data, headers),
+        json: (status, data, headers) => send(res, status, data, headers),
       };
 
-      const finish = (out) => { if (!res.writableEnded && out !== undefined) sendJson(res, 200, out); };
+      const finish = (out) => { if (!res.writableEnded && out !== undefined) send(res, 200, out); };
 
       if (pathname === '/mcp') return finish(await handleMcp(ctx));
 
       const exactHandler = exactRoutes[`${req.method} ${pathname}`];
+      if (actor === 'teammate') {
+        const inPath = exactHandler ? null : /^\/api\/channels\/([^/]+)/.exec(pathname);
+        const run = /^\/api\/runner\/runs\/([^/]+)/.exec(pathname);
+        const room = inPath ? decodeParam(inPath[1], 'Malformed channel name') : run ? roomOfRun(run[1]) : urlObj.searchParams.get('channel');
+        if (room && room !== 'all') db.assertAgentAllowed(boundAgent, room);
+      }
       if (exactHandler) return finish(await exactHandler(ctx));
 
       for (const [prefix, fn] of prefixDispatchers) {
@@ -5850,7 +5997,7 @@ function createOwnedHubServer(options, config, roomLock) {
 
       if (pathname.startsWith('/api/runner/')) {
         if (!runner) return sendJson(res, 404, { error: 'Managed agents are disabled (AGENT_HUB_RUNNERS=0)' });
-        if (await runner.handleHttp(req, res, urlObj, { readJsonBody, sendJson, defaultHuman: config.defaultHuman, actor, boundAgent })) return;
+        if (await runner.handleHttp(req, res, urlObj, { readJsonBody, sendJson: send, defaultHuman: config.defaultHuman, actor, boundAgent })) return;
       }
 
       for (const [method, re, fn] of regexRoutes) {

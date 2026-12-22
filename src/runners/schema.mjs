@@ -7,6 +7,7 @@ export { looksLikeSecret, redactSecrets } from '../public/assets/redact.js';
 const HEADLESS_MODES = ['read-only', 'auto-edits'];
 const ACP_MODES = ['ask', 'auto-edits', 'auto_safe', 'plan', 'read-only'];
 
+// The labels match PROVIDER_NAMES in public/assets/views.js, as those in cli-tools.mjs do.
 const PROVIDER_ROWS = [
   ['claude', 'Claude Code', 'claude', ['ask', 'auto-edits', 'auto_safe', 'auto', 'plan', 'read-only', 'yolo'],
     'Long-lived `claude -p` process speaking stream-json on stdin/stdout; tool approvals arrive as control_request/can_use_tool.',
@@ -14,26 +15,26 @@ const PROVIDER_ROWS = [
   ['codex', 'Codex CLI', 'codex', ['read-only', 'ask', 'auto-edits', 'auto_safe', 'plan', 'yolo'],
     'Long-lived `codex app-server` JSON-RPC v2 session with live model discovery, interactive approvals, guarded Timed full auto (yolo), and live diffs (set transport="exec" for per-turn `codex exec`). Workspace-write sandbox keeps network off.',
     { efforts: ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['standard', 'fast', 'ultrafast'], interactiveApprovals: true }],
-  ['antigravity', 'Antigravity CLI (agy) — Gemini models', 'agy', ['plan', 'auto-edits', 'ask', 'auto_safe', 'yolo'],
+  ['antigravity', 'Antigravity CLI', 'agy', ['plan', 'auto-edits', 'ask', 'auto_safe', 'yolo'],
     'Uses `agy acp` (Agent Client Protocol v1 over stdio) for interactive approvals & guarded Timed full auto (yolo), or `agy -p --output-format stream-json` per turn otherwise. Live models discovered via `agy models`. Each agy agent keeps an isolated home folder with filtered MCP config.',
     { efforts: ['', 'low', 'medium', 'high', 'xhigh', 'max'], interactiveApprovals: true, defaultRole: 'agy' }],
-  ['omp', 'Oh My Pi (omp) — ACP', 'omp', ACP_MODES,
+  ['omp', 'Oh My Pi', 'omp', ACP_MODES,
     'Long-lived `omp acp` (Agent Client Protocol v1 over stdio) with interactive approvals. Uses an isolated agent directory and BYO API keys (or local model endpoint) only — never subscription OAuth.',
     { efforts: ['', 'low', 'medium', 'high', 'xhigh'], interactiveApprovals: true }],
-  ['acp', 'ACP Agent (stdio)', null, ACP_MODES,
+  ['acp', 'ACP Agent', null, ACP_MODES,
     'Generic Agent Client Protocol (ACP v1) stdio adapter for Grok CLI (`grok agent stdio`), Mistral Vibe (`vibe-acp`), Gemini CLI (`gemini --acp`), OpenCode (`opencode acp`), Kiro, Goose, Copilot, Augment, Cline, Droid, or any ACP CLI.',
     { interactiveApprovals: true }],
-  ['qwen', 'Qwen Code CLI', 'qwen', ['plan', 'auto-edits'],
+  ['qwen', 'Qwen Code', 'qwen', ['plan', 'auto-edits'],
     'Per-turn headless Alibaba Qwen Code CLI (`qwen -p <text> -o stream-json`).',
     { models: ['', 'qwen4-max', 'qwen3-coder-plus', 'qwen3-coder-flash', 'qwen3.7-max'] }],
-  ['kimi', 'Kimi Code CLI', 'kimi', HEADLESS_MODES,
+  ['kimi', 'Kimi Code', 'kimi', HEADLESS_MODES,
     'Per-turn headless Moonshot Kimi Code CLI (`kimi -p <text> --output-format stream-json`).',
     { models: ['', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'] }],
-  ['codebuddy', 'CodeBuddy CLI', 'codebuddy', HEADLESS_MODES,
+  ['codebuddy', 'CodeBuddy', 'codebuddy', HEADLESS_MODES,
     'Per-turn headless Tencent CodeBuddy CLI (`codebuddy -p <text> --output-format stream-json`).'],
   ['qoder', 'Qoder CLI', 'qodercli', HEADLESS_MODES,
     'Per-turn headless Alibaba Qoder CLI (`qodercli -p <text> --output-format json`).'],
-  ['openai-compat', 'OpenAI-compatible endpoint (BYO)', null, ['read-only'],
+  ['openai-compat', 'API model', null, ['read-only'],
     'Streams /chat/completions from 28 global, Chinese & local providers (xAI Grok, Meta Llama, DeepSeek, Qwen, Kimi, GLM, MiniMax, Doubao, StepFun, SiliconFlow, Mistral, Cohere, OpenRouter, Groq, Together, Fireworks, Ollama, LM Studio, llama.cpp/vLLM…). Supports autonomous in-process Agent Hub MCP tool calling when hubTools is enabled, with graceful chat-only fallback.',
     { status: 'stable', models: [], efforts: ['', 'low', 'medium', 'high'], defaultRole: 'byo' }],
 ];
@@ -58,12 +59,12 @@ export const PROVIDERS = Object.fromEntries(
 
 export const APPROVAL_MODES = {
   ask: 'Each tool that needs permission shows an approval card in the room.',
-  'auto-edits': 'File edits go through; commands and other tools still ask.',
-  auto_safe: 'Auto-approves routine reads and edits strictly inside your leased or worktree folder; asks for commands, outside paths, read-only folders, and protected actions.',
-  auto: "The provider's own safety classifier decides; anything it escalates asks you.",
-  plan: 'Read-only until the plan is approved (or auto-accepted).',
-  'read-only': 'Never asks: anything that would need approval is denied.',
-  yolo: 'Commands and edits run without asking, for a limited time. Push, publish, payments, submissions and on-chain transactions stay blocked. Needs explicit confirmation.',
+  'auto-edits': 'File edits go through. Commands and other tools still ask.',
+  auto_safe: 'Reads go through, and so do edits in its worktree, claimed files or working folder. Commands and anything outside ask.',
+  auto: "The provider's own safety check decides, and asks you when it is unsure.",
+  plan: 'Read-only until its plan is approved.',
+  'read-only': 'Never asks. Anything that would need approval is refused.',
+  yolo: 'Commands and edits run without asking, for a limited time. Push, publish, payments, submissions and on-chain transactions are never allowed automatically.',
 };
 
 const ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;

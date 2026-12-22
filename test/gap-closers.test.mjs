@@ -584,3 +584,105 @@ test('Gap 3 E2E: Quick HTTPS tunnel, single-use /pair QR sign-in, encrypted Web 
   assert.ok(html.includes('<svg class="remote-qr-svg"'));
   assert.ok(!/\sstyle=|\son[a-z]+=/i.test(html), 'Settings Remote Access HTML must contain zero inline styles or event handlers');
 });
+
+test('phone push and the live feed announce desktop approvals, held relays and hop-limit pauses', async (t) => {
+  const dataDir = mkTempDir('ahub-blocked-push-');
+  const pushCalls = [];
+  const uaEcdh = crypto.createECDH('prime256v1');
+  uaEcdh.generateKeys();
+  const authSecret = crypto.randomBytes(16);
+  const token = `blocked-push-${crypto.randomBytes(12).toString('hex')}`;
+
+  const hub = createHubServer({
+    dataDir, rootDir: dataDir, port: 0, token, seed: true, bridgeEnabled: false, autoWakeEnabled: false,
+    runnersEnabled: true, runnerMaxHops: 2,
+    computerUseDriver: { click: async ({ x, y, button }) => ({ x, y, button }) },
+    webPushFetchImpl: async (url, init) => { pushCalls.push(init.body); return { status: 201 }; },
+    runnerSessionFactory: (_provider, opts) => {
+      const session = Object.assign(new EventEmitter(), {
+        persistent: true, alive: true, supportsLiveOverride: () => true, interrupt: () => true,
+        async stop() { session.alive = false; },
+        sendTurn() {
+          queueMicrotask(() => {
+            session.emit('text', { delta: opts.config.id === 'alpha' ? '@beta take it from here' : '@alpha back to you' });
+            session.emit('turn_end', { ok: true, resultText: '', costUsd: 0, usage: null, sessionId: 's', error: null, denials: [] });
+          });
+        },
+      });
+      return session;
+    },
+  });
+  const { url } = await hub.listen();
+  t.after(async () => {
+    await hub.close();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  const login = await fetch(`${url}/api/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+  });
+  const headers = { Cookie: (login.headers.get('set-cookie') || '').split(';')[0], 'Content-Type': 'application/json' };
+  const send = async (method, route, body) => {
+    const res = await fetch(`${url}${route}`, { method, headers, body: JSON.stringify(body) });
+    assert.ok(res.ok, `${method} ${route} -> ${res.status}`);
+    return res.json();
+  };
+  const pushed = async (pattern) => {
+    for (let i = 0; i < 200; i++) {
+      const hit = pushCalls.map((body) => JSON.parse(decryptRfc8291Packet({ encrypted: body, uaEcdh, authSecret }))).find((p) => pattern.test(p.title));
+      if (hit) return hit;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`no push matched ${pattern}`);
+  };
+
+  await send('POST', '/api/push/subscribe', {
+    subscription: {
+      endpoint: 'https://web.push.apple.com/QBlockedDevice',
+      keys: { p256dh: uaEcdh.getPublicKey().toString('base64url'), auth: authSecret.toString('base64url') },
+    },
+  });
+
+  // Desktop approval: the request expires on its own, so an unseen one is a silent denial.
+  const liveEvents = [];
+  const feed = await fetch(`${url}/events`, { headers });
+  const reader = feed.body.getReader();
+  const decoder = new TextDecoder();
+  const pump = (async () => {
+    for (;;) {
+      const { done, value } = await reader.read().catch(() => ({ done: true }));
+      if (done) return;
+      liveEvents.push(decoder.decode(value, { stream: true }));
+    }
+  })();
+  t.after(async () => { await reader.cancel().catch(() => {}); await pump; });
+
+  await send('POST', '/api/computer/toggle', { enabled: true });
+  const parked = hub.runtime.computerUse.click({ x: 4, y: 8, button: 'left' }, { agent: 'claude' });
+  const desktop = await pushed(/^Desktop approval/);
+  assert.match(desktop.title, /@claude/);
+  const { approvals } = await (await fetch(`${url}/api/computer/approvals`, { headers })).json();
+  const frame = liveEvents.join('').split('\n\n').find((f) => f.includes('event: computer_approval_updated'));
+  const payload = JSON.parse(frame.split('\n').find((l) => l.startsWith('data:')).slice(5));
+  assert.equal(payload.action, 'requested');
+  assert.equal(payload.approval.id, approvals[0].id);
+  assert.equal(payload.approval.status, 'pending');
+  await send('POST', `/api/computer/approvals/${approvals[0].id}`, { decision: 'deny' });
+  assert.equal((await parked).approved, false);
+  assert.equal(pushCalls.length, 1, 'deciding an approval must not notify again');
+
+  for (const id of ['alpha', 'beta']) await send('POST', '/api/runner/agents', { id, provider: 'claude', role: 'coder', enabled: true });
+
+  // Hop limit: @alpha -> @beta -> @alpha stops until the owner resumes it.
+  await send('POST', '/api/messages', { channel: 'general', body: '@alpha start' });
+  const hop = await pushed(/paused/i);
+  assert.match(hop.title, /@alpha/);
+  assert.match(hop.body, /#general/);
+
+  // Relay review: the message waits for approval.
+  await send('PATCH', '/api/channels/general/relay-mode', { relay_mode: 'review' });
+  await send('POST', '/api/messages', { channel: 'general', body: '@alpha again' });
+  const relay = await pushed(/^Relay/);
+  assert.match(relay.body, /@alpha.*@beta.*#general/);
+  assert.doesNotMatch(relay.body, /take it from here/, 'the held message stays out of the notification');
+});

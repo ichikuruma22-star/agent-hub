@@ -22,6 +22,7 @@ import { PROVIDERS, describeProviders, normalizeAgentConfig, redactSecrets } fro
 import { RunnerStore } from './store.mjs';
 import { homeOf, planUserMcp } from './user-mcp.mjs';
 import { checkDiskHealth, ensureAgentWorktree, inspectWorktree, isInsideDir, removeAgentWorktree, worktreePathFor } from './workspace.mjs';
+import { worktreeEnv } from '../worktrees.mjs';
 import { KEY_NAME_RE, Keychain } from './keychain.mjs';
 import { ACP_PRESETS, BLOCKED_ENDPOINTS, CLI_PRESETS, MODEL_PRESETS, PRESETS_CHECKED, acpPresetById, blockedEndpoint, blockedKeyKind, cliPresetById, estimateTurnCost, resolveContextWindow } from './presets.mjs';
 import { PROVIDER_TERMS, TERMS_CHECKED, checkTerms, looksLikeClaudeOAuth } from './terms.mjs';
@@ -46,7 +47,7 @@ const SESSION_KEY_FIELDS = [
   'autocompact', 'allowedTools', 'disallowedTools', 'hubTools', 'inheritUserMcp', 'baseUrl',
   'fallbackModels', 'maxBudgetUsd', 'agyAccount', 'preset', 'env',
 ];
-const LIVE_OVERRIDE_KEYS = ['model', 'effort', 'approvalMode', 'cwd'];
+const LIVE_OVERRIDE_KEYS = ['model', 'effort', 'approvalMode'];
 const LIMITS = {
   queue: 10, rateWindowMs: 60_000, rateMaxRuns: 8, activity: 60, timeline: 60, events: 200,
   thinkingChars: 16 * 1024, outputBytes: 32 * 1024, outputChunks: 200, outputTail: 40,
@@ -137,6 +138,22 @@ function safePreview(value, maxChars = 1000) {
     try { raw = JSON.stringify(value); } catch { raw = String(value); }
   }
   return clip(redactSecrets(raw).trim(), maxChars);
+}
+
+/** The run card goes away when the turn ends, so the room keeps a record that a request was never answered. */
+function unansweredNotice(c, { toolName, summary, input }) {
+  const sec = c.approvalTimeoutSec;
+  const waited = sec < 120 ? `${sec} seconds` : `${Math.round(sec / 60)} minutes`;
+  const clean = (v, max) => safePreview(String(v || '').replace(/\s+/g, ' ').replaceAll('`', "'"), max);
+  if (toolName === 'AskUserQuestion') {
+    const question = input?.questions?.length ? clean(summary, 160) : '';
+    return `\`${c.id}\` asked ${question ? `"${question}"` : 'you a question'} and got no answer within ${waited}, so it went on without one.`;
+  }
+  // An ACP agent can put a whole command or address in the tool name, and repeat it as the summary.
+  const name = clean(toolName, 80);
+  const what = clean(summary, 80) === name ? '' : clean(summary, 160);
+  const asked = toolName === 'ExitPlanMode' ? 'asked you to approve a plan' : `asked to use \`${name}\`${what ? ` (\`${what}\`)` : ''}`;
+  return `\`${c.id}\` ${asked} and got no answer within ${waited}, so it was denied. Mention it again if you still want this done.`;
 }
 
 function extractTokenCounts(usage) {
@@ -317,7 +334,7 @@ export class RunnerManager {
     this.live = new Map();
     this.pendingApprovals = new Map();
     this.hopPauses = new Map();
-    this.pendingDiffs = new Set();
+    this.pendingGit = new Set(); // git work in an agent's folder; close() waits for it
     this.precompacted = new Map();
     this.detectCache = null;
     this.liveModelsCache = new Map();
@@ -361,7 +378,7 @@ export class RunnerManager {
 
   #newState(config) {
     return {
-      config, session: null, sessionKey: '', sessionsByChannel: new Map(), channelOverrides: new Map(),
+      config, session: null, sessionKey: '', sessionsByChannel: new Map(), channelOverrides: new Map(), toldPorts: new Map(),
       queue: [], current: null, finalizing: false, precompacting: false, recentRuns: [], logs: [], inventory: null,
       worktreePath: '', worktreeCache: { value: null, at: 0, refreshing: false },
       budgetPaused: false, budgetPausedReason: '', authPaused: false, authPausedReason: '',
@@ -442,7 +459,7 @@ export class RunnerManager {
     this.db.upsertAgent({
       id: config.id,
       display_name: config.display_name,
-      role: `Managed · ${p.label} · role @${config.role}`,
+      role: [p.label, config.role !== config.id && config.role !== config.provider && config.role].filter(Boolean).join(' · '),
       model: [config.model || `${config.provider} default`, config.effort].filter(Boolean).join(' · '),
       client: 'agent-hub',
       status: config.enabled && !budgetPaused && !authPaused ? status : 'offline',
@@ -632,7 +649,7 @@ export class RunnerManager {
     const cache = (st.worktreeCache ??= { value: null, at: 0, refreshing: false });
     if (cache.refreshing || (!force && cache.at && Date.now() - cache.at < LIMITS.wtCacheTtlMs)) return;
     cache.refreshing = true;
-    inspectWorktree(st.worktreePath || worktreePathFor(this.config.dataDir, st.config.id), this.baseEnv)
+    this.#trackGit(inspectWorktree(st.worktreePath || worktreePathFor(this.config.dataDir, st.config.id), this.baseEnv)
       .then((info) => {
         if (this.closed || st.deleted) return;
         const prev = cache.value;
@@ -642,8 +659,7 @@ export class RunnerManager {
           this.#broadcast('runners_updated', { agents: this.listAgents(), paused: this.paused });
         }
       })
-      .catch(() => {})
-      .finally(() => { cache.refreshing = false; });
+      .finally(() => { cache.refreshing = false; }));
   }
 
   #cachedWorktreeView(st) {
@@ -838,6 +854,10 @@ export class RunnerManager {
       if (st.sessionsByChannel?.has(from)) {
         st.sessionsByChannel.set(to, st.sessionsByChannel.get(from));
         st.sessionsByChannel.delete(from);
+      }
+      if (st.toldPorts.has(from)) {
+        st.toldPorts.set(to, st.toldPorts.get(from));
+        st.toldPorts.delete(from);
       }
       if (st.config.channels.includes(from)) {
         st.config = normalizeAgentConfig({ id: st.config.id, channels: st.config.channels.map((c) => (c === from ? to : c)) }, st.config);
@@ -1336,6 +1356,14 @@ export class RunnerManager {
     return [...this.live.values()];
   }
 
+  /** Folders that running turns are working in. */
+  activeWorkdirs() {
+    return [...this.agents.values()]
+      .filter((st) => st.current)
+      .map((st) => st.current.resolvedWorktreeCwd || st.worktreePath || st.current.effectiveCwd)
+      .filter(Boolean);
+  }
+
   pause({ interruptRunning = false } = {}) {
     this.paused = true;
     let interrupted = 0;
@@ -1807,7 +1835,7 @@ export class RunnerManager {
           const errText = st.budgetPausedReason || `budget cap reached ($${spent.toFixed(4)} / ${c.maxBudgetUsd != null ? `$${c.maxBudgetUsd.toFixed(2)}` : 'configured cap'})`;
           const run = this.store.createRun({ agent_id: c.id, instance_uid: c.uid, channel: msg.channel, trigger_seq: msg.seq, hop });
           this.store.updateRun(run.id, { status: 'not_started', error: errText, ended_at: nowIso() });
-          this.#notice(msg, `\`${c.id}\` is budget-paused: ${errText}. Raise or clear Max Budget ($) in Agents to resume.`, `${c.id}:maxbudget`);
+          this.#notice(msg, `\`${c.id}\` is budget-paused: ${errText}. Raise or clear its spending cap in Agents to resume.`, `${c.id}:maxbudget`);
           deliveries.push({ agent: c.id, status: 'blocked', reason: 'budget_paused', via: 'managed' });
         } else if (reason !== 'self_mention') {
           deliveries.push({ agent: c.id, status: 'blocked', reason, via: 'managed' });
@@ -1955,8 +1983,10 @@ export class RunnerManager {
 
     const existing = st.sessionsByChannel.get(ch);
     const sameAuth = existing && existing.authEnvSlot === authEnvSlot && existing.authKeychainAlias === authKeychainAlias;
-    if (existing?.session?.alive && existing.baseSessionKey === baseSessionKey && sameAuth) {
-      const prev = existing.configSnapshot || {};
+    // A session keeps the environment it was started with, so another folder (and its port and Compose project) needs a restart.
+    const sameFolder = existing?.configSnapshot?.cwd === effectiveCwd;
+    if (existing?.session?.alive && existing.baseSessionKey === baseSessionKey && sameAuth && sameFolder) {
+      const prev = existing.configSnapshot;
       const changedKeys = LIVE_OVERRIDE_KEYS.filter((k) => prev[k] !== nextSnap[k]);
       const crossesPrivilege = prev.approvalMode !== c.approvalMode && (['yolo', 'auto'].includes(prev.approvalMode) || ['yolo', 'auto'].includes(c.approvalMode));
       if (existing.sessionKey === fullKey || (!crossesPrivilege && changedKeys.length && existing.session.supportsLiveOverride?.(changedKeys))) {
@@ -2000,7 +2030,7 @@ export class RunnerManager {
       output: (o) => this.#onOutput(st, o),
       diff: (d) => this.#onDiff(st, d),
       permission: (p) => this.#onPermission(st, p, session),
-      turn_end: (r) => this.#onTurnEnd(st, r),
+      turn_end: (r) => this.#trackGit(this.#onTurnEnd(st, r)),
       log: ({ stream, text }) => this.#pushLog(st, stream, text),
       exit: () => {
         if (st.sessionsByChannel.get(ch)?.session === session) st.sessionsByChannel.delete(ch);
@@ -2155,7 +2185,23 @@ export class RunnerManager {
       plan.warnings.push('env sets USERPROFILE/HOME, so agy loads the MCP servers listed in that folder as they are');
     }
 
-    const env = buildChildEnv(extraEnv, this.baseEnv);
+    const sessionEnv = { ...worktreeEnv(cwd, this.baseEnv), ...extraEnv };
+    const env = buildChildEnv(sessionEnv, this.baseEnv);
+    const port = (c.provider !== 'openai-compat' && sessionEnv.AGENT_HUB_WORKTREE_PORT) || '';
+    const portText = port
+      ? `Other agents may be running their own copy of this project. Unless told otherwise, start dev servers on port ${port} (also in AGENT_HUB_WORKTREE_PORT) instead of the project's default port.`
+      : '';
+    // Added here because #systemPrompt is hashed: a changed hash would drop every saved session.
+    if (portText) systemPrompt += `\n\n${portText}`;
+    if (st) {
+      // Only Claude Code gets the instructions again when it resumes. The others learn a new port from their next message.
+      const told = st.toldPorts.get(channel);
+      const outdated = told ? told.port !== port || Boolean(told.note) : Boolean(port);
+      const note = resumeId && c.provider !== 'claude' && outdated
+        ? `Your working folder is now ${cwd}. ${portText || "Start dev servers on the project's default port again."}`
+        : '';
+      st.toldPorts.set(channel, { port, note });
+    }
     if (this.sessionFactory) {
       const s = this.sessionFactory(c.provider, { config: c, cwd, env, resumeSessionId: resumeId, resumeContext, systemPrompt, mcpConfigFile, channel });
       if (s) return s;
@@ -2309,6 +2355,11 @@ export class RunnerManager {
     const c = st.config;
     const parts = [];
     if (planMode) parts.push('[Mode: PLAN (read-only) — Inspect, analyze, and propose a plan only. Do not modify files or execute mutating commands.]');
+    const told = st.toldPorts.get(msg.channel);
+    if (told?.note) {
+      parts.push(told.note);
+      told.note = '';
+    }
     const blindRound = (msg.seq ? this.db.getMessage?.(msg.seq)?.meta?.blind_round : null) || msg.meta?.blind_round || null;
     if (blindRound?.status === 'sealed' && blindRound.id) {
       parts.push(`[Blind compare round ${blindRound.id}: answer independently; sibling models cannot see your reply until everyone submits.]`);
@@ -2398,7 +2449,7 @@ export class RunnerManager {
         st.budgetPaused = true;
         st.budgetPausedReason = errText;
         this.#syncAgentRow(st.config, 'offline', st);
-        return failBudget(errText, `\`${st.config.id}\` is budget-paused: ${errText}. Raise or clear Max Budget ($) in Agents to resume.`, `${st.config.id}:maxbudget`);
+        return failBudget(errText, `\`${st.config.id}\` is budget-paused: ${errText}. Raise or clear its spending cap in Agents to resume.`, `${st.config.id}:maxbudget`);
       }
     }
     if (st.authPaused) {
@@ -2409,7 +2460,7 @@ export class RunnerManager {
       const { spent_usd } = this.store.agentDailySpend(st.config.id, todayUtcIso());
       if (spent_usd >= st.config.dailyBudgetUsd) {
         const errText = `daily budget cap reached ($${spent_usd.toFixed(4)} / $${st.config.dailyBudgetUsd.toFixed(2)})`;
-        return failBudget(errText, `\`${st.config.id}\` did not start: ${errText}. Raise or clear its daily budget cap in Agents to continue.`, `${st.config.id}:budget`);
+        return failBudget(errText, `\`${st.config.id}\` did not start: ${errText}. Raise or clear its daily spending cap in Agents to continue.`, `${st.config.id}:budget`);
       }
     }
     if (st.config.approvalMode === 'yolo' && st.config.yoloExpiresAt && Date.parse(st.config.yoloExpiresAt) <= Date.now()) {
@@ -2417,7 +2468,7 @@ export class RunnerManager {
       this.store.saveAgentConfig(st.config);
       this.#stopAllSessions(st).catch(() => {});
       this.#syncAgentRow(st.config, 'online');
-      this.#notice(msg, `Yolo mode for \`${st.config.id}\` expired; it is back to asking for approvals.`, `${st.config.id}:yolo`);
+      this.#notice(msg, `Timed full auto for \`${st.config.id}\` ended. It asks for approvals again.`, `${st.config.id}:yolo`);
     }
 
     const c = st.config;
@@ -2501,12 +2552,12 @@ export class RunnerManager {
       ctx.session = session;
       ctx.effectiveCwd = resolvedCwd || st.worktreePath || c.cwd || this.config.rootDir || '';
       if (c.provider !== 'openai-compat' && ctx.effectiveCwd) {
-        ctx.gitBaselinePromise = captureGitBaseline(ctx.effectiveCwd, { env: this.baseEnv }).catch(() => null);
+        ctx.gitBaselinePromise = this.#trackGit(captureGitBaseline(ctx.effectiveCwd, { env: this.baseEnv }).catch(() => null));
       }
 
       if (this.onBeforeTurn) {
         try {
-          const beforeRes = await this.onBeforeTurn({ agentId: c.id, runId: ctx.run_id, channel: msg.channel, cwd: ctx.effectiveCwd, msg, overrides: ctx.overrides });
+          const beforeRes = await this.#trackGit(this.onBeforeTurn({ agentId: c.id, runId: ctx.run_id, channel: msg.channel, cwd: ctx.effectiveCwd, msg, overrides: ctx.overrides }));
           const ref = beforeRes?.checkpointBefore || beforeRes?.ref || '';
           if (ref) {
             ctx.checkpointBefore = String(ref);
@@ -2622,7 +2673,7 @@ export class RunnerManager {
     const ctx = st.current;
     if (!ctx) return;
     const id = String(t.id || crypto.randomUUID().slice(0, 8));
-    const name = String(t.name || 'tool');
+    const name = redactSecrets(String(t.name || 'tool')).slice(0, 240);
     const summary = redactSecrets(String(t.summary || '')).slice(0, 240);
     const inputPreview = safePreview(t.input, 1000);
     const existingAct = ctx.activity.find((a) => a.id === id);
@@ -2750,7 +2801,8 @@ export class RunnerManager {
 
     const replyNow = (behavior, summary, { message, name = p.toolName } = {}) => {
       targetSession?.respondPermission(p.requestId, message ? { behavior, message } : { behavior });
-      pushBounded(ctx.activity, { id: p.toolUseId || p.requestId, name, summary, status: behavior === 'allow' ? 'ok' : 'error' }, LIMITS.activity);
+      const shown = (v) => redactSecrets(String(v || '')).slice(0, 240);
+      pushBounded(ctx.activity, { id: p.toolUseId || p.requestId, name: shown(name), summary: shown(summary), status: behavior === 'allow' ? 'ok' : 'error' }, LIMITS.activity);
       this.#broadcast('run_activity', { run_id: ctx.run_id, activity: ctx.activity });
     };
 
@@ -2801,6 +2853,7 @@ export class RunnerManager {
       tool_name: p.toolName, summary: p.summary, input: p.input,
       reason: guard ? `Protected action: ${guard}. Never auto-approved.` : p.reason,
       can_always: !guard && Array.isArray(p.suggestions) && p.suggestions.length > 0, protectedAction: Boolean(guard),
+      expires_at: new Date(Date.now() + c.approvalTimeoutSec * 1000).toISOString(),
     });
     if (!approval) {
       const message = 'Approval input exceeds 2 MiB. Split the request into smaller steps for review.';
@@ -2812,6 +2865,7 @@ export class RunnerManager {
       const resolved = this.store.resolveApproval(id, { status: 'expired', decided_by: 'timeout', note: 'no decision in time' });
       targetSession?.respondPermission(p.requestId, { behavior: 'deny', message: 'Nobody approved this in time; it was denied automatically.' });
       this.#afterApproval(st, resolved);
+      this.#notice(ctx.msg, unansweredNotice(c, p), `${c.id}:${id}`);
     }, c.approvalTimeoutSec * 1000);
     timer.unref?.();
     this.pendingApprovals.set(id, { agentId: c.id, requestId: p.requestId, timer, session: targetSession });
@@ -2874,7 +2928,7 @@ export class RunnerManager {
     const wsGeneral = turnWorkspaceId && turnWorkspaceId !== 'default' ? `${turnWorkspaceId}__general` : 'general';
     const alertChannel = this.db.getChannel(wsGeneral) ? wsGeneral : 'general';
     const ownerHandle = this.config.defaultHuman || 'human';
-    const alertBody = `@${ownerHandle} Runner @${c.id} was automatically paused after reaching its $${c.maxBudgetUsd.toFixed(2)} budget cap ($${totalSpend.toFixed(4)} spent). Raise or clear Max Budget ($) in Agents to resume.`;
+    const alertBody = `@${ownerHandle} @${c.id} was automatically paused after reaching its $${c.maxBudgetUsd.toFixed(2)} spending cap ($${totalSpend.toFixed(4)} spent). Raise or clear the cap in Agents to resume.`;
     let alertSeq = null;
     try {
       alertSeq =
@@ -2890,12 +2944,18 @@ export class RunnerManager {
     });
   }
 
+  #trackGit(work) {
+    const settled = Promise.resolve(work).catch(() => {}).finally(() => this.pendingGit.delete(settled));
+    this.pendingGit.add(settled);
+    return work;
+  }
+
   #scheduleAsyncDiff(ctx, st, c) {
     const diffCwd = ctx.effectiveCwd || st.worktreePath || c.cwd;
     if (!diffCwd || this.closed) return;
     const runId = ctx.run_id;
     const baselinePromise = ctx.gitBaselinePromise;
-    const p = (async () => {
+    this.#trackGit((async () => {
       const baseline = baselinePromise
         ? await Promise.race([baselinePromise, new Promise((resolve) => setTimeout(() => resolve(null), 500).unref?.())])
         : null;
@@ -2904,10 +2964,7 @@ export class RunnerManager {
       if (!gitDiff || this.closed) return;
       this.store.updateRun(runId, { diff_json: JSON.stringify(gitDiff) });
       this.#broadcastRunDiff(runId, c.id, gitDiff);
-    })()
-      .catch(() => {})
-      .finally(() => this.pendingDiffs.delete(p));
-    this.pendingDiffs.add(p);
+    })());
   }
 
   async #onTurnEnd(st, r) {
@@ -3070,12 +3127,12 @@ export class RunnerManager {
       if (this.onAfterTurn) {
         try {
           const afterRes = await Promise.race([
-            this.onAfterTurn({
+            this.#trackGit(this.onAfterTurn({
               agentId: c.id, runId: ctx.run_id, channel: ctx.channel, cwd: ctx.effectiveCwd, msg: ctx.msg,
               status, ok: Boolean(r.ok), empty: !rawBody && !linkedHubPost, fatalAuth, error: errStr,
               errorKind: errInfo?.kind || '', diff: finalDiff, costUsd: finalUsageLive.costUsd,
               usage: r.usage || null, timeline: timelineCompact, checkpointBefore: ctx.checkpointBefore || '',
-            }),
+            })),
             new Promise((resolve) => setTimeout(() => resolve(null), 5000).unref?.()),
           ]);
           const refAfter = afterRes?.checkpointAfter || afterRes?.ref || '';
@@ -3085,7 +3142,8 @@ export class RunnerManager {
           }
         } catch (hookErr) { this.#pushLog(st, 'warning', `onAfterTurn error: ${hookErr.message}`); }
       }
-      if (this.closed || st.deleted) { this.#closeOutRun(st, ctx, 'hub stopped mid-run'); return; }
+      // The turn itself ended before the hub began to close, and close() waits for this, so its answer is still saved.
+      if (this.closeDone || st.deleted) { this.#closeOutRun(st, ctx, 'hub stopped mid-run'); return; }
 
       const thinkingClean = ctx.thinking ? redactSecrets(ctx.thinking).trim() : '';
       const errorExtra = status === 'error'
@@ -3168,6 +3226,7 @@ export class RunnerManager {
         } catch (err) { this.#pushLog(st, 'usage', err.message); }
       }
 
+      if (this.closed) { this.live.delete(ctx.run_id); return; }
       await this.#enforcePostTurnBudget(st, c, turnWorkspaceId);
       if (!finalDiff && (r.ok || ctx.activity.length > 0) && c.provider !== 'openai-compat') this.#scheduleAsyncDiff(ctx, st, c);
       this.live.delete(ctx.run_id);
@@ -3622,9 +3681,9 @@ export class RunnerManager {
   }
 
   async analyzeWorkflow(body = {}) {
-    const info = await this.describeProviders();
-    const health = analyzeWorkflowHealth(body, info.providers);
-    return { health };
+    // Runs while someone edits, so it uses the providers found last instead of probing every CLI again.
+    const { providers } = this.detectCache?.value || await this.describeProviders();
+    return { health: analyzeWorkflowHealth(body, providers) };
   }
 
   async saveCustomWorkflow(body = {}, { existingId = null } = {}) {
@@ -3632,7 +3691,7 @@ export class RunnerManager {
       if (isBuiltInWorkflowId(existingId)) throw new RunnerHttpError(400, 'built-in workflow templates cannot be modified; save a custom copy instead');
       if (!this.store.getWorkflow(existingId)) throw new RunnerHttpError(404, `custom workflow '${existingId}' not found`);
     } else if (this.store.listWorkflows().length >= 50) {
-      throw new RunnerHttpError(400, 'maximum of 50 saved custom workflows reached');
+      throw new RunnerHttpError(400, 'You have 50 saved workflows, which is the limit. Delete one first.');
     }
 
     let spec;
@@ -3689,6 +3748,13 @@ export class RunnerManager {
       ? (requestedChannel.toLowerCase().replace(/^#+/, '').replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || tpl.defaultChannel)
       : this.#requireOpenChannel(requestedChannel || 'general').name;
 
+    // A room that already exists is reused. An archived one takes no messages, so stop before any agent is created.
+    const prefix = workspaceId === 'default' ? '' : `${workspaceId}__`;
+    const existing = createChannel
+      ? this.db.getChannel(targetChannelName.startsWith(prefix) ? targetChannelName : `${prefix}${targetChannelName}`.slice(0, 64))
+      : null;
+    if (existing?.archived) throw new RunnerHttpError(409, `#${targetChannelName} is archived. Choose another room name, or unarchive it.`);
+
     const cwd = String(body?.cwd || '').trim();
     const taskPrompt = String(body?.taskPrompt ?? body?.task_prompt ?? '').trim();
     if (taskPrompt.length > 16000) throw new RunnerHttpError(400, 'taskPrompt exceeds 16000 characters');
@@ -3699,8 +3765,8 @@ export class RunnerManager {
       const def = suggested?.roles?.[idx] || {};
       const ov = overrideByKey.get(roleSpec.key) || rawOverrides[idx] || {};
       let desired = cleanHandle(ov.id || def.suggestedHandle || roleSpec.defaultHandle);
-      if (!desired) throw new RunnerHttpError(400, `agent handle is required for role '${roleSpec.label}'`);
-      if (seenIds.has(desired)) throw new RunnerHttpError(400, `duplicate agent handle '@${desired}' in workflow`);
+      if (!desired) throw new RunnerHttpError(400, `Give ${roleSpec.label} a handle`);
+      if (seenIds.has(desired)) throw new RunnerHttpError(400, `@${desired} is a duplicate. Give each agent its own handle.`);
       // If user left the default handle unchanged and it is already taken, auto-dedupe cleanly; if explicitly taken, report 409.
       const st = handleStatus(desired, this.#identityCtx());
       if (!st.free) {
@@ -3762,7 +3828,6 @@ export class RunnerManager {
     let createdChannel = false;
     let resolvedChannel = targetChannelName;
     if (createChannel) {
-      const existed = Boolean(this.db.getChannel(targetChannelName));
       const ch = this.db.ensureChannel(
         targetChannelName,
         `${tpl.name}: ${tpl.tagline}`,
@@ -3770,7 +3835,7 @@ export class RunnerManager {
         { workspace_id: workspaceId },
       );
       resolvedChannel = ch.name;
-      createdChannel = !existed;
+      createdChannel = !existing;
       for (const cfg of preparedConfigs) cfg.channels = [resolvedChannel];
       this.runtime.broadcastEvent?.('channels', { channels: this.db.listChannels() });
     }
@@ -3832,7 +3897,7 @@ export class RunnerManager {
         to: [],
         kind: 'system',
         subject: `Workflow ready: ${tpl.name}`,
-        body: `Workflow **${tpl.name}** is ready in #${resolvedChannel}.\nAgents: ${teamSummary}\nFlow: ${tpl.flowSteps.join(' -> ')}\nMention ${entryHandles.map((h) => `@${h}`).join(' ')} to start.`,
+        body: `Agents: ${teamSummary}\nMention ${entryHandles.map((h) => `@${h}`).join(' and ')} to start.`,
         meta: { workflow: { id: tpl.id, name: tpl.name, agents: planned.map((p) => p.id) } },
         wake: false,
         client: 'web',
@@ -3949,9 +4014,11 @@ export class RunnerManager {
       try { return this.#stopAllSessions(st).catch(() => {}); } catch { return Promise.resolve(); }
     }));
     await this.jobs.close();
-    if (this.pendingDiffs.size) {
-      await Promise.race([Promise.allSettled([...this.pendingDiffs]), new Promise((r) => setTimeout(r, 3000).unref?.())]);
+    // A checkpoint cut off here could not be rewound to, and git would still be using the agent's folder.
+    if (this.pendingGit.size) {
+      await Promise.race([Promise.allSettled([...this.pendingGit]), new Promise((r) => setTimeout(r, 5000).unref?.())]);
     }
+    this.closeDone = true; // the database closes next
   }
 }
 

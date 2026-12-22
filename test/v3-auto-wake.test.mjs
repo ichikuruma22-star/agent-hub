@@ -298,7 +298,7 @@ test('v3.0.1 CLI alias mapping & GET /api/agents/reachability truth states', asy
   assert.equal(resolveCliSpec('grok')?.preset, 'grok');
   assert.equal(resolveCliSpec('grok')?.command, 'grok');
   assert.deepEqual(resolveCliSpec('grok')?.acpCommand, ['grok', 'agent', 'stdio']);
-  assert.equal(resolveCliSpec('grok')?.label, 'xAI Grok CLI');
+  assert.equal(resolveCliSpec('grok')?.label, 'Grok CLI');
   assert.equal(resolveCliSpec('grok')?.defaultRole, 'grok');
 
   const ctx = await startWakeTestHub({ detectedClis: ['claude', 'codex', 'gemini', 'agy', 'opencode', 'qwen', 'kimi', 'copilot', 'grok'] });
@@ -360,7 +360,7 @@ test('v3.0.1 CLI alias mapping & GET /api/agents/reachability truth states', asy
     assert.equal(byId.get('copilot')?.state, 'auto_wake');
     assert.equal(byId.get('grok')?.state, 'auto_wake');
     assert.equal(byId.get('grok')?.cli_id, 'grok');
-    assert.equal(byId.get('grok')?.label, 'xAI Grok CLI');
+    assert.equal(byId.get('grok')?.label, 'Grok CLI');
     assert.equal(byId.get('reviewer')?.state, 'listening', 'online external app must NOT report auto_wake unless opted in');
     assert.equal(byId.get('reviewer')?.external_app, true);
     assert.equal(byId.get('reviewer')?.status, 'online');
@@ -701,6 +701,49 @@ test('v3.0.1 anti-loop guards: self/status skip, last_woken_seq, max_hops + huma
   } finally {
     await ctx.cleanup();
   }
+});
+
+test('With Auto-Wake off, a paused agent still gives its own reason, and the status text names the right switch', async (t) => {
+  const ctx = await startWakeTestHub({ detectedClis: ['codex'] });
+  t.after(() => ctx.cleanup());
+  await ctx.req('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true });
+  const detail = async () => (await ctx.req('GET', '/api/agents/reachability?channel=general')).json.agents.find((a) => a.id === 'codex').detail;
+  const reasons = async (body) => (await ctx.req('POST', '/api/messages', { channel: 'general', body })).json.delivery.undelivered.map((u) => [u.agent, u.reason]);
+
+  await ctx.req('PUT', '/api/auto-wake', { per_agent: { codex: false } });
+  assert.equal(await detail(), 'Auto-Wake is off for this agent. Click Wake to start it.');
+  await ctx.req('PUT', '/api/auto-wake', { enabled: false, per_agent: { codex: true } });
+  assert.equal(await detail(), 'Auto-Wake is off. Turn it on, or click Wake to start it.');
+
+  ctx.hub.runtime.runner.agents.get('builder').authPaused = true;
+  assert.deepEqual(await reasons('@builder go'), [['builder', 'auth_paused']]);
+  assert.deepEqual(await reasons('@codex go'), [['codex', 'auto_wake_disabled']]);
+});
+
+test('While all agents are paused, reachability says so instead of promising a wake', async (t) => {
+  const ctx = await startWakeTestHub({ detectedClis: ['codex'] });
+  t.after(() => ctx.cleanup());
+  await ctx.req('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true });
+  await ctx.req('POST', '/api/agents', { agent: 'cursor', display_name: 'Cursor', client: 'cursor', status: 'online' });
+  const reach = async () => Object.fromEntries((await ctx.req('GET', '/api/agents/reachability?channel=general')).json.agents.map((a) => [a.id, a]));
+
+  const before = await reach();
+  for (const id of ['builder', 'codex']) assert.equal(before[id].agents_paused, undefined, id);
+
+  await ctx.req('POST', '/api/runner/pause', {});
+  const paused = await reach();
+  for (const id of ['builder', 'codex']) {
+    assert.equal(paused[id].agents_paused, true, id);
+    assert.equal(paused[id].state, 'manual', id);
+    assert.match(paused[id].detail, /All agents are paused\. Resume them in Settings, under Safety & Approvals\./);
+  }
+  assert.equal(paused.cursor.state, 'listening', 'an app that connects itself still gets its messages');
+  const agentsBefore = ctx.hub.runtime.runner.listAgents().length;
+  assert.notEqual((await ctx.req('POST', '/api/agents/codex/wake', { channel: 'general' })).json.ok, true);
+  assert.equal(ctx.hub.runtime.runner.listAgents().length, agentsBefore, 'a wake that cannot work must not leave an agent behind');
+
+  await ctx.req('POST', '/api/runner/resume', {});
+  assert.equal((await reach()).codex.agents_paused, undefined);
 });
 
 test('A qualified typo, a link and a package name cannot wake the CLI named in them', async (t) => {
@@ -1393,13 +1436,13 @@ test('v3.0.3 External MCP apps never auto-spawn -2 shadow clones or get stolen b
     assert.equal(byId.get('claude')?.status, 'online');
     assert.equal(byId.get('claude')?.state, 'listening');
     assert.equal(byId.get('claude')?.auto_wake, false);
-    assert.match(byId.get('claude')?.detail || '', /won't spawn a duplicate CLI clone/i);
+    assert.match(byId.get('claude')?.detail || '', /Auto-Wake does not start a second copy/);
 
     assert.equal(byId.get('codex')?.external_app, true);
     assert.equal(byId.get('codex')?.status, 'offline');
     assert.equal(byId.get('codex')?.state, 'manual');
     assert.equal(byId.get('codex')?.auto_wake, false);
-    assert.match(byId.get('codex')?.detail || '', /Wake via CLI/i);
+    assert.match(byId.get('codex')?.detail || '', /you can start its CLI as a second agent/);
 
     // Standalone cold CLI (kimi, no external app registered) STILL reports auto_wake
     assert.equal(byId.get('kimi')?.external_app, false);
@@ -1560,14 +1603,14 @@ test('v3.0.3 Kicked managed runner never wakes or re-enables on @claude, and fat
       { label: 'reachability_updated broadcast after fatalAuth' },
     );
 
-    // Reachability must report auth_paused: true, state: 'manual', and /login guidance
+    // Reachability must report auth_paused: true, state: 'manual', and how to sign in again
     const reachPaused = await ctx.req('GET', '/api/agents/reachability?channel=general');
     const kimiReach = reachPaused.json.agents.find((a) => a.id === 'kimi');
     assert.equal(kimiReach?.auth_paused, true);
     assert.equal(kimiReach?.circuit_open, true);
     assert.equal(kimiReach?.state, 'manual');
     assert.equal(kimiReach?.status, 'offline');
-    assert.match(kimiReach?.detail || '', /\/login/);
+    assert.match(kimiReach?.detail || '', /Sign in to its CLI again or check its API key/);
 
     // Subsequent automatic mention is blocked immediately (zero extra turns!)
     await ctx.req('POST', '/api/messages', { channel: 'general', body: '@kimi blocked after fatalAuth' });

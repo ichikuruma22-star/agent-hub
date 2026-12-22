@@ -123,6 +123,8 @@ function parseArgs(argv) {
     config,
     agent: resolvedAgent,
     baseUrl: resolvedBaseUrl,
+    // A hub that listens on all addresses is called at 127.0.0.1, but has to be started on 0.0.0.0 again.
+    bindHost: !baseUrl && config.host === '0.0.0.0' ? config.host : new URL(resolvedBaseUrl).hostname,
     dataDir,
     configPath,
     preset,
@@ -266,7 +268,7 @@ async function ensureServerRunning() {
           const u = new URL(baseUrl);
           const childEnv = {
             ...process.env,
-            AGENT_HUB_HOST: u.hostname,
+            AGENT_HUB_HOST: opts.bindHost,
             AGENT_HUB_PORT: u.port || '18790',
             AGENT_HUB_DATA_DIR: config.dataDir,
           };

@@ -220,7 +220,9 @@ function resolveRuntime(flags = {}) {
   const baseUrl = explicitUrl
     ? parseValidatedHubUrl(explicitUrl)
     : buildValidatedLocalHubUrl(config.host, config.port);
-  return { config, baseUrl, defaultHuman };
+  // A hub that listens on all addresses is called at 127.0.0.1, but has to be started on 0.0.0.0 again.
+  const bindHost = !explicitUrl && config.host === '0.0.0.0' ? config.host : new URL(baseUrl).hostname;
+  return { config, baseUrl, bindHost, defaultHuman };
 }
 
 const splitCsv = (val) =>
@@ -321,7 +323,8 @@ export async function stopLocalHub({ config, baseUrl }, {
     throw new Error('Agent Hub shutdown was not acknowledged. Check room status before retrying.');
   }
   // The standalone server removes its PID record only after closing all services and the database.
-  const deadline = now() + 4000;
+  // Agent sessions can take 4 seconds to stop, and a checkpoint that is being written gets 5 more.
+  const deadline = now() + 12_000;
   for (;;) {
     let current;
     try {
@@ -336,7 +339,7 @@ export async function stopLocalHub({ config, baseUrl }, {
   }
 }
 
-async function ensureRunning({ config, baseUrl }) {
+async function ensureRunning({ config, baseUrl, bindHost }) {
   const h = (await isHealthy(baseUrl, 2500)) || (await sleep(250), await isHealthy(baseUrl, 2500));
   if (h) return h;
 
@@ -353,7 +356,7 @@ async function ensureRunning({ config, baseUrl }) {
         cwd: config.rootDir,
         env: {
           ...process.env,
-          AGENT_HUB_HOST: u.hostname,
+          AGENT_HUB_HOST: bindHost,
           AGENT_HUB_PORT: u.port || String(config.port),
           AGENT_HUB_DATA_DIR: config.dataDir,
           AGENT_HUB_PRESET: config.preset,
@@ -1345,7 +1348,7 @@ async function runWorktree(rt, flags, pos, asJson) {
     for (const w of listing.worktrees) {
       const count = Number(w.dirty_count ?? w.changed_files ?? 0);
       const dirtyTag = count > 0 || w.dirty ? `dirty(${count})` : 'clean';
-      console.log(`  ${w.id.padEnd(28)} [${dirtyTag.padEnd(10)}] ${w.branch || '(detached)'} -> ${w.path}`);
+      console.log(`  ${w.id.padEnd(28)} [${dirtyTag.padEnd(10)}] ${w.branch || '(detached)'} -> ${w.path}${w.port ? ` (dev port ${w.port})` : ''}`);
     }
     return;
   }
@@ -1358,7 +1361,7 @@ async function runWorktree(rt, flags, pos, asJson) {
       wtOpts,
     );
     if (asJson) return outJson(created);
-    return console.log(`Created worktree ${created.worktree.id} (${created.worktree.branch}) -> ${created.worktree.path}`);
+    return console.log(`Created worktree ${created.worktree.id} (${created.worktree.branch}) -> ${created.worktree.path}\nStart dev servers there on port ${created.worktree.port} so they don't collide with other copies of the project.`);
   }
   if (sub === 'diff') {
     if (!id) throw new Error('worktree diff requires <id>');
@@ -1376,7 +1379,7 @@ async function runWorktree(rt, flags, pos, asJson) {
     if (!merged.ok) process.exitCode = 1;
     if (asJson) return outJson(merged);
     return merged.ok
-      ? console.log(`Merged ${merged.branch} into ${merged.base_branch} (${merged.strategy || 'merge'})`)
+      ? console.log(`Merged ${merged.branch} into ${merged.base_branch} (${merged.strategy || 'merge'})${merged.uncommitted ? `. ${merged.uncommitted} uncommitted change(s) stayed in the worktree.` : ''}`)
       : console.error(`Merge failed for ${id}: ${merged.error || 'conflict'}`);
   }
   if (sub === 'remove' || sub === 'rm' || sub === 'delete') {

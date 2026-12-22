@@ -2,13 +2,21 @@
 // mobile topology cards, and mention/handoff swimlane.
 // Zero external dependencies, strict CSP compliant (CSS classes and delegated events only).
 import { escHtml } from './markdown.js';
-import { agentHueClass, formatRelativeTime, formatTime, presence, statusText } from './views.js';
+import { agentHueClass, formatRelativeTime, formatTime, plural, presence, statusBadge } from './views.js';
+import { agentContext } from './mentions.js';
 import { isActiveClaim } from './ux.js';
 
 const G = { w: 880, h: 404, cx: 440, cy: 202, rx: 310, ry: 132, r: 22, hubR: 56, haloR: 65 };
-const STATUS_ALIAS = { running: 'working', awaiting_approval: 'working', busy: 'working', waiting: 'listening' };
-const STATUS_RANK = { working: 0, listening: 1, online: 2, idle: 3, offline: 4 };
-const EXTRA_STATUSES = new Set(['model_unavailable', 'budget_paused', 'auth_paused', 'disabled']);
+const STATUS_ALIAS = { running: 'working', busy: 'working', waiting: 'listening' };
+/** What waits on you comes first, as on the Board. */
+const STATUS_RANK = {
+  awaiting_approval: 0, budget_paused: 1, auth_paused: 1, model_unavailable: 1, working: 2, listening: 3, online: 4, idle: 5, disabled: 6, offline: 7,
+};
+const ACTIVE_STATUSES = new Set(['awaiting_approval', 'working', 'listening', 'online']);
+/** Not counted as on. Radar shows the whole hub, the People panel only the open room. */
+const OUT_STATUSES = new Set(['offline', 'disabled', 'auth_paused', 'budget_paused']);
+/** Badge classes that are not a node status of their own. */
+const BADGE_STATUS = { push: 'listening', auto_wake: 'listening', manual: 'idle' };
 const SIGNAL_KINDS = new Set(['handoff', 'proposal', 'decision', 'alert']);
 const KIND_MARKER = { proposal: 'radarArrowProposal', handoff: 'radarArrowHandoff', alert: 'radarArrowAlert' };
 const MARKER_DEFS = [['radarArrow', ''], ['radarArrowHandoff', ' marker-handoff'], ['radarArrowProposal', ' marker-proposal'], ['radarArrowAlert', ' marker-alert']];
@@ -23,7 +31,6 @@ let nextRenderId = 1;
 const low = (v, fb = '') => String(v || fb).toLowerCase();
 const arr = (v) => (Array.isArray(v) ? v : []);
 const fc = (n) => Number(n).toFixed(1);
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const clipText = (s, max) => (String(s).length > max ? `${String(s).slice(0, max - 1)}…` : String(s));
 const qAll = (root, sel, fn) => root?.querySelectorAll?.(sel).forEach(fn);
 const pushMap = (map, k, v) => (map.has(k) ? map.get(k) : map.set(k, []).get(k)).push(v);
@@ -39,17 +46,19 @@ function svgEl(tag, attrs = {}, inner = null) {
 const svgCircle = (cls, cx, cy, r) => svgEl('circle', { class: cls, cx: fc(cx), cy: fc(cy), r });
 const svgText = (cls, x, y, text) => svgEl('text', { class: cls, x: fc(x), y: fc(y), 'text-anchor': 'middle' }, text);
 const btn = (cls, attrs, label) => svgEl('button', { type: 'button', class: cls, ...attrs }, label);
+/** "chat" is every plain message, so only the other kinds are named. */
+const kindLabel = (kind) => (kind === 'chat' ? '' : kind);
 const chip = (txt) => `<code class="scope-path-chip">${escHtml(txt)}</code>`;
-const statusPill = (cls, st) => `<span class="${cls} node-${escHtml(st)}"><span class="radar-dot node-${escHtml(st)}" aria-hidden="true"></span><span>${escHtml(statusText(st))}</span></span>`;
+const statusPill = (cls, n) => `<span class="${cls}"><span class="radar-dot node-${escHtml(n.status)}" aria-hidden="true"></span><span>${escHtml(n.statusLabel)}</span></span>`;
 const agentHeaderHtml = (n, p, grpCls, subCls) =>
   `<span class="${p}-avatar ${n.hue}" aria-hidden="true">${escHtml(n.glyph)}</span>` +
-  `<div class="${p}-${grpCls}"><div class="${p}-name">${escHtml(n.displayName)}</div>` +
-  `<div class="${p}-${subCls} mono-meta">@${escHtml(n.id)}${n.metaSummary ? escHtml(` · ${n.metaSummary}`) : ''}</div></div>` +
-  statusPill(`${p}-status`, n.status);
+  `<div class="${p}-${grpCls}"><div class="${p}-name">@${escHtml(n.id)}</div>` +
+  `${n.about ? `<div class="${p}-${subCls} mono-meta">${escHtml(n.about)}</div>` : ''}</div>` +
+  statusPill(`${p}-status`, n);
 const popoverShell = (ident, body, actions) =>
   `<div class="radar-popover-head"><div class="radar-popover-ident">${ident}</div>` +
   `${btn('ghost-icon-btn radar-popover-close', { 'data-radar-action': 'close-popover', 'aria-label': 'Close inspector' }, '&times;')}</div>` +
-  `<div class="radar-popover-body">${body}</div><div class="radar-popover-actions">${actions}</div>`;
+  `${body ? `<div class="radar-popover-body">${body}</div>` : ''}<div class="radar-popover-actions">${actions}</div>`;
 
 function saveRenderSnapshot(snapshot) {
   const id = String(nextRenderId++);
@@ -64,7 +73,7 @@ const getRenderSnapshot = (c) => {
 const normalizeNodeStatus = (agent, entry) => {
   const raw = low(presence(agent, entry));
   const norm = STATUS_ALIAS[raw] || raw;
-  return norm in STATUS_RANK || EXTRA_STATUSES.has(norm) ? norm : 'offline';
+  return norm in STATUS_RANK ? norm : 'offline';
 };
 const nodeGlyph = (agent) => {
   const id = String(agent?.id || '?').trim();
@@ -96,6 +105,10 @@ function parseClaimPaths(c) {
   try { return arr(JSON.parse(c.paths_json)).filter(Boolean); } catch { return []; }
 }
 
+const scopeName = (c) => String(c.target || c.scope_key || '').trim() || 'Scope';
+/** The files of a scope, without the one it is already named after. */
+const extraPaths = (c) => parseClaimPaths(c).filter((p) => p !== c.target);
+
 function formatInlinePreview(rawText, maxLen = 136) {
   const collapsed = String(rawText || '').replace(/\s+/g, ' ').trim();
   if (!collapsed) return '(no text)';
@@ -114,41 +127,35 @@ function formatInlinePreview(rawText, maxLen = 136) {
 function renderNodePopoverInner(node) {
   const leasesHtml = node.locks.length
     ? `<div class="radar-popover-leases">${node.locks.slice(0, 6).map((cl) => {
-        const paths = parseClaimPaths(cl);
+        const paths = extraPaths(cl);
         const mode = low(cl.mode, 'exclusive') === 'shared' ? 'shared' : 'exclusive';
-        const fb = cl.file_path || cl.scope_key;
-        const chips = paths.length
-          ? paths.slice(0, 4).map(chip).join('') + (paths.length > 4 ? `<span class="mono-meta">+${paths.length - 4} more</span>` : '')
-          : fb ? chip(fb) : '';
+        const chips = paths.slice(0, 4).map(chip).join('') + (paths.length > 4 ? `<span class="mono-meta">+${paths.length - 4} more</span>` : '');
         return `<div class="radar-popover-lease-row"><div class="radar-popover-lease-target"><span class="tag-pill scope-mode-${mode}">${mode}</span>` +
-          `<span>${escHtml(cl.target || cl.scope_key || 'Scoped lease')}</span></div>${chips ? `<div class="radar-popover-lease-paths">${chips}</div>` : ''}</div>`;
+          `<span>${escHtml(scopeName(cl))}</span></div>${chips ? `<div class="radar-popover-lease-paths">${chips}</div>` : ''}</div>`;
       }).join('')}</div>`
-    : `<div class="radar-popover-leases mono-meta">No active glob leases</div>`;
-  const stats = [[node.handoffCount, 'recent handoff'], [node.edgeCount, 'active arc'], [node.locks.length, 'active lock']]
-    .map(([n, label]) => `<span class="radar-popover-stat"><strong>${n}</strong> ${n === 1 ? label : `${label}s`}</span>`).join('');
+    : '';
   return popoverShell(
     agentHeaderHtml(node, 'radar-popover', 'title-group', 'handle'),
-    `<div class="radar-popover-focus">${formatInlinePreview(node.focus || 'No active focus reported', 160)}</div><div class="radar-popover-stats">${stats}</div>${leasesHtml}`,
-    btn('btn-primary btn-xs', { 'data-radar-action': 'mention', 'data-radar-target': node.id, 'data-insert-mention': node.id }, '@mention in chat') +
-      btn('btn-secondary btn-xs', { 'data-radar-action': 'inspect', 'data-radar-target': node.id, 'data-inspect-agent': node.id }, 'Inspect Runner') +
-      btn('btn-secondary btn-xs', { 'data-radar-action': 'clear-filter' }, 'Clear filter'),
+    `${node.focus ? `<div class="radar-popover-focus">${formatInlinePreview(node.focus, 160)}</div>` : ''}${leasesHtml}`,
+    (node.self ? '' : btn('btn-primary btn-xs', { 'data-radar-action': 'mention', 'data-radar-target': node.id, 'data-insert-mention': node.id }, '@ Mention')) +
+      btn('btn-secondary btn-xs', { 'data-radar-action': 'inspect', 'data-radar-target': node.id, 'data-inspect-agent': node.id }, 'Inspect') +
+      btn('btn-secondary btn-xs', { 'data-radar-action': 'clear-filter' }, 'Show all agents'),
   );
 }
 
 function renderEdgePopoverInner(edge) {
   const seq = Number(edge.latestSeq);
-  const [fromEsc, toEsc, kindEsc] = [escHtml(edge.from), escHtml(edge.to), escHtml(edge.kind)];
+  const [fromEsc, toEsc, kindEsc] = [escHtml(edge.from), escHtml(edge.to), escHtml(kindLabel(edge.kind))];
   const rel = edge.createdAt ? ` · ${formatRelativeTime(edge.createdAt)}` : '';
   return popoverShell(
     `<div class="radar-popover-title-group"><div class="radar-popover-name">` +
       `<span class="swimlane-agent-btn ${agentHueClass(edge.from)}">@${fromEsc}</span><span class="swimlane-arrow" aria-hidden="true">→</span>` +
       `<span class="swimlane-agent-btn ${agentHueClass(edge.to)}">@${toEsc}</span></div>` +
       `<div class="radar-popover-handle mono-meta">#${seq} · ${escHtml(edge.channel ? `#${edge.channel}` : '#general')}${escHtml(rel)}</div></div>` +
-      `<span class="tag-pill tag-kind-${kindEsc}">${kindEsc}</span>`,
-    `<div class="radar-popover-stats"><span class="radar-popover-stat"><strong>${edge.count}</strong> ${edge.count === 1 ? 'recent signal' : 'recent signals'}</span>` +
-      `<span class="radar-popover-stat">Latest <strong>#${seq}</strong></span></div>` +
+      `${kindEsc ? `<span class="tag-pill tag-kind-${kindEsc}">${kindEsc}</span>` : ''}`,
+    `<div class="radar-popover-stats"><span class="radar-popover-stat"><strong>${edge.count}</strong> recent ${edge.count === 1 ? 'message' : 'messages'}</span></div>` +
       `<div class="radar-popover-preview">${formatInlinePreview(edge.latestPreview, 180)}</div>`,
-    btn('btn-primary btn-xs', { 'data-jump-seq': seq, 'data-jump-ch': edge.channel || '' }, `Jump to #${seq}`) +
+    btn('btn-primary btn-xs', { 'data-jump-seq': seq, 'data-jump-ch': edge.channel || '' }, `Open #${seq}`) +
       btn('btn-secondary btn-xs', { 'data-radar-action': 'select-agent', 'data-radar-target': edge.from }, `Inspect @${fromEsc}`) +
       btn('btn-secondary btn-xs', { 'data-radar-action': 'select-agent', 'data-radar-target': edge.to }, `Inspect @${toEsc}`),
   );
@@ -163,7 +170,7 @@ function renderRadarSvg(nodes, edges, nodeMap, latestEdgeSeq, activeFilter, hubS
     svgEl('line', { class: 'radar-axis', x1: 76, y1: G.cy, x2: 804, y2: G.cy }) +
     svgEl('line', { class: 'radar-axis', x1: G.cx, y1: 22, x2: G.cx, y2: 382 });
   const spokes = nodes.map((n) => svgEl('line', {
-    class: `radar-spoke ${STATUS_RANK[n.status] <= 2 ? 'spoke-active' : 'spoke-idle'}${activeFilter !== 'all' && activeFilter !== n.idLower ? ' is-dimmed' : ''}`,
+    class: `radar-spoke ${ACTIVE_STATUSES.has(n.status) ? 'spoke-active' : 'spoke-idle'}${activeFilter !== 'all' && activeFilter !== n.idLower ? ' is-dimmed' : ''}`,
     x1: G.cx, y1: G.cy, x2: fc(n.x), y2: fc(n.y), 'data-spoke-agent': n.id,
   })).join('');
   const arcs = edges.map((e) => {
@@ -178,7 +185,7 @@ function renderRadarSvg(nodes, edges, nodeMap, latestEdgeSeq, activeFilter, hubS
     const isRecent = latestEdgeSeq - e.latestSeq <= 6;
     const isFlow = isRecent || e.kind === 'handoff';
     const matches = activeFilter === 'all' || e.from === activeFilter || e.to === activeFilter;
-    const title = `@${e.from} → @${e.to} · #${e.latestSeq} (${e.kind}${e.count > 1 ? `, ${e.count}x` : ''})`;
+    const title = `@${e.from} → @${e.to} · #${e.latestSeq}${[kindLabel(e.kind), e.count > 1 && plural(e.count, 'message')].filter(Boolean).map((s) => ` · ${s}`).join('')}`;
     return svgEl('g', {
       class: `radar-arc-group ${agentHueClass(e.from)} arc-kind-${e.kind}${isRecent ? ' is-recent' : ''}${matches ? '' : ' is-dimmed'}`,
       'data-arc-key': e.key, 'data-arc-from': e.from, 'data-arc-to': e.to, 'data-arc-seq': e.latestSeq, 'data-arc-ch': e.channel,
@@ -192,25 +199,25 @@ function renderRadarSvg(nodes, edges, nodeMap, latestEdgeSeq, activeFilter, hubS
     const isDimmed = activeFilter !== 'all' && !isSelected;
     const labelY = n.y >= G.cy ? n.y + G.r + 22 : n.y - G.r - 30;
     const lc = n.locks.length;
-    const w = lc >= 10 ? 58 : 52;
+    const w = lc >= 10 ? 66 : 60;
     const [lx, ly] = [Math.cos(n.angle) < -0.2 ? n.x - G.r - 10 - w : n.x + G.r + 10, Math.sin(n.angle) < -0.7 ? n.y - 19 : n.y + 10];
     const lockBadge = lc
-      ? svgEl('g', { class: 'radar-lock-badge', 'aria-label': `${lc} active scope ${lc === 1 ? 'lock' : 'locks'}` },
+      ? svgEl('g', { class: 'radar-lock-badge', 'aria-label': plural(lc, 'scope') },
           svgEl('rect', { class: 'radar-lock-pill', x: fc(lx), y: fc(ly), width: w, height: 17, rx: '8.5' }) +
-          svgText('radar-lock-text', lx + w / 2, ly + 12, escHtml(plural(lc, 'lock'))))
+          svgText('radar-lock-text', lx + w / 2, ly + 12, escHtml(plural(lc, 'scope'))))
       : '';
-    const aria = `@${n.id} (${statusText(n.status)}${lc ? `, ${lc} scope locks` : ''})`;
+    const aria = `@${n.id} (${n.statusLabel}${lc ? `, ${plural(lc, 'scope')}` : ''})`;
     return svgEl('g', {
       class: `radar-node ${n.hue} node-${n.status}${isSelected ? ' is-selected' : ''}${isDimmed ? ' is-dimmed' : ''}`,
       'data-radar-agent': n.id, role: 'button', tabindex: 0, 'aria-pressed': String(isSelected), 'aria-label': aria,
     }, svgCircle('radar-node-halo', n.x, n.y, 29) + svgCircle('radar-node-core', n.x, n.y, G.r) +
       svgText('radar-node-glyph', n.x, n.y + 4, escHtml(n.glyph)) + svgCircle('radar-node-dot', n.x + 15, n.y + 15, '4.5') +
-      svgText('radar-node-label', n.x, labelY, `@${escHtml(n.id)}`) + svgText('radar-node-sub', n.x, labelY + 15, escHtml(n.subLabel)) +
+      svgText('radar-node-label', n.x, labelY, `@${escHtml(n.id)}`) + svgText('radar-node-sub', n.x, labelY + 15, escHtml(n.statusLabel)) +
       lockBadge + svgEl('title', {}, escHtml(aria)));
   }).join('');
   const hub = svgCircle('radar-hub-halo', G.cx, G.cy, G.haloR) + svgCircle('radar-hub-core', G.cx, G.cy, G.hubR) +
-    svgText('radar-hub-title', G.cx, G.cy - 5, escHtml(hubShort)) + svgText('radar-hub-sub', G.cx, G.cy + 13, escHtml(hubSub));
-  return svgEl('svg', { class: 'radar-svg', viewBox: `0 0 ${G.w} ${G.h}`, role: 'img', 'aria-label': 'Swarm Radar live collaboration graph' },
+    svgText('radar-hub-title', G.cx, G.cy - 11, escHtml(hubShort)) + hubSub.split(' · ').map((line, i) => svgText('radar-hub-sub', G.cx, G.cy + 7 + i * 14, escHtml(line))).join('');
+  return svgEl('svg', { class: 'radar-svg', viewBox: `0 0 ${G.w} ${G.h}`, role: 'img', 'aria-label': 'Who is working and who mentioned whom' },
     svgEl('defs', {}, markers) + svgEl('g', { class: 'radar-backdrop', 'aria-hidden': 'true' }, backdrop) +
     svgEl('g', { class: 'radar-spokes' }, spokes) + svgEl('g', { class: 'radar-arcs' }, arcs) +
     svgEl('g', { class: 'radar-hub-node' }, hub) + svgEl('g', { class: 'radar-nodes' }, nodesSvg));
@@ -223,39 +230,38 @@ function renderMobileCards(nodes, edgesByAgent, activeFilter, hubTitle, hubSub) 
     const isDimmed = activeFilter !== 'all' && !isSelected;
     const agentEdges = (edgesByAgent.get(n.idLower) || []).slice(-3).reverse();
     const lockPills = n.locks.length
-      ? `<div class="radar-mobile-locks"><span class="radar-mobile-lock-badge">${plural(n.locks.length, 'lock')}</span>` +
-        n.locks.slice(0, 2).map((cl) => chip(parseClaimPaths(cl)[0] || cl.target || cl.scope_key || 'lease')).join('') + `</div>`
+      ? `<div class="radar-mobile-locks"><span class="radar-mobile-lock-badge">${plural(n.locks.length, 'scope')}</span>` +
+        n.locks.slice(0, 2).map((cl) => chip(parseClaimPaths(cl)[0] || scopeName(cl))).join('') + `</div>`
       : '';
     const flowsHtml = agentEdges.length
       ? `<div class="radar-mobile-flows">${agentEdges.map((e) => {
           const out = e.from === n.idLower;
-          return `<span class="radar-mobile-arrow kind-${escHtml(e.kind)}">${out ? '→' : '←'} @${escHtml(out ? e.to : e.from)} <span class="mono-meta">${escHtml(e.kind)}${e.count > 1 ? ` ×${e.count}` : ''}</span></span>`;
+          return `<span class="radar-mobile-arrow kind-${escHtml(e.kind)}">${out ? '→' : '←'} @${escHtml(out ? e.to : e.from)} <span class="mono-meta">${escHtml(kindLabel(e.kind))}${e.count > 1 ? ` ×${e.count}` : ''}</span></span>`;
         }).join('')}</div>`
       : '';
     return `<div class="radar-mobile-card ${n.hue} node-${escHtml(n.status)}${isSelected ? ' is-selected' : ''}${isDimmed ? ' is-dimmed' : ''}" ` +
       `data-radar-mobile-agent="${escHtml(n.id)}" role="button" tabindex="0" aria-pressed="${isSelected}">` +
       `<div class="radar-mobile-card-head">${agentHeaderHtml(n, 'radar-mobile', 'ident', 'meta')}</div>${lockPills}${flowsHtml}</div>`;
   }).join('');
-  return `<div class="radar-mobile-cards" role="list" aria-label="Connected agents topology">` +
+  return `<div class="radar-mobile-cards" role="list" aria-label="Agents">` +
     `<div class="radar-mobile-hub-bar"><span class="radar-mobile-hub-title">${escHtml(hubTitle)}</span><span class="mono-meta">${escHtml(hubSub)}</span></div>${cards}</div>`;
 }
 
 function renderLocksStrip(activeClaims) {
   if (!activeClaims.length) return '';
   const items = activeClaims.slice(0, 8).map((c) => {
-    const paths = parseClaimPaths(c);
-    const targetLabel = String(c.target || c.scope_key || '').trim();
-    const pathText = paths.length ? `${paths.slice(0, 2).join(', ')}${paths.length > 2 ? ` +${paths.length - 2}` : ''}` : '';
-    const summary = targetLabel && pathText ? `${targetLabel} · ${pathText}` : targetLabel || pathText || 'active lock';
+    const paths = extraPaths(c);
+    const pathText = `${paths.slice(0, 2).join(', ')}${paths.length > 2 ? ` +${paths.length - 2}` : ''}`;
+    const summary = [scopeName(c), pathText].filter(Boolean).join(' · ');
     return `<span class="radar-lock-item ${agentHueClass(c.owner)}" data-filter-agent="${escHtml(c.owner)}" role="button" tabindex="0" ` +
-      `title="${escHtml(c.scope_key || c.target || summary)}"><strong>@${escHtml(c.owner)}</strong><span>${escHtml(summary)}</span></span>`;
+      `title="Show only @${escHtml(c.owner)}"><strong>@${escHtml(c.owner)}</strong><span>${escHtml(summary)}</span></span>`;
   }).join('');
-  return `<div class="radar-locks-strip" role="region" aria-label="Active scope locks"><span class="radar-strip-label">Active locks</span><div class="radar-locks-list">${items}</div></div>`;
+  return `<div class="radar-locks-strip" role="region" aria-label="Active scopes"><span class="radar-strip-label">Active scopes</span><div class="radar-locks-list">${items}</div></div>`;
 }
 
 function renderSwimlaneRows(latestSwimlane, activeFilter) {
   if (!latestSwimlane.length) {
-    return `<div class="empty-state compact"><p>No recent cross-agent mentions, handoffs, or proposals yet. Mention an <code>@agent</code> in any channel to light up the radar.</p></div>`;
+    return `<div class="empty-state compact"><p>Nothing yet. Messages that mention someone, handoffs and proposals are listed here.</p></div>`;
   }
   return latestSwimlane.map(({ msg: m, sender, targets, kind }) => {
     const hue = agentHueClass(sender);
@@ -270,9 +276,9 @@ function renderSwimlaneRows(latestSwimlane, activeFilter) {
       : '';
     return `<article class="swimlane-row ${hue} kind-${escHtml(kind)}${matches ? '' : ' hidden'}" data-swimlane-agents="${escHtml([sender, ...targets].join(','))}">` +
       `<div class="swimlane-row-left">` +
-      btn('tag-pill clickable swimlane-seq', { 'data-jump-seq': seq, 'data-jump-ch': m.channel || '', title: `Jump to #${seq}` }, `#${seq}`) +
+      btn('tag-pill clickable swimlane-seq', { 'data-jump-seq': seq, 'data-jump-ch': m.channel || '', title: `Open #${seq}` }, `#${seq}`) +
       btn(`swimlane-agent-btn ${hue}`, { 'data-filter-agent': sender }, `@${escHtml(sender)}`) +
-      `${targetHtml}<span class="tag-pill tag-kind-${escHtml(kind)}">${escHtml(kind)}</span>${proposalBadge}</div>` +
+      `${targetHtml}${kind === 'chat' ? '' : `<span class="tag-pill tag-kind-${escHtml(kind)}">${escHtml(kind)}</span>`}${proposalBadge}</div>` +
       `<div class="swimlane-preview">${formatInlinePreview(m.subject || m.body || '', 136)}</div>` +
       `<div class="swimlane-time mono-meta" title="${escHtml(formatTime(m.created_at))}">${escHtml(formatRelativeTime(m.created_at))}</div></article>`;
   }).join('');
@@ -283,41 +289,48 @@ export function renderSwarmGraph(state = {}) {
   const managed = state.managed || {};
   const defaultHuman = low(state.publicConfig?.defaultHuman, 'human');
   const hubTitle = String(state.publicConfig?.hubName || 'Agent Hub');
+  const viewer = low(state.currentSender, defaultHuman);
   const activeFilter = low(state.radarFilterAgent, 'all');
+  const reachById = new Map(arr(state.reachability?.agents).map((r) => [low(r?.id), r]));
   const activeClaims = arr(state.claims).filter(isActiveClaim);
 
   const claimsByOwner = new Map();
   for (const cl of activeClaims) if (low(cl.owner)) pushMap(claimsByOwner, low(cl.owner), cl);
 
-  const visible = arr(state.agents)
+  const everyone = arr(state.agents)
     .filter((a) => a?.id && a.id !== 'system' && !a.metadata?.removed_at && !a.metadata?.retired_at)
-    .map((a) => ({ a, id: String(a.id), idLower: low(a.id), m: managed[String(a.id)] || null, status: normalizeNodeStatus(a, managed[String(a.id)] || null) }))
-    .sort((a, b) => (STATUS_RANK[a.status] ?? 5) - (STATUS_RANK[b.status] ?? 5) ||
-      (a.idLower === defaultHuman ? -1 : b.idLower === defaultHuman ? 1 : a.idLower.localeCompare(b.idLower)))
-    .slice(0, 12);
+    .map((a) => {
+      const [id, idLower] = [String(a.id), low(a.id)];
+      const m = managed[id] || null;
+      const badge = statusBadge(a, normalizeNodeStatus(a, m), { reach: reachById.get(idLower), viewer, owner: defaultHuman });
+      return {
+        a, id, idLower, m, person: idLower === defaultHuman || a.metadata?.teammate === true,
+        status: BADGE_STATUS[badge.cls] || badge.cls, statusLabel: badge.label,
+      };
+    })
+    .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
+      (a.idLower === defaultHuman ? -1 : b.idLower === defaultHuman ? 1 : a.idLower.localeCompare(b.idLower)));
+  const visible = everyone.slice(0, 12);
 
   const nodeMap = new Map();
-  const nodes = visible.map(({ a, id, idLower, m, status }, idx) => {
+  const nodes = visible.map(({ a, id, idLower, m, person, status, statusLabel }, idx) => {
     const angle = visible.length === 1 ? -Math.PI / 2 : -Math.PI / 2 + (2 * Math.PI * idx) / visible.length;
+    const name = idLower === defaultHuman ? '' : String(a.display_name || '').trim();
+    const about = idLower === defaultHuman ? [] : m || a.metadata?.managed || a.metadata?.teammate ? [agentContext({ ...a, focus: '' })] : [a.client, a.model];
     const placed = {
-      id, idLower, status, x: G.cx + Math.cos(angle) * G.rx, y: G.cy + Math.sin(angle) * G.ry, angle,
-      displayName: String(a.display_name || a.name || id).trim() || id,
+      id, idLower, person, self: idLower === viewer, status, statusLabel, x: G.cx + Math.cos(angle) * G.rx, y: G.cy + Math.sin(angle) * G.ry, angle,
       glyph: nodeGlyph(a), hue: agentHueClass(id),
-      subLabel: clipText(a.client || a.model || statusText(status), 18),
-      focus: String(a.focus || m?.state?.focus || m?.state?.activity?.[0]?.summary || a.role || '').trim(),
-      metaSummary: [...new Set([a.client, a.model].map((s) => String(s || '').trim()).filter(Boolean))].join(' · '),
-      locks: claimsByOwner.get(idLower) || [], handoffCount: 0, edgeCount: 0,
+      focus: idLower === defaultHuman ? '' : String(a.focus || m?.state?.focus || m?.state?.activity?.[0]?.summary || '').trim(),
+      about: [...new Set([low(name) === idLower ? '' : name, ...about.map((s) => String(s || '').trim())].filter(Boolean))].join(' · '),
+      locks: claimsByOwner.get(idLower) || [],
     };
     nodeMap.set(idLower, placed);
     return placed;
   });
 
-  const [edgeMap, handoffCounts, swimlaneItems] = [new Map(), new Map(), []];
+  const [edgeMap, swimlaneItems] = [new Map(), []];
   for (const m of collectRecentMessages(state).slice(-48)) {
     const [sender, kind, targets] = [low(m.sender), low(m.kind, 'chat'), extractTargets(m)];
-    if (kind === 'handoff') {
-      for (const p of [sender, ...targets]) if (p) handoffCounts.set(p, (handoffCounts.get(p) || 0) + 1);
-    }
     if (SIGNAL_KINDS.has(kind) || targets.length > 0 || Boolean(m.ack_required)) swimlaneItems.push({ msg: m, sender, targets, kind });
     if (!nodeMap.has(sender)) continue;
     const [preview, seq] = [(m.subject || m.body || '').replace(/\s+/g, ' ').trim(), Number(m.seq)];
@@ -339,38 +352,31 @@ export function renderSwarmGraph(state = {}) {
     pushMap(edgesByAgent, e.from, e);
     pushMap(edgesByAgent, e.to, e);
   }
-  for (const n of nodes) {
-    n.handoffCount = handoffCounts.get(n.idLower) || 0;
-    n.edgeCount = (edgesByAgent.get(n.idLower) || []).length;
-  }
 
   const renderId = saveRenderSnapshot({ nodes: nodeMap, edges: edgeSnapshotMap });
-  const hubSub = `${nodes.filter((n) => STATUS_RANK[n.status] <= 2).length} active · ${plural(activeClaims.length, 'lock')}`;
+  const hubSub = `${plural(everyone.filter((n) => !n.person && !OUT_STATUSES.has(n.status)).length, 'AI')} on · ${plural(activeClaims.length, 'scope')}`;
   const selectedSnap = activeFilter !== 'all' ? nodeMap.get(activeFilter) || null : null;
   const latestSwimlane = swimlaneItems.slice(-20).reverse();
-  const legendHtml = Object.keys(STATUS_RANK).map((st) => `<span class="radar-legend-item"><span class="radar-dot node-${st}"></span>${st}</span>`).join('');
   const filterChips = [
     btn(`pill-filter radar-filter-chip${activeFilter === 'all' ? ' active' : ''}`, { 'data-filter-agent': 'all' }, 'All agents'),
     ...nodes.map((n) => btn(`pill-filter radar-filter-chip ${n.hue}${activeFilter === n.idLower ? ' active' : ''}`, { 'data-filter-agent': n.id }, `@${escHtml(n.id)}`)),
   ].join('');
   const popoverHtml = selectedSnap
     ? `<aside class="radar-popover ${selectedSnap.hue}" data-radar-popover data-popover-type="node" data-popover-key="${escHtml(selectedSnap.idLower)}" ` +
-      `role="region" aria-label="Agent inspector for @${escHtml(selectedSnap.id)}">${renderNodePopoverInner(selectedSnap)}</aside>`
-    : `<aside class="radar-popover hidden" data-radar-popover role="region" aria-label="Swarm inspector" aria-hidden="true"></aside>`;
+      `role="region" aria-label="Details of @${escHtml(selectedSnap.id)}">${renderNodePopoverInner(selectedSnap)}</aside>`
+    : `<aside class="radar-popover hidden" data-radar-popover role="region" aria-label="Details" aria-hidden="true"></aside>`;
   const emptyStateHtml = !nodes.length
-    ? `<div class="radar-empty-cta" role="status"><p class="radar-empty-copy">Connect Claude Code, Codex, Gemini CLI, or Cursor to watch live wakeups, directed @mention arcs, and exclusive scope locks.</p>` +
+    ? `<div class="radar-empty-cta" role="status"><p class="radar-empty-copy">No agents yet. Connect an app and it shows up here.</p>` +
       `${btn('btn-primary btn-sm', { 'data-radar-action': 'connect' }, 'Connect Apps')}</div>`
     : '';
 
   return `<div class="radar-shell" data-radar-root="1" data-radar-render-id="${renderId}" data-radar-active-filter="${escHtml(activeFilter)}">` +
-    `<div class="radar-header"><p class="radar-subtitle mono-meta">Live agent presence, directed @mention &amp; handoff arcs, and exclusive scope locks.</p>` +
-    `<div class="radar-legend" aria-label="Presence legend">${legendHtml}</div></div>` +
     `<div class="radar-canvas-card"><div class="radar-stage">` +
     `${renderRadarSvg(nodes, edges, nodeMap, latestEdgeSeq, activeFilter, clipText(hubTitle, 14), hubSub)}` +
     `${renderMobileCards(nodes, edgesByAgent, activeFilter, hubTitle, hubSub)}${emptyStateHtml}${popoverHtml}</div>${renderLocksStrip(activeClaims)}</div>` +
-    `<section class="radar-swimlane" aria-label="Handoff and mention swimlane"><div class="radar-swimlane-head">` +
-    `<h3>Handoff &amp; Mention Swimlane <span class="mono-meta">${latestSwimlane.length}</span></h3>` +
-    `<div class="radar-filter-bar" role="group" aria-label="Filter radar by agent">${filterChips}</div></div>` +
+    `<section class="radar-swimlane" aria-label="Mentions and handoffs"><div class="radar-swimlane-head">` +
+    `<h3>Mentions and Handoffs <span class="mono-meta">${latestSwimlane.length}</span></h3>` +
+    `<div class="radar-filter-bar" role="group" aria-label="Filter by agent">${filterChips}</div></div>` +
     `<div class="swimlane-list">${renderSwimlaneRows(latestSwimlane, activeFilter)}</div></section></div>`;
 }
 
@@ -402,10 +408,10 @@ function openPopover(container, type, target) {
     const idLower = low(target);
     if (!idLower || idLower === 'all') return updatePopover(container, null);
     const node = getRenderSnapshot(container)?.nodes?.get(idLower) || {
-      id: target, idLower, displayName: target, glyph: nodeGlyph({ id: target }),
-      hue: agentHueClass(target), status: 'offline', focus: '', metaSummary: '', locks: [], handoffCount: 0, edgeCount: 0,
+      id: target, idLower, about: '', glyph: nodeGlyph({ id: target }),
+      hue: agentHueClass(target), status: 'offline', statusLabel: 'Offline', focus: '', locks: [],
     };
-    return updatePopover(container, { type, key: idLower, hue: node.hue, label: `Agent inspector for @${node.id}`, html: renderNodePopoverInner(node) });
+    return updatePopover(container, { type, key: idLower, hue: node.hue, label: `Details of @${node.id}`, html: renderNodePopoverInner(node) });
   }
   if (!target) return;
   const [from, to, key] = [low(target.dataset.arcFrom), low(target.dataset.arcTo), arcKeyOf(target)];
@@ -414,7 +420,7 @@ function openPopover(container, type, target) {
     channel: target.dataset.arcCh || '', kind: 'chat', createdAt: '', latestPreview: '',
   };
   updatePopover(container, {
-    type: 'edge', key, hue: agentHueClass(edge.from), label: `Edge inspector for @${edge.from} to @${edge.to}`,
+    type: 'edge', key, hue: agentHueClass(edge.from), label: `Messages from @${edge.from} to @${edge.to}`,
     html: renderEdgePopoverInner(edge), selectedArc: target,
   });
 }

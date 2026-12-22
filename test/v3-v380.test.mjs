@@ -375,12 +375,20 @@ test('v3.8.0 Onboarding Wizard: status, connect-all with .bak backups & lock gua
     assert.ok(Array.isArray(claudeSettings.hooks?.PreToolUse) && claudeSettings.hooks.PreToolUse.length > 0);
     const cursorHooks = JSON.parse(fs.readFileSync(path.join(fakeHome, '.cursor', 'hooks.json'), 'utf8'));
     assert.ok(Array.isArray(cursorHooks.hooks?.preToolUse) && cursorHooks.hooks.preToolUse.length > 0);
-    assert.equal(typeof conn.summary, 'string');
+    assert.equal(conn.summary, 'Connected 3 apps and turned on file protection.');
 
     // After connect-all, onboarding is marked completed -> showWizard === false, unconnectedCount === 0
     const afterConn = await (await fetch(`${ctx.url}/api/onboarding/status`, { headers: ctx.ownerHeaders })).json();
     assert.equal(afterConn.showWizard, false);
     assert.equal(afterConn.unconnectedCount, 0);
+
+    // A settings file that cannot be read: say which app was not protected, and why
+    const hookSettings = path.join(fakeHome, '.claude', 'settings.json');
+    const goodSettings = fs.readFileSync(hookSettings, 'utf8');
+    fs.writeFileSync(hookSettings, goodSettings.slice(0, 40), 'utf8');
+    const partly = await (await fetch(`${ctx.url}/api/onboarding/connect-all`, { method: 'POST', headers: ctx.ownerHeaders, body: '{}' })).json();
+    assert.equal(partly.summary, 'Connected 3 apps and turned on file protection for Cursor. Claude Code was not protected: ~/.claude/settings.json is not valid JSON.');
+    fs.writeFileSync(hookSettings, goodSettings, 'utf8');
 
     // 2d. POST /api/onboarding/dismiss persists across server restarts
     const disRes = await fetch(`${ctx.url}/api/onboarding/dismiss`, {

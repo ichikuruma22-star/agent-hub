@@ -8,10 +8,10 @@ export const USER_PROFILE_LIMIT = 1500;
 export const WORKSPACE_MEMORY_LIMIT = 2500;
 
 const HOOK_EVENTS = [
-  ['on_turn_done', 'After agent turn completes'],
+  ['on_turn_done', 'When an agent finishes a turn'],
   ['on_proposal', 'When a proposal is posted'],
-  ['on_lease_conflict', 'On file lease conflict (409)'],
-  ['on_budget_warn', 'On budget cap warning'],
+  ['on_lease_conflict', 'When two agents want the same file'],
+  ['on_budget_warn', 'When an agent reaches its spending cap'],
 ];
 
 const RUN_OK_STATUSES = new Set(['ok', 'done', 'success', 'succeeded', 'completed']);
@@ -37,7 +37,7 @@ function skillSourceLabel(src) {
   if (src.includes('hermes')) return '~/.hermes';
   if (src.includes('claude')) return '.claude';
   if (src.includes('agents')) return '~/.agents';
-  return src === 'db' || src === 'sqlite' ? 'workspace db' : '.agent-hub';
+  return src === 'db' || src === 'sqlite' ? 'Agent Hub' : '.agent-hub';
 }
 
 /** Render editable USER.md or MEMORY.md profile panel inside #memoryDialog (strict CSP). */
@@ -47,13 +47,13 @@ export function renderMemoryProfileEditor({ scope = 'user', content = '', update
   const text = String(content || '');
   const pct = Math.min(100, Math.round((text.length / limit) * 100));
   const meterCls = text.length > limit ? 'is-exceeded' : pct >= 85 ? 'is-warn' : '';
-  const heading = isUser ? 'About Me (USER.md)' : uiMode === 'simple' ? 'Project Memory' : 'Workspace Memory (MEMORY.md)';
+  const heading = isUser ? 'About Me (USER.md)' : uiMode === 'simple' ? 'Project Memory' : 'Project Memory (MEMORY.md)';
   const desc = isUser
-    ? 'Your personal style, tone, and durable preferences. Injected as a frozen session-start snapshot across every connected AI app to keep prompt caching intact.'
-    : 'Project conventions and architecture notes shared with connected MCP apps and built-in runners.';
+    ? 'How you like to work. Each agent reads this when it starts a session, so a change reaches it in its next one.'
+    : 'Conventions and notes about this project. Agents read this when they start a session here.';
   const placeholder = isUser
     ? 'e.g. Prefer concise answers with concrete examples. Ask before deleting files. Primary stack: TypeScript, Rust, Node.'
-    : 'e.g. Run `npm test` before finishing changes. All UI modules must follow strict CSP with zero inline styles.';
+    : 'e.g. Run `npm test` before finishing changes. Database changes need a migration.';
   const es = escHtml(scope);
 
   return `<form class="memory-profile-form" data-memory-profile-form="${es}">
@@ -66,10 +66,10 @@ export function renderMemoryProfileEditor({ scope = 'user', content = '', update
     </div>
     <textarea class="field-textarea mono-input memory-profile-ta" name="content" rows="9" maxlength="${limit}" placeholder="${escHtml(placeholder)}" aria-label="${escHtml(heading)}">${escHtml(text)}</textarea>
     <div class="memory-profile-foot">
-      <label class="check-row" data-dev-only="1"><input type="checkbox" name="syncDisk" ${syncDisk ? 'checked' : ''} /><span>Sync to disk (<code>${escHtml(diskPath || (isUser ? 'USER.md' : '.agent-hub/MEMORY.md'))}</code>)</span></label>
+      <label class="check-row" data-dev-only="1"><input type="checkbox" name="syncDisk" ${syncDisk ? 'checked' : ''} /><span>Also save to <code>${escHtml(diskPath || (isUser ? 'USER.md' : '.agent-hub/MEMORY.md'))}</code></span></label>
       <span class="flex-1"></span>
       ${updatedAt ? `<span class="mono-meta">Saved ${escHtml(formatRelativeTime(updatedAt))}</span>` : ''}
-      <button type="submit" class="btn-primary btn-xs"${saving ? ' disabled' : ''}>${saving ? 'Saving…' : 'Save profile'}</button>
+      <button type="submit" class="btn-primary btn-xs"${saving ? ' disabled' : ''}>${saving ? 'Saving…' : 'Save'}</button>
     </div>
   </form>`;
 }
@@ -235,16 +235,16 @@ export function renderAutomationsView({
   let bodyHtml = '';
   if (activeTab === 'routines') {
     const cards = counts.routines ? automations.map((a) => routineCard(a, channels, status, pending)).join('')
-      : showCreateForm ? '' : emptyBox('What do you do on repeat?', 'Save a message or command here. Run it by hand, on a schedule or when project files change.');
-    bodyHtml = renderTab('routines', `${counts.routines} ${counts.routines === 1 ? 'routine' : 'routines'}`, 'Loading routines…', cards, {
+      : showCreateForm ? '' : emptyBox('No routines yet', 'Save a message or command here, then run it by hand, on a schedule or when project files change.');
+    bodyHtml = renderTab('routines', '', 'Loading routines…', cards, {
       listCls: 'entry-list routine-list',
       formHtml: showCreateForm ? renderRoutineCreateForm(channels, agents, status) : '',
-      addBtn: showCreateForm ? '' : `<button type="button" class="btn-primary btn-sm" data-auto-toggle-form="1">${iconSvg('plus')}<span>New routine</span></button>`,
+      addBtn: showCreateForm ? '' : `<button type="button" class="btn-primary btn-sm" data-auto-toggle-form="1">${iconSvg('plus')}<span>New Routine</span></button>`,
     });
   } else if (activeTab === 'inbox') {
     const byId = new Map((automations || []).map((a) => [a.id, a]));
     const rows = counts.inbox ? runs.map((r) => renderRunRow(r, byId)).join('') : emptyBox('No runs yet', 'Results and errors from this project will appear here.');
-    bodyHtml = renderTab('inbox', `${counts.inbox} recent ${counts.inbox === 1 ? 'run' : 'runs'}`, 'Loading runs…', rows);
+    bodyHtml = renderTab('inbox', '', 'Loading runs…', rows);
   } else {
     const skillForm = showSkillForm
       ? `<form class="create-panel" data-skill-create-form="1" autocomplete="off">
@@ -253,23 +253,23 @@ export function renderAutomationsView({
             ${fieldWrap('Short description', '<input class="field-input" name="description" type="text" maxlength="160" placeholder="When to use this skill" />')}
           </div>
           ${fieldWrap(
-            'Skill prompt / instructions (supports <code>$ARGUMENTS</code>)',
+            'Instructions. <code>$ARGUMENTS</code> stands for what you type after the command.',
             '<textarea class="field-textarea mono-input" name="prompt" rows="4" required placeholder="Review $ARGUMENTS and point to the lines that need a change."></textarea>',
           )}
           <div class="form-actions"><button type="button" class="btn-secondary btn-sm" data-skill-toggle-form="0">Cancel</button><button type="submit" class="btn-primary btn-sm">Save Skill</button></div>
         </form>`
       : '';
     const cards = counts.skills ? skills.map(renderSkillRow).join('') : showSkillForm ? '' : emptyBox('No saved skills yet', 'Save a prompt you use often. Type / in chat to find it again.');
-    bodyHtml = renderTab('skills', `${counts.skills} ${counts.skills === 1 ? 'skill' : 'skills'} available via /`, 'Loading skills…', cards, {
+    bodyHtml = renderTab('skills', counts.skills ? 'Type / in chat to use one' : '', 'Loading skills…', cards, {
       formHtml: skillForm,
-      addBtn: showSkillForm ? '' : `<button type="button" class="btn-primary btn-sm" data-skill-toggle-form="1">${iconSvg('plus')}<span>New skill</span></button>`,
+      addBtn: showSkillForm ? '' : `<button type="button" class="btn-primary btn-sm" data-skill-toggle-form="1">${iconSvg('plus')}<span>New Skill</span></button>`,
     });
   }
 
   return `${tabsHtml}${unavailable.includes(activeTab) ? '<p class="routine-note" role="alert">Couldn’t load this section. Refresh to try again.</p>' : ''}${bodyHtml}`;
 }
 
-/** Render the opt-in Telegram Bot Long-Polling Bridge card inside Settings -> Bridges & Webhooks. */
+/** Render the opt-in Telegram Bot Long-Polling Bridge card inside Settings -> Telegram & Webhooks. */
 export function renderTelegramBridgeCard({ bridge = {}, channels = [], testResult = null, saving = false, testing = false } = {}) {
   const cfg = bridge && typeof bridge === 'object' ? bridge : {};
   const enabled = Boolean(cfg.enabled);
@@ -281,21 +281,21 @@ export function renderTelegramBridgeCard({ bridge = {}, channels = [], testResul
 
   return `<form class="settings-card" data-settings-telegram-form="1" autocomplete="off">
     <div class="settings-card-head">
-      <div><h3>Messaging Bridge: Telegram Bot</h3><p class="mono-meta">Strictly opt-in (OFF by default). Uses long-polling (no public URL needed) so you can message @agents from Telegram and receive Cron Inbox digests.</p></div>
-      <label class="settings-switch"><input type="checkbox" name="enabled" ${enabled ? 'checked' : ''} /><span>${enabled ? 'Enabled' : 'Off'}</span></label>
+      <div><h3>Telegram Bot</h3><p class="mono-meta">Write to your agents from Telegram and get routine results there. It needs no public address.</p></div>
+      <label class="settings-switch"><input type="checkbox" name="enabled" ${enabled ? 'checked' : ''} /><span>${enabled ? 'On' : 'Off'}</span></label>
     </div>
     <div class="form-grid two-col">
       <label class="field-label">
-        <span class="webhook-token-label"><span>Bot Token (from @BotFather)</span>${hasToken ? '<span class="tag-pill st-active">Saved in keychain</span>' : ''}</span>
-        <input class="field-input mono-input" type="password" name="token" autocomplete="new-password" placeholder="${hasToken ? 'Saved safely (leave blank to keep)' : '123456:ABC-DEF…'}" />
+        <span class="webhook-token-label"><span>Bot token (from @BotFather)</span>${hasToken ? '<span class="tag-pill st-active">Saved in keychain</span>' : ''}</span>
+        <input class="field-input mono-input" type="password" name="token" autocomplete="new-password" placeholder="${hasToken ? 'Saved. Leave blank to keep it.' : '123456:ABC-DEF…'}" />
       </label>
-      ${fieldWrap('Allowed Chat IDs (comma-separated, required)', `<input class="field-input mono-input" type="text" name="allowedChatIds" value="${escHtml(allowedChatIds)}" placeholder="e.g. 123456789" />`)}
-      ${fieldWrap('Default Room', `<select class="field-select" name="channel">${chOpts}</select>`)}
+      ${fieldWrap('Allowed chat IDs (comma-separated, required)', `<input class="field-input mono-input" type="text" name="allowedChatIds" value="${escHtml(allowedChatIds)}" placeholder="e.g. 123456789" />`)}
+      ${fieldWrap('Room for new messages', `<select class="field-select" name="channel">${chOpts}</select>`)}
     </div>
     ${testResult ? `<p class="test-result ${testResult.ok ? 'ok' : 'bad'}" aria-live="polite">${escHtml(testResult.message || (testResult.ok ? 'Telegram bot connected.' : 'Telegram test failed.'))}</p>` : ''}
     <div class="form-actions">
       <button type="button" class="btn-secondary btn-xs" data-settings-test-telegram="1"${testing ? ' disabled' : ''}>${testing ? 'Testing…' : 'Test Bot'}</button>
-      <button type="submit" class="btn-primary btn-xs"${saving ? ' disabled' : ''}>${saving ? 'Saving…' : 'Save Bridge'}</button>
+      <button type="submit" class="btn-primary btn-xs"${saving ? ' disabled' : ''}>${saving ? 'Saving…' : 'Save'}</button>
     </div>
   </form>`;
 }

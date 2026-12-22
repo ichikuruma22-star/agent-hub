@@ -3,6 +3,15 @@
   "categories": {
     "correctness": "error"
   },
+  "env": {
+    "browser": true,
+    "es2024": true,
+    "node": true,
+    "serviceworker": true
+  },
+  "rules": {
+    "no-undef": "error"
+  },
   "overrides": [
     {
       "files": [

@@ -556,6 +556,15 @@ test('v3.6.0 applyHooksConfig & getHooksStatus for cursor preserve version:1 and
     assert.equal(uninstHttp.status, 200);
     assert.equal(uninstHttp.json.installed, false);
     assert.equal(uninstHttp.json.clients.cursor.installed, false);
+
+    // A settings file that cannot be read is named instead of an internal server error
+    const broken = path.join(ctx.setupHomeDir, '.claude', 'settings.json');
+    fs.mkdirSync(path.dirname(broken), { recursive: true });
+    fs.writeFileSync(broken, '{ "hooks": ');
+    const brokenHttp = await ctx.req('POST', '/api/setup/hooks', { client: 'claude-code', action: 'install' });
+    assert.equal(brokenHttp.status, 400);
+    assert.match(brokenHttp.json.error, /Invalid JSON in .*settings\.json/);
+    assert.equal(fs.readFileSync(broken, 'utf8'), '{ "hooks": ');
   } finally {
     await ctx.cleanup();
   }
@@ -586,7 +595,7 @@ test('v3.6.0 ChatGPT (36th external MCP app): remote-mcp metadata, connector sni
     assert.match(cg.snippet || '', /https:\/\/<your-tailscale-or-tunnel-host>\/mcp\?agent=chatgpt/);
     assert.match(cg.snippet || '', /Authorization: Bearer /);
     assert.match(cg.snippet || '', /tailscale funnel 18790/);
-    assert.match(cg.snippet || '', /cloudflared tunnel --url http:\/\/127\.0\.0\.1:18790/);
+    assert.doesNotMatch(cg.snippet || '', /cloudflared tunnel --url/, 'the hub refuses the address of a tunnel that it did not start');
     const snippetOrigins = new Set(
       String(cg.snippet || '')
         .split(/\s+/)
@@ -606,7 +615,6 @@ test('v3.6.0 ChatGPT (36th external MCP app): remote-mcp metadata, connector sni
 
     const directSnippet = buildChatGptConnectorSnippet({ agent: 'chatgpt', port: 19999 });
     assert.match(directSnippet, /tailscale funnel 19999/);
-    assert.match(directSnippet, /127\.0\.0\.1:19999/);
 
     // setupClients with explicit chatgpt skips gracefully without writing bogus files
     const resSetup = setupClients({
@@ -643,7 +651,7 @@ test('v3.6.0 ChatGPT (36th external MCP app): remote-mcp metadata, connector sni
     assert.match(cliCfg.stdout, /ChatGPT \(Web & Desktop\)/);
     assert.match(cliCfg.stdout, /https:\/\/<your-tailscale-or-tunnel-host>\/mcp\?agent=chatgpt/);
     assert.match(cliCfg.stdout, /tailscale funnel/);
-    assert.match(cliCfg.stdout, /cloudflared tunnel/);
+    assert.match(cliCfg.stdout, /start a Quick Tunnel/);
   } finally {
     rmSafe(fakeHome);
   }
@@ -683,6 +691,7 @@ test('v3.6.0 GET /api/remote-access & POST /api/remote-access/origins manage HTT
   const sharedDataDir = makeTempDir('ahub-remote-');
   const mockIfaces = () => ({
     lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    tailscale0: [{ address: '100.64.12.34', family: 'IPv4', internal: false }],
     wlan0: [
       { address: '192.168.1.42', family: 'IPv4', internal: false },
       { address: '169.254.10.2', family: 'IPv4', internal: false },
@@ -750,7 +759,8 @@ test('v3.6.0 GET /api/remote-access & POST /api/remote-access/origins manage HTT
     assert.equal(ra0.json.ok, true);
     assert.equal(ra0.json.port, ctx.port);
     assert.equal(ra0.json.localUrl, `http://127.0.0.1:${ctx.port}`);
-    assert.deepEqual(ra0.json.lanUrls, [`http://192.168.1.42:${ctx.port}`]);
+    assert.deepEqual(ra0.json.lanUrls, [], 'a hub bound to 127.0.0.1 must not offer LAN addresses nobody can open');
+    assert.equal(ra0.json.lanAddress, '192.168.1.42');
     assert.deepEqual(ra0.json.tailscale, {
       installed: true,
       running: true,
@@ -847,6 +857,56 @@ test('v3.6.0 GET /api/remote-access & POST /api/remote-access/origins manage HTT
   } finally {
     await ctx.cleanup();
     rmSafe(sharedDataDir);
+  }
+});
+
+test('A hub on 0.0.0.0 with its LAN address allowed answers there and at 127.0.0.1, and hands out addresses that open', async (t) => {
+  const { listen } = http.Server.prototype;
+  // The hub believes that it is on all addresses; the test only opens it on this computer.
+  t.mock.method(http.Server.prototype, 'listen', function onLoopback(port, _host, cb) { return listen.call(this, port, '127.0.0.1', cb); });
+  const port = await new Promise((resolve) => {
+    const probe = http.createServer();
+    listen.call(probe, 0, '127.0.0.1', () => { const { port: free } = probe.address(); probe.close(() => resolve(free)); });
+  });
+  const lan = `http://192.168.1.42:${port}`;
+  const hub = createHubServer({
+    host: '0.0.0.0', port, dataDir: makeTempDir(), rootDir: makeTempDir(), setupHomeDir: makeTempDir(), token: 'lan-token-0123456789', seed: false,
+    bridgeEnabled: false, runnersEnabled: false, allowedOrigins: [lan, `http://nas.local:${port}`],
+    networkInterfacesImpl: () => ({ wlan0: [{ address: '192.168.1.42', family: 'IPv4', internal: false }] }),
+    detectTailscale: async () => ({ installed: false, running: false }),
+  });
+  await hub.listen();
+  try {
+    for (const Host of [`192.168.1.42:${port}`, `nas.local:${port}`, `127.0.0.1:${port}`]) assert.equal((await rawHttpRequest(port, 'GET', '/health', { Host })).status, 200, Host);
+    assert.equal((await rawHttpRequest(port, 'GET', '/health', { Host: `192.168.1.99:${port}` })).status, 403);
+    const login = await fetch(`http://127.0.0.1:${port}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"token":"lan-token-0123456789"}' });
+    const headers = { Cookie: login.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json' };
+    const call = async (p, body) => (await fetch(`http://127.0.0.1:${port}${p}`, body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers })).json();
+    assert.deepEqual((await call('/api/remote-access')).lanUrls, [lan, `http://nas.local:${port}`]);
+    assert.equal((await call('/api/config/public')).baseUrl, `http://127.0.0.1:${port}`);
+    const { path: settingsFile } = await call('/api/setup/hooks', { client: 'claude-code', action: 'install' });
+    assert.doesNotMatch(fs.readFileSync(settingsFile, 'utf8'), /0\.0\.0\.0/);
+  } finally {
+    await hub.close();
+  }
+});
+
+test('A hub on 127.0.0.1 hands out the http address of a proxy on another port, but not an address on its own port', async () => {
+  const ctx = await startTestHub({ allowedOrigins: ['http://hub.lan', 'http://127.0.0.1:5173'], detectTailscale: async () => ({ installed: false, running: false }) });
+  try {
+    assert.deepEqual((await ctx.req('GET', '/api/remote-access')).json.lanUrls, ['http://hub.lan']);
+    assert.equal((await ctx.req('POST', '/api/remote-access/pair-code', { baseUrl: 'http://hub.lan' })).json.baseUrl, 'http://hub.lan');
+  } finally {
+    await ctx.cleanup();
+  }
+  const port = await new Promise((resolve) => {
+    const probe = http.createServer().listen(0, '127.0.0.1', () => { const { port: free } = probe.address(); probe.close(() => resolve(free)); });
+  });
+  const own = await startTestHub({ port, allowedOrigins: [`http://192.168.1.42:${port}`], detectTailscale: async () => ({ installed: false, running: false }) });
+  try {
+    assert.deepEqual((await own.req('GET', '/api/remote-access')).json.lanUrls, []);
+  } finally {
+    await own.cleanup();
   }
 });
 

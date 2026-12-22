@@ -4,6 +4,71 @@ All notable changes to Agent Hub are documented here.
 
 ## [Unreleased]
 
+### Added
+- **One inbox for what waits on you**: The "Needs you" drawer now also holds proposals, mentions and requested acknowledgements. What blocks an agent comes first, then finished work to review, then notices, and the number on the button counts only the first group. `GET /api/needs-you` returns the split as `counts: { blocked, review, notices }`.
+- **Who will answer**: The line above the message box names the agents that will get your message. If none will, it says so and offers the ones in the room.
+- **A port for every agent worktree**: Worktrees keep files apart but not ports, so each one now has its own between 20000 and 23999. Managed agents are told theirs. Terminals, jobs and routines in that folder get it as `AGENT_HUB_WORKTREE_PORT`. Managed worktrees also get their own Docker Compose project name. Containers an agent started there before this update still belong to the project `worktree`: `docker compose -p worktree down` removes them and keeps their volumes. See [ports and containers in worktrees](./docs/CLIENTS.md#ports-and-containers-in-worktrees).
+- **Merge where you review**: Review and merge a worktree from the inbox or the Git changes dialog.
+- **Unanswered approvals leave a record**: An approval shows how long you have to answer. If nobody does, the room keeps a message that says what was asked and that it was denied.
+- **More alerts**: Desktop notifications and phone push also cover held relays, desktop requests and agents on hold after too many agent-to-agent messages in a row.
+- **Tailscale from Settings**: Allow your Tailscale address under **Connections** instead of editing the config file.
+
+### Improved
+- **Less on every screen**: The People panel and scope cards show their one or two main actions and keep the rest in a "…" menu, and messages show fewer buttons. The room menu is shorter and the model bar has fewer buttons. Radar, agent details, Memory, Git Diff, Settings, the MCP Inspector and the Board's usage and jobs panels lost their repeated numbers and help text.
+- **One meaning per status**: Board, Radar, People and agent details show the same status for an agent. Amber waits on you, green works or can be reached, blue is new to read, red failed and grey is idle. An agent that waits for approval no longer counts as working, and Radar writes the status under each agent instead of using a legend.
+- **Browser next to the chat**: On a wide window the browser panel sits beside the chat instead of covering it, so you can write to an agent while you look at the page. It shows only controls that do something at that moment, and says why a page did not open.
+- **Split view**: The message box names the room it writes to while two rooms are on screen.
+- **Workflows**: Four patterns and six templates with plain names. Each agent is one line until you open it, and advice appears above the agents with a button that applies it.
+- **One name per thing**: The interface says "room" and "session", sidebar items match their page headings, and approval modes and providers have one name each. MCP tools, REST routes and stored data are unchanged.
+- **Plainer copy**: Messages say what happened and what to do next. An agent that could not be woken gives the reason, and a paused one says whether it needs a sign-in, a higher spending cap or a resume.
+- **Connecting apps**: Connect Apps and the setup wizard list what is still to connect, or say in one line that everything is. Live @mentions (Claude Code and Antigravity) and file protection (Claude Code and Cursor) are on or off, with the settings file they change.
+- **Commands**: `/` lists the commands of the mode you are in, each with its full explanation, and `/help` opens that list. `/memory` without a note opens Memory. The command palette puts the closest match first.
+- **Teammates**: Invited teammates see only the controls they can use.
+- **Usage**: Daily and weekly totals moved from the inbox to the Usage dialog. Run times read in minutes and hours.
+- **Remote access**: Settings lists only the addresses another device can open, and says what is missing when there are none.
+- **Narrow windows and phones**: The top bar moves tools into its "…" menu before they overlap, and the side panel leaves the chat at least 420px.
+- **Lint**: `npm run check:quality` also fails on undefined names.
+
+### Fixed
+- Opening a room lands on the newest message, also when a run card is showing.
+- Unread counts survive a reload.
+- Text you had not sent moved along to the next room when you created a room, started a workflow or opened the room of an approval. It now stays where you typed it. A workflow that starts in the open room uses that text as its task instead of overwriting it.
+- Closing Agent Hub right after a turn lost the reply or the turn's checkpoint. It now waits for both.
+- Turning Plan on and off gave a read-only agent write access in that room. It now gets its own approval mode back.
+- A Codex or other command-line agent kept working in the old worktree after its room went back to the main folder.
+- Merging a worktree that only had uncommitted changes reported success without merging anything. It now says there is nothing to merge.
+- Merging a worktree also brought in commits that were added after you opened the diff. Now nothing is merged in that case and you see the new diff. Git changes also says when an agent is still working there.
+- Other open windows kept listing a worktree that was already merged or removed.
+- The Git Diff drawer did not update after a click on one of its tabs or buttons.
+- "View diff" on a reply also showed later changes, and listed files that Git does not track yet as deleted. It now shows what changed during that turn.
+- Opening a file under Branch or Checkpoint in Git Diff emptied the rest of the file list.
+- Codex did not receive your answers to its questions.
+- Options you had picked in an agent's question were cleared while the agent kept working, and so was the text of a queued prompt you were editing.
+- Find in this room could count and jump to a message that the room does not show.
+- Messages from the app were hidden behind an open dialog.
+- A mention you have read no longer counts as waiting on you. Neither does a proposal that another agent can decide, a deleted message, or anything left in an archived or deleted room.
+- When setup or "Connect all" could not connect an app, it did not say which one or why.
+- The steps for connecting ChatGPT suggested a Cloudflare command whose address Agent Hub refuses.
+- Giving a scope its own worktree always reported that the agent had started. It now says that the worktree is ready and which room has the task.
+- Right after loading, messages offered to wake an agent that was already working.
+- The browser kept the console errors of earlier page loads, so an error you had fixed still counted. Agents that read it with `hub_browser_console` got the old errors too.
+- Opening the same address with a `#` again in the browser waited 8 seconds and loaded nothing. It now reloads the page.
+- After a page failed to open, the browser showed `chrome-error://chromewebdata/` instead of the address you had typed.
+- An exported replay kept most of a private key that was posted in a room, because only its first line was removed.
+- Alerts showed the text of a blind answer that was still sealed.
+- An agent or teammate you had removed from a room could enter it again after you renamed the room.
+- Invited teammates received the names, unread counts and proposals of rooms closed to them, and the owner's pending approvals.
+- An exported replay also contained the session's scopes, which it does not show, and drew agents that took no part. It now holds only its messages and the people and agents in them.
+- One click deleted a memory note. It now asks first.
+- Workflows: one click deleted your own workflow, incoming advice took the focus from the field you were typing in, Escape discarded a draft, and switching the pattern or clicking Edit discarded edited agents. A workflow saved with Customize kept today's agent numbers and room name in its instructions. Starting a team in an archived room left its agents behind.
+- The second room in split view did not show new messages, edits or deletions until you reopened it.
+- Spending caps refused whole-dollar amounts such as 5 or 10.
+- After you stopped an agent yourself, the next page load said that the hub had restarted.
+- On short screens, such as a phone in landscape, you could not switch rooms, and the message box could slide off the screen.
+- Settings showed "—" instead of the free disk space.
+- The Computer Use log was called verified before anyone had checked it.
+- "Ready" appeared on scopes that depend on nothing.
+
 ## [4.3.4] - 2026-12-20
 
 ### Added

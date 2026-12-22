@@ -279,6 +279,8 @@ export function createBrowserCdpManager({
   let viewport = { ...DEFAULT_VIEWPORT };
   let currentUrl = '';
   let currentTitle = '';
+  let mainFrameId = '';
+  let showsErrorPage = false;
   let idleTimer = null;
   let connectPromise = null;
   let closingPromise = null;
@@ -290,6 +292,8 @@ export function createBrowserCdpManager({
 
   const isWsOpen = () => Boolean(ws && ws.readyState === globalThis.WebSocket.OPEN);
   const countConsoleErrors = () => consoleEntries.reduce((n, e) => n + (e.level === 'error' ? 1 : 0), 0);
+  // For an address that does not load, Chromium shows a page of its own. People and agents need the address.
+  const notePageUrl = (url) => { if (typeof url === 'string' && url && !url.startsWith('chrome-error:')) currentUrl = url; };
   const pageState = () => ({ url: currentUrl, title: currentTitle, viewport: { ...viewport } });
   const errorCounts = () => ({ console_error_count: countConsoleErrors(), network_error_count: networkErrors.length });
 
@@ -370,6 +374,7 @@ export function createBrowserCdpManager({
         break;
       }
       case 'Network.loadingFailed':
+        if (p.canceled) break; // the page moved on or aborted it itself
         pushNetError(requestUrls.get(String(p.requestId || '')) || p.url || '', 0, p.errorText || 'Network loading failed');
         break;
       case 'Network.responseReceived': {
@@ -382,7 +387,13 @@ export function createBrowserCdpManager({
         resolveLoadWaiters(true);
         break;
       case 'Page.frameNavigated':
-        if (!p.frame?.parentId && typeof p.frame?.url === 'string' && p.frame.url) currentUrl = p.frame.url;
+        if (p.frame?.parentId) break;
+        mainFrameId = p.frame?.id;
+        showsErrorPage = Boolean(p.frame?.unreachableUrl);
+        notePageUrl(p.frame?.unreachableUrl || p.frame?.url);
+        break;
+      case 'Page.navigatedWithinDocument': // the page changed its own address without loading
+        if (p.frameId === mainFrameId) notePageUrl(p.url);
         break;
       default:
         break;
@@ -511,6 +522,7 @@ export function createBrowserCdpManager({
           profileDir = tempDir;
         }
         await openWebSocket(wsUrl);
+        currentUrl = ''; // a new browser has no page open yet
         for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await sendCdp(`${domain}.enable`);
         touchIdleTimer();
       } catch (err) {
@@ -525,7 +537,7 @@ export function createBrowserCdpManager({
     return connectPromise;
   }
 
-  const requireRunning = () => { if (!isWsOpen()) throw statusError(400, 'Browser is not running. Call open(url) first.'); };
+  const requireRunning = () => { if (!isWsOpen()) throw statusError(400, 'The browser is not running. It closes after a while without use. Open the page again.'); };
 
   function assertViewportCoords(x, y, errMsg) {
     const [nx, ny] = [Number(x), Number(y)];
@@ -549,7 +561,8 @@ export function createBrowserCdpManager({
     try {
       const info = await evaluateValue(PAGE_INFO_EXPRESSION);
       if (info && typeof info === 'object') {
-        currentUrl = (typeof info.url === 'string' && info.url) || fallbackUrl || currentUrl;
+        if (fallbackUrl) currentUrl = fallbackUrl;
+        notePageUrl(info.url);
         currentTitle = typeof info.title === 'string' ? info.title : '';
         touchIdleTimer();
         return;
@@ -608,23 +621,29 @@ export function createBrowserCdpManager({
     await sendCdp('Emulation.setDeviceMetricsOverride', { ...nextViewport, deviceScaleFactor: 1, mobile: false });
     viewport = nextViewport;
 
-    let isSameDocHashNav = false;
-    if (currentUrl) {
-      try {
-        const [prev, next] = [new URL(currentUrl), new URL(safeUrl)];
-        isSameDocHashNav = prev.origin === next.origin && prev.pathname === next.pathname && prev.search === next.search && prev.hash !== next.hash;
-      } catch { /* ignore */ }
-    }
+    // Chromium loads nothing for an address with a # when that page is already open. It only moves within the page.
+    const samePage = !showsErrorPage && safeUrl.includes('#') && safeUrl.split('#')[0] === currentUrl.split('#')[0];
+    const reload = samePage && safeUrl === currentUrl;
+    const loadsPage = reload || !samePage;
 
+    // Each page load starts with an empty console, or an error that is already fixed would still count.
+    if (loadsPage) resetBuffers();
     const loadWait = waitForLoadEvent(Math.min(commandTimeoutMs, 8000));
-    let navRes;
-    try { navRes = await sendCdp('Page.navigate', { url: safeUrl }); } catch (err) { loadWait.cancel(); throw err; }
-    if (navRes?.errorText) {
-      loadWait.cancel();
-      throw statusError(502, `Navigation failed: ${redactSecrets(String(navRes.errorText).slice(0, 300))}`);
-    }
-    if (isSameDocHashNav) loadWait.cancel();
+    let errorText;
+    try {
+      ({ errorText } = await (reload ? sendCdp('Page.reload') : sendCdp('Page.navigate', { url: safeUrl })));
+    } catch (err) { loadWait.cancel(); throw err; }
+    if (errorText || !loadsPage) loadWait.cancel();
     else await loadWait.promise;
+    // Only Page.navigate says why it failed.
+    if (reload && showsErrorPage) errorText = networkErrors[0]?.errorText || 'the page did not load';
+    if (errorText) {
+      showsErrorPage = true;
+      currentUrl = safeUrl;
+      currentTitle = '';
+      const reason = String(errorText).slice(0, 300);
+      throw statusError(502, redactSecrets(reason.includes('ERR_CONNECTION_REFUSED') ? `Nothing answers at ${safeUrl}. Is the app running?` : `Could not open ${safeUrl}: ${reason}`));
+    }
     await settleAndRefresh(safeUrl);
     return { ok: true, ...pageState(), ...errorCounts() };
   }
@@ -633,7 +652,7 @@ export function createBrowserCdpManager({
     requireRunning();
     const capped = clampInt(maxNodes, 1, 250, 80);
     const evaluated = (await evaluateValue(buildSnapshotExpression(capped))) || {};
-    if (typeof evaluated.url === 'string' && evaluated.url) currentUrl = evaluated.url;
+    notePageUrl(evaluated.url);
     if (typeof evaluated.title === 'string') currentTitle = evaluated.title;
     const nodes = Array.isArray(evaluated.nodes) ? evaluated.nodes.slice(0, capped) : [];
     touchIdleTimer();

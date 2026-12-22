@@ -5,6 +5,7 @@
 // with automatic conflict abort, async worktree removal, and untouched clean worktree auto-pruning.
 
 import crypto from 'node:crypto';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -39,24 +40,78 @@ const BOOTSTRAP_DEP_DIRS = Object.freeze([
 ]);
 const MONOREPO_PARENTS = Object.freeze(['packages', 'apps']);
 const MAX_NESTED_DEP_DIRS = 24;
+// Below every system's range for outgoing connections, and clear of the usual database ports.
+const WORKTREE_PORT_BASE = 20_000;
+const WORKTREE_PORT_COUNT = 4000;
+const COMPOSE_FILE_RE = /^(?:docker-)?compose(?:[.-].+)?\.ya?ml$/i;
 
 const shortHash = (input, len) => crypto.createHash('sha256').update(input).digest('hex').slice(0, len);
 const clipOut = (text) => String(text || '').trim().slice(0, 600);
 
-/** Pure string-only worktree key detector (zero FS access). */
-export function detectWorktreeKey(cwdPath) {
-  if (!cwdPath || typeof cwdPath !== 'string') return 'main';
-  const segments = cwdPath.trim().replace(/\\/g, '/').split('/').filter(Boolean);
+/** Which agent worktree a path is in, and where that worktree starts. Reads only the string (zero FS access). */
+function locateWorktree(cwdPath) {
+  if (!cwdPath || typeof cwdPath !== 'string') return { key: 'main', root: '' };
+  const posix = cwdPath.trim().replace(/\\/g, '/');
+  const segments = posix.split('/').filter(Boolean);
   const validId = (id) => Boolean(id && WORKTREE_ID_RE.test(id) && !id.includes('..'));
+  const rootThrough = (i) => posix.match(/^\/*/)[0] + segments.slice(0, i + 1).join('/');
   for (let i = 0; i < segments.length - 1; i++) {
-    if (segments[i].toLowerCase() === WORKTREE_DIR_NAME && validId(segments[i + 1])) return `hub:${segments[i + 1].toLowerCase()}`;
+    if (segments[i].toLowerCase() === WORKTREE_DIR_NAME && validId(segments[i + 1])) {
+      return { key: `hub:${segments[i + 1].toLowerCase()}`, root: rootThrough(i + 1) };
+    }
   }
   for (let i = 0; i < segments.length - 2; i++) {
     if (segments[i].toLowerCase() === 'runners' && segments[i + 2].toLowerCase() === 'worktree' && validId(segments[i + 1])) {
-      return `runner:${segments[i + 1].toLowerCase()}`;
+      return { key: `runner:${segments[i + 1].toLowerCase()}`, root: rootThrough(i + 2) };
     }
   }
-  return 'main';
+  return { key: 'main', root: '' };
+}
+
+/** Pure string-only worktree key detector (zero FS access). */
+export function detectWorktreeKey(cwdPath) {
+  return locateWorktree(cwdPath).key;
+}
+
+/** A claim names its worktree by key or by path. */
+export function normalizeWorktreeKey(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'main';
+  return s.includes('/') || s.includes('\\') ? detectWorktreeKey(s) : s.toLowerCase();
+}
+
+/**
+ * A port for dev servers started in an agent worktree, or null outside one. It is derived from the
+ * path, so it stays the same without being stored; two worktrees can still land on the same number.
+ */
+function worktreePort(cwd) {
+  const { root } = locateWorktree(cwd);
+  if (!root) return null;
+  let real = root;
+  try { real = realpathSync.native(root); } catch { /* not created yet */ }
+  return WORKTREE_PORT_BASE + (Number.parseInt(shortHash(normPathCompare(real), 8), 16) % WORKTREE_PORT_COUNT);
+}
+
+/** Whether Compose would name the project after this folder: it has a Compose file, and no name is set there or in .env. */
+function composeUsesFolderName(root) {
+  const has = (file, re) => { try { return re.test(readFileSync(path.join(root, file), 'utf8')); } catch { return false; } };
+  let files = [];
+  try { files = readdirSync(root).filter((file) => COMPOSE_FILE_RE.test(file)); } catch { /* not created yet */ }
+  return files.length > 0 && !files.some((file) => has(file, /^name:\s*\S/m)) &&
+    !has('.env', /^\s*(?:export\s+)?COMPOSE_PROJECT_NAME\s*=\s*\S/m);
+}
+
+/** Extra environment for a process the hub starts in an agent worktree. Empty anywhere else. */
+export function worktreeEnv(cwd, baseEnv = process.env) {
+  const { key, root } = locateWorktree(cwd);
+  if (!root) return {};
+  const out = { AGENT_HUB_WORKTREE_PORT: String(worktreePort(root)) };
+  // Compose names a project after its folder, and every runner worktree folder is called "worktree",
+  // so two agents would otherwise share one set of containers. Compose files in subfolders keep their own names.
+  if (key.startsWith('runner:') && !baseEnv.COMPOSE_PROJECT_NAME && composeUsesFolderName(root)) {
+    out.COMPOSE_PROJECT_NAME = `agent-hub-${key.slice('runner:'.length).replace(/[^a-z0-9_-]/g, '-')}`;
+  }
+  return out;
 }
 
 // Linear-time iterative wildcard matcher (no regex backtracking/ReDoS).
@@ -397,6 +452,9 @@ async function countDirtyEntries(wtPath, env) {
   return count;
 }
 
+/** What a worktree is compared with. While the checkout is on no branch, "HEAD" would mean another commit inside each worktree. */
+const baseRefOf = async (root, baseBranch, env) => (baseBranch === 'HEAD' ? verifyGitRef(root, 'HEAD', env) : baseBranch);
+
 export async function listWorktrees(repoHint, { env = process.env, dataDir = '' } = {}) {
   const ctx = await resolveGitRoot(repoHint, { env });
   if (!ctx.isGit) return { ok: true, is_git: false, repo_root: '', base_branch: '', worktrees: [] };
@@ -404,11 +462,14 @@ export async function listWorktrees(repoHint, { env = process.env, dataDir = '' 
   if (!listRes.ok) return { ok: true, is_git: false, repo_root: ctx.root, base_branch: '', worktrees: [] };
 
   const parsed = parseWorktreePorcelain(listRes.stdout);
-  const [normManagedRoot, normRunnersRoot] = await Promise.all([
+  const [normManagedRoot, normRunnersRoot, headBranch] = await Promise.all([
     normPathForCompare(path.join(ctx.root, WORKTREE_DIR_NAME)),
     dataDir ? normPathForCompare(path.join(path.resolve(String(dataDir)), 'runners')) : Promise.resolve(''),
+    getHeadBranch(ctx.root, env),
   ]);
-  const baseBranch = parsed[0]?.branch || (await getHeadBranch(ctx.root, env)) || 'HEAD';
+  // Merges go into this checkout. It is not the first one listed when the project folder is itself a linked worktree.
+  const baseBranch = headBranch || 'HEAD';
+  const baseRef = await baseRefOf(ctx.root, baseBranch, env);
 
   const usedIds = new Set();
   const worktrees = await Promise.all(
@@ -429,15 +490,15 @@ export async function listWorktrees(repoHint, { env = process.env, dataDir = '' 
       const { agent, slug } = extractAgentAndSlug(entry.branch, dirName, source, runnerMatch?.agentId || '');
       const dirtyCount = await countDirtyEntries(wtAbs, env);
       let ahead = 0, behind = 0;
-      if (!isMain && entry.head && baseBranch && baseBranch !== 'HEAD' && entry.branch !== baseBranch) {
-        const ab = await execGit(['rev-list', '--left-right', '--count', `${baseBranch}...${entry.head}`], ctx.root, { env });
+      if (!isMain && entry.head && baseRef && entry.branch !== baseBranch) {
+        const ab = await execGit(['rev-list', '--left-right', '--count', `${baseRef}...${entry.head}`], ctx.root, { env });
         const parts = ab.ok && ab.stdout.trim() ? ab.stdout.trim().split(/\s+/) : [];
         if (parts.length >= 2) { behind = Number(parts[0]) || 0; ahead = Number(parts[1]) || 0; }
       }
       return {
         id, path: wtAbs, branch: entry.branch || (entry.detached ? '(detached)' : ''), head: entry.head ? entry.head.slice(0, 12) : '',
         is_main: isMain, managed: isHubManaged || isRunnerManaged, source, prunable: Boolean(entry.prunable),
-        dirty_count: dirtyCount, ahead, behind, agent, slug, base_branch: baseBranch,
+        dirty_count: dirtyCount, ahead, behind, agent, slug, base_branch: baseBranch, port: isMain ? null : worktreePort(wtAbs),
       };
     }),
   );
@@ -488,7 +549,7 @@ export async function createWorktree(repoHint, { agent, slug, base_branch = '', 
   const listing = await listWorktrees(ctx.root, { env, dataDir });
   const created = listing.worktrees.find((w) => w.id === id) || {
     id, path: wtPath, branch: branchName, head: '', is_main: false, managed: true, source: 'hub',
-    prunable: false, dirty_count: 0, ahead: 0, behind: 0, agent: cleanAgent, slug: cleanSlug, base_branch: baseRef,
+    prunable: false, dirty_count: 0, ahead: 0, behind: 0, agent: cleanAgent, slug: cleanSlug, base_branch: baseRef, port: worktreePort(wtPath),
   };
   return { ok: true, worktree: created, base_branch: baseRef, bootstrapped };
 }
@@ -497,16 +558,22 @@ export async function getWorktreeDiff(repoHint, rawId, { base_branch = '', maxBy
   const cleanBase = validateBaseBranch(base_branch);
   const { listing, wt } = await resolveWorktree(repoHint, rawId, { env, dataDir });
   const targetBase = cleanBase || listing.base_branch || 'HEAD';
-  let diffRef = 'HEAD';
+  // The commits of a worktree outlive its folder.
+  const missing = !(await pathExists(wt.path));
+  const cwd = missing ? listing.repo_root : wt.path;
+  const tip = missing ? wt.head : 'HEAD';
+  let diffRef = tip;
   if (!wt.is_main && targetBase && targetBase !== wt.branch) {
-    const mb = await execGit(['merge-base', targetBase, 'HEAD'], wt.path, { env });
-    diffRef = mb.ok && mb.stdout.trim() ? mb.stdout.trim() : targetBase;
+    const baseRef = cleanBase || (await baseRefOf(listing.repo_root, targetBase, env));
+    const mb = await execGit(['merge-base', baseRef, tip], cwd, { env });
+    diffRef = mb.ok && mb.stdout.trim() ? mb.stdout.trim() : baseRef;
   }
 
+  const range = missing ? [diffRef, tip] : [diffRef];
   const [numstatRes, diffRes, untrackedFiles] = await Promise.all([
-    execGit(['diff', '--numstat', '-z', diffRef], wt.path, { env }),
-    execGit(['-c', 'core.quotepath=false', 'diff', '--no-color', diffRef], wt.path, { env, maxBuffer: 8 * 1024 * 1024 }),
-    listUntrackedFiles(wt.path, '', env),
+    execGit(['diff', '--numstat', '-z', ...range], cwd, { env }),
+    execGit(['-c', 'core.quotepath=false', 'diff', '--no-color', ...range], cwd, { env, maxBuffer: 8 * 1024 * 1024 }),
+    missing ? [] : listUntrackedFiles(wt.path, '', env),
   ]);
   let filesChanged = 0, additions = 0, deletions = 0;
   if (numstatRes.ok && numstatRes.stdout) {
@@ -521,7 +588,7 @@ export async function getWorktreeDiff(repoHint, rawId, { base_branch = '', maxBy
   return {
     ok: true, id: wt.id, branch: wt.branch, base_branch: targetBase, diff, truncated,
     files_changed: filesChanged + untrackedFiles.length, additions: additions + untracked.additions, deletions,
-    untracked_count: untrackedFiles.length,
+    untracked_count: untrackedFiles.length, worktree: wt,
   };
 }
 
@@ -541,7 +608,7 @@ async function assertMainRepoCleanForMerge(repoRoot, env) {
 export async function mergeWorktree(
   repoHint,
   rawId,
-  { strategy = 'merge', remove_after = false, message = '' } = {},
+  { strategy = 'merge', remove_after = false, message = '', expected_head = '', expected_base = '' } = {},
   { env = process.env, dataDir = '' } = {},
 ) {
   const cleanStrategy = String(strategy || 'merge').trim().toLowerCase();
@@ -552,11 +619,35 @@ export async function mergeWorktree(
   if (wt.is_main) throw statusError(400, 'Cannot merge the main worktree into itself');
   if (!wt.branch || wt.branch === '(detached)') throw statusError(400, `Worktree '${id}' is on a detached HEAD and has no branch to merge`);
   await assertMainRepoCleanForMerge(listing.repo_root, env);
+  // The caller can name the commit and the branch it showed the user. Read both again: the listing above can take a while.
+  if (expected_base) {
+    const base = await getHeadBranch(listing.repo_root, env);
+    if ((base || 'HEAD') !== expected_base) {
+      throw statusError(409, `The main checkout is ${base ? `now on ${base}` : `no longer on ${expected_base}`}, so nothing was merged.`);
+    }
+  }
+  if (expected_head && !(await verifyGitRef(listing.repo_root, `refs/heads/${wt.branch}`, env)).startsWith(expected_head)) {
+    throw statusError(409, `${wt.branch} has changed in the meantime, so nothing was merged.`);
+  }
+  // Git merges commits, not working files. If main already has every commit, the merge would "succeed" and bring in nothing.
+  if (wt.dirty_count > 0 && (await execGit(['merge-base', '--is-ancestor', wt.head, 'HEAD'], listing.repo_root, { env })).ok) {
+    throw statusError(409, `Nothing to merge: worktree '${id}' has ${wt.dirty_count} uncommitted change(s) and no new commits. Commit them in the worktree first.`);
+  }
 
-  const conflict = (res, fallback) => ({
-    ok: false, status: 409, conflict: true, id: wt.id, branch: wt.branch,
-    base_branch: listing.base_branch, strategy: cleanStrategy, error: clipOut(res.stderr || res.stdout || fallback),
-  });
+  const conflict = (res, fallback) => {
+    // Git lists conflicts on stdout and leaves stderr empty. Any other reason is on stderr.
+    const found = [...String(res.stdout || '').matchAll(/^CONFLICT \([^)]*\): (.+?)\.?\s*$/gm)].map((m) => m[1]
+      .replace(/^Merge conflict in /, '')
+      // The merge is undone, so nothing of it stays "in tree". A rebase names the commit instead of the branch.
+      .replace(/(?:\.\s+Version .+ left in tree|; moving it to .+ instead)$/, '')
+      .replace(/ (in|from) [0-9a-f]{7,40} \(.*?\)(?=,? (?:and|but) |$)/, (_, word) => ` ${word} ${wt.branch}`)
+      .replace(/ (deleted in|renamed to) /, ' was $1 '));
+    return {
+      ok: false, status: 409, conflict: true, id: wt.id, branch: wt.branch,
+      base_branch: listing.base_branch, strategy: cleanStrategy,
+      error: clipOut(found.length ? `Merge conflict, so nothing was merged: ${found.join('; ')}.` : res.stderr || res.stdout || fallback),
+    };
+  };
 
   let output = '';
   if (cleanStrategy === 'merge' || cleanStrategy === 'ff-only') {
@@ -591,7 +682,7 @@ export async function mergeWorktree(
     }
   } else {
     if (wt.dirty_count > 0) throw statusError(409, `Worktree '${id}' has ${wt.dirty_count} uncommitted change(s); commit them before rebase merge`);
-    const rebaseRes = await execGit(['rebase', '--', listing.base_branch || 'HEAD'], wt.path, { env });
+    const rebaseRes = await execGit(['rebase', '--', await baseRefOf(listing.repo_root, listing.base_branch, env)], wt.path, { env });
     if (!rebaseRes.ok) {
       await execGit(['rebase', '--abort'], wt.path, { env });
       return conflict(rebaseRes, 'Rebase conflict detected');
@@ -607,7 +698,7 @@ export async function mergeWorktree(
       removed = Boolean((await removeWorktree(listing.repo_root, wt.id, { force: false, forceBranchDelete: cleanStrategy === 'squash' }, { env, dataDir })).removed);
     } catch { removed = false; }
   }
-  return { ok: true, id: wt.id, branch: wt.branch, base_branch: listing.base_branch, strategy: cleanStrategy, merged: true, removed, output };
+  return { ok: true, id: wt.id, branch: wt.branch, base_branch: listing.base_branch, strategy: cleanStrategy, merged: true, removed, commits: wt.ahead, uncommitted: wt.dirty_count, output };
 }
 
 export async function removeWorktree(repoHint, rawId, { force = false, forceBranchDelete = false } = {}, { env = process.env, dataDir = '' } = {}) {

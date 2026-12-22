@@ -18,6 +18,7 @@ import {
   spawnDirectProcess,
   tokenizeArgs,
 } from './terminal.mjs';
+import { worktreeEnv } from './worktrees.mjs';
 
 const IS_WIN = process.platform === 'win32';
 const FILE_CACHE_TTL_MS = 15_000;
@@ -483,7 +484,8 @@ async function defaultRunHookCommand(command, { cwd = process.cwd(), timeoutMs =
   const refused = protectedReason('Bash', { command: cmdStr }) || destructiveTerminalReason(cmdStr);
   if (refused) return { ok: false, exitCode: 1, output: '', error: `Hook command refused: ${refused}` };
 
-  const childEnv = buildChildEnv({}, env);
+  const effectiveCwd = cwd || process.cwd();
+  const childEnv = buildChildEnv(worktreeEnv(effectiveCwd, env), env);
   let directExec = null;
   if (!SHELL_META_CHAR_RE.test(cmdStr)) {
     const tokens = tokenizeArgs(cmdStr);
@@ -491,7 +493,6 @@ async function defaultRunHookCommand(command, { cwd = process.cwd(), timeoutMs =
     if (res?.file) directExec = { file: res.file, args: [...(res.prefixArgs || []), ...tokens.slice(1)] };
   }
 
-  const effectiveCwd = cwd || process.cwd();
   let child;
   try {
     child = directExec

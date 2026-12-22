@@ -5,7 +5,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOST="${AGENT_HUB_HOST:-127.0.0.1}"
 PORT="${AGENT_HUB_PORT:-18790}"
 DATA_DIR="${AGENT_HUB_DATA_DIR:-$ROOT/data}"
-BASE_URL="http://${HOST}:${PORT}"
+# 0.0.0.0 is where the hub listens, not an address that every system can open.
+CALL_HOST="$HOST"
+if [ "$HOST" = "0.0.0.0" ]; then CALL_HOST="127.0.0.1"; fi
+BASE_URL="http://${CALL_HOST}:${PORT}"
 OPEN_BROWSER=0
 
 for arg in "$@"; do

@@ -15,7 +15,9 @@ $nodeVer = (& $nodeExe -p "process.versions.node").Trim().Split('.') | ForEach-O
 if ($nodeVer[0] -lt 22 -or ($nodeVer[0] -eq 22 -and $nodeVer[1] -lt 13)) {
   throw "Node.js 22.13 or newer is required (found $($nodeVer -join '.'))."
 }
-$baseUrl = "http://${HostAddr}:${Port}"
+# 0.0.0.0 is where the hub listens, not an address that Windows can open.
+$callHost = if ($HostAddr -eq '0.0.0.0') { '127.0.0.1' } else { $HostAddr }
+$baseUrl = "http://${callHost}:${Port}"
 
 if (-not $DataDir) { $DataDir = Join-Path $root 'data' }
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null

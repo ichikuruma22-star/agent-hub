@@ -4,6 +4,8 @@ import { mentionPattern, mentionText } from './mentions.js';
 
 export const DRAFTS_STORAGE_KEY = 'ahub_drafts_v1';
 export const LAST_READ_STORAGE_KEY = 'ahub_last_read_v1';
+export const UNREAD_SINCE_STORAGE_KEY = 'ahub_unread_since_v1';
+export const SEEN_MENTIONS_STORAGE_KEY = 'ahub_seen_mentions_v1';
 export const MUTED_STORAGE_KEY = 'ahub_muted_v1';
 export const ACTIVE_WORKSPACE_STORAGE_KEY = 'ahub_workspace_v1';
 export const WORKSPACE_MODE_STORAGE_KEY = 'ahub_workspace_mode_v1';
@@ -85,10 +87,10 @@ export function isChannelMuted(mutedSet, channel = '', workspaceId = 'default') 
   return Boolean(key && hasEntry(mutedSet, key));
 }
 
-export function formatWindowTitle({ hubName = 'Agent Hub', approvals = 0, unread = 0, attention = 0 } = {}) {
+export function formatWindowTitle({ hubName = 'Agent Hub', approvals = 0, unread = 0 } = {}) {
   const base = String(hubName || 'Agent Hub').trim() || 'Agent Hub';
   const ap = Math.max(0, Number(approvals) || 0);
-  const count = Math.max(0, Number(unread) || 0, Number(attention) || 0);
+  const count = Math.max(0, Number(unread) || 0);
   if (ap > 0 && count > 0) return `(!${ap} · ${count}) ${base}`;
   if (ap > 0) return `(!${ap}) ${base}`;
   return count > 0 ? `(${count}) ${base}` : base;
@@ -172,6 +174,15 @@ export function saveLastRead(storage, channel, seq, workspaceId = 'default') {
   writeJson(storage, LAST_READ_STORAGE_KEY, map);
   return map;
 }
+/** Where unread counting starts in rooms this browser has never opened: the newest message on its first visit. */
+export function loadUnreadSince(storage, latestSeq) {
+  const saved = readStore(storage, UNREAD_SINCE_STORAGE_KEY);
+  if (saved !== null) return Number(saved);
+  return persist(storage, UNREAD_SINCE_STORAGE_KEY, Math.max(0, ...Object.values(loadLastRead(storage))) || latestSeq);
+}
+/** Mentions that were read while an older one in their room was not. The hub cannot tell them apart. */
+export const loadSeenMentions = (storage) => asArr(readJson(storage, SEEN_MENTIONS_STORAGE_KEY)).filter(Number.isInteger);
+export const saveSeenMentions = (storage, seqs) => writeJson(storage, SEEN_MENTIONS_STORAGE_KEY, [...seqs], seqs.size === 0);
 export function findFirstUnreadSeq(messages = [], lastReadSeq = 0, currentActor = '') {
   const cursor = Math.floor(Number(lastReadSeq) || 0);
   if (cursor <= 0 || !Array.isArray(messages) || !messages.length) return null;
@@ -253,6 +264,62 @@ export function extractWakeableMentions(msg, { reachability = null, managed = {}
   return out;
 }
 
+const WORD_BREAK = /[\s#/@:_.,()-]/;
+function wordStartIndex(text, word) {
+  let at = text.indexOf(word);
+  while (at > 0 && !WORD_BREAK.test(text[at - 1])) at = text.indexOf(word, at + 1);
+  return at;
+}
+
+/**
+ * Command palette search. Each word has to appear in the name, start a keyword or start the slash command.
+ * An entry with exactly that name comes first.
+ * Only when nothing does are the letters matched in order, so "stngs" still finds Settings.
+ */
+export function rankPaletteItems(items, query) {
+  const words = low(query).split(/\s+/).filter(Boolean);
+  const name = words.join(' ');
+  if (!words.length) return items.filter((it) => !it.searchOnly).map((it) => ({ ...it, matchIndices: [] }));
+  const byScore = (a, b) => b.score - a.score;
+  const found = [];
+  for (const it of items) {
+    const label = String(it.label || '').toLowerCase();
+    const keywords = `${it.group || ''} ${it.meta || ''} ${it.keywords || ''}`.toLowerCase();
+    const command = String(it.meta || '').startsWith('/') ? it.meta.toLowerCase() : '';
+    const matchIndices = [];
+    let score = label === name ? 50 : 0;
+    const hit = words.every((w) => {
+      const start = wordStartIndex(label, w);
+      // Three letters turn up inside too many words to count there, like "pin" in "opinion".
+      const at = start < 0 && w.length > 3 ? label.indexOf(w) : start;
+      if (at < 0) {
+        const isCommand = command.startsWith(w.startsWith('/') ? w : `/${w}`);
+        score += isCommand ? 130 : 20;
+        return isCommand || wordStartIndex(keywords, w) >= 0;
+      }
+      score += (start < 0 ? 100 : 130) - Math.min(at, 20);
+      for (let i = at; i < at + w.length; i++) matchIndices.push(i);
+      return true;
+    });
+    if (hit) found.push({ ...it, score, matchIndices });
+  }
+  if (found.length) return found.sort(byScore);
+
+  const letters = words.join('');
+  if (letters.length < 4) return [];
+  for (const it of items) {
+    const label = String(it.label || '').toLowerCase();
+    const matchIndices = [];
+    for (let at = -1, i = 0; i < letters.length; i++) {
+      at = label.indexOf(letters[i], at + 1);
+      if (at < 0) break;
+      matchIndices.push(at);
+    }
+    if (matchIndices.length === letters.length) found.push({ ...it, score: matchIndices[0] - matchIndices.at(-1), matchIndices });
+  }
+  return found.sort(byScore);
+}
+
 export function findUnansweredWakeTargets(
   msg,
   {
@@ -283,6 +350,7 @@ export function findUnansweredWakeTargets(
       .filter((o) => o && !o.deleted_at && inCh(o) && (Number(o.seq) > seqNum || Number(o.reply_to) === seqNum))
       .map((o) => low(o.sender)).filter(Boolean),
   );
+  for (const id of getBlindRound(msg)?.submitted || []) replied.add(low(id));
   const running = new Set(
     asArr(liveRuns)
       .filter((r) => r?.agent && inCh(r) && LIVE_RUN_STATUSES.has(String(r.status || 'running').toLowerCase()))

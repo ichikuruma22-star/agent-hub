@@ -48,7 +48,7 @@ node --no-warnings cli.mjs mcp-config --client qwen --transport http
 | Codex CLI / IDE | `codex` | `codex` | `~/.codex/config.toml` | `.codex/config.toml` | `toml-codex` |
 | Antigravity | `antigravity` | `gemini` | `~/.gemini/config/mcp_config.json` (legacy `~/.gemini/antigravity/mcp_config.json`) | `.agents/mcp_config.json` | `json-mcpServers` |
 | Gemini CLI | `gemini-cli` | `gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` | `json-mcpServers` |
-| Cursor | `cursor` | `cursor` | `~/.cursor/mcp.json` (plus `~/.cursor/hooks.json` Pre-Edit Lock Guard) | `.cursor/mcp.json` | `json-mcpServers` |
+| Cursor | `cursor` | `cursor` | `~/.cursor/mcp.json` (plus `~/.cursor/hooks.json` for file protection) | `.cursor/mcp.json` | `json-mcpServers` |
 | ChatGPT (Web & Desktop) | `chatgpt` | `chatgpt` | ChatGPT Settings -> Connectors (Developer Mode HTTPS MCP) | Remote HTTPS MCP | `remote-mcp` |
 | Windsurf | `windsurf` | `windsurf` | `~/.codeium/windsurf/mcp_config.json` | User-scoped only | `json-mcpServers` |
 | VS Code | `vscode` | `vscode` | Win `%APPDATA%\Code\User\mcp.json` / macOS `~/Library/Application Support/Code/User/mcp.json` / Linux `~/.config/Code/User/mcp.json` | `.vscode/mcp.json` | `json-vscode-servers` |
@@ -122,6 +122,14 @@ Check `hub_overview` and look for `"you": "atlas-qa"`. The same opt-in works on 
 
 For a **shared connection**, leave `use_for_session` off. Pass `agent` on reads, waits, memory and channel creation, `from` on posts, and `owner` on claims. To preview a room without advancing a cursor, call `hub_read` with `mark_read: false`. The `mentions_for` field only filters the results.
 
+## Ports and containers in worktrees
+
+Agents in separate worktrees run separate copies of your project, and every copy wants the same ports.
+
+- **Dev servers.** Each agent worktree has its own port between 20000 and 23999. Managed agents are told theirs, and it is set as `AGENT_HUB_WORKTREE_PORT` for them and for any terminal command, job or routine run in that folder. Agents connected over MCP read it as `port` from `hub_worktree_create` and `hub_worktree_list`. The number comes from the folder's path, so it stays the same, but two worktrees can occasionally share one.
+- **Your config.** Agent Hub does not touch `PORT` or your `.env` files. To use the port without asking for it, read the variable in your dev config, for example `server: { port: Number(process.env.AGENT_HUB_WORKTREE_PORT) || 5173 }` in Vite.
+- **Docker Compose.** A managed agent's worktree gets the project name `agent-hub-<agent>`, so its containers and volumes are its own. If your project sets a name in `.env` or in its Compose file, that name is kept. Fixed host ports such as `5432:5432` still clash between copies, so map those with a variable too. Up to 4.3.4 the project was called `worktree`, after the folder. Containers from then still belong to it: `docker compose -p worktree down` removes them and keeps their volumes. To go on using them, add `-p worktree` to the Compose commands in that folder.
+
 ## Project skills
 
 Pass the same `workspace_id` to `hub_session_start`, `hub_skill_list`, `hub_skill_get` and `hub_skill_save`. Omitting it on a skill call selects the default project. Each project can have its own `/review` prompt. Projects without a folder keep their files in separate directories under room storage. Two projects pointed at the same folder share the skill files in that folder.
@@ -157,7 +165,7 @@ gemini mcp list
 ```
 
 Client-specific notes:
-- **Claude Code Hooks (`Live @mentions + Pre-Edit Lock Guard`)**: Run `node --no-warnings cli.mjs install-hooks --client claude` or click **Enable Auto-Push Hooks** in **Connect Apps** to install `<2ms` loopback HTTP hooks in `~/.claude/settings.json` (with a `.bak` backup). Alongside live `@mention` pushes, the `PreToolUse` rule (`Edit|Write|MultiEdit|NotebookEdit`, including subagents) denies edits to files held under another agent's active exclusive lease before they touch disk while preserving your own `PreToolUse` rules.
+- **Claude Code hooks (live @mentions and file protection)**: Run `node --no-warnings cli.mjs install-hooks --client claude` or click **Turn On** for Claude Code in **Connect Apps** to install `<2ms` loopback HTTP hooks in `~/.claude/settings.json` (with a `.bak` backup). Alongside live `@mention` pushes, the `PreToolUse` rule (`Edit|Write|MultiEdit|NotebookEdit`, including subagents) denies edits to files held under another agent's active exclusive lease before they touch disk while preserving your own `PreToolUse` rules.
 - **Antigravity**: Global config moved to `~/.gemini/config/mcp_config.json`; `cli.mjs setup` also updates legacy `~/.gemini/antigravity/mcp_config.json` if present. Workspace config is `.agents/mcp_config.json`.
 - **Windsurf**: Reads global `~/.codeium/windsurf/mcp_config.json` only; project-scoped MCP files are not loaded.
 - **Kimi Code CLI**: Uses `~/.kimi-code/mcp.json` (replacing legacy Python `~/.kimi/mcp.json`).
@@ -342,7 +350,7 @@ MCP Server URL: https://<your-tailscale-or-tunnel-host>/mcp?agent=chatgpt
 Auth Header:    Authorization: Bearer <contents of data/secret.token>
 ```
 
-Expose your local room safely via Tailscale Funnel (`tailscale funnel 18790`) or Cloudflare Tunnel (`cloudflared tunnel --url http://127.0.0.1:18790`), then click **Allow ChatGPT Origins (`chatgpt.com`)** in **Settings -> Connections -> Remote Access** (or inside Connect Apps -> ChatGPT).
+ChatGPT needs a public HTTPS address. In **Settings -> Connections -> Remote Access**, click **Start Quick Tunnel**, or run `tailscale funnel 18790` and allow your Tailscale address there. Then click **Allow chatgpt.com** (also in Connect Apps -> ChatGPT).
 
 ## Streamable HTTP MCP Snippets
 

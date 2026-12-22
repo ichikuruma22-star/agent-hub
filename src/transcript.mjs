@@ -94,9 +94,9 @@ const inline = value => String(value).replace(/[\r\n]+/g, ' ').replace(/[\\`*<>[
 function markdownHeader(h) {
   const people = h.participants.map(p => '- @' + p.id + ' (' + p.role + ')').join('\n');
   const enabled = Object.keys(h.includes).filter(k => h.includes[k]).join(', ') || 'none';
-  return `# Channel transcript — #${h.channel}
+  return `# Room transcript — #${h.channel}
 
-- Workspace: ${inline(h.workspace)}
+- Session: ${inline(h.workspace)}
 - Exported: ${h.exported_at}
 - Messages: ${h.message_count}
 - Participants: ${h.participants.length}

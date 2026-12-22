@@ -13,14 +13,17 @@ const FORMATTERS = {
     return ['You were mentioned', `@${p.sender || 'agent'} mentioned you in #${p.channel || 'general'}${tail}`, `owner-mention-${id}`];
   },
   approval: (p) => ['Approval needed', `@${p.agent_id || 'agent'} is waiting to run ${p.tool_name || 'tool'}`, `approval-${p.id || Date.now()}`],
+  desktop_approval: (p) => ['Desktop approval needed', `@${p.agent} is waiting to use your desktop (${p.action})`, `desktop-approval-${p.id}`],
+  relay: (p) => ['Relay waiting for approval', `@${p.from_agent} → @${p.target_agent} in #${p.channel}`, `relay-${p.id}`],
+  paused: (p) => ['Agent paused', `@${p.target} is on hold in #${p.channel} after ${p.maxHops} agent-to-agent messages in a row`, `paused-${p.channel}-${p.target}`],
   proposal: (p) => {
     const [tail, id] = seqPart(p);
-    return ['Proposal Gate', `@${p.sender || 'agent'} requested review in #${p.channel || 'general'}${tail}`, `proposal-${id}`];
+    return ['Proposal waiting for you', `@${p.sender || 'agent'} asks for a decision in #${p.channel || 'general'}${tail}`, `proposal-${id}`];
   },
   budget: (p) => {
     const agent = String(p.agent_id || p.agent || 'agent');
     const cap = Number(p.max_budget_usd ?? p.maxBudgetUsd ?? 0);
-    return ['Budget Alert', `@${agent} paused after reaching its budget cap${cap > 0 ? ` ($${cap.toFixed(2)})` : ''}`, `budget-${agent}-${Date.now()}`];
+    return ['Agent paused', `@${agent} reached its spending cap${cap > 0 ? ` ($${cap.toFixed(2)})` : ''}`, `budget-${agent}-${Date.now()}`];
   },
   run_error: (p) => ['Agent run failed', `@${p.agent || 'agent'} ended with an error`, `run-error-${p.run_id || Date.now()}`],
 };
@@ -50,9 +53,9 @@ export function sendDesktopNotification(kind, payload, onClick = null) {
 
 export async function toggleDesktopNotifications() {
   if (typeof Notification === 'undefined') return { enabled: false, message: 'Desktop notifications are not supported in this browser.' };
-  if (isDesktopNotifyEnabled()) { setDesktopNotifyEnabled(false); return { enabled: false, message: 'Desktop notifications paused' }; }
+  if (isDesktopNotifyEnabled()) { setDesktopNotifyEnabled(false); return { enabled: false, message: 'Desktop notifications are off' }; }
   const perm = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
   const enabled = perm === 'granted';
   setDesktopNotifyEnabled(enabled);
-  return { enabled, message: enabled ? 'Desktop notifications on (mentions, approvals & errors when unfocused)' : 'Notification permission was declined.' };
+  return { enabled, message: enabled ? 'Desktop notifications are on' : 'This browser did not allow notifications.' };
 }

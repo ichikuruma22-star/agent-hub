@@ -41,6 +41,7 @@ import {
   mergeWorktree,
   pruneCleanWorktrees,
   removeWorktree,
+  worktreeEnv,
 } from '../src/worktrees.mjs';
 
 import { DEFAULT_ALIASES } from '../src/config.mjs';
@@ -356,6 +357,7 @@ test('git hidden-ref checkpoints: non-mutating snapshot, listing, diffing, workt
   assert.equal(wtDiff.ok, true);
   assert.match(wtDiff.diff, /turn-2 broken edit/);
   assert.match(wtDiff.diff, /post-checkpoint junk/);
+  assert.deepEqual((await diffCheckpoint(wtPath, cp2.ref)).files, [], 'a file that git does not track yet is not listed as deleted');
 
   // Rewind MUST refuse main (non-worktree) repo unless allowNonWorktree: true
   await assert.rejects(
@@ -389,6 +391,134 @@ test('git hidden-ref checkpoints: non-mutating snapshot, listing, diffing, workt
 // ============================================================================
 // 2. src/worktrees.mjs — Unified Discovery, Untracked Diff, Squash/Rebase, Prune
 // ============================================================================
+
+test('mergeWorktree does not report uncommitted work as merged', async (t) => {
+  const repoDir = await initTempRepo('ahub-v3-wt-uncommitted-');
+  t.after(() => rmTemp(repoDir));
+  const wt = (await createWorktree(repoDir, { agent: 'gemini', slug: 'docs' })).worktree;
+  await fs.writeFile(path.join(wt.path, 'guide.md'), 'draft\n', 'utf8');
+
+  for (const strategy of ['merge', 'ff-only', 'squash']) {
+    await assert.rejects(
+      () => mergeWorktree(repoDir, wt.id, { strategy }),
+      (err) => err?.status === 409 && /Nothing to merge.*1 uncommitted change/.test(err.message),
+      strategy,
+    );
+  }
+
+  // Finished commits still merge, also when the main checkout is on a detached HEAD. The result says what stayed behind.
+  await runGit(['add', '.'], wt.path);
+  await runGit(['commit', '-m', 'docs: guide'], wt.path);
+  await fs.writeFile(path.join(wt.path, 'faq.md'), 'draft\n', 'utf8');
+  await runGit(['checkout', '--detach'], repoDir);
+  const detached = await getWorktreeDiff(repoDir, wt.id);
+  assert.equal(detached.base_branch, 'HEAD');
+  assert.equal(detached.worktree.ahead, 1);
+  assert.equal(detached.files_changed, 2, 'compared with the main checkout, not with the HEAD of the worktree');
+  const merged = await mergeWorktree(repoDir, wt.id);
+  assert.equal(merged.merged, true);
+  assert.equal(merged.commits, 1);
+  assert.equal(merged.uncommitted, 1);
+  assert.equal(await fs.readFile(path.join(repoDir, 'guide.md'), 'utf8'), 'draft\n');
+  await assert.rejects(() => fs.access(path.join(repoDir, 'faq.md')));
+});
+
+test('mergeWorktree merges only the commit and into the branch that the caller showed', async (t) => {
+  const repoDir = await initTempRepo('ahub-v3-wt-expected-');
+  t.after(() => rmTemp(repoDir));
+  const commit = async (cwd, file) => {
+    await fs.writeFile(path.join(cwd, file), 'x\n', 'utf8');
+    await runGit(['add', '.'], cwd);
+    await runGit(['commit', '-m', file], cwd);
+  };
+  const branch = await runGit(['symbolic-ref', '--short', 'HEAD'], repoDir);
+  const wt = (await createWorktree(repoDir, { agent: 'codex', slug: 'refund' })).worktree;
+  await commit(wt.path, 'seen.js');
+  const showing = async () => {
+    const { worktree, base_branch } = await getWorktreeDiff(repoDir, wt.id);
+    return { expected_head: worktree.head, expected_base: base_branch };
+  };
+  const refused = (shown, message) => assert.rejects(() => mergeWorktree(repoDir, wt.id, shown), (err) => {
+    assert.equal(err.status, 409);
+    assert.equal(err.message, message);
+    return true;
+  });
+  const before = await runGit(['rev-parse', 'HEAD'], repoDir);
+
+  let shown = await showing();
+  await commit(wt.path, 'unseen.js');
+  await refused(shown, `${wt.branch} has changed in the meantime, so nothing was merged.`);
+  shown = await showing();
+  await runGit(['checkout', '-b', 'release'], repoDir);
+  await refused(shown, 'The main checkout is now on release, so nothing was merged.');
+  await runGit(['checkout', '--detach'], repoDir);
+  await refused(shown, `The main checkout is no longer on ${branch}, so nothing was merged.`);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoDir), before);
+
+  await runGit(['checkout', 'release'], repoDir);
+  const merged = await mergeWorktree(repoDir, wt.id, await showing());
+  assert.equal(merged.base_branch, 'release');
+  assert.equal(merged.commits, 2);
+  assert.equal(await runGit(['rev-parse', branch], repoDir), before);
+  assert.equal((await mergeWorktree(repoDir, wt.id, await showing())).commits, 0, 'a second merge brings in nothing and says so');
+});
+
+test('A project folder that is itself a linked worktree is what its worktrees are compared with and merged into', async (t) => {
+  const repoDir = await initTempRepo('ahub-v3-wt-linked-');
+  const otherDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ahub-v3-linked-'));
+  t.after(async () => { await rmTemp(repoDir); await rmTemp(otherDir); });
+  const project = path.join(otherDir, 'feature');
+  await runGit(['worktree', 'add', '-b', 'feature', project], repoDir);
+  const wt = (await createWorktree(project, { agent: 'codex', slug: 'part', bootstrap: false })).worktree;
+  await fs.writeFile(path.join(wt.path, 'part.js'), 'x\n', 'utf8');
+  await runGit(['add', '.'], wt.path);
+  await runGit(['commit', '-m', 'part'], wt.path);
+
+  const diff = await getWorktreeDiff(project, wt.id);
+  assert.equal(diff.base_branch, 'feature');
+  const merged = await mergeWorktree(project, wt.id, { expected_head: diff.worktree.head, expected_base: diff.base_branch });
+  assert.equal(merged.base_branch, 'feature');
+  assert.equal(await runGit(['log', '-1', '--format=%s', 'feature'], repoDir), 'part');
+});
+
+test('The commits of a worktree whose folder was deleted can still be reviewed and merged', async (t) => {
+  const repoDir = await initTempRepo('ahub-v3-wt-gone-');
+  t.after(() => rmTemp(repoDir));
+  const wt = (await createWorktree(repoDir, { agent: 'codex', slug: 'gone', bootstrap: false })).worktree;
+  await fs.writeFile(path.join(wt.path, 'kept.js'), 'x\n', 'utf8');
+  await runGit(['add', '.'], wt.path);
+  await runGit(['commit', '-m', 'kept'], wt.path);
+  await fs.rm(wt.path, { recursive: true, force: true });
+  await fs.writeFile(path.join(repoDir, 'main-draft.js'), 'x\n', 'utf8');
+
+  const diff = await getWorktreeDiff(repoDir, wt.id);
+  assert.equal(diff.worktree.prunable, true);
+  assert.equal(diff.files_changed, 1, 'files of the main checkout stay out of it');
+  assert.match(diff.diff, /kept\.js/);
+  await fs.rm(path.join(repoDir, 'main-draft.js'));
+  assert.equal((await mergeWorktree(repoDir, wt.id)).commits, 1);
+  assert.equal(await fs.readFile(path.join(repoDir, 'kept.js'), 'utf8'), 'x\n');
+});
+
+test('A merge conflict over a deleted file says so, and does not claim that a version was left behind', async (t) => {
+  const repoDir = await initTempRepo('ahub-v3-wt-deleted-');
+  t.after(() => rmTemp(repoDir));
+  await fs.writeFile(path.join(repoDir, 'b.txt'), 'one\n', 'utf8');
+  await runGit(['add', '.'], repoDir);
+  await runGit(['commit', '-m', 'add b'], repoDir);
+  const wt = (await createWorktree(repoDir, { agent: 'claude', slug: 'fix', bootstrap: false })).worktree;
+  await runGit(['rm', 'b.txt'], repoDir);
+  await runGit(['commit', '-m', 'drop b'], repoDir);
+  await fs.writeFile(path.join(wt.path, 'b.txt'), 'two\n', 'utf8');
+  await runGit(['commit', '-am', 'fix (b): change'], wt.path);
+
+  for (const strategy of ['merge', 'squash', 'rebase']) {
+    const res = await mergeWorktree(repoDir, wt.id, { strategy });
+    assert.equal(res.conflict, true, strategy);
+    assert.equal(res.error, `Merge conflict, so nothing was merged: b.txt was deleted in HEAD and modified in ${wt.branch}.`, strategy);
+    assert.equal(await runGit(['status', '--porcelain'], repoDir), '', strategy);
+  }
+});
 
 test('worktrees v3: unified hub+runner discovery/deletion, untracked diff, dirty main check, squash/rebase & pruneCleanWorktrees', async (t) => {
   const repoDir = await initTempRepo('ahub-v3-wt-');
@@ -500,7 +630,7 @@ test('worktrees v3: unified hub+runner discovery/deletion, untracked diff, dirty
   assert.equal(rbRes.removed, true);
   assert.equal(await fs.readFile(path.join(repoDir, 'rebased.txt'), 'utf8'), 'rebased content\n');
 
-  // Rebase conflict must abort cleanly leaving both worktree and main clean
+  // Rebase conflict must abort cleanly leaving both worktree and main clean, and name the file
   const rbConflictWt = (await createWorktree(repoDir, { agent: 'gemini', slug: 'rebase-bad' })).worktree;
   await fs.writeFile(path.join(rbConflictWt.path, 'shared.txt'), 'wt conflict line\n', 'utf8');
   await runGit(['add', '.'], rbConflictWt.path);
@@ -513,6 +643,7 @@ test('worktrees v3: unified hub+runner discovery/deletion, untracked diff, dirty
   const rbBad = await mergeWorktree(repoDir, 'gemini-rebase-bad', { strategy: 'rebase' });
   assert.equal(rbBad.ok, false);
   assert.equal(rbBad.conflict, true);
+  assert.equal(rbBad.error, 'Merge conflict, so nothing was merged: shared.txt.');
   assert.equal(await runGit(['status', '--porcelain'], repoDir), '');
   assert.equal(await runGit(['status', '--porcelain'], rbConflictWt.path), '');
 
@@ -1209,6 +1340,54 @@ test('worktrees v3.4: detectWorktreeKey pure string path classification (hub, ru
   assert.equal(detectWorktreeKey('/tmp/data/runners/codex/other'), 'main');
   assert.equal(detectWorktreeKey('/repo/.agent-hub-worktrees/..'), 'main');
   assert.equal(detectWorktreeKey('/repo/.agent-hub-worktrees/bad..id'), 'main');
+});
+
+test('agent worktrees get their own port and Compose project; other folders are left alone', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ahub-wt-env-'));
+  const repoDir = await initTempRepo('ahub-wt-env-repo-');
+  // An agent that runs this test in its own worktree has both of these set.
+  const clean = { ...process.env };
+  delete clean.COMPOSE_PROJECT_NAME;
+  delete clean.AGENT_HUB_WORKTREE_PORT;
+  const envOf = (dir, base = clean) => worktreeEnv(dir, base);
+  const mgr = createTerminalManager({ baseEnv: clean });
+  t.after(async () => {
+    await mgr.shutdown();
+    await rmTemp(root);
+    await rmTemp(repoDir);
+  });
+  const runner = (id) => path.join(root, 'data', 'runners', id, 'worktree');
+  for (const id of ['codex', 'claude', 'v1.2']) await fs.mkdir(path.join(runner(id), 'src'), { recursive: true });
+  assert.equal(envOf(runner('codex')).COMPOSE_PROJECT_NAME, undefined, 'without a Compose file there, one in a subfolder keeps its own name');
+  for (const id of ['codex', 'v1.2']) await fs.writeFile(path.join(runner(id), 'compose.yaml'), 'services: {}\n');
+
+  assert.deepEqual(envOf(root), {});
+  const codex = envOf(runner('codex'));
+  assert.match(codex.AGENT_HUB_WORKTREE_PORT, /^2[0-3]\d{3}$/);
+  assert.deepEqual(envOf(path.join(runner('codex'), 'src')), codex, 'a subfolder is still the same worktree');
+  const ports = ['codex', 'claude', 'v1.2'].map((id) => envOf(runner(id)).AGENT_HUB_WORKTREE_PORT);
+  assert.ok(new Set(ports).size > 1, 'the port depends on the folder; two folders can still share one by chance');
+
+  // Compose names a project after its folder, and every managed worktree folder is called "worktree".
+  assert.equal(codex.COMPOSE_PROJECT_NAME, 'agent-hub-codex');
+  assert.equal(envOf(runner('v1.2')).COMPOSE_PROJECT_NAME, 'agent-hub-v1-2', 'Compose rejects dots');
+  // A name chosen by the project or the owner wins.
+  assert.equal(envOf(runner('codex'), { COMPOSE_PROJECT_NAME: 'shop' }).COMPOSE_PROJECT_NAME, undefined);
+  await fs.writeFile(path.join(runner('codex'), '.env'), 'PORT=3000\r\nCOMPOSE_PROJECT_NAME=shop\r\n');
+  assert.equal(envOf(path.join(runner('codex'), 'src')).COMPOSE_PROJECT_NAME, undefined);
+  await fs.writeFile(path.join(runner('claude'), 'compose.yaml'), 'name: shop\nservices: {}\n');
+  assert.equal(envOf(runner('claude')).COMPOSE_PROJECT_NAME, undefined);
+  await fs.writeFile(path.join(runner('v1.2'), 'compose.prod.yml'), 'name: shop\nservices: {}\n');
+  assert.equal(envOf(runner('v1.2')).COMPOSE_PROJECT_NAME, undefined, 'a name in another Compose file counts as well');
+
+  // Agents outside the hub read the port from the listing. It matches what a command run in that folder sees.
+  const made = (await createWorktree(repoDir, { agent: 'codex', slug: 'fix', bootstrap: false })).worktree;
+  assert.equal((await listWorktrees(repoDir)).worktrees.find((w) => w.is_main).port, null);
+  const seen = await mgr.run({
+    cwd: path.join(repoDir, '.agent-hub-worktrees', 'codex-fix'),
+    command: [process.execPath, '-p', 'process.env.AGENT_HUB_WORKTREE_PORT + "/" + process.env.COMPOSE_PROJECT_NAME'],
+  });
+  assert.equal((await mgr.wait(seen.id)).output.trim(), `${made.port}/undefined`);
 });
 
 test('worktrees v3.4: createWorktree auto-bootstrap copies untracked .env*, skips tracked/symlinks, links ignored deps', async (t) => {

@@ -1,31 +1,11 @@
-// Plug-and-play Orchestration Workflows browser, guided custom builder,
-// live workflow health coach, and one-click team launcher dialog.
+// Workflows: ready-made teams of agents, your own versions of them, and the dialog that starts one.
 import { api, showToast } from './api.js';
 import { iconSvg } from './icons.js';
 import { escHtml as esc } from './markdown.js';
+import { APPROVAL_LABELS, PROVIDER_NAMES } from './views.js';
 
 const $ = (id) => document.getElementById(id);
-
-const CATEGORY_LABELS = {
-  all: 'All',
-  custom: 'Custom',
-  build: 'Build',
-  review: 'Review',
-  parallel: 'Parallel',
-  security: 'Security',
-};
-
-const MODE_LABELS = {
-  ask: 'Ask me first',
-  auto_safe: 'Auto-Safe',
-  'auto-edits': 'Auto-edit files',
-  auto: 'Provider decides',
-  plan: 'Plan first',
-  'read-only': 'Read-only',
-};
-
-const WRITE_MODES = new Set(['auto_safe', 'auto-edits', 'auto', 'yolo']);
-const REVIEW_ROLE_RE = /\b(review|audit|architect|plan|investigat|red[- ]?team|scout|analyst|council|critic|qa\b)/i;
+const MAX_AGENTS = 6;
 
 const wf = {
   ctx: null,
@@ -35,60 +15,112 @@ const wf = {
   patterns: [],
   providers: [],
   liveModels: new Map(),
-  category: 'all',
   selectedId: null,
-  drafts: new Map(),
-  builder: null,
+  drafts: new Map(), // template id -> its agents, as shown in the dialog
+  changed: new Set(), // template ids whose agents were changed there
+  builder: null, // the workflow being written; `touched` once something was changed
+  advice: [],
+  shownAdvice: '',
+  open: new Set(), // folds the reader opened
   roomMode: 'new',
   channelName: '',
+  roomTyped: false, // a name someone typed stays until a team started with it
   cwd: '',
+  folders: new Map(), // session id -> the folder typed there, kept the same way
   taskPrompt: '',
   busy: false,
 };
 
-function providerById(id) {
-  return wf.providers.find((p) => p.id === id) || null;
+const building = () => wf.mode === 'builder' && Boolean(wf.builder);
+const selected = () => wf.templates.find((t) => t.id === wf.selectedId) || wf.templates[0] || null;
+
+/**
+ * One agent, in the shape both views edit. `edited` holds instructions changed before a
+ * start. Like the template's they hold placeholders, so they follow a renamed agent or room.
+ */
+const toAgent = (r) => ({
+  key: r.key,
+  label: r.label || '',
+  handle: r.suggestedHandle || r.defaultHandle || '',
+  roleHint: r.roleHint || '',
+  tier: r.tier || 'reasoning',
+  provider: r.provider || '',
+  model: r.model || '',
+  effort: r.effort || '',
+  approvalMode: r.approvalMode || 'ask',
+  worktree: Boolean(r.worktree),
+  promptTemplate: r.promptTemplate || '',
+  edited: null,
+});
+
+function agentsOf(tpl) {
+  if (!tpl) return [];
+  if (!wf.drafts.has(tpl.id)) wf.drafts.set(tpl.id, tpl.roles.map(toAgent));
+  return wf.drafts.get(tpl.id);
 }
+const agentsNow = () => (building() ? wf.builder.roles : agentsOf(selected()));
+
+function noteChange() {
+  if (building()) wf.builder.touched = true;
+  else wf.changed.add(selected().id);
+}
+function forgetChanges(id) {
+  wf.drafts.delete(id);
+  wf.changed.delete(id);
+}
+
+const TOOL_FIELDS = ['provider', 'model', 'effort', 'approvalMode'];
+/** What was changed in `mine` since `old` stays, everything else follows `now`. */
+function mergeAgent(mine, old, now) {
+  const kept = Object.keys(now).filter((name) => mine[name] !== old[name]);
+  // A model, effort and permissions fit one provider, so they stay with it.
+  if (mine.provider !== now.provider && kept.some((name) => TOOL_FIELDS.includes(name))) kept.push(...TOOL_FIELDS);
+  return { ...now, ...Object.fromEntries(kept.map((name) => [name, mine[name]])) };
+}
+
+/** Keep what was changed on a start page since its agents were `old`, now that the saved ones are `now`. */
+function keepChanges(id, old, now) {
+  const byKey = (agents, key) => agents?.find((a) => a.key === key);
+  const agents = now.map((a) => {
+    const mine = byKey(wf.drafts.get(id), a.key);
+    return mine ? mergeAgent(mine, byKey(old, a.key) || a, a) : a;
+  });
+  forgetChanges(id);
+  if (!agents.some((a, idx) => Object.keys(a).some((name) => a[name] !== now[idx][name]))) return;
+  wf.drafts.set(id, agents);
+  wf.changed.add(id);
+}
+
+// ---------------- Providers and models ----------------
+
+const providerById = (id) => wf.providers.find((p) => p.id === id) || null;
+const isInstalled = (p) => !p?.command || Boolean(p.detected?.found);
+const installedProviders = () => wf.providers.filter((p) => p.command && p.detected?.found);
 
 function selectableProviders() {
-  const list = wf.providers.filter((pr) => pr.id !== 'openai-compat' && pr.id !== 'acp');
+  const list = wf.providers.filter((p) => p.id !== 'openai-compat' && p.id !== 'acp');
   return list.length ? list : wf.providers;
-}
-
-function installedProviders() {
-  return wf.providers.filter((p) => p.command && p.detected?.found);
 }
 
 function modelsForProvider(pid) {
   const live = wf.liveModels.get(pid);
-  if (Array.isArray(live) && live.length) return live;
+  if (live?.length) return live;
   const p = providerById(pid);
-  if (!p) return [];
-  const pLive = Array.isArray(p.liveModels) && p.liveModels.length
-    ? p.liveModels.map((m) => (typeof m === 'string' ? { id: m, label: m } : { id: String(m.id || ''), label: String(m.label || m.id || '') })).filter((m) => m.id)
-    : [];
-  if (pLive.length) return pLive;
-  return (Array.isArray(p.models) ? p.models : []).filter(Boolean).map((id) => ({ id, label: id }));
+  const list = p?.liveModels?.length ? p.liveModels : p?.models || [];
+  return list.map((m) => (typeof m === 'string' ? { id: m, label: m } : { id: String(m.id || ''), label: String(m.label || m.id || '') })).filter((m) => m.id);
 }
 
-function selectedTemplate() {
-  return wf.templates.find((t) => t.id === wf.selectedId) || wf.templates[0] || null;
-}
-
-function suggestedModelForProvider(pid, tier) {
+function suggestedModel(pid, tier) {
   const models = modelsForProvider(pid);
   if (pid === 'claude') return tier === 'reasoning' ? 'opus' : 'sonnet';
-  if (pid === 'antigravity') {
-    const neon = models.find((m) => m.id.toLowerCase().includes('gemini-4-neon'));
-    if (neon) return neon.id;
-  }
+  if (pid === 'antigravity') return models.find((m) => m.id.toLowerCase().includes('gemini-4-neon'))?.id || '';
   if (pid === 'qwen') return tier === 'reasoning' ? 'qwen4-max' : 'qwen3-coder-plus';
   if (pid === 'kimi') return tier === 'reasoning' ? 'kimi-k3.1-pro' : 'kimi-k3.1-pro-highspeed';
-  if (pid === 'openai-compat' && models.length) return models[0].id;
+  if (pid === 'openai-compat') return models[0]?.id || '';
   return '';
 }
 
-function pickValidOption(allowed, preferred) {
+function pickOption(allowed, preferred) {
   const list = Array.isArray(allowed) && allowed.length ? allowed : [''];
   if (list.includes(preferred)) return preferred;
   if (preferred === 'auto_safe' && list.includes('auto-edits')) return 'auto-edits';
@@ -97,1042 +129,695 @@ function pickValidOption(allowed, preferred) {
   return list[0];
 }
 
-function pickDiverseProviderForIndex(idx, tier) {
+function providerForNewAgent(idx, tier) {
   const installed = installedProviders();
   if (installed.length) return installed[idx % installed.length].id;
-  const defaults = tier === 'reasoning' ? ['claude', 'codex', 'antigravity'] : ['codex', 'claude', 'antigravity'];
-  return defaults.find((pid) => providerById(pid)) || wf.providers[0]?.id || 'claude';
+  const usual = tier === 'reasoning' ? ['claude', 'codex', 'antigravity'] : ['codex', 'claude', 'antigravity'];
+  return usual.find(providerById) || wf.providers[0]?.id || 'claude';
 }
 
-function activeChannelName() {
+function setProvider(agent, pid) {
+  const p = providerById(pid);
+  agent.provider = pid;
+  agent.model = suggestedModel(pid, agent.tier);
+  agent.approvalMode = pickOption(p?.approvalModes, agent.approvalMode);
+  agent.effort = pickOption(p?.efforts, agent.effort);
+  loadLiveModels(pid);
+}
+
+/** Ask a CLI for its current models once. Only the model lists change, so nobody typing is interrupted. */
+async function loadLiveModels(pid) {
+  const p = providerById(pid);
+  if (!p?.supportsLiveModels || !p.detected?.found || wf.liveModels.has(pid)) return;
+  wf.liveModels.set(pid, []);
+  const res = await api(`/api/runner/providers/${encodeURIComponent(pid)}/models`).catch(() => null);
+  if (!res?.models?.length) { wf.liveModels.delete(pid); return; } // asked again the next time this tool is shown
+  wf.liveModels.set(pid, res.models.map((m) => (typeof m === 'string' ? { id: m, label: m } : { id: String(m.id || ''), label: String(m.label || m.id || '') })).filter((m) => m.id));
+  agentsNow().forEach((agent, idx) => {
+    const list = agent.provider === pid && $('workflowsDetail')?.querySelector(`select[data-wf-field="model"][data-wf-idx="${idx}"]`);
+    if (!list) return;
+    const fill = () => { list.innerHTML = fieldOptions(agent).model; };
+    if (list === document.activeElement) list.addEventListener('blur', fill, { once: true });
+    else fill();
+  });
+}
+const loadModelsFor = (agents) => { for (const pid of new Set(agents.map((a) => a.provider))) loadLiveModels(pid); };
+
+// ---------------- Room and instructions ----------------
+
+function currentRoom() {
   const ch = wf.ctx?.currentChannel?.() || 'general';
   return ch === '__all__' ? 'general' : ch;
 }
+const sessionId = () => wf.ctx?.currentWorkspaceId?.() || 'default';
+const roomLabel = (name) => wf.ctx?.roomLabel?.(name) || name;
+const roomName = () => (wf.roomMode === 'new' ? wf.channelName.trim() || selected()?.defaultChannel || '' : roomLabel(currentRoom()));
 
-function ensureDraftFor(tpl) {
-  if (!tpl) return [];
-  if (!wf.drafts.has(tpl.id)) {
-    wf.drafts.set(tpl.id, tpl.roles.map((r) => ({
-      roleKey: r.key,
-      label: r.label,
-      roleHint: r.roleHint,
-      tier: r.tier,
-      id: r.suggestedHandle || r.defaultHandle,
-      provider: r.provider,
-      model: r.model || '',
-      effort: r.effort || '',
-      approvalMode: r.approvalMode || 'ask',
-      worktree: Boolean(r.worktree),
-      promptTemplate: r.promptTemplate || r.systemPrompt || '',
-      systemPrompt: r.systemPrompt || '',
-      promptDirty: false,
-      suggestionReason: r.suggestionReason || '',
-    })));
-  }
-  return wf.drafts.get(tpl.id);
+const folderNote = () => { const folder = wf.cwd.split(/[\\/]/).filter(Boolean).pop(); return folder ? `in ${folder}` : ''; };
+
+/** What the agent will be told, with handles and room filled in. The builder shows the placeholders. */
+function instructionsOf(agent) {
+  if (building()) return agent.promptTemplate;
+  const words = new Map(agentsNow().map((a) => [a.key, `@${a.handle}`]));
+  words.set('self', `@${agent.handle}`).set('channel', roomName()).set('workflowName', selected()?.name || '');
+  return (agent.edited ?? agent.promptTemplate).replace(/\{\{(\w+)\}\}/g, (whole, key) => words.get(key) ?? whole);
 }
 
-/**
- * Instant client-side mirror of server analyzeWorkflowHealth() so users see
- * guardrails and 1-click auto-fixes live while configuring or building workflows.
- */
-function analyzeDraftHealth({ roles = [], pattern = 'sequential', category = 'custom', blindKickoff = false } = {}) {
-  const checks = [];
-  let score = 100;
-  const add = (check, penalty = 0) => {
-    checks.push(check);
-    score = Math.max(0, score - penalty);
+/** The other way round: names in changed instructions become placeholders again. */
+function withPlaceholders(agent, text) {
+  const names = new Map(agentsNow().map((a) => [`@${a.handle}`, `{{${a.key}}}`]));
+  names.set(`@${agent.handle}`, '{{self}}').set(`#${roomName()}`, '#{{channel}}').set(`"${selected().name}"`, '"{{workflowName}}"');
+  for (const [name, placeholder] of names) {
+    // @builder is not part of @builder-2.
+    if (name.length > 1) text = text.replaceAll(name, (found, at, all) => (/[\w-]/.test(all[at + name.length] || '') ? found : placeholder));
+  }
+  return text;
+}
+
+// ---------------- Advice ----------------
+
+function draftSpec() {
+  const src = building() ? wf.builder : selected();
+  return {
+    pattern: src.pattern,
+    category: src.category,
+    blindKickoff: src.blindKickoff,
+    entryRoles: src.entryRoles,
+    roles: agentsNow().map((a) => ({
+      key: a.key,
+      label: a.label,
+      defaultHandle: a.handle,
+      roleHint: a.roleHint,
+      provider: a.provider,
+      model: a.model,
+      approvalMode: a.approvalMode,
+      worktree: a.worktree,
+      promptTemplate: a.edited ?? a.promptTemplate,
+    })),
   };
-
-  if (roles.length < 2) {
-    add({
-      id: 'too-few-roles',
-      severity: 'error',
-      title: 'Add at least 2 agents',
-      detail: 'Orchestration workflows coordinate 2 to 4 specialized agents.',
-    }, 40);
-  } else if (roles.length > 4) {
-    add({
-      id: 'role-count-bloat',
-      severity: 'warn',
-      title: `${roles.length} agents can cause circular chatter`,
-      detail: 'Teams of 2 to 4 focused roles finish faster and burn fewer tokens.',
-    }, 15);
-  }
-
-  const writers = roles.filter((r) => WRITE_MODES.has(r.approvalMode));
-  if (writers.length >= 2 && writers.some((r) => !r.worktree)) {
-    const isParallel = pattern === 'parallel-worktree' || category === 'parallel';
-    add({
-      id: 'multi-writer-collision',
-      severity: isParallel ? 'error' : 'warn',
-      title: `${writers.length} agents can edit files without worktree isolation`,
-      detail: 'Multiple writers in the same folder can overwrite each other\'s diffs. Enable isolated git worktrees on writers or keep one writer.',
-      fixId: 'isolate-worktrees',
-      fixLabel: 'Enable worktrees on writers',
-    }, isParallel ? 30 : 18);
-  }
-
-  if (blindKickoff && roles.some((r) => WRITE_MODES.has(r.approvalMode))) {
-    add({
-      id: 'blind-council-writes',
-      severity: 'error',
-      title: 'Blind council agents should be read-only',
-      detail: 'Sealed council models run concurrently without seeing each other. Read-only permissions prevent conflicting disk edits.',
-      fixId: 'make-council-readonly',
-      fixLabel: 'Set council to read-only',
-    }, 25);
-  }
-
-  const writableReviewers = roles.filter((r) => (
-    WRITE_MODES.has(r.approvalMode) && REVIEW_ROLE_RE.test(`${r.label || ''} ${r.defaultHandle || r.id || ''} ${r.roleHint || ''}`)
-  ));
-  if (writableReviewers.length > 0 && !blindKickoff) {
-    add({
-      id: 'reviewer-has-write',
-      severity: 'warn',
-      title: `Review/planning role (${writableReviewers.map((r) => r.label).join(', ')}) has file-edit access`,
-      detail: 'Planners, reviewers, and auditors work best read-only so they critique without hijacking edits.',
-      fixId: 'readonly-reviewers',
-      fixLabel: 'Make review roles read-only',
-    }, 12);
-  }
-
-  if (!blindKickoff && roles.length >= 2) {
-    const refs = roles.map((r) => ({
-      key: String(r.key || r.roleKey || ''),
-      handle: String(r.defaultHandle || r.id || '').toLowerCase(),
-    }));
-    const hasSiblingHandoff = roles.some((r, idx) => {
-      const txt = String(r.promptTemplate ?? r.systemPrompt ?? '');
-      return refs.some((other, oIdx) => (
-        oIdx !== idx && (
-          (other.key && txt.includes(`{{${other.key}}}`))
-          || (other.handle && txt.toLowerCase().includes(`@${other.handle}`))
-        )
-      ));
-    });
-    const hasHumanExit = roles.some((r) => /\b(human|user|sign[- ]?off|approved|report.*back|stop|final summary)\b/i.test(String(r.promptTemplate ?? r.systemPrompt ?? '')));
-    if (!hasSiblingHandoff || !hasHumanExit) {
-      add({
-        id: 'missing-handoff-exit',
-        severity: 'warn',
-        title: !hasSiblingHandoff ? 'No explicit @mention handoff between roles' : 'No clear stop / report-to-human exit rule',
-        detail: 'Tell each agent which sibling handle to @mention next and tell the final role when to stop and report back to you.',
-        fixId: 'add-handoff-rules',
-        fixLabel: 'Add handoff & exit rules',
-      }, 15);
-    }
-  }
-
-  const shortRoles = roles.filter((r) => String(r.promptTemplate ?? r.systemPrompt ?? '').trim().length < 40);
-  if (shortRoles.length > 0) {
-    add({
-      id: 'weak-instructions',
-      severity: 'warn',
-      title: `Short instructions on ${shortRoles.map((r) => r.label || r.defaultHandle || r.id).join(', ')}`,
-      detail: 'Add 2-4 concise rules covering scope, permissions, and who to hand off to.',
-    }, 15);
-  }
-
-  const installed = installedProviders();
-  const chosenModels = roles.map((r) => `${r.provider || ''}:${r.model || ''}`).filter((x) => x !== ':');
-  if (installed.length >= 2 && roles.length >= 2 && new Set(chosenModels).size === 1) {
-    add({
-      id: 'single-model-echo',
-      severity: 'tip',
-      title: 'All roles use the same provider & model',
-      detail: `You have ${installed.length} CLIs installed. Pairing distinct models across roles reduces blind spots.`,
-      fixId: 'diversify-models',
-      fixLabel: 'Auto-pair installed providers',
-    }, 8);
-  }
-
-  if (!checks.length) {
-    checks.push({
-      id: 'all-good',
-      severity: 'ok',
-      title: 'Well-structured workflow',
-      detail: 'Clear handoffs, safe file boundaries, and a focused team size.',
-    });
-  }
-
-  const hasError = checks.some((c) => c.severity === 'error');
-  const level = hasError || score < 60 ? 'risky' : score < 85 ? 'needs_tweaks' : 'strong';
-  const summary = level === 'strong'
-    ? 'Strong setup'
-    : level === 'needs_tweaks'
-      ? 'Good start, a few tweaks recommended'
-      : 'Fix risky setup issues before launching';
-
-  return { score, level, summary, checks };
 }
 
-function applyAutoFixToRoles(roles, fixId, { isBuilder = false } = {}) {
-  if (!Array.isArray(roles) || !roles.length) return;
-  if (fixId === 'isolate-worktrees') {
-    for (const r of roles) {
-      if (WRITE_MODES.has(r.approvalMode)) r.worktree = true;
-    }
-    return;
-  }
-  if (fixId === 'make-council-readonly') {
-    for (const r of roles) {
-      const p = providerById(r.provider);
-      r.approvalMode = pickValidOption(p?.approvalModes, 'read-only');
-    }
-    return;
-  }
-  if (fixId === 'readonly-reviewers') {
-    for (const r of roles) {
-      if (WRITE_MODES.has(r.approvalMode) && REVIEW_ROLE_RE.test(`${r.label || ''} ${r.defaultHandle || r.id || ''} ${r.roleHint || ''}`)) {
-        const p = providerById(r.provider);
-        r.approvalMode = pickValidOption(p?.approvalModes, 'read-only');
-      }
-    }
-    return;
+const worthFixing = (health) => (health?.checks || []).filter((c) => c.severity !== 'ok');
+let checkTimer = null;
+let checkSeq = 0;
+/** Ask the hub what is worth changing. The rules are in analyzeWorkflowHealth(), and only there. */
+function checkDraft(delay = 250) {
+  clearTimeout(checkTimer);
+  const seq = ++checkSeq;
+  checkTimer = setTimeout(async () => {
+    if (!selected() && !building()) return;
+    const res = await api('/api/runner/workflows/analyze', { method: 'POST', body: JSON.stringify(draftSpec()) }).catch(() => null);
+    if (!res || seq !== checkSeq) return;
+    wf.advice = worthFixing(res.health);
+    const slot = $('wfAdviceSlot');
+    const html = renderAdvice();
+    if (!slot || html === wf.shownAdvice) return;
+    wf.shownAdvice = html;
+    slot.innerHTML = html;
+  }, delay);
+}
+
+function renderAdvice() {
+  if (!wf.advice.length) return '';
+  const urgent = wf.advice.some((c) => c.severity === 'error');
+  const items = wf.advice.map((c) => `<li><span><strong>${esc(c.title)}.</strong> ${esc(c.detail)}</span>`
+    + (c.fixId ? `<button type="button" class="btn-secondary btn-xs" data-wf-fix="${esc(c.fixId)}">${esc(c.fixLabel || 'Fix')}</button>` : '')
+    + '</li>').join('');
+  return `<section id="wfAdvice" class="wf-advice${urgent ? ' is-urgent' : ''}"><h4>${urgent ? 'Fix this first' : 'Suggestions'}</h4><ul>${items}</ul></section>`;
+}
+
+function applyFix(fixId) {
+  const all = agentsNow();
+  const named = wf.advice.find((c) => c.fixId === fixId)?.roles;
+  const agents = Array.isArray(named) ? all.filter((a) => named.includes(a.key)) : all;
+  if (fixId === 'isolate-worktrees') for (const a of agents) a.worktree = true;
+  if (fixId === 'make-council-readonly' || fixId === 'readonly-reviewers') {
+    for (const a of agents) a.approvalMode = pickOption(providerById(a.provider)?.approvalModes, 'read-only');
   }
   if (fixId === 'diversify-models') {
-    const installed = installedProviders();
-    const pool = installed.length >= 2 ? installed : selectableProviders();
-    roles.forEach((r, idx) => {
-      const target = pool[idx % pool.length];
-      if (!target) return;
-      r.provider = target.id;
-      r.model = suggestedModelForProvider(target.id, r.tier);
-      r.approvalMode = pickValidOption(target.approvalModes, r.approvalMode);
-      r.effort = pickValidOption(target.efforts, r.effort);
-      if (!isBuilder) r.suggestionReason = `Auto-paired ${target.label} for cross-model diversity`;
-      warmProviderModels(target.id);
-    });
-    return;
+    const pool = installedProviders().length > 1 ? installedProviders() : selectableProviders();
+    agents.forEach((a, idx) => setProvider(a, pool[idx % pool.length].id));
   }
-  if (fixId === 'add-handoff-rules') {
-    roles.forEach((r, idx) => {
-      const field = isBuilder ? 'promptTemplate' : 'systemPrompt';
-      const cur = String(r[field] || '').trim();
-      const next = roles[idx + 1];
-      if (next) {
-        const nextHandle = isBuilder ? `{{${next.key}}}` : `@${next.id}`;
-        if (!cur.includes(nextHandle) && !cur.toLowerCase().includes(`@${String(next.defaultHandle || next.id || '').toLowerCase()}`)) {
-          r[field] = `${cur}\nHand off directly by @mentioning ${nextHandle} with exact changed files and next steps.`.trim();
-          if (!isBuilder) r.promptDirty = true;
-        }
-      } else if (!/\b(human|user|final summary|stop)\b/i.test(cur)) {
-        r[field] = `${cur}\nOnce verified, post a concise final summary for the human and stop.`.trim();
-        if (!isBuilder) r.promptDirty = true;
-      }
-    });
-  }
+  if (fixId === 'add-handoff-rules') addHandoffLines(all);
+  noteChange();
+  renderDetail();
+  checkDraft(0);
 }
 
-async function warmProviderModels(pid) {
-  const p = providerById(pid);
-  if (!p?.supportsLiveModels || !p?.detected?.found || wf.liveModels.has(pid)) return;
-  try {
-    const res = await api(`/api/runner/providers/${encodeURIComponent(pid)}/models`);
-    if (Array.isArray(res?.models) && res.models.length) {
-      wf.liveModels.set(pid, res.models.map((m) => (
-        typeof m === 'string' ? { id: m, label: m } : { id: String(m.id || ''), label: String(m.label || m.id || '') }
-      )).filter((m) => m.id));
-      if ($('workflowsDialog')?.open) renderWorkflowDetail();
+/** Add who comes next, or when to stop, to the instructions that leave it out. */
+function addHandoffLines(agents) {
+  const inBuilder = building();
+  const parallel = (inBuilder ? wf.builder : selected()).pattern === 'parallel-worktree';
+  const call = (a) => (inBuilder ? `{{${a.key}}}` : `@${a.handle}`);
+  agents.forEach((agent, idx) => {
+    const text = instructionsOf(agent);
+    const calls = (a) => text.includes(`{{${a.key}}}`) || text.toLowerCase().includes(`@${a.handle}`);
+    const lines = [];
+    if (parallel && idx === 0) {
+      const left = agents.slice(1).filter((a) => !calls(a));
+      if (left.length) lines.push(`Also give ${left.map(call).join(' and ')} work, and list the files each may change.`);
     }
-  } catch { /* non-blocking best effort */ }
+    const next = parallel ? (idx ? agents[0] : null) : agents[idx + 1];
+    if (next && !calls(next)) lines.push(`When you are done, mention ${call(next)} with the files you changed and what to do next.`);
+    if (!next && !/\b(human|user|final summary|stop)\b/i.test(text)) lines.push('When everything is checked, post a short summary for the human and stop.');
+    if (!lines.length) return;
+    const longer = [text, ...lines].join('\n').trim();
+    if (inBuilder) agent.promptTemplate = longer;
+    else agent.edited = withPlaceholders(agent, longer);
+  });
 }
 
-function makeBuilderFromPattern(patternId = 'sequential') {
-  const pat = wf.patterns.find((p) => p.id === patternId) || wf.patterns[0];
-  const starter = (pat?.starterRoles || []).map((r, idx) => {
-    const pid = pickDiverseProviderForIndex(idx, r.tier);
-    const prov = providerById(pid);
-    return {
-      key: r.key,
-      label: r.label,
-      defaultHandle: r.defaultHandle,
-      roleHint: r.roleHint,
-      tier: r.tier,
-      provider: pid,
-      model: suggestedModelForProvider(pid, r.tier),
-      approvalMode: pickValidOption(prov?.approvalModes, r.approvalMode),
-      effort: pickValidOption(prov?.efforts, r.effort),
-      worktree: Boolean(r.worktree),
-      promptTemplate: r.promptTemplate,
-    };
-  });
+// ---------------- Drawing ----------------
+
+/** Redraw one side of the dialog and put focus and scroll position back, so an update never interrupts anyone. */
+function repaint(host, html, view = '') {
+  const active = host.contains(document.activeElement) ? document.activeElement : null;
+  const inFold = active?.tagName === 'SUMMARY';
+  const known = inFold ? active.parentElement : active;
+  const again = known && (known.id
+    ? `#${CSS.escape(known.id)}`
+    : [...known.attributes].filter((a) => a.name.startsWith('data-wf-')).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('') + (inFold ? ' > summary' : ''));
+  const scroller = () => host.querySelector('.wf-detail-scroll') || host;
+  const top = host.dataset.view === view ? scroller().scrollTop : 0;
+  host.innerHTML = html;
+  host.dataset.view = view;
+  scroller().scrollTop = top;
+  if (active) ((again && host.querySelector(again)) || host).focus({ preventScroll: true });
+}
+
+function renderList() {
+  const list = $('workflowsList');
+  if (!list) return;
+  const row = (t) => {
+    const active = !building() && t.id === selected()?.id;
+    return `<button type="button" class="wf-tpl-card${active ? ' active' : ''}" data-wf-select="${esc(t.id)}" aria-pressed="${active}">`
+      + `<span class="wf-tpl-name">${esc(t.name)}</span><span class="wf-tpl-tagline">${esc(t.tagline)}</span></button>`;
+  };
+  const group = (label, items) => (items.length ? `<h3 class="wf-group-label">${label}</h3>${items.map(row).join('')}` : '');
+  const mine = wf.templates.filter((t) => t.custom);
+  const builtIn = wf.templates.filter((t) => !t.custom);
+  const resume = !building() && wf.builder?.touched;
+  repaint(list, `<button type="button" id="wfNewCustomBtn" class="btn-secondary btn-sm full-width wf-new-btn" aria-pressed="${building()}">${iconSvg(resume ? 'edit' : 'plus')}<span>${resume ? 'Continue Your Draft' : 'New Workflow'}</span></button>`
+    + (mine.length ? group('Yours', mine) + group('Built In', builtIn) : builtIn.map(row).join('')));
+}
+
+/** You → @builder → @reviewer → You. */
+function renderFlow() {
+  const src = building() ? wf.builder : selected();
+  const agents = agentsNow();
+  const handles = agents.map((a) => a.handle);
+  const names = new Map(); // every name a step may use for an agent. One agent's key can be another's handle, and the handle counts.
+  for (const nameOf of [(a) => a.key, (a) => a.handle, (a) => src.roles?.find((r) => r.key === a.key)?.defaultHandle]) {
+    for (const a of agents) names.set(nameOf(a), `@${a.handle}`);
+  }
+  let steps = building() ? [] : src.flowSteps || [];
+  if (!steps.length) {
+    if (src.blindKickoff) steps = ['You', `${handles.join(' + ')} (blind)`, 'You compare'];
+    else if (src.pattern === 'parallel-worktree' && handles.length > 2) steps = ['You', handles[0], handles.slice(1).join(' + '), handles[0], 'You'];
+    else steps = ['You', ...handles, 'You'];
+  }
+  return steps.map((raw) => {
+    // Workflows saved by older versions use other words for the same steps.
+    const step = String(raw).replaceAll(' || ', ' + ').replace('(sealed)', '(blind)').replace(' (worktrees)', '').replace('You pick winner', 'You compare');
+    if (/^You\b/.test(step)) return `<span class="wf-flow-node wf-flow-human">${esc(step)}</span>`;
+    const text = step.replace(/[\w-]+/g, (name) => names.get(name) || name);
+    return `<span class="wf-flow-node">${esc(text.includes('@') ? text : `@${text}`)}</span>`;
+  }).join('<span class="wf-flow-arrow" aria-hidden="true">→</span>');
+}
+
+function fieldOptions(agent) {
+  const p = providerById(agent.provider);
+  const option = (value, label, current) => `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(label)}</option>`;
+  const providers = selectableProviders();
+  const models = [...modelsForProvider(agent.provider)];
+  if (agent.model && !models.some((m) => m.id === agent.model)) models.push({ id: agent.model, label: agent.model });
   return {
-    editingId: null,
-    pattern: pat?.id || 'sequential',
-    name: '',
-    category: pat?.defaultCategory || 'custom',
-    defaultChannel: '',
-    tagline: '',
-    whenToUse: pat?.bestFor || '',
-    howItWorks: pat?.tagline || '',
-    blindKickoff: Boolean(pat?.blindKickoff),
-    kickoffPlaceholder: 'Describe the task for this workflow team...',
-    roles: starter,
+    provider: (p && !providers.includes(p) ? [...providers, p] : providers)
+      .map((pr) => option(pr.id, isInstalled(pr) ? pr.label : `${pr.label} (not installed)`, agent.provider)).join(''),
+    model: option('', "Tool's default", agent.model) + models.map((m) => option(m.id, m.label || m.id, agent.model)).join(''),
+    approvalMode: (p?.approvalModes || ['ask']).filter((m) => m !== 'yolo').map((m) => option(m, APPROVAL_LABELS[m] || m, agent.approvalMode)).join(''),
+    effort: p?.efforts?.length > 1
+      ? p.efforts.map((e) => option(e, e ? e.charAt(0).toUpperCase() + e.slice(1) : 'Default', agent.effort)).join('')
+      : '',
   };
 }
 
-function openCustomBuilder({ patternId = 'sequential', cloneFrom = null, editCustom = null } = {}) {
-  if (editCustom) {
-    wf.builder = {
-      editingId: editCustom.id,
-      pattern: editCustom.pattern || (editCustom.blindKickoff ? 'blind-council' : 'sequential'),
-      name: editCustom.name || '',
-      category: editCustom.category || 'custom',
-      defaultChannel: editCustom.defaultChannel || '',
-      tagline: editCustom.tagline || '',
-      whenToUse: editCustom.whenToUse || '',
-      howItWorks: editCustom.howItWorks || '',
-      blindKickoff: Boolean(editCustom.blindKickoff),
-      kickoffPlaceholder: editCustom.kickoffPlaceholder || '',
-      roles: (editCustom.roles || []).map((r) => ({
-        key: r.key,
-        label: r.label,
-        defaultHandle: r.defaultHandle,
-        roleHint: r.roleHint || '',
-        tier: r.tier || 'reasoning',
-        provider: r.provider || pickDiverseProviderForIndex(0, r.tier),
-        model: r.model || '',
-        approvalMode: r.approvalMode || 'read-only',
-        effort: r.effort || '',
-        worktree: Boolean(r.worktree),
-        promptTemplate: r.promptTemplate || r.systemPrompt || '',
-      })),
-    };
-  } else if (cloneFrom) {
-    const draft = ensureDraftFor(cloneFrom);
-    wf.builder = {
-      editingId: null,
-      pattern: cloneFrom.pattern || (cloneFrom.blindKickoff ? 'blind-council' : 'sequential'),
-      name: `${cloneFrom.name} (Custom)`.slice(0, 64),
-      category: cloneFrom.category || 'custom',
-      defaultChannel: `${cloneFrom.defaultChannel}-custom`.slice(0, 48),
-      tagline: cloneFrom.tagline || '',
-      whenToUse: cloneFrom.whenToUse || '',
-      howItWorks: cloneFrom.howItWorks || '',
-      blindKickoff: Boolean(cloneFrom.blindKickoff),
-      kickoffPlaceholder: cloneFrom.kickoffPlaceholder || '',
-      roles: draft.map((d) => ({
-        key: d.roleKey,
-        label: d.label,
-        defaultHandle: d.id,
-        roleHint: d.roleHint || '',
-        tier: d.tier || 'reasoning',
-        provider: d.provider,
-        model: d.model || '',
-        approvalMode: d.approvalMode,
-        effort: d.effort || '',
-        worktree: Boolean(d.worktree),
-        promptTemplate: d.promptDirty ? d.systemPrompt : (d.promptTemplate || d.systemPrompt),
-      })),
-    };
-  } else {
-    wf.builder = makeBuilderFromPattern(patternId);
-  }
-  wf.mode = 'builder';
-  renderWorkflowList();
-  renderWorkflowDetail();
-  for (const pid of new Set((wf.builder.roles || []).map((r) => r.provider))) {
-    warmProviderModels(pid);
-  }
+const field = (label, control) => `<label class="wf-field"><span>${label}</span>${control}</label>`;
+
+/** A row that says who does what with which tool. Opening it shows the settings. */
+function renderAgent(agent, idx) {
+  const p = providerById(agent.provider);
+  const options = fieldOptions(agent);
+  const at = (name) => `data-wf-field="${name}" data-wf-idx="${idx}"`;
+  const pick = (label, name) => (options[name] ? field(label, `<select class="field-select compact" ${at(name)}>${options[name]}</select>`) : '');
+  const write = (label, name, max) => field(label, `<input type="text" class="field-input compact" ${at(name)} value="${esc(agent[name])}" maxlength="${max}" autocomplete="off" />`);
+  const model = modelsForProvider(agent.provider).find((m) => m.id === agent.model)?.label || agent.model;
+  const tool = PROVIDER_NAMES[agent.provider] || p?.label || agent.provider;
+  const setup = [tool, model, APPROVAL_LABELS[agent.approvalMode], agent.worktree ? 'Own worktree' : ''].filter(Boolean).join(' · ');
+  const others = building() ? wf.builder.roles.filter((a) => a !== agent).map((a) => `<code>{{${esc(a.key)}}}</code>`).join(' or ') : '';
+  const fold = `${building() ? 'new' : selected().id}:${agent.key}`;
+  return `<details class="wf-role-card" data-wf-fold="${esc(fold)}" data-wf-agent="${idx}"${wf.open.has(fold) ? ' open' : ''}>`
+    + `<summary><span class="wf-role-who"><strong class="wf-role-title">${esc(agent.label)}</strong> <span class="wf-role-handle mono-meta">@${esc(agent.handle)}</span></span>`
+    + `<span class="wf-role-setup">${esc(setup)}${isInstalled(p) ? '' : ' <span class="wf-role-missing">Not installed</span>'}</span>${iconSvg('chevronDown')}`
+    + `<span class="wf-role-hint">${esc(agent.roleHint)}</span></summary>`
+    + '<div class="wf-role-body">'
+    + (isInstalled(p) ? '' : `<p class="wf-role-missing">${esc(tool)} is not installed on this computer. Install it, or choose another provider.</p>`)
+    + `<div class="wf-role-grid">${building() ? write('Role', 'label', 48) : ''}${write('Handle', 'handle', 32)}${pick('Provider', 'provider')}${pick('Model', 'model')}${pick('Permissions', 'approvalMode')}${pick('Effort', 'effort')}${building() ? write('What it does', 'roleHint', 120) : ''}</div>`
+    + `<label class="check-row"><input type="checkbox" ${at('worktree')}${agent.worktree ? ' checked' : ''} /><span>Work in its own git worktree</span></label>`
+    + field('Instructions', `<textarea class="field-textarea wf-prompt-area" rows="6" ${at('instructions')}>${esc(instructionsOf(agent))}</textarea>`)
+    + (building() ? `<p class="field-hint">Write ${others} to mention another agent, and <code>#{{channel}}</code> for the room.</p>` : '')
+    + (building() && wf.builder.roles.length > 2 ? `<button type="button" class="btn-secondary btn-xs wf-remove" data-wf-remove-role="${idx}">Remove Agent</button>` : '')
+    + '</div></details>';
 }
+
+const footer = (cancelId, okId, okLabel) => `<div class="wf-detail-footer"><span id="wfApplyError" class="form-error" role="alert"></span>`
+  + `<div class="wf-footer-actions"><button type="button" class="btn-secondary btn-sm" id="${cancelId}">Cancel</button>`
+  + `<button type="button" class="btn-primary btn-sm" id="${okId}"${wf.busy ? ' disabled' : ''}>${okLabel}</button></div></div>`;
+const launchLabel = () => (wf.busy ? 'Starting…' : wf.taskPrompt.trim() ? 'Start' : 'Set Up Team');
+
+function adviceSlot() {
+  wf.shownAdvice = renderAdvice();
+  return `<div id="wfAdviceSlot" aria-live="polite">${wf.shownAdvice}</div>`;
+}
+
+function templateHtml(tpl) {
+  const here = roomLabel(currentRoom());
+  const inNew = wf.roomMode === 'new';
+  const actions = tpl.custom
+    ? '<button type="button" class="btn-secondary btn-xs" id="wfEditCustomBtn">Edit</button><button type="button" class="btn-secondary btn-xs" id="wfDeleteCustomBtn">Delete</button>'
+    : '<button type="button" class="btn-secondary btn-xs" id="wfCloneCustomBtn" title="Change a copy of this workflow and save it as your own">Customize</button>';
+  return '<div class="wf-detail-scroll">'
+    + `<div class="wf-detail-head"><h3 class="wf-detail-title">${esc(tpl.name)}</h3><div class="wf-detail-actions">${actions}</div></div>`
+    + `<p class="wf-flow-bar">${renderFlow()}</p>`
+    + `<dl class="wf-explain-grid"><div><dt>How it works</dt><dd>${esc(tpl.howItWorks)}</dd></div><div><dt>When to use it</dt><dd>${esc(tpl.whenToUse)}</dd></div></dl>`
+    + `<label class="wf-field wf-task"><span class="wf-section-label">Task</span><textarea id="wfTaskPrompt" class="field-textarea" rows="3" placeholder="${esc(tpl.kickoffPlaceholder)}">${esc(wf.taskPrompt)}</textarea></label>`
+    + '<p class="field-hint">Without a task the team is set up and waits for your first message in the room.</p>'
+    + adviceSlot()
+    + `<div class="wf-roles-head-row"><h4 class="wf-section-label">Agents</h4><button type="button" class="btn-secondary btn-xs${wf.changed.has(tpl.id) ? '' : ' hidden'}" id="wfResetBtn">Undo Changes</button></div>`
+    + `<div class="wf-roles-list">${agentsOf(tpl).map(renderAgent).join('')}</div>`
+    + `<h4 class="wf-section-label">Room</h4><div class="wf-roles-list"><details class="wf-role-card" data-wf-fold="room"${wf.open.has('room') ? ' open' : ''}>`
+    + `<summary><span class="wf-role-who">${inNew ? 'New room' : 'This room'} <span class="wf-room-now mono-meta">#${esc(roomName())}</span></span><span class="wf-role-setup wf-folder-now" title="${esc(wf.cwd)}">${esc(folderNote())}</span>${iconSvg('chevronDown')}</summary>`
+    + '<div class="wf-role-body"><div class="wf-role-grid">'
+    + field('Room', `<select id="wfRoomMode" class="field-select compact"><option value="new"${inNew ? ' selected' : ''}>New room</option><option value="current"${inNew ? '' : ' selected'}>This room (#${esc(here)})</option></select>`)
+    + (inNew ? field('Room name', `<input id="wfChannelName" type="text" class="field-input compact" value="${esc(wf.channelName)}" placeholder="${esc(tpl.defaultChannel)}" maxlength="64" autocomplete="off" />`) : '')
+    + '</div>'
+    + field('Folder the agents work in', `<input id="wfCwdInput" type="text" class="field-input compact" value="${esc(wf.cwd)}" placeholder="The Agent Hub folder" autocomplete="off" />`)
+    + '</div></details></div>'
+    + `</div>${footer('wfCancelBtn', 'wfLaunchBtn', launchLabel())}`;
+}
+
+function builderHtml(b) {
+  const text = (label, name, id, max, hint = '') => field(label, `<input id="${id}" type="text" class="field-input compact" data-wf-text="${name}" value="${esc(b[name])}" maxlength="${max}" placeholder="${esc(hint)}" autocomplete="off" />`);
+  const patterns = wf.patterns.map((p) => `<button type="button" class="wf-pat-card${p.id === b.pattern ? ' active' : ''}" data-wf-pattern="${esc(p.id)}" aria-pressed="${p.id === b.pattern}"><strong>${esc(p.name)}</strong><span>${esc(p.tagline)}</span></button>`).join('');
+  return '<div class="wf-detail-scroll">'
+    + `<div class="wf-detail-head"><h3 class="wf-detail-title">${b.editingId ? 'Edit Workflow' : 'New Workflow'}</h3></div>`
+    + `<div class="wf-name-row">${text('Name', 'name', 'wfBName', 64, 'Release check')}${text('Room name', 'defaultChannel', 'wfBChannel', 48, 'Same as the workflow')}</div>`
+    + `<h4 class="wf-section-label">Pattern</h4><div class="wf-pattern-grid">${patterns}</div>`
+    + `<div class="wf-roles-head-row"><h4 class="wf-section-label">Agents</h4>${b.roles.length < MAX_AGENTS ? `<button type="button" class="btn-secondary btn-xs" id="wfAddRoleBtn">${iconSvg('plus')}<span>Add Agent</span></button>` : ''}</div>`
+    + `<p class="wf-flow-bar">${renderFlow()}</p>`
+    + adviceSlot()
+    + `<div class="wf-roles-list">${b.roles.map(renderAgent).join('')}</div>`
+    + `<details class="advanced-drawer" data-wf-fold="about"${wf.open.has('about') ? ' open' : ''}><summary>Description (optional)</summary><div class="wf-role-body">`
+    + text('Short description, shown in the list', 'tagline', 'wfBTagline', 140)
+    + text('How it works', 'howItWorks', 'wfBHow', 1000)
+    + text('When to use it', 'whenToUse', 'wfBWhen', 300)
+    + '</div></details>'
+    + `</div>${footer('wfCancelBuilderBtn', 'wfSaveCustomBtn', wf.busy ? 'Saving…' : 'Save')}`;
+}
+
+function renderDetail() {
+  const pane = $('workflowsDetail');
+  if (!pane) return;
+  if (building()) repaint(pane, builderHtml(wf.builder), 'builder');
+  else if (selected()) repaint(pane, templateHtml(selected()), selected().id);
+}
+
+/** Typing changes these parts in place. Rebuilding the pane would take the field away mid-word. */
+function refreshTexts() {
+  const pane = $('workflowsDetail');
+  const flow = pane?.querySelector('.wf-flow-bar');
+  if (!flow) return;
+  flow.innerHTML = renderFlow();
+  const room = pane.querySelector('.wf-room-now');
+  if (room) room.textContent = `#${roomName()}`;
+  const folder = pane.querySelector('.wf-folder-now');
+  if (folder) { folder.textContent = folderNote(); folder.title = wf.cwd; }
+  $('wfResetBtn')?.classList.toggle('hidden', !wf.changed.has(selected().id));
+  agentsNow().forEach((agent, idx) => {
+    const row = pane.querySelector(`[data-wf-agent="${idx}"]`);
+    row.querySelector('.wf-role-title').textContent = agent.label;
+    row.querySelector('.wf-role-handle').textContent = `@${agent.handle}`;
+    row.querySelector('.wf-role-hint').textContent = agent.roleHint;
+    const text = row.querySelector('textarea');
+    if (text !== document.activeElement) text.value = instructionsOf(agent);
+  });
+}
+
+function setBusy(busy) {
+  wf.busy = busy;
+  const start = $('wfLaunchBtn');
+  const save = $('wfSaveCustomBtn');
+  if (start) { start.disabled = busy; start.textContent = launchLabel(); }
+  if (save) { save.disabled = busy; save.textContent = busy ? 'Saving…' : 'Save'; }
+}
+function showError(text) {
+  const el = $('wfApplyError');
+  if (el) el.textContent = text;
+}
+
+// ---------------- Choosing, building, saving ----------------
 
 function selectTemplate(id) {
   const tpl = wf.templates.find((t) => t.id === id) || wf.templates[0];
   if (!tpl) return;
   wf.mode = 'browse';
+  if (!wf.builder?.touched) wf.builder = null;
   wf.selectedId = tpl.id;
-  wf.channelName = tpl.defaultChannel;
-  const draft = ensureDraftFor(tpl);
-  renderWorkflowList();
-  renderWorkflowDetail();
-  for (const pid of new Set(draft.map((a) => a.provider))) {
-    warmProviderModels(pid);
-  }
+  // A room of that name may be left from an earlier run. "New room" should mean a new one.
+  if (!wf.roomTyped) wf.channelName = wf.ctx?.freeRoomName?.(tpl.defaultChannel) || tpl.defaultChannel;
+  wf.advice = wf.changed.has(tpl.id) ? [] : worthFixing(tpl.health);
+  renderList();
+  renderDetail();
+  checkDraft(0);
+  loadModelsFor(agentsOf(tpl));
 }
 
-function renderFilterBar() {
-  const bar = $('workflowsFilterBar');
-  if (!bar) return;
-  const customCount = wf.templates.filter((t) => t.custom).length;
-  bar.innerHTML = Object.entries(CATEGORY_LABELS).map(([key, label]) => {
-    const suffix = key === 'custom' && customCount ? ` (${customCount})` : '';
-    return `<button type="button" class="wf-filter-chip${wf.category === key ? ' active' : ''}" data-wf-cat="${esc(key)}" aria-pressed="${wf.category === key ? 'true' : 'false'}">${esc(label + suffix)}</button>`;
-  }).join('');
+function openBuilder(builder) {
+  wf.builder = { touched: false, editingId: null, kept: new Map(), ...builder };
+  for (const key of [...wf.open]) if (key.startsWith('new:') || key === 'about') wf.open.delete(key);
+  showBuilder();
 }
 
-function renderWorkflowList() {
-  const list = $('workflowsList');
-  if (!list) return;
-  const visible = wf.category === 'all'
-    ? wf.templates
-    : wf.category === 'custom'
-      ? wf.templates.filter((t) => t.custom)
-      : wf.templates.filter((t) => t.category === wf.category);
-  const newBtn = `<button type="button" id="wfNewCustomBtn" class="btn-secondary btn-sm full-width wf-new-btn${wf.mode === 'builder' && !wf.builder?.editingId ? ' active' : ''}">${iconSvg('plus')}<span>New Custom Workflow</span></button>`;
-  if (!visible.length) {
-    list.innerHTML = `${newBtn}<div class="empty-state compact"><p>${wf.category === 'custom' ? 'No saved custom workflows yet. Create one with guided guardrails above.' : 'No workflows in this category.'}</p></div>`;
-    return;
-  }
-  if (wf.mode === 'browse' && !visible.some((t) => t.id === wf.selectedId)) {
-    wf.selectedId = visible[0].id;
-    wf.channelName = visible[0].defaultChannel;
-  }
-  list.innerHTML = newBtn + visible.map((t) => {
-    const active = wf.mode === 'browse' && t.id === wf.selectedId;
-    const cat = CATEGORY_LABELS[t.category] || t.category;
-    return `<button type="button" class="wf-tpl-card${active ? ' active' : ''}" data-wf-select="${esc(t.id)}" aria-pressed="${active ? 'true' : 'false'}">`
-      + `<div class="wf-tpl-head"><span class="wf-tpl-name">${esc(t.name)}</span><span class="tag-pill">${esc(t.roles.length)} AIs</span></div>`
-      + `<p class="wf-tpl-tagline">${esc(t.tagline)}</p>`
-      + `<div class="wf-tpl-meta"><span class="mono-meta">${esc(cat)}</span><div class="wf-tpl-badges">${t.custom ? '<span class="tag-pill wf-custom-pill">Custom</span>' : ''}${t.blindKickoff ? '<span class="tag-pill">Blind round</span>' : ''}</div></div>`
-      + '</button>';
-  }).join('');
+function showBuilder() {
+  wf.mode = 'builder';
+  wf.advice = [];
+  renderList();
+  renderDetail();
+  checkDraft(0);
+  loadModelsFor(wf.builder.roles);
 }
 
-function renderCoachBox(health, { compactIfStrong = false } = {}) {
-  if (!health) return '';
-  if (compactIfStrong && health.level === 'strong' && health.checks.every((c) => c.severity === 'ok')) return '';
-  const levelClass = health.level === 'strong' ? 'is-strong' : health.level === 'risky' ? 'is-risky' : 'is-warn';
-  const items = health.checks.map((c) => {
-    const sevClass = `wf-coach-sev-${c.severity}`;
-    const fixBtn = c.fixId
-      ? `<button type="button" class="btn-secondary btn-xs wf-coach-fix-btn" data-wf-fix="${esc(c.fixId)}">${iconSvg('sparkles')}<span>${esc(c.fixLabel || 'Auto-fix')}</span></button>`
-      : '';
-    return `<div class="wf-coach-item ${sevClass}">`
-      + `<div class="wf-coach-item-text"><strong>${esc(c.title)}</strong><span>${esc(c.detail)}</span></div>`
-      + fixBtn
-      + `</div>`;
-  }).join('');
-
-  return `<div class="wf-coach-box ${levelClass}" id="wfCoachBox" aria-live="polite">`
-    + `<div class="wf-coach-head">`
-    + `<div class="wf-coach-title-row">${iconSvg('shield')}<strong>Workflow Coach</strong><span class="wf-coach-score">${esc(health.summary)} · ${esc(health.score)}/100</span></div>`
-    + `</div>`
-    + `<div class="wf-coach-list">${items}</div>`
-    + `</div>`;
+/** What someone typed goes only after a second click. */
+function mayDropDraft(btn) {
+  if (!wf.builder?.touched || wf.ctx?.confirmFirst?.(btn) !== false) return true;
+  const name = wf.builder.name.trim();
+  showToast(`This discards your draft${name ? ` "${name}"` : ''}.`, 'info', 3500);
+  return false;
 }
 
-function renderFlowStrip(tpl, draft) {
-  const handleByKey = new Map(draft.map((d) => [d.roleKey || d.key, d.id || d.defaultHandle || d.roleKey || d.key]));
-  const steps = Array.isArray(tpl.flowSteps) && tpl.flowSteps.length
-    ? tpl.flowSteps
-    : (tpl.blindKickoff
-      ? ['You', `${draft.map((d) => d.id || d.defaultHandle).join(' || ')} (sealed)`, 'You pick winner']
-      : ['You', ...draft.map((d) => d.id || d.defaultHandle), 'You']);
-  const mapStep = (step) => {
-    if (step === 'You' || step === 'You pick winner') return `<span class="wf-flow-node wf-flow-human">${esc(step)}</span>`;
-    let text = step;
-    for (const [k, h] of handleByKey) {
-      const def = tpl.roles?.find((r) => r.key === k)?.defaultHandle;
-      if (def) text = text.replaceAll(def, `@${h}`);
-      text = text.replaceAll(k, `@${h}`);
-    }
-    if (!text.includes('@')) text = `@${text}`;
-    return `<span class="wf-flow-node">${esc(text)}</span>`;
+function fromPattern(id) {
+  const pat = wf.patterns.find((p) => p.id === id) || wf.patterns[0];
+  return {
+    pattern: pat.id,
+    category: pat.defaultCategory,
+    blindKickoff: Boolean(pat.blindKickoff),
+    name: '',
+    defaultChannel: '',
+    tagline: '',
+    howItWorks: pat.tagline,
+    whenToUse: pat.bestFor,
+    kickoffPlaceholder: '',
+    roles: pat.starterRoles.map((r, idx) => {
+      const agent = toAgent(r);
+      setProvider(agent, providerForNewAgent(idx, agent.tier));
+      return agent;
+    }),
   };
-  return steps.map(mapStep).join('<span class="wf-flow-arrow" aria-hidden="true">→</span>');
 }
 
-function renderProviderAndModelOptions(item) {
-  const p = providerById(item.provider) || wf.providers[0];
-  const models = modelsForProvider(item.provider);
-  const providerOpts = selectableProviders().map((pr) => {
-    const installed = pr.command ? Boolean(pr.detected?.found) : true;
-    const suffix = installed ? ' (installed)' : ' (not detected)';
-    return `<option value="${esc(pr.id)}"${pr.id === item.provider ? ' selected' : ''}>${esc(pr.label + suffix)}</option>`;
-  }).join('');
-
-  const hasCurrentModel = !item.model || models.some((m) => m.id === item.model);
-  const modelOpts = [
-    `<option value=""${!item.model ? ' selected' : ''}>Tool's default</option>`,
-    ...models.map((m) => `<option value="${esc(m.id)}"${m.id === item.model ? ' selected' : ''}>${esc(m.label || m.id)}</option>`),
-    ...(!hasCurrentModel ? [`<option value="${esc(item.model)}" selected>${esc(item.model)} (custom)</option>`] : []),
-  ].join('');
-
-  const allowedModes = (p?.approvalModes || ['ask']).filter((m) => m !== 'yolo');
-  const modeOpts = allowedModes.map((m) => (
-    `<option value="${esc(m)}"${m === item.approvalMode ? ' selected' : ''}>${esc(MODE_LABELS[m] || m)}</option>`
-  )).join('');
-
-  const allowedEfforts = p?.efforts || [''];
-  const effortOpts = allowedEfforts.map((ef) => (
-    `<option value="${esc(ef)}"${ef === item.effort ? ' selected' : ''}>${esc(ef ? ef.charAt(0).toUpperCase() + ef.slice(1) : 'Default')}</option>`
-  )).join('');
-
-  return { providerOpts, modelOpts, modeOpts, effortOpts, allowedEfforts };
-}
-
-function renderRoleCard(tpl, item, idx) {
-  const { providerOpts, modelOpts, modeOpts, effortOpts, allowedEfforts } = renderProviderAndModelOptions(item);
-  return `<div class="wf-role-card" data-wf-role-idx="${idx}">`
-    + `<div class="wf-role-head">`
-    + `<div class="wf-role-title-wrap"><strong class="wf-role-title">${esc(item.label)}</strong>`
-    + `${item.worktree ? '<span class="tag-pill">Isolated worktree</span>' : ''}`
-    + `<span class="tag-pill">${esc(item.tier === 'reasoning' ? 'Reasoning' : 'Coding')}</span></div>`
-    + `<span class="mono-meta wf-role-hint">${esc(item.roleHint)}</span>`
-    + `</div>`
-    + (item.suggestionReason ? `<div class="wf-suggest-note mono-meta">${iconSvg('sparkles')}<span>Auto-suggested: ${esc(item.suggestionReason)}</span></div>` : '')
-    + `<div class="wf-role-grid">`
-    + `<label class="wf-field"><span>Handle</span><input type="text" class="field-input compact" data-wf-field="id" data-wf-idx="${idx}" value="${esc(item.id)}" maxlength="32" autocomplete="off" /></label>`
-    + `<label class="wf-field"><span>Provider / CLI</span><select class="field-select compact" data-wf-field="provider" data-wf-idx="${idx}">${providerOpts}</select></label>`
-    + `<label class="wf-field"><span>Model</span><select class="field-select compact" data-wf-field="model" data-wf-idx="${idx}">${modelOpts}</select></label>`
-    + `<label class="wf-field"><span>Permissions</span><select class="field-select compact" data-wf-field="approvalMode" data-wf-idx="${idx}">${modeOpts}</select></label>`
-    + (allowedEfforts.length > 1
-      ? `<label class="wf-field"><span>Effort</span><select class="field-select compact" data-wf-field="effort" data-wf-idx="${idx}">${effortOpts}</select></label>`
-      : '')
-    + `</div>`
-    + `<details class="wf-prompt-details"><summary>Pre-loaded instructions (plug-and-play · click to inspect or edit)</summary>`
-    + `<textarea class="field-textarea wf-prompt-area" rows="4" data-wf-field="systemPrompt" data-wf-idx="${idx}">${esc(item.systemPrompt)}</textarea>`
-    + `</details>`
-    + `</div>`;
-}
-
-function renderBuilderRoleCard(b, item, idx) {
-  const { providerOpts, modelOpts, modeOpts, effortOpts, allowedEfforts } = renderProviderAndModelOptions(item);
-  const siblings = b.roles.filter((_, i) => i !== idx).map((r) => `{{${r.key}}}`);
-  return `<div class="wf-role-card" data-wf-builder-idx="${idx}">`
-    + `<div class="wf-role-head">`
-    + `<div class="wf-role-title-wrap"><strong class="wf-role-title">Agent ${idx + 1}: ${esc(item.label || item.defaultHandle || 'Role')}</strong></div>`
-    + (b.roles.length > 2
-      ? `<button type="button" class="btn-secondary btn-xs" data-wf-remove-role="${idx}">Remove</button>`
-      : '<span class="mono-meta">Minimum 2 roles</span>')
-    + `</div>`
-    + `<div class="wf-role-grid">`
-    + `<label class="wf-field"><span>Role label</span><input type="text" class="field-input compact" data-wf-bfield="label" data-wf-idx="${idx}" value="${esc(item.label)}" maxlength="48" placeholder="e.g. Security Reviewer" /></label>`
-    + `<label class="wf-field"><span>Handle</span><input type="text" class="field-input compact" data-wf-bfield="defaultHandle" data-wf-idx="${idx}" value="${esc(item.defaultHandle)}" maxlength="32" placeholder="e.g. reviewer" /></label>`
-    + `<label class="wf-field"><span>Role tier</span><select class="field-select compact" data-wf-bfield="tier" data-wf-idx="${idx}">`
-    + `<option value="reasoning"${item.tier === 'reasoning' ? ' selected' : ''}>Reasoning (plan / review)</option>`
-    + `<option value="coder"${item.tier === 'coder' ? ' selected' : ''}>Coding (build / fix)</option>`
-    + `</select></label>`
-    + `<label class="wf-field"><span>Preferred CLI</span><select class="field-select compact" data-wf-bfield="provider" data-wf-idx="${idx}">${providerOpts}</select></label>`
-    + `<label class="wf-field"><span>Model</span><select class="field-select compact" data-wf-bfield="model" data-wf-idx="${idx}">${modelOpts}</select></label>`
-    + `<label class="wf-field"><span>Permissions</span><select class="field-select compact" data-wf-bfield="approvalMode" data-wf-idx="${idx}">${modeOpts}</select></label>`
-    + (allowedEfforts.length > 1
-      ? `<label class="wf-field"><span>Effort</span><select class="field-select compact" data-wf-bfield="effort" data-wf-idx="${idx}">${effortOpts}</select></label>`
-      : '')
-    + `</div>`
-    + `<label class="wf-check-row"><input type="checkbox" data-wf-bfield="worktree" data-wf-idx="${idx}"${item.worktree ? ' checked' : ''} /><span>Isolate in its own git worktree (recommended when 2+ agents edit files)</span></label>`
-    + `<label class="wf-field"><span>Instructions (placeholders: <code>{{self}}</code>, <code>#{{channel}}</code>${siblings.length ? `, ${siblings.map((s) => `<code>${esc(s)}</code>`).join(', ')}` : ''})</span>`
-    + `<textarea class="field-textarea wf-prompt-area" rows="4" data-wf-bfield="promptTemplate" data-wf-idx="${idx}" placeholder="1. Scope & read/write rules&#10;2. Who to @mention next (or stop and report to the human)">${esc(item.promptTemplate)}</textarea></label>`
-    + `</div>`;
-}
-
-function renderCustomBuilder() {
-  const pane = $('workflowsDetail');
-  const b = wf.builder;
-  if (!pane || !b) return;
-  const activePat = wf.patterns.find((p) => p.id === b.pattern) || wf.patterns[0];
-  const health = analyzeDraftHealth({
-    roles: b.roles,
-    pattern: b.pattern,
-    category: b.category,
-    blindKickoff: b.blindKickoff,
-  });
-
-  const patternCards = wf.patterns.map((p) => (
-    `<button type="button" class="wf-pat-card${p.id === b.pattern ? ' active' : ''}" data-wf-pattern="${esc(p.id)}" aria-pressed="${p.id === b.pattern ? 'true' : 'false'}">`
-    + `<strong>${esc(p.name)}</strong><span>${esc(p.tagline)}</span></button>`
-  )).join('');
-
-  const patTips = activePat?.guidance?.length
-    ? `<ul class="wf-pat-tips">${activePat.guidance.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>`
-    : '';
-
-  pane.innerHTML = `<div class="wf-detail-scroll">`
-    + `<div class="wf-detail-head">`
-    + `<div><h3 class="wf-detail-title">${b.editingId ? 'Edit Custom Workflow' : 'Build a Guided Custom Workflow'}</h3>`
-    + `<p class="wf-detail-summary">Start from a proven orchestration pattern. The Workflow Coach checks for file collisions, missing handoffs, and echo-chamber models as you edit.</p></div>`
-    + `</div>`
-    + `<div class="wf-section-label">1. Orchestration pattern</div>`
-    + `<div class="wf-pattern-grid">${patternCards}</div>`
-    + patTips
-    + renderCoachBox(health, { compactIfStrong: false })
-    + `<div class="wf-section-label">2. Workflow details</div>`
-    + `<div class="wf-room-bar">`
-    + `<label class="wf-field"><span>Workflow name</span><input id="wfBName" type="text" class="field-input compact" value="${esc(b.name)}" maxlength="64" placeholder="e.g. PR Security Shipper" autocomplete="off" /></label>`
-    + `<label class="wf-field"><span>Category</span><select id="wfBCategory" class="field-select compact">`
-    + ['custom', 'build', 'review', 'parallel', 'security'].map((c) => `<option value="${esc(c)}"${b.category === c ? ' selected' : ''}>${esc(CATEGORY_LABELS[c] || c)}</option>`).join('')
-    + `</select></label>`
-    + `<label class="wf-field"><span>Default room name</span><input id="wfBChannel" type="text" class="field-input compact" value="${esc(b.defaultChannel)}" maxlength="48" placeholder="Auto from workflow name" autocomplete="off" /></label>`
-    + `</div>`
-    + `<div class="wf-explain-grid">`
-    + `<label class="wf-field"><span>Short tagline</span><input id="wfBTagline" type="text" class="field-input compact" value="${esc(b.tagline)}" maxlength="140" placeholder="One-line summary shown in the template list" /></label>`
-    + `<label class="wf-field"><span>When to use it</span><input id="wfBWhen" type="text" class="field-input compact" value="${esc(b.whenToUse)}" maxlength="300" placeholder="When should your team pick this workflow?" /></label>`
-    + `</div>`
-    + `<div class="wf-flow-bar" aria-label="Live workflow handoff preview">${renderFlowStrip({ blindKickoff: b.blindKickoff, roles: b.roles }, b.roles)}</div>`
-    + `<div class="wf-roles-head-row"><span class="wf-section-label">3. Agents (${b.roles.length}/6 · 2-4 recommended)</span>`
-    + (b.roles.length < 6 ? `<button type="button" class="btn-secondary btn-xs" id="wfAddRoleBtn">${iconSvg('plus')}<span>Add agent</span></button>` : '')
-    + `</div>`
-    + `<div class="wf-roles-list">${b.roles.map((r, idx) => renderBuilderRoleCard(b, r, idx)).join('')}</div>`
-    + `</div>`
-    + `<div class="wf-detail-footer">`
-    + `<span id="wfApplyError" class="form-error" role="alert"></span>`
-    + `<div class="wf-footer-actions">`
-    + `<button type="button" class="btn-secondary btn-sm" id="wfCancelBuilderBtn">Back</button>`
-    + `<button type="button" class="btn-primary btn-sm" id="wfSaveCustomBtn"${wf.busy ? ' disabled' : ''}>${iconSvg('check')}<span>${esc(wf.busy ? 'Saving…' : b.editingId ? 'Save changes' : 'Save custom workflow')}</span></button>`
-    + `</div>`
-    + `</div>`;
-}
-
-function renderWorkflowDetail() {
-  if (wf.mode === 'builder') {
-    renderCustomBuilder();
-    return;
-  }
-  const pane = $('workflowsDetail');
-  if (!pane) return;
-  const tpl = selectedTemplate();
-  if (!tpl) {
-    pane.innerHTML = '<div class="empty-state compact"><p>Select a workflow template to configure, or click New Custom Workflow.</p></div>';
-    return;
-  }
-  const draft = ensureDraftFor(tpl);
-  const curCh = activeChannelName();
-  const installedCount = installedProviders().length;
-  const health = analyzeDraftHealth({
-    roles: draft,
+/** The own workflow, or a copy of a built-in one, with the changes made in the dialog. */
+function fromTemplate(tpl, { copy = false } = {}) {
+  return {
+    editingId: copy ? null : tpl.id,
     pattern: tpl.pattern,
     category: tpl.category,
     blindKickoff: tpl.blindKickoff,
+    name: copy ? `My ${tpl.name}`.slice(0, 64) : tpl.name,
+    defaultChannel: tpl.defaultChannel,
+    tagline: tpl.tagline || '',
+    howItWorks: tpl.howItWorks || '',
+    whenToUse: tpl.whenToUse || '',
+    kickoffPlaceholder: tpl.kickoffPlaceholder || '',
+    from: agentsOf(tpl).map((a) => ({ ...a })), // what the start page showed when this was made
+    roles: agentsOf(tpl).map((a) => {
+      const role = tpl.roles.find((r) => r.key === a.key);
+      // The hub may have numbered the handle (builder-2) because it is taken today. That is not part of the workflow.
+      const handle = a.handle === role.suggestedHandle ? role.defaultHandle : a.handle;
+      return { ...a, handle, promptTemplate: a.edited ?? a.promptTemplate, edited: null };
+    }),
+  };
+}
+
+/** Another pattern brings other agents. What was written for this one comes back when you return to it. */
+function switchPattern(id) {
+  const b = wf.builder;
+  if (!b || id === b.pattern) return;
+  b.kept.set(b.pattern, b);
+  const { editingId, from, name, defaultChannel, touched, kept } = b;
+  wf.builder = { ...(kept.get(id) || fromPattern(id)), editingId, from, name, defaultChannel, touched, kept };
+  wf.advice = [];
+  renderDetail();
+  checkDraft(0);
+}
+
+function addAgent() {
+  const b = wf.builder;
+  if (!b || b.roles.length >= MAX_AGENTS) return;
+  let n = b.roles.length + 1;
+  while (b.roles.some((a) => a.key === `agent${n}` || a.handle === `agent-${n}`)) n++;
+  const agent = toAgent({
+    key: `agent${n}`,
+    label: `Agent ${n}`,
+    defaultHandle: `agent-${n}`,
+    tier: b.blindKickoff ? 'reasoning' : 'coder',
+    approvalMode: b.blindKickoff ? 'read-only' : 'auto_safe',
+    effort: 'medium',
+    worktree: b.pattern === 'parallel-worktree',
+    promptTemplate: b.blindKickoff
+      ? 'You are {{self}} in the "{{workflowName}}" blind round in #{{channel}}.\n1. Read the code without changing it, then post your own answer for the human.'
+      : 'You are {{self}} in the "{{workflowName}}" workflow in #{{channel}}.\n1. Do your part of the task and run the tests.\n2. Report the result and stop.',
   });
-  const launchLabel = wf.taskPrompt.trim()
-    ? `Launch & start workflow (${draft.length} AIs)`
-    : `Create workflow team (${draft.length} AIs)`;
-
-  const headActions = tpl.custom
-    ? `<button type="button" class="btn-secondary btn-xs" id="wfEditCustomBtn">${iconSvg('edit')}<span>Edit</span></button>`
-      + `<button type="button" class="btn-secondary btn-xs" id="wfDeleteCustomBtn">${iconSvg('trash')}<span>Delete</span></button>`
-    : `<button type="button" class="btn-secondary btn-xs" id="wfCloneCustomBtn" title="Customize and save as your own reusable workflow">${iconSvg('copy')}<span>Save as Custom</span></button>`;
-
-  pane.innerHTML = `<div class="wf-detail-scroll">`
-    + `<div class="wf-detail-head">`
-    + `<div><h3 class="wf-detail-title">${esc(tpl.name)}${tpl.custom ? ' <span class="tag-pill wf-custom-pill">Custom</span>' : ''}</h3><p class="wf-detail-summary">${esc(tpl.summary)}</p></div>`
-    + `<div class="wf-detail-actions"><span class="tag-pill">${esc(installedCount ? `${installedCount} CLI${installedCount === 1 ? '' : 's'} detected` : 'Pick providers')}</span>${headActions}</div>`
-    + `</div>`
-    + `<div class="wf-flow-bar" aria-label="Workflow handoff flow">${renderFlowStrip(tpl, draft)}</div>`
-    + `<div class="wf-explain-grid">`
-    + `<div class="wf-explain-box"><div class="wf-explain-label">How it works</div><p>${esc(tpl.howItWorks)}</p></div>`
-    + `<div class="wf-explain-box"><div class="wf-explain-label">When to use it</div><p>${esc(tpl.whenToUse)}</p></div>`
-    + `</div>`
-    + renderCoachBox(health, { compactIfStrong: true })
-    + `<div class="wf-room-bar">`
-    + `<label class="wf-field"><span>Where to run</span>`
-    + `<select id="wfRoomMode" class="field-select compact">`
-    + `<option value="new"${wf.roomMode === 'new' ? ' selected' : ''}>Create dedicated room</option>`
-    + `<option value="current"${wf.roomMode === 'current' ? ' selected' : ''}>Use current room (#${esc(curCh)})</option>`
-    + `</select></label>`
-    + `<label class="wf-field${wf.roomMode === 'new' ? '' : ' hidden'}" id="wfChannelNameWrap"><span>New room name</span>`
-    + `<input id="wfChannelName" type="text" class="field-input compact" value="${esc(wf.channelName || tpl.defaultChannel)}" maxlength="64" autocomplete="off" /></label>`
-    + `<label class="wf-field wf-field-cwd"><span>Working folder (optional)</span>`
-    + `<input id="wfCwdInput" type="text" class="field-input compact" value="${esc(wf.cwd)}" placeholder="Workspace default folder" autocomplete="off" /></label>`
-    + `</div>`
-    + `<div class="wf-section-label">Agents &amp; suggested models</div>`
-    + `<div class="wf-roles-list">${draft.map((item, idx) => renderRoleCard(tpl, item, idx)).join('')}</div>`
-    + `<div class="wf-kickoff-box">`
-    + `<label class="wf-field"><span>Kickoff task (optional: leave blank to prepare the team and pre-fill your composer)</span>`
-    + `<textarea id="wfTaskPrompt" class="field-textarea" rows="2" placeholder="${esc(tpl.kickoffPlaceholder)}">${esc(wf.taskPrompt)}</textarea></label>`
-    + `</div>`
-    + `</div>`
-    + `<div class="wf-detail-footer">`
-    + `<span id="wfApplyError" class="form-error" role="alert"></span>`
-    + `<div class="wf-footer-actions">`
-    + `<button type="button" class="btn-secondary btn-sm" id="wfCancelBtn">Cancel</button>`
-    + `<button type="button" class="btn-primary btn-sm" id="wfLaunchBtn"${wf.busy ? ' disabled' : ''}>${iconSvg('zap')}<span>${esc(wf.busy ? 'Launching…' : launchLabel)}</span></button>`
-    + `</div>`
-    + `</div>`;
+  setProvider(agent, providerForNewAgent(b.roles.length, agent.tier));
+  b.roles.push(agent);
+  b.touched = true;
+  wf.open.add(`new:${agent.key}`);
+  renderDetail();
+  $('workflowsDetail')?.querySelector(`[data-wf-field="label"][data-wf-idx="${b.roles.length - 1}"]`)?.focus();
+  checkDraft(0);
 }
 
-function updateLiveCoachElement() {
-  const existing = $('wfCoachBox');
-  const pane = $('workflowsDetail');
-  if (!pane) return;
-  let health;
-  let compact = false;
-  if (wf.mode === 'builder' && wf.builder) {
-    health = analyzeDraftHealth({
-      roles: wf.builder.roles,
-      pattern: wf.builder.pattern,
-      category: wf.builder.category,
-      blindKickoff: wf.builder.blindKickoff,
-    });
-  } else {
-    const tpl = selectedTemplate();
-    if (!tpl) return;
-    health = analyzeDraftHealth({
-      roles: ensureDraftFor(tpl),
-      pattern: tpl.pattern,
-      category: tpl.category,
-      blindKickoff: tpl.blindKickoff,
-    });
-    compact = true;
-  }
-  const html = renderCoachBox(health, { compactIfStrong: compact });
-  if (existing && html) {
-    existing.outerHTML = html;
-  } else if (existing && !html) {
-    existing.remove();
-  } else if (!existing && html) {
-    renderWorkflowDetail();
-  }
-}
-
-async function reloadWorkflows(selectId = null) {
+async function loadWorkflows(selectId = null) {
   const res = await api('/api/runner/workflows');
-  wf.templates = Array.isArray(res?.templates) ? res.templates : [];
-  wf.patterns = Array.isArray(res?.patterns) ? res.patterns : [];
-  wf.providers = Array.isArray(res?.providers) ? res.providers : [];
-  wf.drafts.clear();
-  renderFilterBar();
-  const target = (selectId && wf.templates.find((t) => t.id === selectId)?.id)
-    || wf.templates[0]?.id || null;
-  if (target) selectTemplate(target);
-  else {
-    wf.mode = 'browse';
-    renderWorkflowList();
-    renderWorkflowDetail();
+  const before = wf.templates;
+  wf.templates = res?.templates || [];
+  wf.patterns = res?.patterns || [];
+  wf.providers = res?.providers || [];
+  for (const id of [...wf.drafts.keys()]) {
+    // Another window may have saved the workflow, and a handle the hub suggested earlier may be taken by now.
+    const [old, now] = [before, wf.templates].map((list) => (list.find((t) => t.id === id)?.roles || []).map(toAgent));
+    keepChanges(id, old, now);
   }
+  // A draft whose workflow was deleted is saved as a new one.
+  if (wf.builder && !wf.templates.some((t) => t.id === wf.builder.editingId)) wf.builder.editingId = null;
+  if (!building()) { selectTemplate(selectId || wf.selectedId); return; }
+  renderList();
+  renderDetail();
+  checkDraft(0);
 }
 
-async function saveCustomWorkflowFromBuilder() {
+async function saveBuilder() {
   const b = wf.builder;
   if (!b || wf.busy) return;
-  const errEl = $('wfApplyError');
-  if (errEl) errEl.textContent = '';
-
-  const payload = {
-    name: b.name.trim(),
-    pattern: b.pattern,
-    category: b.category,
-    defaultChannel: b.defaultChannel.trim() || undefined,
-    tagline: b.tagline.trim() || undefined,
-    summary: b.tagline.trim() || undefined,
-    howItWorks: b.howItWorks.trim() || undefined,
-    whenToUse: b.whenToUse.trim() || undefined,
-    blindKickoff: b.blindKickoff,
-    kickoffPlaceholder: b.kickoffPlaceholder.trim() || undefined,
-    roles: b.roles.map((r) => ({
-      key: r.key,
-      label: r.label.trim(),
-      defaultHandle: r.defaultHandle.trim().toLowerCase().replace(/^@/, ''),
-      roleHint: r.roleHint || `${r.label.trim()} agent`,
-      tier: r.tier,
-      preferredProvider: r.provider,
-      preferredModel: r.model,
-      approvalMode: r.approvalMode,
-      effort: r.effort,
-      worktree: Boolean(r.worktree),
-      promptTemplate: r.promptTemplate,
-    })),
-  };
-
-  wf.busy = true;
-  const btn = $('wfSaveCustomBtn');
-  if (btn) btn.disabled = true;
+  if (b.name.trim().length < 2) {
+    showError('Give the workflow a name first.');
+    $('wfBName')?.focus();
+    return;
+  }
+  const said = (text) => text.trim() || undefined;
+  showError('');
+  setBusy(true);
   try {
-    const url = b.editingId
-      ? `/api/runner/workflows/${encodeURIComponent(b.editingId)}`
-      : '/api/runner/workflows';
-    const res = await api(url, {
+    const res = await api(b.editingId ? `/api/runner/workflows/${encodeURIComponent(b.editingId)}` : '/api/runner/workflows', {
       method: b.editingId ? 'PUT' : 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        name: b.name.trim(),
+        pattern: b.pattern,
+        category: b.category,
+        blindKickoff: b.blindKickoff,
+        defaultChannel: said(b.defaultChannel),
+        tagline: said(b.tagline),
+        howItWorks: said(b.howItWorks),
+        whenToUse: said(b.whenToUse),
+        kickoffPlaceholder: said(b.kickoffPlaceholder),
+        roles: b.roles.map((a) => ({
+          key: a.key,
+          label: a.label.trim(),
+          defaultHandle: a.handle,
+          roleHint: a.roleHint.trim(),
+          tier: a.tier,
+          preferredProvider: a.provider,
+          preferredModel: a.model,
+          approvalMode: a.approvalMode,
+          effort: a.effort,
+          worktree: a.worktree,
+          promptTemplate: a.promptTemplate,
+        })),
+      }),
     });
-    const savedId = res?.workflow?.id || b.editingId;
     wf.builder = null;
-    wf.category = 'all';
-    await reloadWorkflows(savedId);
-    showToast(`Saved custom workflow "${res?.workflow?.name || payload.name}"`, 'success');
+    wf.mode = 'browse';
+    // What was changed on the start page after this draft was made is not in it, so it stays there.
+    if (b.editingId) keepChanges(b.editingId, b.from, wf.templates.find((t) => t.id === b.editingId).roles.map(toAgent));
+    setBusy(false);
+    await loadWorkflows(res.workflow.id);
+    showToast(`Saved "${res.workflow.name}"`, 'success');
   } catch (err) {
-    if (errEl) errEl.textContent = err?.message || 'Could not save workflow';
+    showError(err?.message || 'The workflow was not saved.');
   } finally {
-    wf.busy = false;
-    const btnNow = $('wfSaveCustomBtn');
-    if (btnNow) btnNow.disabled = false;
+    setBusy(false);
   }
 }
 
-async function deleteSelectedCustomWorkflow() {
-  const tpl = selectedTemplate();
+async function deleteSelected() {
+  const tpl = selected();
   if (!tpl?.custom || wf.busy) return;
-  wf.busy = true;
   try {
     await api(`/api/runner/workflows/${encodeURIComponent(tpl.id)}`, { method: 'DELETE' });
-    await reloadWorkflows();
-    showToast(`Deleted custom workflow "${tpl.name}"`, 'success');
+    await loadWorkflows();
+    showToast(`Deleted "${tpl.name}"`, 'success');
   } catch (err) {
-    const errEl = $('wfApplyError');
-    if (errEl) errEl.textContent = err?.message || 'Could not delete workflow';
-  } finally {
-    wf.busy = false;
+    showError(err?.message || 'The workflow was not deleted.');
   }
 }
 
-async function applySelectedWorkflow() {
-  const tpl = selectedTemplate();
+async function startSelected() {
+  const tpl = selected();
   if (!tpl || wf.busy) return;
-  const draft = ensureDraftFor(tpl);
-  const errEl = $('wfApplyError');
-  if (errEl) errEl.textContent = '';
-
-  const createChannel = wf.roomMode === 'new';
-  const payload = {
-    templateId: tpl.id,
-    createChannel,
-    channel: createChannel ? (wf.channelName.trim() || tpl.defaultChannel) : activeChannelName(),
-    channelName: createChannel ? (wf.channelName.trim() || tpl.defaultChannel) : undefined,
-    workspace_id: wf.ctx?.currentWorkspaceId?.() || 'default',
-    cwd: wf.cwd.trim(),
-    taskPrompt: wf.taskPrompt.trim(),
-    agents: draft.map((d) => ({
-      roleKey: d.roleKey,
-      id: d.id.trim().toLowerCase().replace(/^@/, ''),
-      provider: d.provider,
-      model: d.model,
-      effort: d.effort,
-      approvalMode: d.approvalMode,
-      worktree: d.worktree,
-      ...(d.promptDirty ? { systemPrompt: d.systemPrompt } : {}),
-    })),
-  };
-
-  wf.busy = true;
-  const btn = $('wfLaunchBtn');
-  if (btn) btn.disabled = true;
+  const inNew = wf.roomMode === 'new';
+  const channel = inNew ? wf.channelName.trim() || tpl.defaultChannel : currentRoom();
+  showError('');
+  setBusy(true);
   try {
     const res = await api('/api/runner/workflows/apply', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        templateId: tpl.id,
+        createChannel: inNew,
+        channel,
+        channelName: inNew ? channel : undefined,
+        workspace_id: sessionId(),
+        cwd: wf.cwd.trim(),
+        taskPrompt: wf.taskPrompt.trim(),
+        agents: agentsOf(tpl).map((a) => ({
+          roleKey: a.key,
+          id: a.handle,
+          provider: a.provider,
+          model: a.model,
+          effort: a.effort,
+          approvalMode: a.approvalMode,
+          worktree: a.worktree,
+          ...(a.edited === null ? {} : { systemPrompt: instructionsOf(a) }),
+        })),
+      }),
     });
     wf.taskPrompt = '';
-    wf.drafts.clear();
+    wf.roomTyped = false;
+    wf.folders.delete(sessionId());
+    forgetChanges(tpl.id);
     $('workflowsDialog')?.close();
     await wf.ctx?.onWorkflowApplied?.(res);
-    const names = (res.agents || []).map((a) => `@${a.config?.id}`).filter(Boolean).join(', ');
-    showToast(
-      res.kickoff_seq
-        ? `Started ${tpl.name} in #${res.channel} (${names})`
-        : `Ready: ${tpl.name} in #${res.channel} (${names})`,
-      'success',
-      4000,
-    );
+    showToast(res.kickoff_seq
+      ? `Started ${tpl.name} in #${roomLabel(res.channel)}`
+      : `The team is ready in #${roomLabel(res.channel)}. Write the task and send it.`, 'success', 4000);
   } catch (err) {
-    if (errEl) errEl.textContent = err?.message || 'Could not launch workflow';
+    showError(err?.message || 'The workflow did not start.');
   } finally {
-    wf.busy = false;
-    const b = $('wfLaunchBtn');
-    if (b) b.disabled = false;
+    setBusy(false);
   }
 }
 
-function onBuilderChange(e) {
-  const b = wf.builder;
-  if (!b) return;
-  if (e.target.id === 'wfBName') { b.name = e.target.value; return; }
-  if (e.target.id === 'wfBCategory') { b.category = e.target.value; updateLiveCoachElement(); return; }
-  if (e.target.id === 'wfBChannel') { b.defaultChannel = e.target.value; return; }
-  if (e.target.id === 'wfBTagline') { b.tagline = e.target.value; return; }
-  if (e.target.id === 'wfBWhen') { b.whenToUse = e.target.value; return; }
+// ---------------- Events ----------------
 
-  const field = e.target.dataset?.wfBfield;
-  const idx = Number(e.target.dataset?.wfIdx);
-  if (!field || !Number.isInteger(idx) || !b.roles[idx]) return;
-  const item = b.roles[idx];
-
-  if (field === 'worktree') {
-    item.worktree = Boolean(e.target.checked);
-    updateLiveCoachElement();
-    return;
-  }
-  if (field === 'provider') {
-    const nextPid = e.target.value;
-    const nextP = providerById(nextPid);
-    item.provider = nextPid;
-    item.model = suggestedModelForProvider(nextPid, item.tier);
-    item.approvalMode = pickValidOption(nextP?.approvalModes, item.approvalMode);
-    item.effort = pickValidOption(nextP?.efforts, item.effort);
-    renderCustomBuilder();
-    warmProviderModels(nextPid);
-    return;
-  }
-  if (field === 'tier') {
-    item.tier = e.target.value === 'coder' ? 'coder' : 'reasoning';
-    item.model = suggestedModelForProvider(item.provider, item.tier);
-    renderCustomBuilder();
-    return;
-  }
-  item[field] = e.target.value;
-  if (field === 'defaultHandle') {
-    const flowBar = $('workflowsDetail')?.querySelector('.wf-flow-bar');
-    if (flowBar) flowBar.innerHTML = renderFlowStrip({ blindKickoff: b.blindKickoff, roles: b.roles }, b.roles);
-  }
-  updateLiveCoachElement();
+function editAgent(idx, name, value) {
+  const agent = agentsNow()[idx];
+  if (!agent) return;
+  noteChange();
+  if (name === 'provider') setProvider(agent, value);
+  else if (name === 'instructions' && building()) agent.promptTemplate = value;
+  else if (name === 'instructions') agent.edited = withPlaceholders(agent, value);
+  else if (name === 'handle') agent.handle = value.trim().toLowerCase().replace(/^@+/, '');
+  else agent[name] = value;
+  if (['label', 'roleHint', 'handle', 'instructions'].includes(name)) refreshTexts();
+  else renderDetail();
+  checkDraft();
 }
 
-function onDetailChange(e) {
-  if (wf.mode === 'builder') {
-    onBuilderChange(e);
-    return;
-  }
-  const tpl = selectedTemplate();
-  if (!tpl) return;
-  if (e.target.id === 'wfRoomMode') {
-    wf.roomMode = e.target.value === 'current' ? 'current' : 'new';
-    $('wfChannelNameWrap')?.classList.toggle('hidden', wf.roomMode !== 'new');
-    return;
-  }
-  if (e.target.id === 'wfChannelName') { wf.channelName = e.target.value; return; }
-  if (e.target.id === 'wfCwdInput') { wf.cwd = e.target.value; return; }
-  if (e.target.id === 'wfTaskPrompt') {
-    wf.taskPrompt = e.target.value;
-    const btn = $('wfLaunchBtn');
-    if (btn) {
-      const draft = ensureDraftFor(tpl);
-      const label = wf.taskPrompt.trim() ? `Launch & start workflow (${draft.length} AIs)` : `Create workflow team (${draft.length} AIs)`;
-      const span = btn.querySelector('span');
-      if (span) span.textContent = label;
-    }
-    return;
-  }
-  const field = e.target.dataset?.wfField;
-  const idx = Number(e.target.dataset?.wfIdx);
-  if (!field || !Number.isInteger(idx)) return;
-  const draft = ensureDraftFor(tpl);
-  const item = draft[idx];
-  if (!item) return;
-
-  if (field === 'provider') {
-    const nextPid = e.target.value;
-    const nextP = providerById(nextPid);
-    item.provider = nextPid;
-    item.model = suggestedModelForProvider(nextPid, item.tier);
-    item.approvalMode = pickValidOption(nextP?.approvalModes, item.approvalMode);
-    item.effort = pickValidOption(nextP?.efforts, item.effort);
-    item.suggestionReason = nextP ? `Selected ${nextP.label} · ${item.model || "tool's default"}` : '';
-    renderWorkflowDetail();
-    warmProviderModels(nextPid);
-    return;
-  }
-  if (field === 'systemPrompt') {
-    item.systemPrompt = e.target.value;
-    item.promptDirty = true;
-    updateLiveCoachElement();
-    return;
-  }
-  item[field] = e.target.value;
-  if (field === 'id') {
-    const flowBar = $('workflowsDetail')?.querySelector('.wf-flow-bar');
-    if (flowBar) flowBar.innerHTML = renderFlowStrip(tpl, draft);
-  }
-  updateLiveCoachElement();
+function onEdit(e) {
+  const el = e.target;
+  // Text reports while it is typed, lists and checkboxes once they are set.
+  if (el.matches('select, input[type="checkbox"]') !== (e.type === 'change')) return;
+  const value = el.type === 'checkbox' ? el.checked : el.value;
+  if (el.dataset.wfField) editAgent(Number(el.dataset.wfIdx), el.dataset.wfField, value);
+  else if (el.dataset.wfText) Object.assign(wf.builder, { [el.dataset.wfText]: value, touched: true });
+  else if (el.id === 'wfRoomMode') { wf.roomMode = value; renderDetail(); }
+  else if (el.id === 'wfChannelName') { wf.channelName = value; wf.roomTyped = Boolean(value.trim()); refreshTexts(); }
+  else if (el.id === 'wfCwdInput') { wf.cwd = value; wf.folders.set(sessionId(), value); refreshTexts(); }
+  else if (el.id === 'wfTaskPrompt') { wf.taskPrompt = value; $('wfLaunchBtn').textContent = launchLabel(); }
 }
 
-function addBuilderRole() {
-  const b = wf.builder;
-  if (!b || b.roles.length >= 6) return;
-  const idx = b.roles.length;
-  const tier = b.blindKickoff ? 'reasoning' : 'coder';
-  const pid = pickDiverseProviderForIndex(idx, tier);
-  const prov = providerById(pid);
-  const key = `agent${idx + 1}`;
-  const defaultHandle = b.blindKickoff ? `analyst-${idx + 1}` : `specialist-${idx + 1}`;
-  const isParallel = b.pattern === 'parallel-worktree';
-  b.roles.push({
-    key,
-    label: b.blindKickoff ? `Analyst ${idx + 1}` : `Specialist ${idx + 1}`,
-    defaultHandle,
-    roleHint: 'Focused specialist agent',
-    tier,
-    provider: pid,
-    model: suggestedModelForProvider(pid, tier),
-    approvalMode: pickValidOption(prov?.approvalModes, b.blindKickoff ? 'read-only' : 'auto_safe'),
-    effort: pickValidOption(prov?.efforts, 'medium'),
-    worktree: isParallel,
-    promptTemplate: b.blindKickoff
-      ? `You are {{self}} in the "{{workflowName}}" blind council in #{{channel}}.\n1. Inspect read-only and post your independent evidence-backed answer for the human.`
-      : `You are {{self}} in the "{{workflowName}}" workflow in #{{channel}}.\n1. Complete your assigned scope cleanly and verify with tests.\n2. Report results back to the lead or human and stop.`,
-  });
-  renderCustomBuilder();
-  warmProviderModels(pid);
+function onDetailClick(e) {
+  const hit = (sel) => e.target.closest(sel);
+  const fix = hit('[data-wf-fix]');
+  const pattern = hit('[data-wf-pattern]');
+  const remove = hit('[data-wf-remove-role]');
+  const del = hit('#wfDeleteCustomBtn');
+  const undo = hit('#wfResetBtn');
+  const clone = hit('#wfCloneCustomBtn');
+  const edit = hit('#wfEditCustomBtn');
+  const cancel = hit('#wfCancelBuilderBtn');
+  if (fix) applyFix(fix.dataset.wfFix);
+  else if (pattern) switchPattern(pattern.dataset.wfPattern);
+  else if (remove) {
+    if (wf.ctx?.confirmFirst?.(remove) === false) return;
+    wf.builder.roles.splice(Number(remove.dataset.wfRemoveRole), 1);
+    wf.builder.touched = true;
+    renderDetail();
+    checkDraft(0);
+  } else if (del) { if (wf.ctx?.confirmFirst?.(del) !== false) deleteSelected(); }
+  else if (hit('#wfAddRoleBtn')) addAgent();
+  else if (undo) { if (wf.ctx?.confirmFirst?.(undo) !== false) { forgetChanges(selected().id); renderDetail(); checkDraft(0); } }
+  else if (clone) { if (mayDropDraft(clone)) openBuilder(fromTemplate(selected(), { copy: true })); }
+  else if (edit) {
+    if (wf.builder?.touched && wf.builder.editingId === selected().id) showBuilder();
+    else if (mayDropDraft(edit)) openBuilder(fromTemplate(selected()));
+  } else if (cancel) { if (mayDropDraft(cancel)) { wf.builder = null; selectTemplate(wf.selectedId); } }
+  else if (hit('#wfSaveCustomBtn')) saveBuilder();
+  else if (hit('#wfCancelBtn')) $('workflowsDialog')?.close();
+  else if (hit('#wfLaunchBtn')) startSelected();
 }
 
 function bindWorkflowsDialog() {
   if (wf.bound) return;
   wf.bound = true;
-  $('closeWorkflowsBtn')?.addEventListener('click', () => $('workflowsDialog')?.close());
-  $('workflowsDialog')?.addEventListener('click', (e) => {
-    if (e.target === $('workflowsDialog')) $('workflowsDialog').close();
-  });
-  $('workflowsFilterBar')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-wf-cat]');
-    if (!btn) return;
-    wf.category = btn.dataset.wfCat || 'all';
-    wf.mode = 'browse';
-    renderFilterBar();
-    renderWorkflowList();
-    renderWorkflowDetail();
-  });
+  const dlg = $('workflowsDialog');
+  const detail = $('workflowsDetail');
+  $('closeWorkflowsBtn')?.addEventListener('click', () => dlg.close());
+  dlg?.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
   $('workflowsList')?.addEventListener('click', (e) => {
-    if (e.target.closest('#wfNewCustomBtn')) {
-      openCustomBuilder({ patternId: 'sequential' });
-      return;
-    }
     const card = e.target.closest('[data-wf-select]');
-    if (!card) return;
-    selectTemplate(card.dataset.wfSelect);
+    if (card) selectTemplate(card.dataset.wfSelect);
+    else if (e.target.closest('#wfNewCustomBtn') && !building()) {
+      if (wf.builder?.touched) showBuilder();
+      else openBuilder(fromPattern('sequential'));
+    }
   });
-  $('workflowsDetail')?.addEventListener('change', onDetailChange);
-  $('workflowsDetail')?.addEventListener('input', onDetailChange);
-  $('workflowsDetail')?.addEventListener('click', (e) => {
-    const fixBtn = e.target.closest('[data-wf-fix]');
-    if (fixBtn) {
-      const fixId = fixBtn.dataset.wfFix;
-      if (wf.mode === 'builder' && wf.builder) {
-        applyAutoFixToRoles(wf.builder.roles, fixId, { isBuilder: true });
-        renderCustomBuilder();
-      } else {
-        const tpl = selectedTemplate();
-        if (tpl) {
-          applyAutoFixToRoles(ensureDraftFor(tpl), fixId, { isBuilder: false });
-          renderWorkflowDetail();
-        }
-      }
-      return;
-    }
-    const patBtn = e.target.closest('[data-wf-pattern]');
-    if (patBtn && wf.builder) {
-      const nextPatId = patBtn.dataset.wfPattern;
-      const fresh = makeBuilderFromPattern(nextPatId);
-      wf.builder = {
-        ...fresh,
-        editingId: wf.builder.editingId,
-        name: wf.builder.name,
-        defaultChannel: wf.builder.defaultChannel,
-      };
-      renderCustomBuilder();
-      return;
-    }
-    const rmBtn = e.target.closest('[data-wf-remove-role]');
-    if (rmBtn && wf.builder && wf.builder.roles.length > 2) {
-      wf.builder.roles.splice(Number(rmBtn.dataset.wfRemoveRole), 1);
-      renderCustomBuilder();
-      return;
-    }
-    if (e.target.closest('#wfAddRoleBtn')) { addBuilderRole(); return; }
-    if (e.target.closest('#wfCloneCustomBtn')) { openCustomBuilder({ cloneFrom: selectedTemplate() }); return; }
-    if (e.target.closest('#wfEditCustomBtn')) { openCustomBuilder({ editCustom: selectedTemplate() }); return; }
-    if (e.target.closest('#wfDeleteCustomBtn')) { deleteSelectedCustomWorkflow(); return; }
-    if (e.target.closest('#wfCancelBuilderBtn')) {
-      wf.mode = 'browse';
-      wf.builder = null;
-      renderWorkflowList();
-      renderWorkflowDetail();
-      return;
-    }
-    if (e.target.closest('#wfSaveCustomBtn')) { saveCustomWorkflowFromBuilder(); return; }
-    if (e.target.closest('#wfCancelBtn')) { $('workflowsDialog')?.close(); return; }
-    if (e.target.closest('#wfLaunchBtn')) { applySelectedWorkflow(); }
-  });
+  detail?.addEventListener('input', onEdit);
+  detail?.addEventListener('change', onEdit);
+  detail?.addEventListener('click', onDetailClick);
+  detail?.addEventListener('toggle', (e) => {
+    const fold = e.target.dataset?.wfFold;
+    if (fold) wf.open[e.target.open ? 'add' : 'delete'](fold);
+  }, true);
 }
 
 export function initWorkflows(ctx) {
@@ -1141,29 +826,20 @@ export function initWorkflows(ctx) {
   $('workflowsBtn')?.addEventListener('click', () => openWorkflowsDialog());
 }
 
-export async function openWorkflowsDialog(preferredTemplateId = null) {
+export async function openWorkflowsDialog() {
   const dlg = $('workflowsDialog');
   if (!dlg) return;
-  if (wf.ctx?.isTeammate?.()) {
-    showToast('Workflows can only be launched by the room owner.', 'info');
-    return;
-  }
-  if (!wf.ctx?.runnersEnabled?.()) {
-    showToast('Managed agents are disabled on this server (AGENT_HUB_RUNNERS=0).', 'info');
-    return;
-  }
-  wf.mode = 'browse';
-  wf.builder = null;
-  wf.drafts.clear();
-  wf.cwd = wf.ctx?.currentWorkspaceCwd?.() || '';
-  wf.taskPrompt = '';
-  wf.category = 'all';
-  $('workflowsList').innerHTML = '<div class="empty-state compact"><p>Loading orchestration workflows…</p></div>';
+  if (wf.ctx?.isTeammate?.()) { showToast('Only the owner can start workflows.', 'info'); return; }
+  if (!wf.ctx?.runnersEnabled?.()) { showToast('Built-in agents are off on this hub, so workflows cannot run.', 'info'); return; }
+  // Everything typed is still here, so closing the dialog by accident costs nothing.
+  if (!wf.builder?.touched) { wf.builder = null; wf.mode = 'browse'; }
+  wf.cwd = wf.folders.get(sessionId()) ?? (wf.ctx?.currentWorkspaceCwd?.() || '');
+  $('workflowsList').innerHTML = '<p class="wf-loading">Loading…</p>';
   $('workflowsDetail').innerHTML = '';
   dlg.showModal();
   try {
-    await reloadWorkflows(preferredTemplateId);
+    await loadWorkflows();
   } catch (err) {
-    $('workflowsList').innerHTML = `<div class="empty-state compact"><p class="form-error">${esc(err?.message || 'Could not load workflows')}</p></div>`;
+    $('workflowsList').innerHTML = `<p class="form-error">${esc(err?.message || 'The workflows did not load.')}</p>`;
   }
 }

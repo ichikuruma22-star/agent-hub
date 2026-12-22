@@ -1,5 +1,5 @@
-// Built-in plug-and-play multi-agent orchestration workflow templates,
-// guided custom workflow blueprints, live health coach, and host-aware model suggestions.
+// Workflows: ready-made teams of agents, the patterns your own ones start from,
+// the checks that advise on them, and which installed model suits each role.
 import { PROVIDERS, looksLikeSecret } from './schema.mjs';
 
 const VALID_CATEGORIES = new Set(['build', 'review', 'parallel', 'security', 'custom']);
@@ -9,25 +9,28 @@ const WRITE_MODES = new Set(['auto_safe', 'auto-edits', 'auto', 'yolo']);
 const RESERVED_HANDLES = new Set(['human', 'owner', 'system', 'all', 'everyone', 'here', 'admin', 'bot']);
 const HANDLE_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const REVIEW_ROLE_RE = /\b(review|audit|architect|plan|investigat|red[- ]?team|scout|analyst|council|critic|qa\b)/i;
+// Judge a role by its name and by what its description starts with: "Implements the plan" is a builder.
+const isReviewRole = (r) => REVIEW_ROLE_RE.test(`${r.label || ''} ${r.defaultHandle || ''}`)
+  || /^\s*(review|audit|plan|investigat|critiqu)/i.test(String(r.roleHint || ''));
 
 export const WORKFLOW_PATTERNS = Object.freeze([
   Object.freeze({
     id: 'sequential',
-    name: 'Sequential Pipeline',
-    tagline: 'A hands off to B, who reports back to you. Lowest token burn, zero file collisions.',
-    bestFor: 'Feature delivery, migrations, doc-to-code, or step-by-step pipelines.',
+    name: 'One After Another',
+    tagline: 'Each agent does its part and hands over to the next. The last one reports to you.',
+    bestFor: 'Features, migrations, or any task with clear steps.',
     defaultCategory: 'build',
     blindKickoff: false,
     guidance: [
-      'Keep 1 clear writer (or isolate extra writers in git worktrees).',
-      'End each role\'s instructions with who to @mention next, and tell the final role to stop and report to the human.',
+      'Let one agent edit files, or give every editor its own git worktree.',
+      'End each agent\'s instructions with who to @mention next. Tell the last one to stop and report to the human.',
     ],
     starterRoles: Object.freeze([
       {
         key: 'planner',
         label: 'Planner',
         defaultHandle: 'planner',
-        roleHint: 'Reads the codebase and writes a concrete step-by-step plan',
+        roleHint: 'Reads the code and writes the plan',
         tier: 'reasoning',
         approvalMode: 'plan',
         effort: 'high',
@@ -44,7 +47,7 @@ export const WORKFLOW_PATTERNS = Object.freeze([
         key: 'builder',
         label: 'Builder',
         defaultHandle: 'builder',
-        roleHint: 'Implements the plan, runs tests, and reports back to the human',
+        roleHint: 'Makes the change, runs the tests and reports to you',
         tier: 'coder',
         approvalMode: 'auto_safe',
         effort: 'medium',
@@ -60,21 +63,21 @@ export const WORKFLOW_PATTERNS = Object.freeze([
   }),
   Object.freeze({
     id: 'review-loop',
-    name: 'Builder + Reviewer Loop',
-    tagline: 'One agent implements, a read-only skeptic checks the diff before sign-off.',
-    bestFor: 'PR hardening, bug fixes, refactors, or security-sensitive edits.',
+    name: 'Build and Review',
+    tagline: 'One agent makes the change, a second one checks it.',
+    bestFor: 'Bug fixes, refactors, or any change that deserves a second look.',
     defaultCategory: 'review',
     blindKickoff: false,
     guidance: [
-      'Keep the reviewer read-only so it never races with the builder on files.',
-      'Pair different models (for example Claude + Codex) so review catches blind spots.',
+      'Keep the reviewer read-only, so only the builder edits files.',
+      'Use a different model for the review. It catches other mistakes.',
     ],
     starterRoles: Object.freeze([
       {
         key: 'builder',
         label: 'Builder',
         defaultHandle: 'builder',
-        roleHint: 'Implements the change, adds tests, and sends the diff for review',
+        roleHint: 'Makes the change, adds tests and asks for a review',
         tier: 'coder',
         approvalMode: 'auto_safe',
         effort: 'medium',
@@ -91,7 +94,7 @@ export const WORKFLOW_PATTERNS = Object.freeze([
         key: 'reviewer',
         label: 'Reviewer',
         defaultHandle: 'reviewer',
-        roleHint: 'Audits the diff read-only for bugs, regressions, and missing tests',
+        roleHint: 'Checks the diff for bugs and missing tests',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -108,21 +111,21 @@ export const WORKFLOW_PATTERNS = Object.freeze([
   }),
   Object.freeze({
     id: 'parallel-worktree',
-    name: 'Parallel Worktree Squad',
-    tagline: 'A coordinator splits independent work across isolated git worktree workers.',
-    bestFor: 'Multi-module features, frontend + backend splits, or parallel test suites.',
+    name: 'Split the Work',
+    tagline: 'A lead splits the task between agents that work at the same time, each in its own git worktree.',
+    bestFor: 'Bigger features with parts that do not share files.',
     defaultCategory: 'parallel',
     blindKickoff: false,
     guidance: [
-      'Keep isolated git worktrees ON for every worker so parallel edits never collide.',
-      'Give the lead non-overlapping file scopes to assign and a final integration check.',
+      'Give every worker its own git worktree, so edits cannot clash.',
+      'Have the lead hand out parts that do not share files, and check the result at the end.',
     ],
     starterRoles: Object.freeze([
       {
         key: 'lead',
-        label: 'Squad Lead',
-        defaultHandle: 'squad-lead',
-        roleHint: 'Splits task into non-overlapping slices and summarizes completion',
+        label: 'Lead',
+        defaultHandle: 'lead',
+        roleHint: 'Splits the task and sums up the result',
         tier: 'reasoning',
         approvalMode: 'plan',
         effort: 'high',
@@ -139,7 +142,7 @@ export const WORKFLOW_PATTERNS = Object.freeze([
         key: 'workerA',
         label: 'Worker A',
         defaultHandle: 'worker-a',
-        roleHint: 'Owns slice A in an isolated git worktree',
+        roleHint: 'Does part A in its own worktree',
         tier: 'coder',
         approvalMode: 'auto_safe',
         effort: 'medium',
@@ -155,7 +158,7 @@ export const WORKFLOW_PATTERNS = Object.freeze([
         key: 'workerB',
         label: 'Worker B',
         defaultHandle: 'worker-b',
-        roleHint: 'Owns slice B in an isolated git worktree',
+        roleHint: 'Does part B in its own worktree',
         tier: 'coder',
         approvalMode: 'auto_safe',
         effort: 'medium',
@@ -171,21 +174,21 @@ export const WORKFLOW_PATTERNS = Object.freeze([
   }),
   Object.freeze({
     id: 'blind-council',
-    name: 'Blind Council',
-    tagline: '2+ read-only models answer independently before seeing each other\'s replies.',
-    bestFor: 'Architecture decisions, tricky debugging hypotheses, or model comparisons.',
+    name: 'Blind Round',
+    tagline: 'Two or more agents answer without seeing each other. You get the answers together.',
+    bestFor: 'Design decisions, hard bugs, or comparing models.',
     defaultCategory: 'review',
     blindKickoff: true,
     guidance: [
-      'Keep council members read-only so sealed answers never conflict on disk.',
-      'Pair distinct providers/models so you get genuinely independent takes.',
+      'Keep every agent read-only. They work at the same time.',
+      'Use different models, so the answers are really independent.',
     ],
     starterRoles: Object.freeze([
       {
         key: 'analystA',
         label: 'Analyst A',
         defaultHandle: 'analyst-a',
-        roleHint: 'Produces an independent evidence-backed answer without peeking',
+        roleHint: 'Answers on its own, without editing files',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -200,7 +203,7 @@ export const WORKFLOW_PATTERNS = Object.freeze([
         key: 'analystB',
         label: 'Analyst B',
         defaultHandle: 'analyst-b',
-        roleHint: 'Produces a contrasting independent analysis',
+        roleHint: 'Answers on its own, without editing files',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -229,23 +232,23 @@ const role = (spec) => Object.freeze({
 export const WORKFLOW_TEMPLATES = Object.freeze([
   Object.freeze({
     id: 'plan-build-review',
-    name: 'Plan -> Build -> Review',
+    name: 'Plan, Build, Review',
     category: 'build',
-    tagline: 'Separate architecture, implementation, and adversarial code review.',
-    summary: 'An architect scopes the change into concrete steps, a builder implements and tests it, and an independent reviewer audits the diff before handing back to you.',
-    howItWorks: 'You send your task to the architect. The architect inspects the repo read-only, posts a tight file-by-file plan, and @mentions the builder. The builder claims files, implements the change, runs tests, and @mentions the reviewer. The reviewer inspects the diff for bugs or missing tests and either asks the builder for fixes or signs off to you.',
-    whenToUse: 'Multi-file features, unfamiliar refactors, or any change where separating design, coding, and review prevents sloppy shortcuts.',
+    tagline: 'One agent plans, one builds, one reviews.',
+    summary: 'An architect plans the change, a builder makes it and runs the tests, and a reviewer checks the diff before it comes back to you.',
+    howItWorks: 'The architect reads the code and writes a plan. The builder follows it, runs the tests and asks for a review. The reviewer sends problems back to the builder, or tells you it is ready.',
+    whenToUse: 'Features that touch several files, or code you do not know well.',
     defaultChannel: 'plan-build-review',
     entryRoles: ['architect'],
     blindKickoff: false,
     flowSteps: ['You', 'architect', 'builder', 'reviewer', 'You'],
-    kickoffPlaceholder: 'Describe the feature or refactor you want planned, built, and reviewed...',
+    kickoffPlaceholder: 'What should be built or changed?',
     roles: Object.freeze([
       role({
         key: 'architect',
         label: 'Architect',
         defaultHandle: 'architect',
-        roleHint: 'Scopes the task read-only and writes an executable plan',
+        roleHint: 'Reads the code and writes the plan',
         tier: 'reasoning',
         approvalMode: 'plan',
         effort: 'high',
@@ -264,7 +267,7 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
         key: 'builder',
         label: 'Builder',
         defaultHandle: 'builder',
-        roleHint: 'Implements the plan, runs tests, and hands off the diff',
+        roleHint: 'Makes the change and runs the tests',
         tier: 'coder',
         approvalMode: 'auto_safe',
         effort: 'medium',
@@ -283,7 +286,7 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
         key: 'reviewer',
         label: 'Reviewer',
         defaultHandle: 'reviewer',
-        roleHint: 'Audits the diff read-only for bugs, regressions, and edge cases',
+        roleHint: 'Checks the diff for bugs and missing tests',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -302,23 +305,23 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
 
   Object.freeze({
     id: 'builder-reviewer',
-    name: 'Builder + Skeptical Reviewer',
+    name: 'Build and Review',
     category: 'review',
-    tagline: 'Fast two-agent code and cross-model review loop.',
-    summary: 'One agent ships code and tests while a second model reviews every change skeptically for bugs, security gaps, and regressions.',
-    howItWorks: 'You send your request to the builder. The builder edits files, runs verification, and @mentions the reviewer. The reviewer inspects the actual diff read-only, either sending concrete fixes back to the builder or approving to you.',
-    whenToUse: 'Daily bug fixes, PR polish, and focused feature work where you want a fast second pair of eyes without upfront planning overhead.',
+    tagline: 'One agent makes the change, a second one checks it.',
+    summary: 'A builder makes the change and runs the tests, and a reviewer on a different model checks the diff before it comes back to you.',
+    howItWorks: 'The builder makes the change, runs the tests and asks for a review. The reviewer reads the diff without editing, then sends problems back to the builder or tells you it is ready.',
+    whenToUse: 'Everyday fixes and small features that deserve a second look.',
     defaultChannel: 'build-review',
     entryRoles: ['builder'],
     blindKickoff: false,
     flowSteps: ['You', 'builder', 'reviewer', 'You'],
-    kickoffPlaceholder: 'Describe what to build or fix...',
+    kickoffPlaceholder: 'What should be built or fixed?',
     roles: Object.freeze([
       role({
         key: 'builder',
         label: 'Builder',
         defaultHandle: 'builder',
-        roleHint: 'Writes code and tests, then requests review',
+        roleHint: 'Makes the change and runs the tests',
         tier: 'coder',
         approvalMode: 'auto_safe',
         effort: 'medium',
@@ -335,9 +338,9 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
       }),
       role({
         key: 'reviewer',
-        label: 'Skeptical Reviewer',
+        label: 'Reviewer',
         defaultHandle: 'reviewer',
-        roleHint: 'Hunts for edge cases, regressions, and weak tests',
+        roleHint: 'Checks the diff for bugs and weak tests',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -356,23 +359,23 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
 
   Object.freeze({
     id: 'parallel-squad',
-    name: 'Parallel Worktree Squad',
+    name: 'Split the Work',
     category: 'parallel',
-    tagline: 'Lead splits a large task across two isolated git worktree workers.',
-    summary: 'A coordinator breaks work into two non-overlapping scopes and dispatches two builders in parallel git worktrees so they never stomp on each other\'s files.',
-    howItWorks: 'The lead analyzes the repo, defines two disjoint scopes (for example backend + tests or module A + module B), and @mentions both workers together. Each worker edits inside its own isolated worktree and reports back with test results so the lead can synthesize and guide the merge.',
-    whenToUse: 'Larger features or migrations with two independent slices that can be coded at the same time without merge conflicts.',
+    tagline: 'A lead splits a big task between two agents that work at the same time.',
+    summary: 'A lead splits the task into two parts that do not share files, and two workers do them at the same time in their own git worktrees.',
+    howItWorks: 'The lead reads the code and splits the task into two parts that do not share files. Each worker does its part in its own git worktree and reports back with test results. The lead then tells you how to merge them.',
+    whenToUse: 'Bigger features or migrations with two parts that can be done side by side.',
     defaultChannel: 'parallel-squad',
     entryRoles: ['lead'],
     blindKickoff: false,
     flowSteps: ['You', 'lead', 'worker-a + worker-b', 'lead', 'You'],
-    kickoffPlaceholder: 'Describe the multi-part task to split across parallel workers...',
+    kickoffPlaceholder: 'What should be built? Mention the parts that can be done separately.',
     roles: Object.freeze([
       role({
         key: 'lead',
-        label: 'Squad Lead',
+        label: 'Lead',
         defaultHandle: 'lead',
-        roleHint: 'Splits work into disjoint scopes and coordinates workers',
+        roleHint: 'Splits the task and sums up the result',
         tier: 'reasoning',
         approvalMode: 'plan',
         effort: 'high',
@@ -388,9 +391,9 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
       }),
       role({
         key: 'workerA',
-        label: 'Worker A (Worktree)',
+        label: 'Worker A',
         defaultHandle: 'worker-a',
-        roleHint: 'Builds slice A in an isolated git worktree',
+        roleHint: 'Does part A in its own worktree',
         tier: 'coder',
         approvalMode: 'auto_safe',
         worktree: true,
@@ -407,9 +410,9 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
       }),
       role({
         key: 'workerB',
-        label: 'Worker B (Worktree)',
+        label: 'Worker B',
         defaultHandle: 'worker-b',
-        roleHint: 'Builds slice B in an isolated git worktree',
+        roleHint: 'Does part B in its own worktree',
         tier: 'coder',
         approvalMode: 'auto_safe',
         worktree: true,
@@ -429,23 +432,23 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
 
   Object.freeze({
     id: 'blind-council',
-    name: 'Independent Council (2-Way Blind)',
+    name: 'Blind Round',
     category: 'review',
-    tagline: 'Two different models answer independently without anchoring bias.',
-    summary: 'Two models analyze the same problem read-only in a sealed blind round so neither sees the other\'s answer until both submit.',
-    howItWorks: 'Both solvers receive your prompt simultaneously with answers sealed until everyone replies. You compare their designs, diagnoses, or trade-offs side by side and pick the strongest direction.',
-    whenToUse: 'Architecture trade-offs, tricky root-cause mysteries, or benchmarking Claude vs Codex vs Gemini without groupthink.',
+    tagline: 'Two models answer the same question without seeing each other.',
+    summary: 'Two models read the code and answer the same question. Neither sees the other\'s answer until both are in.',
+    howItWorks: 'Both agents get your question at the same time and read the code without editing. Their answers stay hidden until both are in, then you compare them.',
+    whenToUse: 'Design decisions, hard bugs, or comparing two models on the same question.',
     defaultChannel: 'council',
     entryRoles: ['solverA', 'solverB'],
     blindKickoff: true,
-    flowSteps: ['You', 'solver-a || solver-b (sealed)', 'You pick winner'],
-    kickoffPlaceholder: 'Ask an architecture, design, or debugging question for two independent answers...',
+    flowSteps: ['You', 'solver-a + solver-b (blind)', 'You compare'],
+    kickoffPlaceholder: 'Ask one question, such as: should the job queue use SQLite or Postgres?',
     roles: Object.freeze([
       role({
         key: 'solverA',
-        label: 'Council Member A',
+        label: 'Solver A',
         defaultHandle: 'solver-a',
-        roleHint: 'Produces an independent analysis without peeking',
+        roleHint: 'Answers on its own, without editing files',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -460,9 +463,9 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
       }),
       role({
         key: 'solverB',
-        label: 'Council Member B',
+        label: 'Solver B',
         defaultHandle: 'solver-b',
-        roleHint: 'Produces a contrasting independent analysis',
+        roleHint: 'Answers on its own, without editing files',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -480,23 +483,23 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
 
   Object.freeze({
     id: 'bug-triage-fix',
-    name: 'Repro -> Root Cause -> Fix',
+    name: 'Find and Fix a Bug',
     category: 'build',
-    tagline: 'Prove the bug first, then apply the smallest verified fix.',
-    summary: 'An investigator isolates the exact root cause and reproduction steps read-only before a fixer writes a minimal patch and regression test.',
-    howItWorks: 'The investigator reads logs, traces code paths, and pinpoints the exact failing invariant without modifying production code. It then @mentions the fixer with a concrete repro spec; the fixer writes the failing regression test, applies the smallest clean fix, and proves tests pass.',
-    whenToUse: 'Flaky tests, production regressions, race conditions, or subtle bugs where jumping straight into edits tends to mask symptoms.',
+    tagline: 'One agent finds the cause, the other fixes it.',
+    summary: 'An investigator finds the cause and how to trigger the bug, then a fixer writes a test for it and makes the smallest fix.',
+    howItWorks: 'The investigator reads the code and logs without editing, and writes down the cause and how to trigger the bug. The fixer writes a test that fails because of it, makes the smallest fix and runs the tests again.',
+    whenToUse: 'Flaky tests, regressions, and bugs where the cause is not clear yet.',
     defaultChannel: 'bug-triage',
     entryRoles: ['investigator'],
     blindKickoff: false,
     flowSteps: ['You', 'investigator', 'fixer', 'You'],
-    kickoffPlaceholder: 'Paste the bug symptoms, error trace, or failing test...',
+    kickoffPlaceholder: 'Paste the error or the failing test, or describe what goes wrong.',
     roles: Object.freeze([
       role({
         key: 'investigator',
         label: 'Investigator',
         defaultHandle: 'investigator',
-        roleHint: 'Traces root cause read-only and defines the repro test',
+        roleHint: 'Finds the cause, without editing files',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -514,7 +517,7 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
         key: 'fixer',
         label: 'Fixer',
         defaultHandle: 'fixer',
-        roleHint: 'Adds regression test, applies minimal fix, verifies green',
+        roleHint: 'Writes a test for the bug and fixes it',
         tier: 'coder',
         approvalMode: 'auto_safe',
         effort: 'medium',
@@ -533,23 +536,23 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
 
   Object.freeze({
     id: 'security-red-blue',
-    name: 'Security Audit (Red + Blue Team)',
+    name: 'Security Check',
     category: 'security',
-    tagline: 'Adversarial vulnerability hunter paired with a defensive patcher.',
-    summary: 'Red team hunts read-only for concrete exploitable flaws and PoCs; Blue team validates each finding, fixes root causes, and adds regression guards.',
-    howItWorks: 'You point Red Team at a surface, PR, or contract. Red Team reports only evidence-backed vulnerabilities with exact attack paths and @mentions Blue Team. Blue Team verifies exploitability (filtering false positives), patches confirmed issues, and confirms tests pass.',
-    whenToUse: 'Pre-release security sweeps, auth/permission/crypto changes, API hardening, or smart contract audits.',
+    tagline: 'One agent looks for security holes, the other closes them.',
+    summary: 'A red team agent looks for flaws that can really be exploited, and a blue team agent checks each one, fixes it and adds a test.',
+    howItWorks: 'The red team agent looks for flaws that can really be exploited and lists them with file and line. The blue team agent checks each one, fixes the real ones and adds a test for every fix.',
+    whenToUse: 'Before a release, or after changes to sign-in, permissions, payments or an API.',
     defaultChannel: 'security-audit',
     entryRoles: ['redTeam'],
     blindKickoff: false,
     flowSteps: ['You', 'red-team', 'blue-team', 'You'],
-    kickoffPlaceholder: 'Specify the files, endpoints, or invariants to audit...',
+    kickoffPlaceholder: 'Which files, endpoints or rules should be checked?',
     roles: Object.freeze([
       role({
         key: 'redTeam',
-        label: 'Red Team (Auditor)',
+        label: 'Red Team',
         defaultHandle: 'red-team',
-        roleHint: 'Hunts read-only for exploitable flaws and concrete PoCs',
+        roleHint: 'Looks for flaws, without editing files',
         tier: 'reasoning',
         approvalMode: 'read-only',
         effort: 'high',
@@ -565,9 +568,9 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
       }),
       role({
         key: 'blueTeam',
-        label: 'Blue Team (Defender)',
+        label: 'Blue Team',
         defaultHandle: 'blue-team',
-        roleHint: 'Verifies findings, patches root causes, and writes security tests',
+        roleHint: 'Checks each finding, fixes it and adds a test',
         tier: 'coder',
         approvalMode: 'auto_safe',
         effort: 'high',
@@ -614,15 +617,15 @@ function slugify(text, fallback = 'workflow', maxLen = 48) {
 
 function assertNoSecretText(label, text) {
   if (text && looksLikeSecret(text)) {
-    throw new Error(`${label} looks like a secret or API key and cannot be saved in a workflow template`);
+    throw new Error(`The ${label} may contain a secret or API key, so the workflow was not saved`);
   }
 }
 
 export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
   if (!raw || typeof raw !== 'object') throw new Error('workflow payload must be an object');
   const name = String(raw.name || '').trim();
-  if (name.length < 2 || name.length > 64) throw new Error('workflow name must be 2 to 64 characters');
-  assertNoSecretText('workflow name', name);
+  if (name.length < 2 || name.length > 64) throw new Error('Give the workflow a name of 2 to 64 characters');
+  assertNoSecretText('name', name);
 
   const patternRaw = String(raw.pattern || (raw.blindKickoff ? 'blind-council' : 'sequential')).trim().toLowerCase();
   const pattern = PATTERN_BY_ID.has(patternRaw) ? patternRaw : 'sequential';
@@ -630,17 +633,17 @@ export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
   const categoryRaw = String(raw.category || PATTERN_BY_ID.get(pattern)?.defaultCategory || 'custom').trim().toLowerCase();
   const category = VALID_CATEGORIES.has(categoryRaw) ? categoryRaw : 'custom';
 
-  const tagline = String(raw.tagline || '').trim().slice(0, 140) || `Custom ${PATTERN_BY_ID.get(pattern)?.name || 'orchestration'} workflow.`;
+  const tagline = (String(raw.tagline || '').trim() || PATTERN_BY_ID.get(pattern).tagline).slice(0, 140);
   const summary = String(raw.summary || tagline).trim().slice(0, 400);
   const howItWorks = String(raw.howItWorks || PATTERN_BY_ID.get(pattern)?.tagline || '').trim().slice(0, 1000);
   const whenToUse = String(raw.whenToUse || PATTERN_BY_ID.get(pattern)?.bestFor || '').trim().slice(0, 600);
-  const kickoffPlaceholder = String(raw.kickoffPlaceholder || 'Describe the task for this workflow team...').trim().slice(0, 200);
+  const kickoffPlaceholder = String(raw.kickoffPlaceholder || 'What should this team do?').trim().slice(0, 200);
   for (const [label, val] of [
-    ['tagline', tagline],
+    ['short description', tagline],
     ['summary', summary],
-    ['howItWorks', howItWorks],
-    ['whenToUse', whenToUse],
-    ['kickoffPlaceholder', kickoffPlaceholder],
+    ['"How it works" text', howItWorks],
+    ['"When to use it" text', whenToUse],
+    ['task hint', kickoffPlaceholder],
   ]) {
     assertNoSecretText(label, val);
   }
@@ -658,16 +661,16 @@ export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
   }
 
   const rawRoles = Array.isArray(raw.roles) ? raw.roles : [];
-  if (rawRoles.length < 2) throw new Error('a workflow needs at least 2 agents (use Agents for a single assistant)');
-  if (rawRoles.length > 6) throw new Error('workflows are capped at 6 agents to prevent circular chatter');
+  if (rawRoles.length < 2) throw new Error('A workflow needs at least 2 agents. To run just one, open Agents.');
+  if (rawRoles.length > 6) throw new Error('Workflows are capped at 6 agents');
 
   const seenKeys = new Set();
   const seenHandles = new Set();
   const roles = rawRoles.map((r, idx) => {
     if (!r || typeof r !== 'object') throw new Error(`role #${idx + 1} must be an object`);
     const label = String(r.label || '').trim();
-    if (!label || label.length > 48) throw new Error(`role #${idx + 1} label must be 1 to 48 characters`);
-    assertNoSecretText(`role '${label}' label`, label);
+    if (!label || label.length > 48) throw new Error(`Give agent ${idx + 1} a role name of up to 48 characters`);
+    assertNoSecretText(`role name '${label}'`, label);
 
     const handleRaw = String(r.defaultHandle || r.handle || r.id || label)
       .trim()
@@ -677,8 +680,8 @@ export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
       .replace(/^-+|-+$/g, '')
       .slice(0, 32);
     const defaultHandle = HANDLE_RE.test(handleRaw) ? handleRaw : `agent-${idx + 1}`;
-    if (RESERVED_HANDLES.has(defaultHandle)) throw new Error(`handle '@${defaultHandle}' is reserved`);
-    if (seenHandles.has(defaultHandle)) throw new Error(`duplicate agent handle '@${defaultHandle}' in workflow`);
+    if (RESERVED_HANDLES.has(defaultHandle)) throw new Error(`@${defaultHandle} is reserved. Choose another handle.`);
+    if (seenHandles.has(defaultHandle)) throw new Error(`@${defaultHandle} is a duplicate. Give each agent its own handle.`);
     seenHandles.add(defaultHandle);
 
     let key = String(r.key || defaultHandle.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase())).replace(/[^a-zA-Z0-9_]/g, '').slice(0, 32);
@@ -686,11 +689,11 @@ export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
     while (seenKeys.has(key)) key = `${key}${idx + 1}`.slice(0, 32);
     seenKeys.add(key);
 
-    const roleHint = String(r.roleHint || '').trim().slice(0, 120) || `${label} agent`;
+    const roleHint = String(r.roleHint || '').trim().slice(0, 120);
     const tier = r.tier === 'coder' || r.tier === 'coding' ? 'coder' : 'reasoning';
     const approvalRaw = String(r.approvalMode || (tier === 'reasoning' ? 'read-only' : 'auto_safe')).trim();
     if (!VALID_CUSTOM_APPROVALS.has(approvalRaw)) {
-      throw new Error(`invalid permissions '${approvalRaw}' for ${label} (timed full-auto cannot be saved into reusable templates)`);
+      throw new Error(`${label} has invalid permissions ('${approvalRaw}'). Timed full auto cannot be saved in a workflow.`);
     }
     const effortRaw = String(r.effort || '').trim().toLowerCase();
     const effort = VALID_EFFORTS.has(effortRaw) ? effortRaw : '';
@@ -703,14 +706,15 @@ export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
         ? r.preferredProviders.filter((x) => PROVIDERS[x]).slice(0, 6)
         : (tier === 'reasoning' ? ['claude', 'antigravity', 'codex', 'omp'] : ['codex', 'claude', 'antigravity', 'omp']));
 
-    const preferredModel = String(r.preferredModel ?? r.model ?? '').trim().slice(0, 80);
-    assertNoSecretText(`role '${label}' model`, preferredModel);
+    const chosenModel = r.preferredModel ?? r.model;
+    const preferredModel = String(chosenModel ?? '').trim().slice(0, 80);
+    assertNoSecretText(`model of '${label}'`, preferredModel);
 
     const promptTemplate = String(r.promptTemplate ?? r.systemPrompt ?? '').trim();
     if (promptTemplate.length < 20) {
-      throw new Error(`instructions for '${label}' must be at least 20 characters so the agent knows its job and handoff rule`);
+      throw new Error(`Write at least 20 characters of instructions for ${label}`);
     }
-    if (promptTemplate.length > 4000) throw new Error(`instructions for '${label}' exceed 4000 characters`);
+    if (promptTemplate.length > 4000) throw new Error(`The instructions for ${label} are longer than 4000 characters`);
     assertNoSecretText(`instructions for '${label}'`, promptTemplate);
 
     const modelHints = preferredModel && prefProvider && PROVIDERS[prefProvider]
@@ -729,7 +733,8 @@ export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
       trigger: 'mention',
       preferredProviders,
       ...(prefProvider && PROVIDERS[prefProvider] ? { preferredProvider: prefProvider } : {}),
-      ...(preferredModel ? { preferredModel } : {}),
+      // An empty string is a choice too: "use the tool's default".
+      ...(chosenModel === undefined || chosenModel === null ? {} : { preferredModel }),
       modelHints,
       promptTemplate,
     };
@@ -750,9 +755,9 @@ export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
   if (Array.isArray(raw.flowSteps) && raw.flowSteps.length >= 2) {
     flowSteps = raw.flowSteps.map((s) => String(s || '').trim().slice(0, 80)).filter(Boolean).slice(0, 10);
   } else if (blindKickoff) {
-    flowSteps = ['You', `${roles.map((r) => r.defaultHandle).join(' || ')} (sealed)`, 'You pick winner'];
+    flowSteps = ['You', `${roles.map((r) => r.defaultHandle).join(' + ')} (blind)`, 'You compare'];
   } else if (pattern === 'parallel-worktree' && roles.length >= 3) {
-    flowSteps = ['You', roles[0].defaultHandle, `${roles.slice(1).map((r) => r.defaultHandle).join(' || ')} (worktrees)`, roles[0].defaultHandle, 'You'];
+    flowSteps = ['You', roles[0].defaultHandle, roles.slice(1).map((r) => r.defaultHandle).join(' + '), roles[0].defaultHandle, 'You'];
   } else {
     flowSteps = ['You', ...roles.map((r) => r.defaultHandle), 'You'];
   }
@@ -779,10 +784,10 @@ export function normalizeCustomWorkflow(raw = {}, { existingId = null } = {}) {
 }
 
 /**
- * Deterministic Workflow Health Coach: evaluates a workflow design for common
- * multi-agent failure modes (file write collisions, missing handoffs/exit rules,
- * unsafe blind writes, echo-chamber models, vague instructions, role bloat) and
- * surfaces actionable tips + 1-click auto-fix identifiers.
+ * Check a team for the mistakes that cost the most: agents that can overwrite each
+ * other's files, an agent nobody hands over to, no rule for when to stop, a reviewer
+ * that edits. `fixId` names the change the dialog can make for you, `roles` the
+ * agents it applies to.
  */
 export function analyzeWorkflowHealth(spec, providers = []) {
   const roles = Array.isArray(spec?.roles) ? spec.roles : [];
@@ -795,109 +800,100 @@ export function analyzeWorkflowHealth(spec, providers = []) {
     checks.push(check);
     score = Math.max(0, score - penalty);
   };
+  const textOf = (r) => String(r.promptTemplate ?? r.systemPrompt ?? '');
+  const nameOf = (r) => r.label || r.defaultHandle || r.id || r.key;
+  const names = (list) => list.map(nameOf).join(', ');
+  const keys = (list) => list.map((r) => String(r.key || ''));
 
-  // 1. Role count guard
   if (roles.length < 2) {
     add({
       id: 'too-few-roles',
       severity: 'error',
       title: 'Add at least 2 agents',
-      detail: 'Orchestration workflows coordinate 2 to 4 specialized agents. For a single assistant, use the Agents modal.',
+      detail: 'A workflow needs 2 to 4 agents. To run just one, open Agents.',
     }, 40);
   } else if (roles.length > 4) {
     add({
       id: 'role-count-bloat',
       severity: 'warn',
-      title: `${roles.length} agents can cause circular chatter`,
-      detail: 'Teams of 2 to 4 focused roles finish faster and burn fewer tokens than sprawling squads.',
+      title: `${roles.length} agents is a lot for one workflow`,
+      detail: '2 to 4 agents finish faster and use fewer tokens.',
     }, 15);
   }
 
-  // 2. Multi-writer file collision guard
   const writers = roles.filter((r) => WRITE_MODES.has(r.approvalMode));
-  const unisolatedWriters = writers.filter((r) => !r.worktree);
-  if (writers.length >= 2 && unisolatedWriters.length > 0) {
-    const isParallel = pattern === 'parallel-worktree' || spec?.category === 'parallel';
+  const sharing = writers.filter((r) => !r.worktree);
+  // Agents that take turns belong in one folder: with a worktree each, the next one would not see the change.
+  const sameTime = pattern === 'parallel-worktree' || spec?.category === 'parallel' || spec?.entryRoles?.length > 1;
+  if (!blindKickoff && sameTime && writers.length >= 2 && sharing.length > 0) {
     add({
       id: 'multi-writer-collision',
-      severity: isParallel ? 'error' : 'warn',
-      title: `${writers.length} agents can edit files without worktree isolation`,
-      detail: 'When multiple agents have edit permissions in the same folder, they can overwrite each other\'s diffs. Enable isolated git worktrees on writers or keep only one writer.',
+      severity: 'error',
+      title: `${writers.length} agents can edit the same files at once`,
+      detail: 'They could overwrite each other. Give each its own git worktree, or let only one edit.',
       fixId: 'isolate-worktrees',
-      fixLabel: 'Enable worktrees on writers',
-    }, isParallel ? 30 : 18);
+      fixLabel: 'Use worktrees',
+      roles: keys(sharing),
+    }, 30);
   }
 
-  // 3. Blind council safety guard
-  if (blindKickoff) {
-    const writableCouncil = roles.filter((r) => WRITE_MODES.has(r.approvalMode));
-    if (writableCouncil.length > 0) {
-      add({
-        id: 'blind-council-writes',
-        severity: 'error',
-        title: 'Blind council agents should be read-only',
-        detail: 'In a sealed blind round, models run concurrently without seeing each other. Read-only permissions prevent conflicting file edits.',
-        fixId: 'make-council-readonly',
-        fixLabel: 'Set council to read-only',
-      }, 25);
-    }
+  if (blindKickoff && writers.length > 0) {
+    add({
+      id: 'blind-council-writes',
+      severity: 'error',
+      title: 'Agents in a blind round should be read-only',
+      detail: 'They work at the same time without seeing each other, so their edits could clash.',
+      fixId: 'make-council-readonly',
+      fixLabel: 'Make read-only',
+      roles: keys(writers),
+    }, 25);
   }
 
-  // 4. Reviewer / Architect / Auditor write-permission guard
-  const writableReviewers = roles.filter((r) => (
-    WRITE_MODES.has(r.approvalMode) && REVIEW_ROLE_RE.test(`${r.label || ''} ${r.defaultHandle || ''} ${r.roleHint || ''}`)
-  ));
-  if (writableReviewers.length > 0 && !blindKickoff) {
+  const editingReviewers = writers.filter(isReviewRole);
+  if (!blindKickoff && editingReviewers.length > 0) {
     add({
       id: 'reviewer-has-write',
       severity: 'warn',
-      title: `Review/planning role (${writableReviewers.map((r) => r.label).join(', ')}) has file-edit access`,
-      detail: 'Planners, reviewers, and auditors work best read-only so they critique cleanly without hijacking edits.',
+      title: `${names(editingReviewers)} can edit files`,
+      detail: 'An agent that plans or reviews should leave the edits to the others.',
       fixId: 'readonly-reviewers',
-      fixLabel: 'Make review roles read-only',
+      fixLabel: 'Make read-only',
+      roles: keys(editingReviewers),
     }, 12);
   }
 
-  // 5. Missing handoff or exit condition guard (prevents aimless loops)
   if (!blindKickoff && roles.length >= 2) {
-    const keysAndHandles = roles.map((r) => ({
-      key: String(r.key || ''),
-      handle: String(r.defaultHandle || r.id || '').toLowerCase(),
-    }));
-    const hasSiblingHandoff = roles.some((r, idx) => {
-      const txt = String(r.promptTemplate ?? r.systemPrompt ?? '');
-      return keysAndHandles.some((other, oIdx) => (
-        oIdx !== idx && (
-          (other.key && txt.includes(`{{${other.key}}}`))
-          || (other.handle && txt.toLowerCase().includes(`@${other.handle}`))
-        )
-      ));
-    });
-    const hasHumanExit = roles.some((r) => /\b(human|user|sign[- ]?off|approved|report.*back|stop|final summary)\b/i.test(String(r.promptTemplate ?? r.systemPrompt ?? '')));
-    if (!hasSiblingHandoff || !hasHumanExit) {
+    // The first agent (or the given entry roles) gets the task from you. Every other one waits for a mention.
+    const starts = new Set(Array.isArray(spec?.entryRoles) && spec.entryRoles.length ? spec.entryRoles : [roles[0].key]);
+    const calls = (from, to) => {
+      const text = textOf(from);
+      const handle = String(to.defaultHandle || to.id || '').toLowerCase();
+      return Boolean((to.key && text.includes(`{{${to.key}}}`)) || (handle && text.toLowerCase().includes(`@${handle}`)));
+    };
+    const waiting = roles.filter((r) => !starts.has(r.key) && !roles.some((other) => other !== r && calls(other, r)));
+    const canStop = roles.some((r) => /\b(human|user|sign[- ]?off|approved|report.*back|stop|final summary)\b/i.test(textOf(r)));
+    if (waiting.length || !canStop) {
       add({
         id: 'missing-handoff-exit',
         severity: 'warn',
-        title: !hasSiblingHandoff ? 'No explicit @mention handoff between roles' : 'No clear stop / report-to-human exit rule',
-        detail: 'Tell each agent which sibling handle to @mention next and tell the final role when to stop and report back to you so the team never stalls or loops.',
+        title: waiting.length ? `Nobody hands over to ${names(waiting)}` : 'No agent is told when to stop',
+        detail: 'Tell each agent who to @mention when it is done, and the last one to stop and report to you.',
         fixId: 'add-handoff-rules',
-        fixLabel: 'Add handoff & exit rules',
+        fixLabel: 'Add the missing lines',
       }, 15);
     }
   }
 
-  // 6. Vague / short instructions check
-  const shortRoles = roles.filter((r) => String(r.promptTemplate ?? r.systemPrompt ?? '').trim().length < 40);
-  if (shortRoles.length > 0) {
+  const short = roles.filter((r) => textOf(r).trim().length < 40);
+  if (short.length > 0) {
     add({
       id: 'weak-instructions',
       severity: 'warn',
-      title: `Short instructions on ${shortRoles.map((r) => r.label || r.defaultHandle).join(', ')}`,
-      detail: 'Give each role 2-4 crisp bullet rules covering scope, tools/permissions, and handoff target.',
+      title: `Short instructions for ${names(short)}`,
+      detail: 'Say what the agent should do, what it may change and who comes next.',
     }, 15);
   }
 
-  // 7. Cross-model diversity tip when 2+ local CLIs are installed
   const installedCli = (Array.isArray(providers) ? providers : []).filter((p) => p.command && p.detected?.found);
   const chosenProviders = roles.map((r) => r.provider || r.preferredProvider || '').filter(Boolean);
   const chosenModels = roles.map((r) => `${r.provider || r.preferredProvider || ''}:${r.model || r.preferredModel || ''}`).filter((x) => x !== ':');
@@ -905,29 +901,24 @@ export function analyzeWorkflowHealth(spec, providers = []) {
     add({
       id: 'single-model-echo',
       severity: 'tip',
-      title: 'All roles use the same provider & model',
-      detail: `You have ${installedCli.length} CLIs installed. Pairing distinct models across builder/reviewer or council roles catches blind spots.`,
+      title: 'Every agent uses the same model',
+      detail: 'Different models catch different mistakes.',
       fixId: 'diversify-models',
-      fixLabel: 'Auto-pair installed providers',
+      fixLabel: 'Mix models',
     }, 8);
   }
 
   if (!checks.length) {
-    checks.push({
-      id: 'all-good',
-      severity: 'ok',
-      title: 'Well-structured workflow',
-      detail: 'Clear handoffs, safe file boundaries, and a focused team size. Ready to save and launch.',
-    });
+    checks.push({ id: 'all-good', severity: 'ok', title: 'Nothing to fix', detail: 'Every agent knows its job and who comes next.' });
   }
 
   const hasError = checks.some((c) => c.severity === 'error');
   const level = hasError || score < 60 ? 'risky' : score < 85 ? 'needs_tweaks' : 'strong';
   const summary = level === 'strong'
-    ? 'Strong setup'
+    ? 'Ready to use'
     : level === 'needs_tweaks'
-      ? 'Good start, a few tweaks recommended'
-      : 'Fix risky setup issues before launching';
+      ? 'Works, with suggestions'
+      : 'Fix the problems first';
 
   return { score, level, summary, checks };
 }
@@ -971,10 +962,9 @@ function pickEffort(p, preferred) {
 }
 
 /**
- * Compute plug-and-play provider/model suggestions for each role in a template
- * using the host's detected CLI providers. Prefers cross-provider diversity when
- * 2+ local CLIs are installed (e.g. Claude + Codex) so review/council roles use
- * distinct models automatically.
+ * Pick a provider and model for each role from the CLIs installed on this computer.
+ * With two or more installed, roles get different ones, so a review is done by
+ * another model than the one that wrote the code.
  */
 export function suggestWorkflowAssignments(template, providers = [], { checkHandle = null } = {}) {
   const list = Array.isArray(providers) ? providers : [];
@@ -1029,7 +1019,7 @@ export function suggestWorkflowAssignments(template, providers = [], { checkHand
     const isDiverse = isInstalled && usedProviders.size > 0 && !usedProviders.has(chosenId);
     usedProviders.add(chosenId);
 
-    const model = r.preferredModel && (!r.preferredProvider || r.preferredProvider === chosenId)
+    const model = r.preferredModel !== undefined && (!r.preferredProvider || r.preferredProvider === chosenId)
       ? r.preferredModel
       : pickModelForProvider(p, r);
     const approvalMode = pickApprovalMode(p, r.approvalMode);
@@ -1038,13 +1028,13 @@ export function suggestWorkflowAssignments(template, providers = [], { checkHand
 
     let reason;
     if (r.preferredProvider && r.preferredProvider === chosenId) {
-      reason = `Saved preference: ${p.label}${model ? ` (${model})` : ''}${isInstalled ? '' : ' — install CLI or switch'}`;
+      reason = `Saved with this workflow: ${p.label}${model ? ` (${model})` : ''}${isInstalled ? '' : ', not installed here'}`;
     } else if (isDiverse) {
-      reason = `Installed ${p.label} paired for cross-model diversity`;
+      reason = `${p.label} is installed, and a different provider catches other mistakes`;
     } else if (isInstalled) {
-      reason = `Installed ${p.label} · ${r.tier === 'reasoning' ? 'reasoning tier' : 'fast coding tier'}`;
+      reason = `${p.label} is installed`;
     } else {
-      reason = `Recommended ${p.label} (install CLI or pick another provider)`;
+      reason = `${p.label} is recommended but not installed here. Install it or choose another.`;
     }
 
     return {

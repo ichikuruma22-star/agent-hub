@@ -4,14 +4,18 @@ import test from 'node:test';
 import { blindDraftPlan, renderNotifyBar, resolveRecipients } from '../src/public/assets/recipients.js';
 import { ONBOARDING_STARTERS, starterDraft, starterParticipants } from '../src/public/assets/starters.js';
 import { renderMarkdown } from '../src/public/assets/markdown.js';
+import { CLI_TOOL_SPECS } from '../src/runners/cli-tools.mjs';
+import { PROVIDERS } from '../src/runners/schema.mjs';
 import { agentContext, mentionAtCursor, rankMentions, sessionInstructions, suggestWindowHandle } from '../src/public/assets/mentions.js';
 import { buildFeedbackDraft, feedbackEnvironment } from '../src/public/assets/feedback.js';
 import {
+  APPROVAL_LABELS,
   CONNECT_APPS,
   EVERYDAY_STARTERS,
   MAX_SPEECH_CHARS,
   PINNED_CHANNELS_STORAGE_KEY,
   PLAYBOOK_TEMPLATES,
+  PROVIDER_NAMES,
   SOUL_PROFILE_LIMIT,
   agentBadges,
   buildChannelPinMenuItem,
@@ -21,16 +25,21 @@ import {
   computeRoomRosterBuckets,
   filterConnectApps,
   findThreadMatches,
+  formatDur,
+  formatRelativeTime,
   formatSoulCharBudget,
   isGeneralChannel,
   loadPinnedChannels,
+  mentionsOnlyInbox,
   parseClaimWorktree,
   parseHandoffSlashCommand,
   parsePromptLinkQuery,
   partitionChannelsByPinned,
+  reachBadgeInfo,
   renderBrowserConsolePane,
   renderBrowserInspectorPane,
   renderChannelList,
+  renderClaimMenu,
   renderClaimsList,
   renderCompareDeck,
   renderCompareGrid,
@@ -49,14 +58,17 @@ import {
   renderPromptQueueStrip,
   renderRoomStage,
   renderRosterList,
+  renderMessageMenu,
+  renderRosterMenu,
   renderScopedTokensList,
   renderScopesKanban,
   renderSoulProfileEditor,
   renderSpendBreakdown,
-  renderUsageWindowsSummary,
   renderVisualReplyCard,
+  renderWorktreesList,
   savePinnedChannels,
   stripMarkdownForSpeech,
+  summarizeNeedsYou,
 } from '../src/public/assets/views.js';
 import {
   DIFF_SCOPES,
@@ -109,7 +121,7 @@ import {
   updateRemoteOrigins,
 } from '../src/public/assets/api.js';
 import { buildChannelMenuItems } from '../src/public/assets/channel-menu.js';
-import { matchSlashCommands, parseSlashCommand } from '../src/public/assets/slash.js';
+import { isOwnerCommand, matchSlashCommands, parseSlashCommand } from '../src/public/assets/slash.js';
 import {
   WORKSPACE_MODE_STORAGE_KEY,
   buildBlindCrosscheckPrompt,
@@ -130,12 +142,14 @@ import {
   loadDrafts,
   loadLastRead,
   loadMutedChannels,
+  loadUnreadSince,
   loadWorkspaceMode,
   mergeBlindRoundIntoMessages,
   messageMentionsActor,
   normalizeChannelRoster,
   parseSeqJumpQuery,
   parseSlashCommand as parseSlashCommandFromUx,
+  rankPaletteItems,
   saveActiveWorkspace,
   saveChannelDraft,
   saveLastRead,
@@ -152,6 +166,7 @@ import {
   renderComputerUseSection,
   renderConnectionsSettingsTab,
   renderDataSettingsTab,
+  reachableHubUrl,
   renderRemoteAccessSection,
   renderSafetySettingsTab,
   renderSettingsNav,
@@ -186,6 +201,7 @@ test('Git changes keeps file boundaries, treats patches as text and labels workt
   assert.ok(button.includes('&lt;test&gt;'));
   assert.doesNotMatch(button, /<test\b/i);
   assert.match(checkoutButton({ id: 'missing', prunable: true }, false), /disabled/);
+  assert.doesNotMatch(checkoutButton({ id: 'missing', prunable: true, ahead: 1 }, false), /disabled/, 'its commits can still be reviewed');
 });
 
 test('Thread library scopes bookmarks by workspace and escapes room contents', async () => {
@@ -314,11 +330,12 @@ test('connected sessions show their exact mention handle, client and model toget
     agent('other', { client: 'A&B' }),
   ];
   const html = renderRosterList(connections);
-  assert.ok(html.includes('@astra · codex · GPT-6.2 Astra</span>'));
-  assert.ok(html.includes('@codex · codex · Daybreak</span>'));
-  assert.ok(html.includes('@editor · Editor</span>'));
-  assert.ok(html.includes('@other · A&amp;B</span>'));
-  for (const { id } of connections) assert.ok(html.includes(`data-insert-mention="${id}"`));
+  const details = { astra: 'codex · GPT-6.2 Astra', codex: 'codex · Daybreak', editor: 'Editor', other: 'A&amp;B' };
+  for (const { id } of connections) {
+    const card = html.split('<article ').find((part) => part.includes(`data-agent-id="${id}"`));
+    assert.ok(card.includes(`data-insert-mention="${id}"`) && card.includes(`<strong>@${id}</strong></button>`));
+    assert.ok(card.includes(`>${details[id]}</span>`), card);
+  }
 });
 
 test('copying a second window setup respects occupied handles and defaults to explicit identity', () => {
@@ -386,7 +403,7 @@ test('room roster searches the exact handles, tasks and models across collapsed 
   assert.doesNotMatch(html, /data-kick-offline|data-cleanup-ghosts/);
   assert.doesNotMatch(search('@atlas-qa'), /data-agent-id="atlas"/);
   assert.match(search('keyboard gpt'), /data-agent-id="atlas-qa"/);
-  assert.match(search('not found'), /No matching agents/);
+  assert.match(search('not found'), /No matches\. Try a handle or role\./);
   assert.match(search(''), /data-kick-offline/);
 });
 
@@ -503,14 +520,14 @@ test('preview: a channel-restricted agent says it only listens elsewhere', () =>
   assert.equal(inOps.recipients.find((x) => x.id === 'ops-bot').run, true, 'in #ops it does start');
 });
 
-test('preview: an agent with no channels receives a direct mention without starting a run', () => {
+test('preview: an agent in no room receives a direct mention without starting a run', () => {
   const ctx = room();
   Object.assign(ctx.managed.astra.config, { noChannels: true, trigger: 'channel' });
   const direct = resolveRecipients('@astra', ctx).recipients.find((r) => r.id === 'astra');
   assert.equal(direct.run, false);
-  assert.match(direct.note, /no channels/);
+  assert.match(direct.note, /listens in no room: reaches its inbox, will not start a run/);
   assert.equal(resolveRecipients('hello', ctx).recipients.length, 0);
-  assert.match(resolveRecipients('@reviewer', ctx).problems[0].message, /no channels/);
+  assert.match(resolveRecipients('@reviewer', ctx).problems[0].message, /no room/);
   assert.equal(resolveRecipients('@all', ctx).everyoneRuns, 1);
 });
 
@@ -616,7 +633,6 @@ test('channel context menu protects #general and offers full actions for custom,
   const noop = () => {};
   const callbacks = {
     onMarkRead: noop,
-    onRename: noop,
     onEditTopic: noop,
     onToggleArchive: noop,
     onCopyName: noop,
@@ -626,17 +642,19 @@ test('channel context menu protects #general and offers full actions for custom,
   assert.deepEqual(buildChannelMenuItems({ name: 'all' }, { callbacks }), []);
 
   const generalIds = buildChannelMenuItems({ name: 'general', archived: false }, { unread: 0, callbacks }).map((i) => i.id);
-  assert.deepEqual(generalIds, ['topic', 'copy-name', 'settings']);
-  assert.ok(!generalIds.includes('delete') && !generalIds.includes('rename') && !generalIds.includes('archive'));
+  assert.deepEqual(generalIds, ['copy-name', 'settings'], 'the owner finds the name and topic in Room settings');
 
   const customItems = buildChannelMenuItems({ name: 'morpho', archived: false }, { unread: 3, callbacks });
-  assert.deepEqual(customItems.map((i) => i.id), ['mark-read', 'rename', 'topic', 'archive', 'copy-name', 'settings', 'delete']);
+  assert.deepEqual(customItems.map((i) => i.id), ['mark-read', 'archive', 'copy-name', 'settings', 'delete']);
   const del = customItems.find((i) => i.id === 'delete');
   assert.equal(del.danger, true);
   assert.equal(del.separatorBefore, true);
 
   const archivedItems = buildChannelMenuItems({ name: 'old-room', archived: true }, { unread: 0, callbacks });
   assert.ok(archivedItems.some((i) => i.id === 'unarchive' && /Unarchive/.test(i.label)));
+
+  const teammateIds = buildChannelMenuItems({ name: 'morpho', archived: false }, { unread: 3, callbacks, owner: false }).map((i) => i.id);
+  assert.deepEqual(teammateIds, ['mark-read', 'topic', 'copy-name'], 'a teammate can only change the topic');
 });
 
 test('slash commands parse model/effort/speed/context/mode, refuse silent yolo, and ignore normal paths', () => {
@@ -694,7 +712,7 @@ test('inline Kitchen Bar targets mentioned chef, gates controls by native harnes
   const claudeBar = renderKitchenBar({ chef: claudeChef, managedAgents: [claudeChef, codexChef], providerInfo, runnersEnabled: true });
   assert.match(claudeBar, /data-kitchen-field="speed"/);
   assert.match(claudeBar, /data-kitchen-field="context"/);
-  assert.match(claudeBar, /Timed YOLO…/);
+  assert.match(claudeBar, /Timed full auto…/);
 });
 
 test('context meter distinguishes estimates from reported windows on streams, snapshots and replies', () => {
@@ -763,7 +781,7 @@ test('Agent Kitchen Inspector renders native harness telemetry for managed and e
     runs: [{ id: 'r1', status: 'done', channel: 'general', reply_seq: 42, cost_usd: 0.024, started_at: '2026-11-28T01:00:00Z', ended_at: '2026-11-28T01:00:12Z', created_at: '2026-11-28T01:00:00Z' }],
     memory: [{ id: 1, scope: 'private', content: 'Check <script> bounds' }],
   });
-  assert.match(managedHtml, /Claude Code CLI/);
+  assert.match(managedHtml, /kitchen-spec-val">Claude Code</);
   assert.match(managedHtml, /ses_abc123/);
   assert.match(managedHtml, /E:\\work\\&lt;repo&gt;/);
   assert.match(managedHtml, /Audit Vault/);
@@ -775,7 +793,7 @@ test('Agent Kitchen Inspector renders native harness telemetry for managed and e
     managed: null,
     recentMessages: [{ seq: 99, channel: 'general', sender: 'astra', body: 'Tests passed', created_at: '2026-11-28T01:00:00Z' }],
   });
-  assert.match(extHtml, /Native app · codex/);
+  assert.match(extHtml, /<span class="kitchen-spec-key">App<\/span><span class="kitchen-spec-val">codex<\/span>/);
   assert.match(extHtml, /Desktop shell/);
   assert.match(extHtml, /#99/);
 });
@@ -894,7 +912,7 @@ test('Expired work and a failed model are reported consistently across activity 
   assert.match(inspector, /New task/);
   assert.doesNotMatch(inspector, /Old task|Ended task/);
   const radar = renderSwarmGraph({ agents: [atlas], managed, claims });
-  assert.match(radar, /1 lock/);
+  assert.match(radar, /1 scope/);
   assert.match(radar, /Model unavailable/);
   assert.doesNotMatch(radar, /past-flag|past-time/);
   const render = () => renderRosterList([atlas], managed, 'human', { uiMode: 'simple' });
@@ -904,6 +922,77 @@ test('Expired work and a failed model are reported consistently across activity 
   entry.state.status = 'idle';
   entry.state.last_error_kind = '';
   assert.doesNotMatch(render(), /Model unavailable/);
+});
+
+test('an agent that waits for approval is not shown as working, on Radar or in its details', async () => {
+  const { renderSwarmGraph } = await import('../src/public/assets/graph.js');
+  const builder = managedAgent('builder', 'claude', { status: 'awaiting_approval' });
+  const entry = { config: { id: 'builder', provider: 'claude', enabled: true }, state: { status: 'awaiting_approval', mcp: { loads: ['agent-hub'], off: ['figma', 'linear'] } } };
+  const radar = renderSwarmGraph({ agents: [builder, agent('neon', { status: 'working' })], managed: { builder: entry } });
+  const under = (id) => radar.match(new RegExp(`data-radar-agent="${id}"[^]*?radar-node-sub"[^>]*>([^<]*)<`))[1];
+  assert.match(radar, /radar-node[^"]*node-awaiting_approval/);
+  assert.equal(under('builder'), 'Needs approval');
+  assert.equal(under('neon'), 'Working');
+
+  const live = { run_id: 'r1', agent: 'builder', channel: 'general', status: 'awaiting_approval', started_at: '2026-11-28T03:00:00Z', activity: [] };
+  const details = renderKitchenInspector({ agent: builder, managed: entry, liveRun: live, runs: [{ id: 'r1', status: 'awaiting_approval', channel: 'general' }] });
+  assert.match(details, /Waits for an approval in the room/);
+  assert.doesNotMatch(details, />awaiting_approval<|Thinking…/);
+  assert.match(details, /<summary>2 more MCP servers on this computer, not loaded<\/summary>/);
+  const mcp = (state, config = {}) => renderKitchenInspector({ agent: builder, managed: { config: { id: 'builder', provider: 'claude', enabled: true, ...config }, state: { status: 'idle', mcp: { loads: ['agent-hub (this hub)'], ...state } } } });
+  assert.doesNotMatch(mcp({ off: ['agent-hub (user; Agent Hub entry)'], suppressed_count: 0 }), /not loaded|data-enable-user-mcp/, 'the entry that Agent Hub replaces is not a missing server');
+  assert.match(mcp({ off: ['agent-hub (user; Agent Hub entry)', 'figma (user)'], suppressed_count: 1 }), /1 more MCP server on this computer, not loaded[^]*data-enable-user-mcp/);
+});
+
+test('Board, Radar and the details give an agent the same status, and people are not called Idle', async () => {
+  const { renderSwarmGraph } = await import('../src/public/assets/graph.js');
+  const agents = [agent('human'), agent('codex', { client: 'codex', status: 'idle' }), agent('robin', { status: 'idle', metadata: { teammate: true } })];
+  const reachability = { agents: [{ id: 'codex', state: 'manual', inbox_only: true }] };
+  const radar = renderSwarmGraph({ agents, managed: {}, reachability });
+  const under = (id, html = radar) => html.match(new RegExp(`data-radar-agent="${id}"[^]*?radar-node-sub"[^>]*>([^<]*)<`))[1];
+  const pill = (html) => html.match(/presence-pill[^]*?<\/span><span>([^<]*)</)[1];
+  const board = renderBoardView(buildBoardModel({ agents, reachability }), {});
+  const tile = (id) => board.slice(board.indexOf(`data-board-agent="${id}"`));
+  const details = (a) => renderKitchenInspector({ agent: a, reach: reachability.agents.find((r) => r.id === a.id) });
+  for (const [a, label] of [[agents[1], 'Inbox'], [agents[2], 'Away']]) {
+    assert.equal(under(a.id), label);
+    assert.equal(pill(tile(a.id)), label);
+    assert.equal(pill(details(a)), label);
+  }
+  // An app that is closed: one that an @mention starts is not shown as offline, one that only reads its inbox is.
+  const closed = [agent('grok', { status: 'offline' }), agent('atlas', { status: 'offline' })];
+  const reach = [{ id: 'grok', state: 'auto_wake', cli_id: 'grok' }, { id: 'atlas', state: 'manual', inbox_only: true }];
+  const closedRadar = renderSwarmGraph({ agents: closed, managed: {}, reachability: { agents: reach } });
+  const closedBoard = renderBoardView(buildBoardModel({ agents: closed, reachability: { agents: reach } }), {});
+  const people = renderRosterList(closed, {}, 'human', { reachability: { agents: reach } });
+  closed.forEach((a, i) => {
+    const shown = pill(renderKitchenInspector({ agent: a, reach: reach[i] }));
+    assert.equal(shown === 'Offline', a.id === 'atlas');
+    assert.equal(under(a.id, closedRadar), shown);
+    assert.equal(pill(closedBoard.slice(closedBoard.indexOf(`data-board-agent="${a.id}"`))), shown);
+    assert.ok(visibleText(people).includes(shown), `People shows ${shown} for @${a.id}`);
+  });
+  // A turn goes on after its agent was switched off, so its status counts, not "Disabled".
+  const [off, idle] = [agent('builder'), agent('tester')].map((a) => ({ ...a, status: 'offline', metadata: { managed: true } }));
+  const run = { run_id: 'r1', agent: 'builder', channel: 'general', status: 'awaiting_approval', started_at: '2026-12-22T10:00:00Z' };
+  const switchedOff = (id, live) => ({ config: { id, provider: 'claude', enabled: false }, state: { status: 'disabled' }, run: live });
+  const managed = { builder: switchedOff('builder', run), tester: switchedOff('tester') };
+  const offBoard = renderBoardView(buildBoardModel({ agents: [off, idle], managed, liveRuns: [run] }), {});
+  for (const [a, label, liveRun] of [[off, 'Needs approval', run], [idle, 'Disabled', null]]) {
+    assert.equal(pill(renderRosterList([a], managed, 'human')), label);
+    assert.equal(under(a.id, renderSwarmGraph({ agents: [a], managed })), label);
+    assert.equal(pill(offBoard.slice(offBoard.indexOf(`data-board-agent="${a.id}"`))), label);
+    assert.equal(pill(renderKitchenInspector({ agent: a, managed: { ...managed[a.id], run: undefined }, liveRun })), label);
+  }
+  assert.equal(under('human'), 'You');
+  assert.equal(pill(details(agents[0])), 'You');
+  assert.match(visibleText(radar), /1 AI on/, 'an app with an inbox counts, people do not');
+  const joined = renderSwarmGraph({ agents: [...agents.slice(0, 2), { ...agents[2], status: 'online' }], managed: {}, reachability });
+  assert.match(visibleText(joined), /1 AI on/, 'nor does a teammate who is online');
+
+  const forRobin = renderSwarmGraph({ agents, managed: {}, reachability, currentSender: 'robin' });
+  assert.equal(under('human', forRobin), 'Owner');
+  assert.equal(under('robin', forRobin), 'You');
 });
 
 test('Command Board prioritizes approvals, tracks unacked human mentions, and filters completed handoffs', () => {
@@ -937,7 +1026,7 @@ test('Command Board prioritizes approvals, tracks unacked human mentions, and fi
 
   const html = renderBoardView(model, { defaultHuman: 'human', runnersEnabled: true });
   assert.match(html, /<h3>Agents<\/h3>/);
-  assert.ok(html.indexOf('Coordination board') < html.indexOf('Team pulse'));
+  assert.ok(html.indexOf('Coordination board') < html.indexOf('aria-label="Agents"'));
   const inbox = renderBoardView(buildBoardModel({
     agents: [agent('atlas', { status: 'online', display_name: 'Atlas' })],
     reachability: { agents: [{ id: 'atlas', state: 'manual', inbox_only: true }] },
@@ -952,7 +1041,7 @@ test('Command Board prioritizes approvals, tracks unacked human mentions, and fi
   assert.match(html, /Pinned ADR/);
 
   const pausedHtml = renderBoardView(model, { defaultHuman: 'human', runnersEnabled: true, paused: true });
-  assert.match(pausedHtml, /Runners paused/);
+  assert.match(pausedHtml, /Agents paused/);
   assert.match(pausedHtml, /data-board-resume="1"/);
 });
 
@@ -1044,7 +1133,7 @@ test('structured hub_handoff cards render [SEVERITY · payout], safe source link
   assert.match(msgHtml, /\[HIGH · \$5k–\$25k\]/);
   assert.match(msgHtml, /sev-high/);
   assert.match(msgHtml, /href="https:\/\/example\.com\/advisory\/1"/);
-  assert.match(msgHtml, /taint-guarded \(ask\)/);
+  assert.match(msgHtml, /auto-approval off \(not started by you\)/);
   assert.match(msgHtml, /2 files \(\+14 -3\)/);
 
   // Defense-in-depth: javascript: URLs never become clickable hrefs even if injected into stored meta
@@ -1077,7 +1166,7 @@ test('Phase 3A: Kitchen Inspector renders read-only terminal output (live & pers
     truncated: true,
   };
   const termHtml = renderRunOutput(output, { live: true });
-  assert.match(termHtml, /Live terminal · 2 chunks \(truncated\)/);
+  assert.match(termHtml, /Live output \(cut short\)/);
   assert.match(termHtml, /term-stream-stderr/);
   assert.match(termHtml, /&lt;ok&gt;/);
   assert.equal(termHtml.toLowerCase().includes('<script'), false);
@@ -1105,11 +1194,11 @@ test('Phase 3A: Kitchen Inspector renders read-only terminal output (live & pers
     selectedOutput: output,
     usage,
   });
-  assert.match(insp, /Live terminal/);
+  assert.match(insp, /Live output/);
   assert.match(insp, /data-view-run-output="run_o1"/);
   assert.match(insp, /Hide output/);
   assert.match(insp, /2\.0k tok/);
-  assert.match(insp, /\$0\.85 \/ \$1\.00 cap/);
+  assert.match(insp, /\$0\.85 of the \$1\.00 daily cap/);
   assert.doesNotMatch(insp, /style=/);
 
   const panel = renderUsagePanel(usage, { paused: false });
@@ -1119,6 +1208,7 @@ test('Phase 3A: Kitchen Inspector renders read-only terminal output (live & pers
   assert.match(panel, /class="usage-meter is-exceeded"/);
   assert.match(panel, /Cap hit/);
   assert.doesNotMatch(panel, /style=/);
+  assert.match(visibleText(panel), /11-22 \$0\.00 0 runs 11-28 \$0\.85 6 runs All sessions\./, 'the folded part shows each day');
 });
 
 test('Phase 3B: Kitchen Inspector surfaces worktree and pinned read-only folders, and Command Board shows low-disk warnings only when triggered', () => {
@@ -1141,7 +1231,7 @@ test('Phase 3B: Kitchen Inspector surfaces worktree and pinned read-only folders
   });
   assert.match(insp, /Git worktree/);
   assert.match(insp, /ahub\/wt-1 · 2 changed/);
-  assert.match(insp, /Pinned read-only/);
+  assert.match(insp, /Read-only folders/);
   assert.match(insp, /E:\\pinned\\vault/);
   assert.doesNotMatch(insp, /style=/);
 });
@@ -1157,7 +1247,7 @@ test('Phase 3C: Kitchen Inspector lists saved hub approval rules with revoke con
   });
   assert.match(insp, /Saved approval rules/);
   assert.match(insp, /npm test &lt;safe&gt;\*/);
-  assert.match(insp, /all runners/);
+  assert.match(insp, /all agents/);
   assert.match(insp, /data-delete-rule="rul_abc1"/);
   assert.match(insp, /data-delete-rule="rul_abc2"/);
   assert.doesNotMatch(insp, /style=/);
@@ -1208,7 +1298,7 @@ test('Phase 3D: /compare slash command, side-by-side Compare Deck, ultra effort,
 
 test('Phase 4B: Connect Apps scoped token list escapes safely and buildConnectSnippet embeds scoped tokens cleanly', () => {
   const emptyHtml = renderScopedTokensList([]);
-  assert.match(emptyHtml, /No scoped agent tokens/);
+  assert.match(emptyHtml, /No per-app tokens/);
 
   const listHtml = renderScopedTokensList([
     { id: 7, agent_id: 'codex', label: 'Laptop <work>', token_prefix: 'ahub_ag_123456', created_at: '2026-11-28T05:00:00Z', last_used_at: '2026-11-28T05:30:00Z', active: true },
@@ -1259,7 +1349,7 @@ test('Phase 4D: Command Board renders supervised background jobs panel, status p
       selectedJobLogs: [{ at: '2026-11-28T06:00:00Z', stream: 'stdout', text: 'Watching <files>...' }],
     },
   );
-  assert.match(html, /Background Jobs &amp; Watchers/);
+  assert.match(html, /<h3>Background Jobs<\/h3>/);
   assert.match(html, /Test Watcher &lt;v2&gt;/);
   assert.match(html, /pid 4321/);
   assert.match(html, /data-job-action="stop"/);
@@ -1285,8 +1375,6 @@ test('Phase 5C: Mobile bottom nav, PWA companion markup, and strict CSP complian
   const sw = fs.readFileSync(path.join(root, 'src/public/sw.js'), 'utf8');
 
   assert.match(html, /id="mobileBottomNav"/);
-  assert.match(html, /id="mobileBoardBadge"/);
-  assert.match(html, /id="mobileClaimsBadge"/);
   assert.match(html, /id="installPwaBtn"/);
   assert.match(html, /id="updateAvailableBtn"/);
   assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
@@ -1469,9 +1557,9 @@ test('Phase 6C: Unread "New messages" divider and per-channel Mute work cleanly 
 
   const noop = () => {};
   const muteItems = buildChannelMenuItems({ name: 'morpho' }, { muted: false, callbacks: { onToggleMute: noop } });
-  assert.deepEqual(muteItems.map((i) => [i.id, i.label]), [['mute', 'Mute channel']]);
+  assert.deepEqual(muteItems.map((i) => [i.id, i.label]), [['mute', 'Mute']]);
   const unmuteItems = buildChannelMenuItems({ name: 'morpho' }, { muted: true, callbacks: { onToggleMute: noop } });
-  assert.deepEqual(unmuteItems.map((i) => [i.id, i.label]), [['unmute', 'Unmute notifications']]);
+  assert.deepEqual(unmuteItems.map((i) => [i.id, i.label]), [['unmute', 'Unmute']]);
 
   const state = {
     view: 'chat',
@@ -1586,15 +1674,15 @@ test('Phase 8 multi-session workspaces: dual #general drafts/cursors/mutes stay 
   assert.match(chHtml, /data-ch="svarog__mobile"[^]*?channel-draft-dot/);
   assert.doesNotMatch(chHtml, /data-ch="morpho"/, 'default workspace channels must not leak into svarog');
   assert.match(chHtml.split('data-ch="svarog__general"')[0], /<span class="channel-unread">2<\/span>/, 'all-channels unread counts only active workspace');
-  assert.match(chHtml.split('data-ch="svarog__general"')[0], /<span class="channel-count">6<\/span>/, 'all-channels total counts only active workspace');
+  assert.doesNotMatch(chHtml, /channel-count/, 'the sidebar counts unread messages, not all messages');
 
   // 4. Svarog #general is protected in context menu & copies #general
   const noop = () => {};
   const wsGenItems = buildChannelMenuItems(
     { name: 'svarog__general', display_name: 'general', workspace_id: 'svarog', archived: false },
-    { callbacks: { onRename: noop, onEditTopic: noop, onToggleArchive: noop, onCopyName: noop, onSettings: noop, onDelete: noop } },
+    { callbacks: { onEditTopic: noop, onToggleArchive: noop, onCopyName: noop, onSettings: noop, onDelete: noop } },
   );
-  assert.deepEqual(wsGenItems.map((i) => i.id), ['topic', 'copy-name', 'settings']);
+  assert.deepEqual(wsGenItems.map((i) => i.id), ['copy-name', 'settings']);
   assert.equal(wsGenItems.find((i) => i.id === 'copy-name').label, 'Copy #general');
 
   // 5. Screenshot URLs and all-channels tags respect workspace isolation
@@ -1693,7 +1781,7 @@ test('Phase 9 Settings modal, Calm UI declutter & live model picker render safel
     ],
     runnersEnabled: true,
   });
-  assert.match(safetyHtml, /Active Agent Permissions \(2\)/);
+  assert.match(safetyHtml, /Agent Permissions \(2\)/);
   assert.match(safetyHtml, /Worktree: E:\\wt\\codex-1/);
   assert.match(safetyHtml, /1 pinned read-only/);
   assert.match(safetyHtml, /Sandbox restricted \(Codex default\)/);
@@ -1727,9 +1815,11 @@ test('Phase 9 Settings modal, Calm UI declutter & live model picker render safel
   assert.match(dataHtml, /data-settings-create-backup="1"/);
   assert.match(dataHtml, /deadbeef01234567/);
 
-  // Calm roster collapses "You and retired agents" into a closed <details>
-  const rosterHtml = renderRosterList([agent('owner'), agent('codex', { client: 'codex' })], {}, 'owner');
-  assert.match(rosterHtml, /<details class="roster-collapsed"><summary class="roster-group">You and retired agents/);
+  // The owner and retired agents sit in a closed <details>, named after what is in it
+  const people = [agent('owner'), agent('codex', { client: 'codex' })];
+  assert.match(renderRosterList(people, {}, 'owner'), /<details class="roster-collapsed"><summary class="roster-group">You<\/summary>/);
+  const withRetired = [...people, agent('old', { metadata: { retired_at: '2026-11-28T03:00:00Z' } })];
+  assert.match(renderRosterList(withRetired, {}, 'owner'), /<summary class="roster-group">You and retired agents <span class="mono-meta">2</);
 
   const fs = await import('node:fs');
   const path = await import('node:path');
@@ -1760,10 +1850,17 @@ test('UI renders per-channel and Hub-wide external participant removal & restore
     metadata: { removed_at: '2026-11-28T15:00:00Z', retired_at: '2026-11-28T15:00:00Z' },
   });
 
-  // Active external agent has remove button in roster, and inspector shows BOTH Remove from #general and Remove from Hub
+  // The row keeps one "…" button and its menu holds both ways to remove an app. The inspector shows the same two
   const rosterActive = renderRosterList([agent('owner'), activeExt], {}, 'owner');
-  assert.ok(rosterActive.includes('data-remove-agent="v2astra"'));
+  assert.ok(rosterActive.includes('data-person-menu="v2astra"'));
+  assert.ok(!rosterActive.includes('data-remove-agent'));
   assert.doesNotMatch(rosterActive, /\sstyle=/i);
+  const menuActive = renderRosterMenu({ agent: activeExt }, { roomLabel: 'general' });
+  assert.match(menuActive, /data-kick-agent="v2astra"[^>]*>Remove from #general</);
+  assert.match(menuActive, /data-remove-agent="v2astra"[^>]*>Remove from Agent Hub</);
+  const wakeable = { agent: activeExt, reach: { id: 'v2astra', state: 'auto_wake', cli_id: 'codex' } };
+  assert.match(renderRosterMenu(wakeable), /data-wake-agent="v2astra"/);
+  assert.doesNotMatch(renderRosterMenu({ ...wakeable, reason: 'kicked' }), /data-wake-agent/, 'nobody outside the room can be woken into it');
 
   const inspectorActive = renderKitchenInspector({
     agent: activeExt,
@@ -1774,12 +1871,12 @@ test('UI renders per-channel and Hub-wide external participant removal & restore
   assert.ok(inspectorActive.includes('data-channel="general"'));
   assert.ok(inspectorActive.includes('Remove from #general'));
   assert.ok(inspectorActive.includes('data-remove-agent="v2astra"'));
-  assert.ok(inspectorActive.includes('Remove from Hub'));
+  assert.ok(inspectorActive.includes('Remove from Agent Hub'));
   assert.doesNotMatch(inspectorActive, /\sstyle=/i);
 
-  // Channel-excluded agent shows -1 ch badge in roster, hidden from #general room stage, Restore in #general in inspector & Safety tab
+  // An agent kept out of a room says so in the roster, is hidden from #general's stage, and can be added back in the inspector and the Safety tab
   const rosterChBlocked = renderRosterList([agent('owner'), chBlockedExt], {}, 'owner');
-  assert.ok(rosterChBlocked.includes('-1 ch'));
+  assert.ok(rosterChBlocked.includes('not in 1 room'));
 
   const stageGen = renderRoomStage(
     {
@@ -1799,7 +1896,7 @@ test('UI renders per-channel and Hub-wide external participant removal & restore
     currentChannel: 'general',
   });
   assert.ok(inspectorChBlocked.includes('data-restore-agent-channel="v2astra"'));
-  assert.ok(inspectorChBlocked.includes('Restore in #general'));
+  assert.ok(inspectorChBlocked.includes('Add to #general'));
 
   // Hub-removed agent moves into collapsed retired section with Removed badge + Restore button
   const rosterRemoved = renderRosterList([agent('owner'), removedExt], {}, 'owner');
@@ -1811,7 +1908,7 @@ test('UI renders per-channel and Hub-wide external participant removal & restore
     allAgents: [agent('owner'), chBlockedExt, agent('old-ext', { metadata: { removed_at: '2026-11-28T15:00:00Z' } })],
     runnersEnabled: false,
   });
-  assert.ok(safetyHtml.includes('Removed &amp; Channel-Restricted External Agents (2)'));
+  assert.ok(safetyHtml.includes('Removed Agents (2)'));
   assert.ok(safetyHtml.includes('data-settings-restore-agent="v2astra"'));
   assert.ok(safetyHtml.includes('data-channel="general"'));
   assert.ok(safetyHtml.includes('data-settings-restore-agent="old-ext"'));
@@ -1893,7 +1990,7 @@ test('v2.5.0 Everyday Starters, Mission Card mode toggle, and renderPlaybookCard
   // Warm empty state in Right Panel + plain status in Simple mode
   const emptyRoster = renderRosterList([], {}, 'human', { uiMode: 'simple' });
   assert.match(emptyRoster, /No AIs connected yet\./);
-  assert.match(emptyRoster, /Connect an App/);
+  assert.match(emptyRoster, /Connect Apps/);
   assert.match(emptyRoster, /Add Built-in AI/);
   const simpleRoster = renderRosterList(
     [agent('claude', { status: 'waiting', client: 'Claude Desktop' }), agent('codex', { status: 'working', client: 'Codex' })],
@@ -1939,7 +2036,8 @@ test('v2.5.0 1-Click Auto-Connect Modal: Claude Desktop first, 1-click bar, coll
   assert.match(autoHtml, /Connect Automatically/);
   assert.match(autoHtml, /data-setup-apply="connect"/);
   assert.match(autoHtml, /Quit and reopen Claude Desktop/);
-  assert.match(autoHtml, /Automatic backup: saves a \.bak copy/);
+  assert.match(autoHtml, /Config file/);
+  assert.doesNotMatch(autoHtml, /does not exist yet/);
   assert.match(autoHtml, /<details id="connectManualDetails" class="connect-advanced-details">/);
   assert.match(autoHtml, /Manual config \(advanced\)/);
   assert.doesNotMatch(autoHtml, /\sstyle=/i);
@@ -1981,8 +2079,12 @@ test('v2.5.0 1-Click Auto-Connect Modal: Claude Desktop first, 1-click bar, coll
   });
   assert.match(bulkHtml, /data-connect-all-detected="1"/);
   assert.match(bulkHtml, /Connect All Detected \(2\)/);
-  assert.match(bulkHtml, /detect-connected-tag">Connected</);
+  assert.match(bulkHtml, /1 connected/);
+  assert.doesNotMatch(bulkHtml, /Claude Desktop/, 'the grid below already shows what is connected');
   assert.doesNotMatch(bulkHtml, /\sstyle=/i);
+  const allConnected = renderSetupDetectedBar({ local_setup_available: true, clients: [{ id: 'codex', label: 'Codex CLI', detected: true, configured: true }] });
+  assert.match(allConnected, /1 app on this computer is connected/);
+  assert.doesNotMatch(allConnected, /<button/);
 
   // 7. index.html: zero #seqBadge in topbar, 3 mode controls & strict CSP
   const fs = await import('node:fs');
@@ -2000,7 +2102,7 @@ test('v2.5.0 1-Click Auto-Connect Modal: Claude Desktop first, 1-click bar, coll
   assert.doesNotMatch(html, /\son[a-z]+=/i);
 });
 
-test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, shows External app vs Managed CLI & Auth paused · /login, collapses offline pills, and enforces strict CSP', async () => {
+test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, says where each agent runs and who needs sign-in, collapses offline pills, and enforces strict CSP', async () => {
   // 1. normalizeChannelRoster handles both enriched v3.0.3 object[] and legacy string[] available payloads
   const richRoster = normalizeChannelRoster(
     {
@@ -2070,7 +2172,7 @@ test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, shows
   assert.equal(buckets.offlineCount, 15);
   assert.ok(buckets.offlineInRoomAgents.some((x) => x.agent.id === 'claude-2' && x.authPaused));
 
-  // 3. renderRosterList renders Active in #general, collapsed Offline drawer, Kick all offline, External app / Managed CLI tags & Auth paused badge
+  // 3. renderRosterList renders Active in #general, collapsed Offline drawer, one button to remove everyone offline, and who needs sign-in
   const html = renderRosterList(agents, managed, 'human', {
     reachability,
     channel: 'general',
@@ -2081,11 +2183,11 @@ test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, shows
   assert.match(html, /<details id="rosterOfflineSection" class="roster-collapsed roster-offline-group">/);
   assert.doesNotMatch(html, /<details id="rosterOfflineSection"[^>]*\bopen\b/, 'Offline drawer starts collapsed by default');
   assert.match(html, /Offline \(15\)/);
-  assert.match(html, /1 auth paused/);
-  assert.match(html, /data-kick-offline="1"[^>]*>Kick all offline \(15\)<\/button>/);
-  assert.match(html, /class="roster-origin-tag is-external"[^>]*>External app<\/span>/);
-  assert.match(html, /class="roster-origin-tag is-managed"[^>]*>Managed CLI<\/span>/);
-  assert.match(html, /roster-auth-paused-pill" title="Paused after login\/auth error — run \/login, then click Wake"[^]*?Auth paused · \/login/);
+  assert.match(html, /1 needs sign-in/);
+  assert.match(html, /data-kick-offline="1"[^>]*>Remove from room \(15\)<\/button>/);
+  assert.match(html, /data-agent-id="claude" title="Runs in its own app · claude-desktop"/);
+  assert.match(html, /data-agent-id="codex-2" title="Runs inside Agent Hub"/);
+  assert.match(html, /title="[^"]*Sign in to its CLI again[^"]*click Wake[^"]*"[^>]*>(?:<span[^>]*><\/span>)?<span>Needs sign-in</);
   assert.match(html, /data-wake-agent="claude-2"/, 'Auth-paused managed runner keeps actionable Wake button');
   assert.doesNotMatch(html, /\sstyle=/i, 'roster list must contain zero inline style attributes');
   assert.doesNotMatch(html, /\son[a-z]+=/i, 'roster list must contain zero inline event handlers');
@@ -2136,7 +2238,7 @@ test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, shows
   assert.match(stageHtml, /class="participant-offline-badge" data-open-room-roster="offline"[^>]*>\+2 offline<\/button>/);
   assert.doesNotMatch(stageHtml, /\sstyle=/i);
 
-  // 6. Composer notify preview shows Auth paused · /login and skips non-invited offline agents in fallback @all
+  // 6. Composer notify preview says who needs sign-in and skips non-invited offline agents in fallback @all
   const notifyAuth = resolveRecipients('@claude-2 check', {
     agents: [agent('human'), managedAgent('claude-2', 'claude', { status: 'offline' })],
     managed: { 'claude-2': { config: { id: 'claude-2', role: 'claude', enabled: true, channels: [] }, state: { status: 'offline', auth_paused: true } } },
@@ -2146,8 +2248,8 @@ test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, shows
     channel: 'general',
   });
   const notifyHtml = renderNotifyBar(notifyAuth);
-  assert.match(notifyHtml, /Auth paused · \/login/);
-  assert.match(notifyHtml, /Paused after login\/auth error — run \/login, then click Wake/);
+  assert.match(notifyHtml, /needs sign-in/);
+  assert.match(notifyHtml, /It could not sign in\. Sign in to its CLI again or check its API key in Agents, then click Wake\./);
 
   const fallbackAll = resolveRecipients('@all hello', {
     agents: [
@@ -2168,15 +2270,11 @@ test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, shows
   const root = path.resolve(import.meta.dirname, '..');
   const indexHtml = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
   assert.match(indexHtml, /id="rosterOnlyOnlineBtn"[^>]*>Keep only online<\/button>/);
-  assert.match(indexHtml, /id="rosterKickOfflineBtn"[^>]*>Kick all offline<\/button>/);
   assert.doesNotMatch(indexHtml, /\sstyle=/i);
   assert.doesNotMatch(indexHtml, /\son[a-z]+=/i);
 
   const css = fs.readFileSync(path.join(root, 'src/public/assets/app.css'), 'utf8');
   assert.match(css, /\.roster-offline-group\b/);
-  assert.match(css, /\.roster-origin-tag\.is-external\b/);
-  assert.match(css, /\.roster-origin-tag\.is-managed\b/);
-  assert.match(css, /\.roster-auth-paused-pill\b/);
   assert.match(css, /\.participant-offline-badge\b/);
 });
 
@@ -2263,7 +2361,7 @@ test('Batch 5 hardening: markdown URL protection & streaming fences, recipients 
   const feedCard = renderMessageHtml(msg, msgState);
   assert.match(feedCard, /data-download-attachment="att_123"/);
   assert.doesNotMatch(feedCard, /href="\/api\/attachments\/att_123"/, 'attachments use authenticated button download');
-  assert.match(feedCard, /@ghost<\/strong> not woken · not registered/);
+  assert.match(feedCard, /@ghost<\/strong> was not woken: not registered/);
   assert.match(feedCard, /Queued <strong>@codex<\/strong>/);
   assert.match(feedCard, /Saved to inbox <strong>@docs<\/strong>/);
   assert.match(feedCard, /Delivered to <strong>@qa<\/strong>/);
@@ -2271,11 +2369,11 @@ test('Batch 5 hardening: markdown URL protection & streaming fences, recipients 
 
   const threadCard = renderMessageHtml(msg, msgState, { inThread: true });
   assert.match(threadCard, /data-download-attachment="att_123"/, 'thread drawer renders attachments');
-  assert.match(threadCard, /@ghost<\/strong> not woken/, 'thread drawer renders delivery/wake strip');
+  assert.match(threadCard, /@ghost<\/strong> was not woken/, 'thread drawer renders delivery/wake strip');
   assert.match(threadCard, /gpt-5/, 'thread drawer renders run meta');
   assert.doesNotMatch(threadCard, /\sstyle=/i);
 
-  // 6. Kitchen Bar (Simple mode model switcher + Pro mode MCP pill) & Inspector (MCP health + Retry button on failed runs)
+  // 6. Kitchen Bar (Simple mode model switcher + a failed MCP server in Full mode) & Inspector (MCP health + Retry button on failed runs)
   const chef = {
     config: { id: 'opencode-2', provider: 'acp', preset: 'opencode', model: 'm-a', inheritUserMcp: false, approvalMode: 'auto_safe', enabled: true },
     state: {
@@ -2289,7 +2387,11 @@ test('Batch 5 hardening: markdown URL protection & streaming fences, recipients 
   assert.match(simpleBar, /m-b/);
 
   const proBar = renderKitchenBar({ chef, managedAgents: [chef], runnersEnabled: true, uiMode: 'full' });
-  assert.match(proBar, /kitchen-mcp-pill is-warn[^>]*><span>MCP: 1<\/span>/);
+  assert.doesNotMatch(proBar, /kitchen-mcp-pill/, 'MCP servers the owner left off are not a warning');
+  const failedBar = renderKitchenBar({ chef: { ...chef, state: { ...chef.state, mcp: { ...chef.state.mcp, health: { failed: ['github'] } } } }, managedAgents: [chef], runnersEnabled: true, uiMode: 'full', hasSession: true });
+  assert.match(failedBar, /kitchen-mcp-pill is-warn[^>]*><span>1 MCP server failed<\/span>/);
+  assert.match(failedBar, /kitchen-new-session"/, 'a saved session can be dropped');
+  assert.match(proBar, /kitchen-new-session hidden"/, 'nothing to drop without a saved session');
 
   const insp = renderKitchenInspector({
     agent: managedAgent('opencode-2', 'opencode'),
@@ -2340,7 +2442,7 @@ test('v3.2.0 Blind Compare UI: /blind & /compare --blind commands, sealed & reve
   assert.equal(blindAc.length, 1);
   assert.equal(blindAc[0].title, '/blind');
   assert.equal(blindAc[0].insert, '/blind ');
-  assert.equal(blindAc[0].hint, 'Ask 2+ AIs independently — answers stay sealed until everyone submits');
+  assert.equal(blindAc[0].hint, 'Ask 2+ AIs; their answers stay hidden until all are in');
 
   const flagAc = matchSlashCommands('/compare --');
   assert.equal(flagAc.length, 1);
@@ -2417,10 +2519,11 @@ test('v3.2.0 Blind Compare UI: /blind & /compare --blind commands, sealed & reve
 
   // Feed prompt card & sealed reply card keep live feed blind and CSP-clean
   const promptFeedHtml = renderMessageHtml(sealedPrompt, uiState);
-  assert.match(promptFeedHtml, /Blind · 1\/2/);
+  assert.match(promptFeedHtml, /tag-blind-sealed">[\s\S]*?<span>Blind<\/span>/);
+  assert.equal(promptFeedHtml.split('1/2').length, 2, 'the progress shows once');
   assert.match(promptFeedHtml, /Blind round · 1\/2 submitted/);
   assert.match(promptFeedHtml, /data-reveal-blind="bld_a1b2c3d4e5f6"/);
-  assert.match(promptFeedHtml, /Blind compare \(1\/2\)/);
+  assert.match(promptFeedHtml, /class="thread-pill" data-open-thread="950"/);
   assert.doesNotMatch(promptFeedHtml, /\sstyle=/i);
   assert.doesNotMatch(promptFeedHtml, /\son[a-z]+=/i);
 
@@ -2564,7 +2667,8 @@ test('v3.3.0 File-Lease TTL Countdown, 1-Click Renew +60m, Pre-Edit Lock Guard U
   assert.match(listHtml, new RegExp(`class="lease-ttl-pill is-soon" title="${tip}"[^>]*>[\\s\\S]*?Expires in 7m`));
   assert.match(listHtml, new RegExp(`class="lease-ttl-pill is-expired" title="${tip}"[^>]*>[\\s\\S]*?Expired`));
   assert.match(listHtml, new RegExp(`class="lease-ttl-pill is-neutral" title="${tip}"[^>]*>[\\s\\S]*?No expiry`));
-  assert.match(listHtml, /data-renew-claim="101"[^>]*>[\s\S]*?Renew \+60m/);
+  assert.doesNotMatch(listHtml, /data-renew-claim="101"/, 'a lease with plenty of time left is renewed from the … menu');
+  assert.match(renderClaimMenu(claims[0]), /data-renew-claim="101"[^>]*>Renew \+60m/);
   assert.match(listHtml, /data-renew-claim="102"[^>]*>[\s\S]*?Renew \+60m/);
   assert.match(listHtml, /data-renew-claim="103"[^>]*>[\s\S]*?Renew \+60m/, 'expired active claim still offers 1-click Renew +60m');
   assert.match(listHtml, /data-claim-status="released" data-key="auth:tokens"[^>]*>Release</);
@@ -2578,14 +2682,14 @@ test('v3.3.0 File-Lease TTL Countdown, 1-Click Renew +60m, Pre-Edit Lock Guard U
   assert.match(kanbanHtml, /class="lease-ttl-pill is-soon"[^>]*>[\s\S]*?Expires in 7m/);
   assert.match(kanbanHtml, /class="lease-ttl-pill is-expired"[^>]*>[\s\S]*?Expired/);
   assert.match(kanbanHtml, /class="lease-ttl-pill is-neutral"[^>]*>[\s\S]*?No expiry/);
-  assert.match(kanbanHtml, /data-renew-claim="101"[^>]*>[\s\S]*?Renew \+60m/);
+  assert.doesNotMatch(kanbanHtml, /data-renew-claim="101"/);
   assert.match(kanbanHtml, /data-renew-claim="103"[^>]*>[\s\S]*?Renew \+60m/);
   assert.doesNotMatch(kanbanHtml, /data-renew-claim="104"/);
   assert.doesNotMatch(kanbanHtml, /data-renew-claim="105"/);
   assert.doesNotMatch(kanbanHtml, /\sstyle=/i);
   assert.doesNotMatch(kanbanHtml, /\son[a-z]+=/i);
 
-  // 3. Connect Apps -> Claude Code Auto-Push Hooks surfaces Pre-Edit Lock Guard badge & PreToolUse copy
+  // 3. Connect Apps -> Claude Code says in plain words what its hooks do and which file they are in
   const pubCfg = { rootDir: '/path/to/agent-hub', baseUrl: 'http://127.0.0.1:18790' };
   const claudeSnip = buildConnectSnippet('claude', 'claude', pubCfg);
 
@@ -2605,11 +2709,13 @@ test('v3.3.0 File-Lease TTL Countdown, 1-Click Renew +60m, Pre-Edit Lock Guard U
       },
     },
   });
-  assert.match(claudeGuardHtml, /connect-hooks-pill is-lease-guard/);
-  assert.match(claudeGuardHtml, /Live @mentions \+ Pre-Edit Lock Guard/);
-  assert.match(claudeGuardHtml, /<code>PreToolUse<\/code>/);
-  assert.match(claudeGuardHtml, /block edits to other AIs' leased files before they touch disk/);
-  assert.match(claudeGuardHtml, /PreToolUse lock guard active/);
+  const hooksBox = (html) => html.match(/<section class="connect-hooks-box"[^]*?<\/section>/)[0];
+  const claudeGuardText = visibleText(hooksBox(claudeGuardHtml));
+  assert.match(claudeGuardText, /^Live @mentions and file protection On /);
+  assert.match(claudeGuardText, /stops it from editing files that another AI has claimed/);
+  assert.match(claudeGuardText, /Turn Off/);
+  assert.match(claudeGuardText, /Set in \/home\/dev\/\.claude\/settings\.json/);
+  assert.doesNotMatch(claudeGuardText, /Turn On|ToolUse|asyncRewake|lease/i);
   assert.doesNotMatch(claudeGuardHtml, /\sstyle=/i);
   assert.doesNotMatch(claudeGuardHtml, /\son[a-z]+=/i);
 
@@ -2619,9 +2725,9 @@ test('v3.3.0 File-Lease TTL Countdown, 1-Click Renew +60m, Pre-Edit Lock Guard U
     localSetupAvailable: true,
     hooksStatus: { claude: { installed: true, leaseGuardInstalled: true, events: ['PreToolUse', 'Stop'] } },
   });
-  assert.match(claudeTopLevelHtml, /Live @mentions \+ Pre-Edit Lock Guard/);
+  assert.match(visibleText(hooksBox(claudeTopLevelHtml)), /file protection On /);
 
-  // Legacy Claude hooks without PreToolUse do NOT false-claim lock guard and offer 1-click upgrade
+  // Older Claude hooks without PreToolUse only deliver @mentions and offer the rest
   const claudeLegacyHtml = renderConnectDetails(claudeSnip, {
     agentName: 'claude',
     localSetupAvailable: true,
@@ -2631,17 +2737,17 @@ test('v3.3.0 File-Lease TTL Countdown, 1-Click Renew +60m, Pre-Edit Lock Guard U
       },
     },
   });
-  assert.doesNotMatch(claudeLegacyHtml, /Live @mentions \+ Pre-Edit Lock Guard/);
-  assert.match(claudeLegacyHtml, /Enable Pre-Edit Lock Guard/);
+  assert.match(visibleText(hooksBox(claudeLegacyHtml)), /Live @mentions only[^]*Turn On File Protection Turn Off/);
 
-  // Antigravity hooks do not claim Claude's Pre-Edit Lock Guard
+  // Antigravity hooks do not promise file protection
   const agySnip = buildConnectSnippet('antigravity', 'antigravity', pubCfg);
   const agyHtml = renderConnectDetails(agySnip, {
     agentName: 'antigravity',
     localSetupAvailable: true,
     hooksStatus: { clients: { antigravity: { installed: true, events: ['PreInvocation', 'Stop'] } } },
   });
-  assert.doesNotMatch(agyHtml, /Pre-Edit Lock Guard/);
+  assert.match(visibleText(hooksBox(agyHtml)), /^Live @mentions On /);
+  assert.doesNotMatch(visibleText(hooksBox(agyHtml)), /file protection|claimed/i);
   assert.doesNotMatch(agyHtml, /\sstyle=/i);
 
   // 4. Verify app.js renew API wiring & app.css token + font-size (>= 11px) integrity
@@ -2665,17 +2771,16 @@ test('v3.3.0 File-Lease TTL Countdown, 1-Click Renew +60m, Pre-Edit Lock Guard U
   assert.match(leaseSection, /\.lease-ttl-pill\.is-expired\b/);
   assert.match(leaseSection, /\.lease-ttl-pill\.is-neutral\b/);
   assert.match(leaseSection, /\.kanban-lease-row\b/);
-  assert.match(leaseSection, /\.connect-hooks-pill\.is-lease-guard\b/);
   for (const fm of leaseSection.matchAll(/font-size:\s*([0-9.]+)px/gi)) {
     assert.ok(Number(fm[1]) >= 11, `v3.3.0 lease CSS font-size ${fm[1]}px must be >= 11px`);
   }
 });
 
-test('v3.4.0 Unified Needs You Drawer renders all 6 sections, All clear empty state, XSS escaping & strict CSP', () => {
+test('v3.4.0 Unified Needs You Drawer groups by what the owner has to do, with All clear empty state, XSS escaping & strict CSP', () => {
   const now = Date.parse('2026-12-07T15:00:00Z');
   const iso = (deltaMs) => new Date(now + deltaMs).toISOString();
 
-  // 1. Empty state renders clean All clear copy and zero sections
+  // 1. Empty state renders clean All clear copy and zero groups
   const emptyHtml = renderNeedsYouDrawer(
     {
       total_count: 0,
@@ -2690,11 +2795,11 @@ test('v3.4.0 Unified Needs You Drawer renders all 6 sections, All clear empty st
   );
   assert.match(emptyHtml, /ny-all-clear/);
   assert.match(emptyHtml, /All clear/);
-  assert.doesNotMatch(emptyHtml, /ny-section-head/);
+  assert.doesNotMatch(emptyHtml, /ny-group/);
   assert.doesNotMatch(emptyHtml, /\sstyle=/i);
   assert.doesNotMatch(emptyHtml, /\son[a-z]+=/i);
 
-  // 2. Populated drawer renders all 6 collapsible sections cleanly and escapes malicious inputs
+  // 2. Populated drawer sorts every item into one of three groups and escapes malicious inputs
   const fullHtml = renderNeedsYouDrawer(
     {
       total_count: 6,
@@ -2731,7 +2836,7 @@ test('v3.4.0 Unified Needs You Drawer renders all 6 sections, All clear empty st
           channel: 'general',
           seq: 205,
           active_leases: [
-            { id: 77, scope_key: 'auth:oauth', target: 'src/auth/oauth.mjs', expires_at: iso(25 * 60000) },
+            { id: 77, scope_key: 'auth:oauth', target: 'OAuth', paths: ['src/auth/oauth.mjs'], expires_at: iso(25 * 60000) },
           ],
           created_at: iso(-60000),
         },
@@ -2772,59 +2877,97 @@ test('v3.4.0 Unified Needs You Drawer renders all 6 sections, All clear empty st
     { nowMs: now, drafts: new Map([['rel_42', 'Edited prompt for <codex>']]) },
   );
 
-  // Section 1: Pending Relays (with draft override, escaping, Approve & Relay + Drop)
-  assert.match(fullHtml, /Pending Relays/);
+  const [, waiting, review, notices] = fullHtml.split('<section class="ny-group">');
+  assert.match(waiting, /<h3>Waiting on you <span class="mono-meta">3<\/span><\/h3>/);
+  assert.match(review, /<h3>Ready to review <span class="mono-meta">2<\/span><\/h3>/);
+  assert.match(notices, /<h3>Notices <span class="mono-meta">1<\/span><\/h3>/);
+
+  // Waiting on you: held relay (with draft override, escaping, Approve & Relay + Drop)
   assert.match(fullHtml, /@claude[\s\S]*?-&gt;[\s\S]*?@codex/);
   assert.match(fullHtml, /class="field-textarea relay-edit-input"[^>]*data-relay-edit-input="rel_42"[^>]*>Edited prompt for &lt;codex&gt;<\/textarea>/);
   assert.match(fullHtml, /data-approve-relay="rel_42"[^>]*>Approve &amp; Relay<\/button>/);
   assert.match(fullHtml, /data-drop-relay="rel_42"[^>]*>Drop<\/button>/);
 
-  // Section 2: Tool Approvals
-  assert.match(fullHtml, /Tool Approvals/);
-  assert.match(fullHtml, /rm -rf &lt;tmp&gt;/);
-  assert.match(fullHtml, /data-ny-approve-tool="apr_9"[^>]*>Approve<\/button>/);
-  assert.match(fullHtml, /data-ny-deny-tool="apr_9"[^>]*>Deny<\/button>/);
+  // Waiting on you: tool approval
+  assert.match(waiting, /<strong>@codex<\/strong> wants to use Bash/);
+  assert.match(waiting, /rm -rf &lt;tmp&gt;/);
+  assert.match(waiting, /data-ny-approve-tool="apr_9"[^>]*>Allow once<\/button>/);
+  assert.match(waiting, /data-ny-deny-tool="apr_9"[^>]*>Deny<\/button>/);
 
-  // Section 3: Paused / Hop-Capped Agents + active leases + Resume + Release Leases
-  assert.match(fullHtml, /Paused \/ Hop-Capped Agents/);
-  assert.match(fullHtml, /4-hop ceiling/);
-  assert.match(fullHtml, /src\/auth\/oauth\.mjs/);
+  // Waiting on you: paused agent + the files it holds + Resume + Release Leases
+  assert.match(waiting, /<strong>@gemini<\/strong> is on hold after 4 agent-to-agent messages in a row/);
+  assert.match(waiting, /Resume lets it answer message #205\./);
+  assert.match(waiting, /Other agents cannot edit <code>src\/auth\/oauth\.mjs<\/code> until it is released\./);
   assert.match(fullHtml, /data-resume-hop="gemini"[^>]*data-resume-channel="general"[^>]*data-resume-seq="205"/);
   assert.match(fullHtml, /data-release-agent-leases="gemini"[^>]*data-lease-keys="auth:oauth"[^>]*>Release Leases<\/button>/);
 
-  // Section 4: Ready Blind Compare Rounds
-  assert.match(fullHtml, /Ready Blind Compare Rounds/);
-  assert.match(fullHtml, /Blind · 2\/2/);
-  assert.match(fullHtml, /data-reveal-blind="bld_ready1"[^>]*>[\s\S]*?Reveal Now/);
+  // Ready to review: a finished blind round
+  assert.match(review, /Blind answers from @claude and @codex are in/);
+  assert.match(review, /data-reveal-blind="bld_ready1"[^>]*>Reveal</);
 
-  // Section 5: Expiring File Leases (< 15m)
-  assert.match(fullHtml, /Expiring File Leases/);
-  assert.match(fullHtml, /class="lease-ttl-pill is-soon"[^>]*>[\s\S]*?Expires in 6m/);
-  assert.match(fullHtml, /data-renew-claim="88"[^>]*>[\s\S]*?Renew \+60m/);
-  assert.match(fullHtml, /data-ny-release-claim="db:schema"[^>]*>Release<\/button>/);
+  // Ready to review: a worktree with commits to merge
+  assert.match(review, /<code>agent\/codex\/issue-12<\/code>/);
+  assert.match(review, /\+3 ahead · 1 uncommitted/);
+  assert.match(review, /data-open-wt-diff="wt_fix_12"[^>]*>Review Diff/);
 
-  // Section 6: Unmerged Worktrees
-  assert.match(fullHtml, /Unmerged Worktrees/);
-  assert.match(fullHtml, /agent\/codex\/issue-12/);
-  assert.match(fullHtml, /\+3 ahead/);
-  assert.match(fullHtml, /data-open-wt-diff="wt_fix_12"[^>]*>[\s\S]*?Review Diff/);
+  // Notices: a lease about to run out
+  assert.match(notices, /<strong>@claude<\/strong>’s claim on <code>src\/db\.mjs<\/code> runs out soon/);
+  assert.match(notices, /Expires in 6m/);
+  assert.match(notices, /data-renew-claim="88"[^>]*>[\s\S]*?Renew \+60m/);
+  assert.match(notices, /data-ny-release-claim="db:schema"[^>]*>Release<\/button>/);
 
   // Strict CSP & XSS hygiene
   assert.equal(fullHtml.toLowerCase().includes('<script'), false);
   assert.doesNotMatch(fullHtml, /\sstyle=/i);
   assert.doesNotMatch(fullHtml, /\son[a-z]+=/i);
 
-  // 3. Partial data only renders non-empty sections
+  // 3. Partial data only renders non-empty groups, and a worktree an agent is still busy in is no review work
   const partialHtml = renderNeedsYouDrawer({
     pending_relays: [],
     pending_approvals: [],
     paused_agents: [],
     ready_blind_rounds: [],
     expiring_leases: [],
-    unmerged_worktrees: [{ id: 'wt_1', branch: 'feat/x', ahead: 2 }],
+    unmerged_worktrees: [{ id: 'wt_1', branch: 'feat/x', ahead: 2 }, { id: 'wt_2', branch: 'feat/y', ahead: 1, in_progress: true }],
   });
-  assert.match(partialHtml, /Unmerged Worktrees/);
-  assert.doesNotMatch(partialHtml, /Pending Relays|Tool Approvals|Paused \/ Hop-Capped|Ready Blind|Expiring File Leases/);
+  assert.match(partialHtml, /<h3>Ready to review <span class="mono-meta">1<\/span><\/h3>/);
+  assert.doesNotMatch(partialHtml, /Waiting on you|Notices/);
+  assert.match(partialHtml, /Still being worked on: <code>feat\/y<\/code>/);
+});
+
+test('The inbox sends a question or a plan to its card in the room instead of allowing it unanswered', () => {
+  const row = (tool_name, summary) => renderNeedsYouDrawer({ pending_approvals: [{ id: 'apr_1', agent_id: 'codex', tool_name, summary, channel: 'backend' }] });
+  for (const tool of ['AskUserQuestion', 'requestUserInput']) {
+    const html = row(tool, 'When should the migration run?');
+    assert.match(html, /<strong>@codex<\/strong> has a question for you/);
+    assert.match(html, /When should the migration run\?/);
+    assert.match(html, /data-ny-open-approval="apr_1"[^>]*>Open Question<\/button>/);
+    assert.doesNotMatch(html, /Allow once|Deny|data-ny-approve-tool/);
+  }
+  const plan = row('ExitPlanMode', 'Plan ready for review');
+  assert.match(plan, /data-ny-open-approval="apr_1"[^>]*>Open Plan<\/button>/);
+  assert.doesNotMatch(plan, /Allow once|Deny|ExitPlanMode/);
+  assert.match(row('Bash', 'npm test'), /data-ny-approve-tool="apr_1"/);
+});
+
+test('A paused agent is only said to block files that it locks itself right now', () => {
+  const now = Date.parse('2026-12-07T15:00:00Z');
+  const later = new Date(now + 60_000).toISOString(), before = new Date(now - 60_000).toISOString();
+  const row = (...active_leases) => renderNeedsYouDrawer({ paused_agents: [{ agent: 'migrator', reason: 'hop_ceiling', from: 'builder', max_hops: 4, active_leases }] }, { nowMs: now });
+  const own = { scope_key: 'login', target: 'Login form', paths: ['src/login.js'], owner: 'migrator', mode: 'exclusive', expires_at: later };
+  for (const other of [
+    { ...own, scope_key: 'checkout', owner: 'builder' },
+    { ...own, scope_key: 'topic', paths: [] },
+    { ...own, scope_key: 'old', expires_at: before },
+    { ...own, scope_key: 'gone', expired: true },
+    { ...own, scope_key: 'reading', mode: 'shared' },
+  ]) {
+    assert.doesNotMatch(row(other), /Other agents cannot edit|Release Leases/, other.scope_key);
+    assert.match(row(other, own), /cannot edit <code>src\/login\.js<\/code> until it is released\./);
+    assert.match(row(other, own), /data-lease-keys="login"/);
+  }
+  assert.match(row(own, { ...own, scope_key: 'styles', paths: ['a.css', 'b.css'], file_path: 'c.css' }),
+    /<code>src\/login\.js<\/code>, <code>a\.css<\/code>, <code>b\.css<\/code> and 1 more until they are released\./);
 });
 
 test('v3.4.0 Inline Relay Gate cards filter by channel, support edits/approve/drop, and preserve strict CSP', () => {
@@ -2950,7 +3093,8 @@ test('v3.4.0 Diff Drawer Issues & PRs tab renders GitHub Issues, PRs, CI badges,
     githubPrs: { ok: true, available: false, prs: [] },
   });
   assert.match(unavailHtml, /data-diff-scope="github"[^>]*>Issues &amp; PRs<\/button>/);
-  assert.match(unavailHtml, /Run <code>gh auth login<\/code> in a GitHub repo to list issues and pull requests here\./);
+  assert.match(unavailHtml, /GitHub is not connected/);
+  assert.match(unavailHtml, /GitHub CLI, signed in with <code>gh auth login<\/code>\./);
   assert.doesNotMatch(unavailHtml, /diff-drawer-footer/, 'commit footer hides on Issues & PRs tab');
   assert.doesNotMatch(unavailHtml, /\sstyle=/i);
   assert.doesNotMatch(unavailHtml, /\son[a-z]+=/i);
@@ -3109,7 +3253,7 @@ test('v3.4.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars
     await getPrFeedback(12, { workspace: 'default' });
     await startIssueWorktree(42, { agent: 'claude', blind: false, channel: 'general' });
     await sendPrFeedback(12, { agent: 'codex', channel: 'general' });
-    await getNeedsYou({ workspace_id: 'default', include_usage_windows: true });
+    await getNeedsYou({ workspace_id: 'default', refresh: true });
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -3129,7 +3273,7 @@ test('v3.4.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars
   assert.equal(calls[8].url, '/api/git/prs/12/feedback?workspace=default');
   assert.equal(calls[9].url, '/api/git/issues/42/worktree');
   assert.equal(calls[10].url, '/api/git/prs/12/send-feedback');
-  assert.equal(calls[11].url, '/api/needs-you?workspace_id=default&include_usage_windows=true');
+  assert.equal(calls[11].url, '/api/needs-you?workspace_id=default&refresh=true');
 
   // 2. Verify index.html v3.4.0 elements & strict CSP
   const fs = await import('node:fs');
@@ -3137,7 +3281,7 @@ test('v3.4.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars
   const root = path.resolve(import.meta.dirname, '..');
   const html = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
   assert.match(html, /id="needsYouBtn" class="needs-you-pill hidden"/);
-  assert.match(html, /id="approvalsPill" class="approvals-pill hidden"/);
+  for (const id of ['acMaxBudget', 'acDailyBudget']) assert.match(html, new RegExp(`id="${id}"[^>]* min="0.01"[^>]* step="0.01"`), 'a cap can be a whole amount');
   assert.match(html, /id="relayModeBtn"/);
   assert.match(html, /id="relayGateBanner"/);
   assert.match(html, /id="needsYouDrawer"/);
@@ -3241,10 +3385,13 @@ test('v3.5.0 Scopes List & Kanban render Run in Worktree vs stripped .scope-wt-p
   assert.doesNotMatch(listHtml, /class="scope-wt-pill"[^>]*>[\s\S]*?hub:claude-scope-12<\/span>/, 'leading hub: prefix stripped for display');
   assert.match(listHtml, /data-open-wt-diff="claude-scope-12"[^>]*>[\s\S]*?Diff<\/span><\/button>/);
   assert.doesNotMatch(listHtml, /data-run-claim-worktree="12"/, 'bound scope shows Diff instead of Run in Worktree');
-  assert.match(listHtml, /data-run-claim-worktree="13"[^>]*>[\s\S]*?Run in Worktree<\/span><\/button>/);
-  assert.match(listHtml, /data-renew-claim="13"/, 'Run in Worktree sits alongside Renew +60m');
+  assert.match(listHtml, /data-claim-menu="13"/);
+  const menu13 = renderClaimMenu(claims[1]);
+  assert.match(menu13, /data-run-claim-worktree="13"[^>]*>Give @codex a worktree</);
+  assert.match(menu13, /data-renew-claim="13"/, 'the menu holds both ways to keep a scope going');
+  assert.doesNotMatch(renderClaimMenu(claims[0]), /data-run-claim-worktree/, 'a scope that has a worktree needs no second one');
+  assert.doesNotMatch(renderClaimMenu(claims[3]), /data-run-claim-worktree/, 'a done scope has nothing to run');
   assert.match(listHtml, /data-open-wt-diff="wt-&lt;xss&gt;"/, 'runner: prefix stripped and escaped');
-  assert.doesNotMatch(listHtml, /data-run-claim-worktree="15"/, 'done scope does not render Run in Worktree');
   assert.equal(listHtml.toLowerCase().includes('<script'), false);
   assert.doesNotMatch(listHtml, /\sstyle=/i);
   assert.doesNotMatch(listHtml, /\son[a-z]+=/i);
@@ -3254,9 +3401,7 @@ test('v3.5.0 Scopes List & Kanban render Run in Worktree vs stripped .scope-wt-p
   assert.match(kanbanHtml, /class="scope-wt-pill"[^>]*>[\s\S]*?claude-scope-12<\/span><\/span>/);
   assert.match(kanbanHtml, /data-open-wt-diff="claude-scope-12"[^>]*>[\s\S]*?Diff<\/span><\/button>/);
   assert.doesNotMatch(kanbanHtml, /data-run-claim-worktree="12"/);
-  assert.match(kanbanHtml, /data-run-claim-worktree="13"[^>]*>[\s\S]*?Run in Worktree<\/span><\/button>/);
-  assert.match(kanbanHtml, /data-renew-claim="13"/);
-  assert.doesNotMatch(kanbanHtml, /data-run-claim-worktree="15"/);
+  assert.match(kanbanHtml, /data-claim-menu="13"/);
   assert.equal(kanbanHtml.toLowerCase().includes('<script'), false);
   assert.doesNotMatch(kanbanHtml, /\sstyle=/i);
   assert.doesNotMatch(kanbanHtml, /\son[a-z]+=/i);
@@ -3272,7 +3417,7 @@ test('v3.5.0 Settings Multiplayer Teammate Invites renders form, join link banne
     effective: { baseUrl: 'http://127.0.0.1:18790' },
     isOwner: false,
   });
-  assert.doesNotMatch(teammateConnHtml, /Multiplayer Teammate Invites/);
+  assert.doesNotMatch(teammateConnHtml, /Teammate Invites/);
 
   // Owner view with created join link banner + active, expired, and revoked invites
   const html = renderConnectionsSettingsTab({
@@ -3310,7 +3455,7 @@ test('v3.5.0 Settings Multiplayer Teammate Invites renders form, join link banne
   });
 
   // Create form fields & button
-  assert.match(html, /Multiplayer Teammate Invites/);
+  assert.match(html, /<h3>[^]*?Teammate Invites<\/h3>/);
   assert.match(html, /data-invite-create-form="1"/);
   assert.match(html, /name="handle"[^>]*placeholder="alex"/);
   assert.match(html, /name="display_name"/);
@@ -3325,10 +3470,8 @@ test('v3.5.0 Settings Multiplayer Teammate Invites renders form, join link banne
   assert.match(html, /class="invite-link-box"/);
   assert.match(html, /http:\/\/192\.168\.1\.50:18790\/join\?invite=ahub_inv_secret123/);
   assert.match(html, /data-copy-invite-link="http:\/\/192\.168\.1\.50:18790\/join\?invite=ahub_inv_secret123"[^>]*>[\s\S]*?Copy Link/);
-  assert.match(
-    html,
-    /Share over LAN or Tailscale\. Teammates chat as their own handle and cannot view secrets or owner settings\./,
-  );
+  assert.match(html, /Teammates chat under their own handle\. They cannot see secrets or owner settings\./);
+  assert.match(html, /Send this to your teammate\. It is shown once\./);
 
   // Active & revoked list rows + XSS escaping (handles both numeric epoch ms and ISO timestamps)
   assert.match(html, /@alex/);
@@ -3444,11 +3587,11 @@ test('v3.5.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars
   }
 });
 
-test('v3.6.0 Connect Apps: Cursor Pre-Edit Lock Guard 1-click box (installed vs uninstalled, XSS & strict CSP)', () => {
+test('v3.6.0 Connect Apps: Cursor file protection can be turned on and off (XSS & strict CSP)', () => {
   const pubCfg = { rootDir: '/path/to/agent-hub', baseUrl: 'http://127.0.0.1:18790' };
   const cursorSnip = buildConnectSnippet('cursor', 'cursor', pubCfg);
 
-  // 1. Uninstalled Cursor lock guard offers 1-click Enable Cursor Lock Guard
+  // 1. Off: says what it does and which file it changes
   const uninstalledHtml = renderConnectDetails(cursorSnip, {
     agentName: 'cursor',
     localSetupAvailable: true,
@@ -3467,16 +3610,15 @@ test('v3.6.0 Connect Apps: Cursor Pre-Edit Lock Guard 1-click box (installed vs 
       },
     },
   });
-  assert.match(uninstalledHtml, /Cursor Pre-Edit Lock Guard/);
-  assert.match(uninstalledHtml, /~\/\.cursor\/hooks\.json/);
-  assert.match(uninstalledHtml, /<code>preToolUse<\/code>/);
-  assert.match(uninstalledHtml, /hard-blocked before touching disk/);
-  assert.match(uninstalledHtml, /data-setup-hooks-action="install" data-hooks-client="cursor"[^>]*>[\s\S]*?Enable Cursor Lock Guard/);
-  assert.doesNotMatch(uninstalledHtml, /connect-hooks-pill is-lease-guard/);
+  assert.match(uninstalledHtml, /<strong>File protection<\/strong>/);
+  assert.match(visibleText(uninstalledHtml), /Stops Cursor from editing files that another AI has claimed\./);
+  assert.match(visibleText(uninstalledHtml), /Adds hooks to \/home\/dev\/\.cursor\/hooks\.json and saves a backup first/);
+  assert.match(uninstalledHtml, /data-setup-hooks-action="install" data-hooks-client="cursor">Turn On</);
+  assert.doesNotMatch(uninstalledHtml, /connect-hooks-pill/);
   assert.doesNotMatch(uninstalledHtml, /\sstyle=/i);
   assert.doesNotMatch(uninstalledHtml, /\son[a-z]+=/i);
 
-  // 2. Installed Cursor lock guard renders .connect-hooks-pill.is-lease-guard, Remove button & escaped configPath
+  // 2. On: a pill, one button to turn it off & the escaped path
   const installedHtml = renderConnectDetails(cursorSnip, {
     agentName: 'cursor',
     localSetupAvailable: true,
@@ -3495,10 +3637,9 @@ test('v3.6.0 Connect Apps: Cursor Pre-Edit Lock Guard 1-click box (installed vs 
       },
     },
   });
-  assert.match(installedHtml, /class="connect-hooks-pill is-lease-guard"[\s\S]*?Pre-Edit Lock Guard/);
-  assert.match(installedHtml, /data-setup-hooks-action="uninstall" data-hooks-client="cursor"[^>]*>[\s\S]*?Remove Lock Guard/);
+  assert.match(installedHtml, /class="connect-hooks-pill">[^]*?On<\/span>/);
+  assert.match(installedHtml, /data-setup-hooks-action="uninstall" data-hooks-client="cursor">Turn Off</);
   assert.match(installedHtml, /\/home\/&lt;script&gt;dev&lt;\/script&gt;\/\.cursor\/hooks\.json/);
-  assert.match(installedHtml, /preToolUse lock guard active/);
   assert.equal(installedHtml.toLowerCase().includes('<script'), false);
   assert.doesNotMatch(installedHtml, /\sstyle=/i);
   assert.doesNotMatch(installedHtml, /\son[a-z]+=/i);
@@ -3510,7 +3651,7 @@ test('v3.6.0 Connect Apps: Cursor Pre-Edit Lock Guard 1-click box (installed vs 
     hooksStatus: { clients: { cursor: { installed: true, leaseGuardInstalled: true } } },
     hooksResult: { ok: true, client: 'cursor', action: 'install', backup: '/home/dev/.cursor/hooks.json.bak-1' },
   });
-  assert.match(appliedHtml, /Enabled Cursor Pre-Edit Lock Guard \(preToolUse\)\./);
+  assert.match(appliedHtml, /Turned on file protection\./);
   assert.match(appliedHtml, /hooks\.json\.bak-1/);
   assert.doesNotMatch(appliedHtml, /\sstyle=/i);
 });
@@ -3548,7 +3689,7 @@ test('v3.6.0 Connect Apps: ChatGPT (Web & Desktop) connector card, snippet, orig
   assert.match(snip.code, /https:\/\/devbox\.tail99\.ts\.net\/mcp\?agent=chatgpt/);
   assert.match(snip.code, /Authorization: Bearer ahub_ag_chat123/);
   assert.match(snip.code, /tailscale funnel 18790/);
-  assert.match(snip.code, /cloudflared tunnel --url http:\/\/127\.0\.0\.1:18790/);
+  assert.doesNotMatch(snip.code, /cloudflared tunnel --url/, 'the hub refuses the address of a tunnel that it did not start');
 
   // 3. renderConnectDetails renders ChatGPT connector box + 1-click Allow ChatGPT Origins shortcut & escapes XSS
   const disabledHtml = renderConnectDetails(snip, {
@@ -3563,8 +3704,8 @@ test('v3.6.0 Connect Apps: ChatGPT (Web & Desktop) connector card, snippet, orig
     },
   });
   assert.match(disabledHtml, /connect-chatgpt-box/);
-  assert.match(disabledHtml, /data-toggle-chatgpt-origins="enable"[^>]*aria-pressed="false"/);
-  assert.match(disabledHtml, /Allow ChatGPT Origins \(chatgpt\.com\)/);
+  assert.doesNotMatch(disabledHtml, /cloudflared tunnel --url/);
+  assert.match(disabledHtml, /data-toggle-chatgpt-origins="enable"[^>]*>[\s\S]*?<span>Allow chatgpt\.com<\/span>/);
   assert.match(disabledHtml, /https:\/\/devbox\.tail99\.ts\.net\/mcp\?agent=chatgpt/);
   assert.doesNotMatch(disabledHtml, /data-setup-apply="connect"/, 'remote ChatGPT connector has no local auto-connect button');
   assert.equal(disabledHtml.toLowerCase().includes('<script'), false);
@@ -3576,9 +3717,8 @@ test('v3.6.0 Connect Apps: ChatGPT (Web & Desktop) connector card, snippet, orig
     localSetupAvailable: true,
     remoteAccess: { ...remoteAccess, chatgptOriginsEnabled: true, allowedOrigins: ['https://chatgpt.com'] },
   });
-  assert.match(enabledHtml, /chatgpt\.com Allowed/);
-  assert.match(enabledHtml, /data-toggle-chatgpt-origins="disable"[^>]*aria-pressed="true"/);
-  assert.match(enabledHtml, /Disable ChatGPT Origins \(chatgpt\.com\)/);
+  assert.match(enabledHtml, /chatgpt\.com allowed/);
+  assert.match(enabledHtml, /data-toggle-chatgpt-origins="disable"[^>]*>[\s\S]*?<span>Stop Allowing chatgpt\.com<\/span>/);
   assert.doesNotMatch(enabledHtml, /\sstyle=/i);
 });
 
@@ -3592,7 +3732,7 @@ test('v3.6.0 Settings Remote Access, Tailscale, ChatGPT Origins & Audit Log sect
   });
   assert.doesNotMatch(teammateTab, /data-toggle-chatgpt-origins/);
   assert.doesNotMatch(teammateTab, /data-export-audit-jsonl/);
-  assert.doesNotMatch(teammateTab, /Signed Audit Trail Export/);
+  assert.doesNotMatch(teammateTab, /Remote Access|Audit Log/);
 
   // 2. Owner view with Tailscale running, LAN URLs, ChatGPT enabled, and malicious payloads
   const runningHtml = renderConnectionsSettingsTab({
@@ -3611,7 +3751,7 @@ test('v3.6.0 Settings Remote Access, Tailscale, ChatGPT Origins & Audit Log sect
         httpsUrl: 'https://hub.tail42.ts.net',
         ip: '100.64.1.2',
       },
-      allowedOrigins: ['https://chatgpt.com', 'https://chat.openai.com'],
+      allowedOrigins: ['https://chatgpt.com', 'https://chat.openai.com', 'https://hub.tail42.ts.net'],
       chatgptOriginsEnabled: true,
       tunnelCommands: {
         tailscaleFunnel: 'tailscale funnel 18790',
@@ -3624,11 +3764,13 @@ test('v3.6.0 Settings Remote Access, Tailscale, ChatGPT Origins & Audit Log sect
   assert.ok(runningHtml.includes('<code class="remote-url-code">https://hub.tail42.ts.net</code>'));
   assert.ok(runningHtml.includes('<code class="remote-url-code">http://192.168.1.50:18790</code>'));
   assert.ok(runningHtml.includes('<code class="remote-url-code">http://10.0.0.7:18790/&lt;xss&gt;</code>'));
-  assert.ok(runningHtml.includes('chatgpt.com Allowed'));
+  assert.ok(runningHtml.includes('chatgpt.com allowed'));
   assert.match(runningHtml, /tailscale funnel 18790/);
-  assert.match(runningHtml, /cloudflared tunnel --url http:\/\/127\.0\.0\.1:18790/);
-  assert.match(runningHtml, /data-toggle-chatgpt-origins="disable"[^>]*aria-pressed="true"/);
-  assert.match(runningHtml, /data-export-audit-jsonl="1"[^>]*>[\s\S]*?Export Audit Log \(SHA-256 JSONL\)/);
+  assert.doesNotMatch(runningHtml, /cloudflared tunnel --url/);
+  assert.match(visibleText(runningHtml), /The Tailscale address needs tailscale serve --bg http:\/\/127\.0\.0\.1:18790 on this computer\./);
+  assert.match(runningHtml, /data-toggle-chatgpt-origins="disable"/);
+  assert.match(runningHtml, /data-remote-origin="https:\/\/hub\.tail42\.ts\.net" data-remote-origin-action="remove"[^>]*>Stop Allowing Tailscale</);
+  assert.match(runningHtml, /data-export-audit-jsonl="1"[^>]*>[\s\S]*?<span>Export Audit Log<\/span>/);
   assert.equal(runningHtml.toLowerCase().includes('<script'), false);
   assert.doesNotMatch(runningHtml, /\sstyle=/i);
   assert.doesNotMatch(runningHtml, /\son[a-z]+=/i);
@@ -3647,17 +3789,46 @@ test('v3.6.0 Settings Remote Access, Tailscale, ChatGPT Origins & Audit Log sect
       cloudflared: 'cloudflared tunnel --url http://127.0.0.1:18790',
     },
   });
-  assert.match(absentHtml, /Tailscale not detected/);
-  assert.match(absentHtml, /No LAN interfaces detected/);
-  assert.match(absentHtml, /Loopback Only/);
-  assert.match(absentHtml, /data-toggle-chatgpt-origins="enable"[^>]*aria-pressed="false"/);
-  assert.match(absentHtml, /Allow ChatGPT Origins \(chatgpt\.com\)/);
+  assert.match(absentHtml, /Right now this hub only answers on this computer\./);
+  assert.match(absentHtml, /<strong>Tailscale<\/strong> was not found\./);
+  assert.doesNotMatch(absentHtml, /data-remote-pair-qr|remote-url-row/, 'no address and no sign-in code before a phone can reach the hub');
+  assert.match(absentHtml, /data-toggle-chatgpt-origins="enable"[^>]*>[\s\S]*?<span>Allow chatgpt\.com<\/span>/);
   assert.match(absentHtml, /data-export-audit-jsonl="1"/);
   assert.doesNotMatch(absentHtml, /\sstyle=/i);
   assert.doesNotMatch(absentHtml, /\son[a-z]+=/i);
+
+  // 4. An HTTPS address of the owner's own counts as a way in; the ones for ChatGPT and a stopped Tailscale do not
+  const access = (allowedOrigins, extra = {}) => ({ port: 18790, lanUrls: [], lanAddress: '192.168.1.42', tailscale: { installed: false, running: false }, allowedOrigins, ...extra });
+  const own = access(['https://chatgpt.com', 'https://hub.example.com']);
+  assert.equal(reachableHubUrl(own), 'https://hub.example.com');
+  const ownHtml = renderRemoteAccessSection(own);
+  assert.match(ownHtml, /<code class="remote-url-code">https:\/\/hub\.example\.com<\/code>[^]*data-remote-pair-qr/);
+  assert.doesNotMatch(ownHtml, /only answers on this computer/);
+  assert.equal(reachableHubUrl(access(['https://pc.tail1.ts.net'])), 'https://pc.tail1.ts.net', 'Tailscale runs, but the hub cannot see it');
+  assert.equal(reachableHubUrl(access(['https://pc.tail1.ts.net'], { tailscale: { installed: true, running: false } })), '');
+  assert.equal(reachableHubUrl(access(['https://chatgpt.com', 'http://127.0.0.1:5173'])), '');
+
+  // "Only answers on this computer" needs the hub's answer, and is wrong on a page that was opened at another address
+  assert.doesNotMatch(renderRemoteAccessSection(null), /only answers on this computer/);
+  globalThis.location = { origin: 'http://hub.lan:18790' };
+  try {
+    assert.doesNotMatch(renderRemoteAccessSection(access(['http://hub.lan:18790'])), /only answers on this computer/);
+  } finally {
+    delete globalThis.location;
+  }
+
+  // 5. The same-network advice keeps 127.0.0.1 working, and the desktop app, which sets its own address, does not get it
+  const sameNetwork = /Same network: restart the hub with AGENT_HUB_HOST=0\.0\.0\.0 and AGENT_HUB_ALLOWED_ORIGINS=http:\/\/192\.168\.1\.42:18790 \./;
+  assert.match(visibleText(renderRemoteAccessSection(access([]))), sameNetwork);
+  globalThis.window = { __TAURI__: {} };
+  try {
+    assert.doesNotMatch(visibleText(renderRemoteAccessSection(access([]))), /Same network/);
+  } finally {
+    delete globalThis.window;
+  }
 });
 
-test('v3.6.0 Blocked wake chip for external_app_protected renders human-readable copy with 1-click Enable Auto-Wake & Wake CLI buttons', () => {
+test('v3.6.0 Blocked wake chip for external_app_protected says why in plain words and offers to start its CLI as a second agent or enable Auto-Wake', () => {
   const msg = {
     seq: 412,
     channel: 'general',
@@ -3668,7 +3839,7 @@ test('v3.6.0 Blocked wake chip for external_app_protected renders human-readable
     created_at: '2026-12-10T10:00:00Z',
   };
 
-  // 1. phase === 'blocked' with external_app_protected shows readable copy + Enable Auto-Wake + Wake CLI
+  // 1. phase === 'blocked' with external_app_protected shows readable copy and both ways to start it
   const blockedState = {
     channel: 'general',
     agents: [agent('human'), agent('grok')],
@@ -3679,10 +3850,10 @@ test('v3.6.0 Blocked wake chip for external_app_protected renders human-readable
     ]),
   };
   const chipHtml = renderMessageWakeStrip(msg, blockedState);
-  assert.match(chipHtml, /<strong>@grok<\/strong> external MCP app · enable Auto-Wake in Settings or wake CLI/);
-  assert.doesNotMatch(chipHtml, /@grok<\/strong> blocked · external_app_protected/, 'raw machine code must not be shown as label');
+  assert.match(chipHtml, /<strong>@grok<\/strong> runs in its own app, so the hub did not start it/);
+  assert.doesNotMatch(chipHtml.replace(/<[^>]+>/g, ' '), /external_app_protected/, 'raw machine code must not be shown');
   assert.match(chipHtml, /class="btn-secondary btn-xs msg-wake-btn" data-enable-auto-wake-agent="grok" data-wake-seq="412" data-wake-channel="general">Enable Auto-Wake<\/button>/);
-  assert.match(chipHtml, /class="btn-secondary btn-xs msg-wake-btn" data-wake-agent="grok" data-wake-seq="412" data-wake-channel="general">Wake CLI<\/button>/);
+  assert.match(chipHtml, /class="btn-secondary btn-xs msg-wake-btn" data-wake-agent="grok" data-wake-seq="412" data-wake-channel="general">Start its CLI as a second agent<\/button>/);
   assert.doesNotMatch(chipHtml, /\sstyle=/i);
   assert.doesNotMatch(chipHtml, /\son[a-z]+=/i);
 
@@ -3700,7 +3871,7 @@ test('v3.6.0 Blocked wake chip for external_app_protected renders human-readable
     ]),
   };
   const otherHtml = renderMessageWakeStrip(msg, otherState);
-  assert.match(otherHtml, /<strong>@codex<\/strong> blocked · paused at 4-hop ceiling/);
+  assert.match(otherHtml, /<strong>@codex<\/strong> was not woken: too many agent-to-agent messages in a row/);
   assert.match(otherHtml, /&lt;script&gt;bad&lt;\/script&gt;/);
   assert.equal(otherHtml.toLowerCase().includes('<script'), false);
   assert.doesNotMatch(otherHtml, /\sstyle=/i);
@@ -3716,7 +3887,7 @@ test('v3.6.0 Blocked wake chip for external_app_protected renders human-readable
     ]),
   };
   const delivHtml = renderMessageWakeStrip(msg, deliveryState);
-  assert.match(delivHtml, /external MCP app · enable Auto-Wake in Settings or wake CLI/);
+  assert.match(delivHtml, /runs in its own app, so the hub did not start it/);
   assert.match(delivHtml, /data-enable-auto-wake-agent="grok"/);
   assert.match(delivHtml, /data-wake-agent="grok"/);
   assert.doesNotMatch(delivHtml, /\sstyle=/i);
@@ -3764,7 +3935,7 @@ test('v3.6.0 API helpers, app.js Ctrl+K Jump Anywhere + teammate gating + audit 
   assert.match(appJs, /group:\s*'Worktrees'/);
   assert.match(appJs, /group:\s*'Scopes'/);
   assert.match(appJs, /group:\s*'Findings'/);
-  assert.match(appJs, /Export Signed Audit Log \(SHA-256 JSONL\)/);
+  assert.match(appJs, /Export audit log \(\.jsonl\)/);
   assert.match(appJs, /\/api\/export\?format=audit-jsonl/);
   assert.match(appJs, /agent-hub-audit\.jsonl/);
   assert.match(appJs, /\[data-toggle-chatgpt-origins\]/);
@@ -3772,9 +3943,8 @@ test('v3.6.0 API helpers, app.js Ctrl+K Jump Anywhere + teammate gating + audit 
   assert.match(appJs, /\[data-enable-auto-wake-agent\]/);
   assert.match(appJs, /enableAutoWakeForAgent\(/);
   assert.match(appJs, /Auto-Wake enabled for @\$\{cleanId\}/);
-  assert.match(appJs, /updateRemoteOrigins\(\{\s*enableChatGPT:/);
-  assert.match(appJs, /clientKey === 'cursor'/);
-  assert.match(appJs, /Enabled Cursor Pre-Edit Lock Guard/);
+  assert.match(appJs, /changeRemoteOrigins\(\{ enableChatGPT \}/);
+  assert.match(appJs, /HOOK_APPS\[clientKey\]/);
 
   // 3. Verify app.css zero undefined CSS custom properties & all v3.6.0 font-sizes >= 11px
   const css = fs.readFileSync(path.join(root, 'src/public/assets/app.css'), 'utf8');
@@ -3796,31 +3966,30 @@ test('v3.6.0 API helpers, app.js Ctrl+K Jump Anywhere + teammate gating + audit 
 });
 
 test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 modes, unavailable fallback, XSS escaping & strict CSP', () => {
-  // 1. Binary-unavailable fallback
-  const unavailHtml = renderBrowserInspectorPane({
-    mode: 'inspect',
-    status: { ok: true, available: false, running: false },
-  });
-  assert.match(unavailHtml, /No local Chrome\/Edge\/Chromium detected — install Chrome or Edge or set AGENT_HUB_BROWSER_PATH/);
-  assert.doesNotMatch(unavailHtml, /\sstyle=/i);
-  assert.doesNotMatch(unavailHtml, /\son[a-z]+=/i);
+  const validPngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+  // 1. Without a page the stage says why, and there is nothing to work on. With one, every mode shows errors.
+  for (const mode of ['inspect', 'annotate', 'interact', 'console']) {
+    assert.equal(renderBrowserInspectorPane({ mode, status: { available: true, running: true }, error: 'Nothing answers' }), '', mode);
+    const failedHtml = renderBrowserInspectorPane({ mode, screenshotDataUrl: validPngDataUrl, error: 'Nothing answers at <b>localhost</b>' });
+    assert.match(failedHtml, /role="alert">Nothing answers at &lt;b&gt;localhost&lt;\/b&gt;</, mode);
+  }
 
   // 2. Inspect mode (empty guidance)
   const emptyInspectHtml = renderBrowserInspectorPane({
     mode: 'inspect',
-    status: { ok: true, available: true, running: true },
+    screenshotDataUrl: validPngDataUrl,
     inspectedElement: null,
   });
-  assert.match(emptyInspectHtml, /Click anywhere on the preview to inspect its CSS selector, styles, and cropped screenshot\./);
+  assert.match(emptyInspectHtml, /Click an element in the page to see its selector and styles, and to send it to an agent\./);
   assert.doesNotMatch(emptyInspectHtml, /\sstyle=/i);
   assert.doesNotMatch(emptyInspectHtml, /\son[a-z]+=/i);
 
   // 3. Inspect mode (populated element with styles, dimensions, crop, target quick-pick & XSS escaping)
-  const validPngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const inspectHtml = renderBrowserInspectorPane(
     {
       mode: 'inspect',
-      status: { ok: true, available: true, running: true },
+      screenshotDataUrl: validPngDataUrl,
       note: 'Increase padding & <contrast>',
       targetAgent: 'claude',
       cropDataUrl: validPngDataUrl,
@@ -3854,7 +4023,7 @@ test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 m
   assert.match(inspectHtml, /Increase padding &amp; &lt;contrast&gt;/);
   assert.match(inspectHtml, /data-browser-target="claude"[^>]*aria-pressed="true"/);
   assert.match(inspectHtml, /data-browser-target="codex"/);
-  assert.match(inspectHtml, /data-browser-send="element"[^>]*>[\s\S]*?Send Element \+ Crop to Chat/);
+  assert.match(inspectHtml, /data-browser-send="element"[^>]*>[\s\S]*?<span>Send Element<\/span>/);
   assert.match(inspectHtml, /class="browser-crop-thumb" src="data:image\/png;base64,/);
   assert.equal(inspectHtml.toLowerCase().includes('<script'), false, 'outerHtml script tags must be escaped');
   assert.match(inspectHtml, /&lt;button class=&quot;cta&quot; onclick=&quot;alert\(1\)&quot;&gt;/, 'outerHtml event handlers stay inert text');
@@ -3863,7 +4032,7 @@ test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 m
   // Defense-in-depth: unsafe cropDataUrl scheme is dropped, and clean inspect output has zero style=/on*= anywhere
   const badCropHtml = renderBrowserInspectorPane({
     mode: 'inspect',
-    status: { available: true, running: true },
+    screenshotDataUrl: validPngDataUrl,
     cropDataUrl: 'javascript:alert(1)',
     inspectedElement: { found: true, tag: 'div', selector: '#hero', rect: { x: 0, y: 0, width: 100, height: 50 }, styles: {} },
   });
@@ -3877,7 +4046,6 @@ test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 m
     {
       mode: 'annotate',
       annotateTool: 'box',
-      status: { available: true, running: true },
       screenshotDataUrl: validPngDataUrl,
       targetAgent: 'codex',
       annotations: [
@@ -3887,7 +4055,7 @@ test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 m
     },
     { agents: ['claude', 'codex'] },
   );
-  assert.match(annotateHtml, /data-annotate-tool="pin"[^>]*aria-pressed="false"[^>]*>Drop Pin \(#1, #2\)<\/button>/);
+  assert.match(annotateHtml, /data-annotate-tool="pin"[^>]*aria-pressed="false"[^>]*>Drop Pin<\/button>/);
   assert.match(annotateHtml, /data-annotate-tool="box"[^>]*aria-pressed="true"[^>]*>Draw Box<\/button>/);
   assert.match(annotateHtml, /data-annotate-undo="1"/);
   assert.match(annotateHtml, /data-annotate-clear="1"/);
@@ -3897,7 +4065,7 @@ test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 m
   assert.match(annotateHtml, /data-annotation-note-idx="1"[^>]*value="Make card &lt;script&gt;safe&lt;\/script&gt;"/);
   assert.match(annotateHtml, /data-annotation-remove-idx="0"/);
   assert.match(annotateHtml, /data-annotation-remove-idx="1"/);
-  assert.match(annotateHtml, /data-browser-send="annotated"[^>]*>[\s\S]*?Post Annotated Screenshot to Chat/);
+  assert.match(annotateHtml, /data-browser-send="annotated"[^>]*>[\s\S]*?<span>Send Screenshot<\/span>/);
   assert.equal(annotateHtml.toLowerCase().includes('<script'), false);
   assert.doesNotMatch(annotateHtml, /\sstyle=/i);
   assert.doesNotMatch(annotateHtml, /\son[a-z]+=/i);
@@ -3905,11 +4073,11 @@ test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 m
   // 5. Interact mode (click guidance + quick type form)
   const interactHtml = renderBrowserInspectorPane({
     mode: 'interact',
-    status: { available: true, running: true },
+    screenshotDataUrl: validPngDataUrl,
     typeSelector: 'input[name="email"]',
     typeText: 'dev@example.com',
   });
-  assert.match(interactHtml, /Click anywhere on the preview to interact with the live page/);
+  assert.match(interactHtml, /Clicks go to the live page\./);
   assert.match(interactHtml, /data-browser-type-form="1"/);
   assert.match(interactHtml, /name="selector"[^>]*value="input\[name=&quot;email&quot;\]"/);
   assert.match(interactHtml, /name="text"[^>]*value="dev@example\.com"/);
@@ -3920,7 +4088,7 @@ test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 m
   const consoleHtml = renderBrowserInspectorPane(
     {
       mode: 'console',
-      status: { available: true, running: true },
+      screenshotDataUrl: validPngDataUrl,
       consoleEntries: [
         { level: 'error', text: 'Uncaught TypeError: Cannot read <x>', url: 'http://localhost:3000/app.js', line: 42 },
         { level: 'warn', text: 'Deprecated prop used' },
@@ -3932,19 +4100,21 @@ test('v3.7.0 renderBrowserInspectorPane & renderBrowserConsolePane cover all 4 m
     },
     { agents: ['claude', 'codex'] },
   );
-  assert.match(consoleHtml, /1 JS error/);
-  assert.match(consoleHtml, /1 HTTP error/);
-  assert.match(consoleHtml, /3 logs/);
+  assert.match(consoleHtml, /Failed requests \(1\)/);
+  assert.match(consoleHtml, /Console \(3\)/);
   assert.match(consoleHtml, /Uncaught TypeError: Cannot read &lt;x&gt;/);
   assert.match(consoleHtml, /http:\/\/localhost:3000\/api\/checkout\?x=&lt;1&gt;/);
-  assert.match(consoleHtml, /data-browser-send="console"[^>]*>[\s\S]*?Send Errors to Chat/);
+  assert.match(consoleHtml, /data-browser-send="console"[^>]*>[\s\S]*?<span>Send Errors<\/span>/);
   assert.equal(consoleHtml.toLowerCase().includes('<script'), false);
   assert.doesNotMatch(consoleHtml, /\sstyle=/i);
   assert.doesNotMatch(consoleHtml, /\son[a-z]+=/i);
 
   // Direct renderBrowserConsolePane empty state
   const emptyConsoleHtml = renderBrowserConsolePane({ entries: [], network_errors: [] });
-  assert.match(emptyConsoleHtml, /No console logs, uncaught JS exceptions, or HTTP &gt;= 400 network errors captured yet\./);
+  assert.match(emptyConsoleHtml, /No logs or errors yet\./);
+  assert.doesNotMatch(emptyConsoleHtml, /data-browser-send/, 'nothing to send yet');
+  const logsOnlyHtml = renderBrowserConsolePane({ entries: [{ level: 'log', text: 'Mounted' }], network_errors: [] });
+  assert.match(logsOnlyHtml, /<span>Send Logs<\/span>/);
   assert.doesNotMatch(emptyConsoleHtml, /\sstyle=/i);
 });
 
@@ -4014,7 +4184,7 @@ test('v3.7.0 API helpers (all 9 endpoints), index.html strict CSP, app.js canvas
   const path = await import('node:path');
   const root = path.resolve(import.meta.dirname, '..');
   const html = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
-  assert.match(html, /id="browserDrawerBtn"[^>]*class="btn-secondary btn-xs\b/);
+  assert.match(html, /id="browserDrawerBtn"[^>]*class="topbar-ghost-btn\b/);
   assert.match(html, /id="browserDrawerBtn"[^>]*data-dev-only="1"/);
   assert.match(html, /<aside id="browserDrawer" class="browser-drawer"[^>]*hidden[^>]*aria-label="Browser Preview and Design Mode">/);
   assert.match(html, /id="closeBrowserDrawerBtn"/);
@@ -4039,9 +4209,9 @@ test('v3.7.0 API helpers (all 9 endpoints), index.html strict CSP, app.js canvas
   assert.match(appJs, /#d9532f/);
   assert.match(appJs, /canvas\.toDataURL\('image\/png'\)/);
   assert.match(appJs, /sendBrowserToChat\(/);
-  assert.match(appJs, /\$\('browserDrawerBtn'\)\?\.classList\.toggle\('hidden',\s*isTeammate\)/);
+  assert.match(html, /id="browserDrawerBtn" data-owner-only="1"/);
   assert.match(appJs, /if \(isTeammateSession\(\) \|\| state\.uiMode === 'simple'\) return;/);
-  assert.match(appJs, /group:\s*'Tools',\s*icon:\s*'eye',\s*label:\s*'Open Browser Preview & Design Mode'/);
+  assert.match(appJs, /group:\s*'Tools',\s*icon:\s*'eye',\s*label:\s*'Browser'/);
   assert.match(appJs, /bindBrowserDrawerEvents\(\)/);
 
   // 4. Verify app.css zero undefined CSS custom properties & all v3.7.0 font-sizes >= 11px
@@ -4125,7 +4295,7 @@ test('v3.8.0 renderOnboardingWizard renders detected/connected/unconnected tools
     { includeLockGuards: true },
   );
 
-  assert.match(wizardHtml, /Detected tools/);
+  assert.match(wizardHtml, /Found on this computer/);
   assert.match(wizardHtml, /<details class="onboarding-prompts">/);
   assert.doesNotMatch(renderOnboardingWizard({ detectedClients: [] }), /data-onboarding-connect-all/);
   assert.match(wizardHtml, /Claude Code[\s\S]*?onboarding-client-status is-connected">Connected<\/span>/);
@@ -4166,21 +4336,40 @@ test('v3.8.0 renderOnboardingWizard renders detected/connected/unconnected tools
   assert.match(doneHtml, /Restart the apps you configured/);
   assert.match(doneHtml, /data-onboarding-starter-blind="1" data-min-agents="2" disabled/);
   assert.match(doneHtml, /Connected 1 tool &amp; enabled &lt;lock&gt; guard/);
-  assert.match(doneHtml, /1 connected · 1 lock guard · 1 \.bak backup/);
+  assert.match(doneHtml, /1 backup saved/);
+
+  // 3. Nothing left to connect: one line instead of a list, and Done is the main button
+  const clients = ['codex', 'zed', 'cursor'].map((id) => ({ id, label: id, installed: true, configured: true, supportsAutoConnect: true }));
+  const guard = { leaseGuardInstalled: true };
+  const allSet = renderOnboardingWizard({ detectedClients: clients, unconnectedCount: 0, hooksAvailable: { cursor: true }, hooksStatus: { cursor: guard } });
+  assert.match(visibleText(allSet), /^All 3 apps found on this computer are connected\./);
+  assert.match(allSet, /btn-primary btn-sm" data-onboarding-dismiss="1">Done</);
+  assert.doesNotMatch(allSet, /data-onboarding-connect-all|onboarding-client-pill|Skip for now/);
+  const unprotected = renderOnboardingWizard({ detectedClients: clients, unconnectedCount: 0, hooksAvailable: { cursor: true }, hooksStatus: { cursor: { leaseGuardInstalled: false } } });
+  assert.match(visibleText(unprotected), /Protect files in Cursor Stops it from editing files that another AI has claimed\. Turn On/);
+  assert.match(unprotected, /data-onboarding-protect="1">Turn On</);
+  assert.doesNotMatch(unprotected, /data-onboarding-connect-all/, 'Turn On does not connect the apps again');
+  const notProtected = renderOnboardingWizard({ detectedClients: clients, unconnectedCount: 0 }, { connectResult: { ok: true, connected: clients, skipped: [{ client: 'chatgpt', reason: 'manual' }, { client: 'claude-code', reason: 'Invalid JSON in settings.json' }] } });
+  assert.match(visibleText(notProtected), /File protection is not on in Claude Code: Invalid JSON in settings\.json/);
+  assert.doesNotMatch(notProtected, /manual/);
+
+  // 4. An app that could not be connected is named with its reason
+  const partly = renderOnboardingWizard({ detectedClients: clients, unconnectedCount: 1 }, { connectResult: { ok: false, connected: [], errors: [{ client: 'zed', label: 'Zed', error: 'settings.json is not valid JSON' }] } });
+  assert.match(visibleText(partly), /Not connected\. Zed: settings\.json is not valid JSON\. Choose apps to connect one by hand\./);
   assert.doesNotMatch(doneHtml, /\sstyle=/i);
   assert.doesNotMatch(doneHtml, /\son[a-z]+=/i);
 });
 
-test('Lifetime-only warnings highlight one row and a zero daily limit draws no meter', () => {
-  const html = renderUsageWindowsSummary({
-    agents: [
-      { id: 'atlas', max_budget_usd: 20, total_budget_cost_usd: 16, total_budget_pct: 80 },
-      { id: 'echo', max_budget_usd: null, budget_pct: null, total_budget_pct: null },
+test('An agent with only a lifetime cap gets one meter, and a zero daily limit draws none', () => {
+  const html = renderSpendBreakdown({
+    turns: 2,
+    by_agent: [
+      { agent_id: 'atlas', cost_usd: 16, turns: 1, max_budget_usd: 20, total_budget_cost_usd: 16, total_budget_pct: 80 },
+      { agent_id: 'echo', cost_usd: 1, turns: 1, max_budget_usd: null, budget_pct: null, total_budget_pct: null },
     ],
   });
-  assert.match(html, /usage-window-agent-row is-warn" data-usage-agent="atlas"/);
   assert.match(html, /is-warn" value="80" max="100" aria-label="Total budget usage for @atlas/);
-  assert.match(html, /usage-window-agent-row" data-usage-agent="echo"/);
+  assert.match(html, /<strong>@echo<\/strong>[\s\S]*?No cap/);
   assert.equal((html.match(/<progress/g) || []).length, 1);
   assert.doesNotMatch(html, /cap reached|is-over/);
   const panel = renderUsagePanel({
@@ -4204,8 +4393,8 @@ test('Usage separates workspace spend from daily and lifetime limits without inv
   assert.match(html, /\$0\.45/);
   assert.match(html, /\$20\.25 \/ \$20\.00/);
   assert.match(html, /Total cap reached/);
-  assert.match(html, /is-warn" value="85" max="100" aria-label="Daily budget usage for @pixel across all workspaces"/);
-  assert.match(html, /is-over" value="100" max="100" aria-label="Total budget usage for @pixel across all workspaces"/);
+  assert.match(html, /is-warn" value="85" max="100" aria-label="Daily budget usage for @pixel across all sessions"/);
+  assert.match(html, /is-over" value="100" max="100" aria-label="Total budget usage for @pixel across all sessions"/);
   assert.equal((html.match(/<progress/g) || []).length, 2);
   assert.doesNotMatch(html, /\$17\.00 \/ \$30\.00/);
   const near = renderSpendBreakdown({ by_agent: [{ agent_id: 'a', total_budget_cost_usd: 9.999, max_budget_usd: 10 }] });
@@ -4214,88 +4403,28 @@ test('Usage separates workspace spend from daily and lifetime limits without inv
   assert.doesNotMatch(near, /cap reached|100%/);
 
   const alert = { agent_id: 'pixel', kind: 'budget_high', message: '@pixel reached its daily cap.', severity: 'critical' };
-  const inbox = renderNeedsYouDrawer({ usage_alerts: [alert] }, { usageWindows: { alerts: [alert] } });
+  const inbox = renderNeedsYouDrawer({ usage_alerts: [alert] });
   assert.doesNotMatch(inbox, /All clear/);
-  assert.match(inbox, /usage-window-alert is-over/);
+  assert.match(inbox, /<strong>@pixel<\/strong> reached its daily cap\./);
+  assert.match(inbox, /data-open-usage="1"[^>]*>View Usage</);
   assert.equal((inbox.match(/@pixel/g) || []).length, 1);
-  assert.doesNotMatch(renderNeedsYouDrawer({ usage_alerts: [alert] }), /All clear/);
-  const cleared = renderNeedsYouDrawer(
-    { usage_alerts: [], usage_generated_at: '2026-12-13T12:01:00Z' },
-    { usageWindows: { alerts: [alert], generated_at: '2026-12-13T12:00:00Z' } },
-  );
-  assert.match(cleared, /All clear/);
-  assert.doesNotMatch(cleared, /@pixel/);
+  assert.match(renderNeedsYouDrawer({ usage_alerts: [] }), /All clear/);
 });
 
-test('v3.8.0 renderUsageWindowsSummary renders 5h/24h/7d tiles, strict-CSP <progress> meters, >= 80% / paused chips & XSS escaping', () => {
-  const now = Date.parse('2026-12-10T12:00:00Z');
-  const iso = (deltaMs) => new Date(now + deltaMs).toISOString();
-
-  assert.equal(renderUsageWindowsSummary(null), '');
-
-  const html = renderUsageWindowsSummary(
-    {
-      ok: true,
-      window_5h: { tokens_in: 12000, tokens_out: 4500, total_tokens: 16500, cost_usd: 0.42, runs: 5, resets_at: iso(135 * 60000) },
-      window_24h: { tokens_in: 48000, tokens_out: 18000, total_tokens: 66000, cost_usd: 1.85, runs: 19, resets_at: iso(12 * 3600000) },
-      window_7d: { tokens_in: 210000, tokens_out: 90000, total_tokens: 300000, cost_usd: 8.5, runs: 72 },
-      agents: [
-        {
-          id: 'claude-1',
-          provider: 'claude',
-          model: 'opus-4',
-          daily_budget_usd: 5.0,
-          today_cost_usd: 4.25,
-          budget_pct: 85,
-          window_5h_tokens: 11000,
-          window_5h_cost_usd: 0.3,
-          window_5h_resets_at: iso(90 * 60000),
-          auth_paused: false,
-          budget_paused: false,
-          circuit_open: false,
-          status: 'idle',
-          fallback_models: ['sonnet-4'],
-        },
-        {
-          id: 'codex-<xss>',
-          provider: 'codex',
-          model: 'gpt-5',
-          daily_budget_usd: 2.0,
-          today_cost_usd: 2.1,
-          budget_pct: 105,
-          window_5h_tokens: 5500,
-          window_5h_cost_usd: 0.12,
-          auth_paused: true,
-          budget_paused: true,
-          circuit_open: false,
-          status: 'paused',
-          fallback_models: [],
-        },
-      ],
-      alerts: [
-        { agent_id: 'claude-1', kind: 'budget_warn', message: 'Reached 85% of daily cap <alert>' },
-      ],
-    },
-    { nowMs: now },
-  );
-
-  assert.match(html, /Last 5 hours/);
-  assert.match(html, /\$0\.42 · 16\.5k tok/);
-  assert.match(html, /Oldest run leaves in 2h 15m/);
-  assert.doesNotMatch(html, /Resets in 2h 15m/);
-  assert.match(html, /Today \(UTC\)/);
-  assert.match(html, /\$1\.85 · 66\.0k tok/);
-  assert.match(html, /Resets in 12h \(UTC\)/);
-  assert.match(html, /7-Day Total/);
-  assert.match(html, /\$8\.50 · 300\.0k tok/);
-  assert.match(html, /<progress class="usage-meter-bar is-warn" value="85" max="100"/);
-  assert.match(html, /<progress class="usage-meter-bar is-over" value="100" max="100"/);
-  assert.match(html, /85%/);
-  assert.match(html, /Budget paused/);
-  assert.match(html, /Auth paused/);
+test('The Usage dialog shows spend for the last 5 hours, today and 7 days beside the totals', () => {
+  const usage = { turns: 3, total_cost_usd: 8.5, total_input_tokens: 210000, total_output_tokens: 90000, by_agent: [{ agent_id: 'codex-<xss>', cost_usd: 8.5, turns: 3 }] };
+  const periods = {
+    window_5h: { total_tokens: 16500, cost_usd: 0.42 },
+    window_24h: { total_tokens: 66000, cost_usd: 1.85 },
+    window_7d: { total_tokens: 300000, cost_usd: 8.5 },
+  };
+  const html = renderSpendBreakdown(usage, periods);
+  const table = html.slice(html.indexOf('By period'), html.indexOf('By agent'));
+  const rows = table.split('<tr>').slice(2).map((row) => row.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  assert.deepEqual(rows, ['Last 5 hours 16.5k $0.42', 'Today (UTC) 66.0k $1.85', 'Last 7 days 300.0k $8.50']);
+  assert.doesNotMatch(table, /[Tt]urns/, 'periods count every started run and the totals finished turns, so only the totals show a count');
   assert.match(html, /@codex-&lt;xss&gt;/);
-  assert.match(html, /Reached 85% of daily cap &lt;alert&gt;/);
-  assert.equal(html.toLowerCase().includes('<script'), false);
+  assert.doesNotMatch(renderSpendBreakdown(usage), /By period/, 'a teammate gets the totals only');
   assert.doesNotMatch(html, /\sstyle=/i);
   assert.doesNotMatch(html, /\son[a-z]+=/i);
 });
@@ -4319,15 +4448,15 @@ test('v3.8.0 renderComputerUseSection renders disabled default, enabled kill-swi
     },
     { isOwner: true },
   );
-  assert.match(offHtml, /Disabled \(Safe Default\)/);
-  assert.match(offHtml, /data-toggle-computer-use="enable"[^>]*aria-pressed="false"/);
+  assert.match(offHtml, /computer-status-badge is-disabled">Off</);
+  assert.match(offHtml, /data-toggle-computer-use="enable"[^>]*>[\s\S]*?<span>Turn On Computer Use<\/span>/);
   assert.match(offHtml, /data-toggle-computer-read-approval="1"[^>]*checked/);
   assert.match(offHtml, /Require approval for screenshots &amp; window lists too/);
   assert.match(offHtml, /data-export-computer-audit="1"[^>]*>[\s\S]*?Export Computer Audit/);
   assert.doesNotMatch(offHtml, /\sstyle=/i);
   assert.doesNotMatch(offHtml, /\son[a-z]+=/i);
 
-  // 3. Enabled approval-gated with Kill-Switch & SHA-256 verified root hash + XSS safety
+  // 3. Turned on, with a way to turn it off, and an exported log whose hash chain was checked + XSS safety
   const onHtml = renderSafetySettingsTab({
     isOwner: true,
     computerStatus: {
@@ -4341,12 +4470,15 @@ test('v3.8.0 renderComputerUseSection renders disabled default, enabled kill-swi
     },
     computerAuditVerified: true,
   });
-  assert.match(onHtml, /Enabled \(Approval-Gated\)/);
-  assert.match(onHtml, /data-toggle-computer-use="disable"[^>]*aria-pressed="true"/);
-  assert.match(onHtml, /Kill-Switch: Disable Computer Use/);
+  assert.match(onHtml, /computer-status-badge is-enabled">On</);
+  assert.match(onHtml, /Each action waits for your approval/);
+  assert.match(onHtml, /data-toggle-computer-use="disable"[^>]*>[\s\S]*?<span>Turn Off Computer Use<\/span>/);
   assert.match(onHtml, /14 audit entries/);
   assert.match(onHtml, /2 pending/);
-  assert.match(onHtml, /SHA-256 Verified · a1b2c3d4e5f607…/);
+  assert.match(onHtml, /computer-hash-badge is-verified"[^>]*>[\s\S]*?<span>Log verified<\/span>/);
+  const auditOf = (auditVerified) => renderComputerUseSection({ enabled: true, auditCount: 14, auditRootHash: 'a1b2' }, { auditVerified });
+  assert.match(auditOf(false), /<span>Log was changed<\/span>/);
+  assert.doesNotMatch(auditOf(null), /computer-hash-badge/, 'no claim about the log before anything checked it');
   assert.match(onHtml, /data-export-computer-audit="1"/);
   assert.doesNotMatch(onHtml, /<xss>/);
   assert.doesNotMatch(onHtml, /\sstyle=/i);
@@ -4359,7 +4491,7 @@ test('v3.8.0 renderComputerUseSection renders disabled default, enabled kill-swi
   assert.doesNotMatch(teamConn, /data-settings-open="onboarding"/);
 });
 
-test('v3.8.0 renderNeedsYouDrawer puts Computer Use Approvals bucket at the top with Approve/Deny/Kill-Switch & renders Usage Summary below', () => {
+test('v3.8.0 renderNeedsYouDrawer puts desktop approvals first, with a way to turn Computer Use off, and usage last', () => {
   const now = Date.parse('2026-12-10T12:00:00Z');
   const iso = (deltaMs) => new Date(now + deltaMs).toISOString();
 
@@ -4394,32 +4526,21 @@ test('v3.8.0 renderNeedsYouDrawer puts Computer Use Approvals bucket at the top 
       unmerged_worktrees: [],
       usage_alerts: [{ agent_id: 'claude', kind: 'budget_warn', message: '85% daily cap used' }],
     },
-    {
-      nowMs: now,
-      usageWindows: {
-        window_5h: { total_tokens: 9000, cost_usd: 0.25, runs: 3, resets_at: iso(120 * 60000) },
-        window_24h: { total_tokens: 24000, cost_usd: 0.9, runs: 8, resets_at: iso(10 * 3600000) },
-        window_7d: { total_tokens: 95000, cost_usd: 3.1, runs: 30 },
-        agents: [{ id: 'claude', daily_budget_usd: 1.0, today_cost_usd: 0.85, budget_pct: 85 }],
-        alerts: [],
-      },
-    },
+    { nowMs: now },
   );
 
-  const compIdx = html.indexOf('data-needs-bucket="computer_approvals"');
-  const relayIdx = html.indexOf('ny-section-relays');
-  const usageIdx = html.indexOf('usage-windows-summary');
-  assert.ok(compIdx > 0 && relayIdx > compIdx, 'Computer Use Approvals bucket renders above Pending Relays');
-  assert.ok(usageIdx > relayIdx, 'Usage Windows summary renders below action queues');
-  assert.match(html, /Computer Use Approvals/);
-  assert.match(html, /@claude/);
-  assert.match(html, /click \(420, 185\)/);
+  const compIdx = html.indexOf('data-ny-computer-id="ca_99"');
+  const relayIdx = html.indexOf('data-relay-id="rel_7"');
+  const usageIdx = html.indexOf('data-ny-usage-agent="claude"');
+  assert.ok(compIdx > 0 && relayIdx > compIdx, 'an action on the desktop comes before a held message');
+  assert.ok(usageIdx > relayIdx, 'a usage notice comes after everything that waits for an answer');
+  assert.match(html, /<strong>@claude<\/strong> wants to click \(420, 185\)/);
+  assert.match(html, /title="Denied automatically if nobody answers by then">Expires (?:[A-Z][a-z]{2} )?\d\d:\d\d</);
   assert.match(html, /Click Save button on &lt;Settings&gt;/);
-  assert.match(html, /data-computer-approve="ca_99"[^>]*>Approve<\/button>/);
+  assert.match(html, /data-computer-approve="ca_99"[^>]*>Allow once<\/button>/);
   assert.match(html, /data-computer-deny="ca_99"[^>]*>Deny<\/button>/);
-  assert.match(html, /data-computer-killswitch="1"[^>]*>[\s\S]*?Kill-Switch/);
+  assert.match(html, /data-computer-killswitch="1"[^>]*>Turn Off Computer Use</);
   assert.match(html, /85% daily cap used/);
-  assert.match(html, /<progress class="usage-meter-bar is-warn" value="85" max="100"/);
   assert.doesNotMatch(html, /\sstyle=/i);
   assert.doesNotMatch(html, /\son[a-z]+=/i);
 });
@@ -4485,13 +4606,13 @@ test('v3.8.0 API helpers (all 9 endpoints), index.html markup, app.js wizard/voi
   const appJs = fs.readFileSync(path.join(root, 'src/public/assets/app.js'), 'utf8');
   assert.match(appJs, /function openOnboardingWizard\(/);
   assert.match(appJs, /function checkOnboardingAutoOpen\(/);
-  assert.match(appJs, /Run 30-Second Setup Wizard/);
+  assert.match(appJs, /label: 'Setup wizard'/);
   assert.match(appJs, /window\.SpeechRecognition \|\| window\.webkitSpeechRecognition/);
   assert.match(appJs, /function toggleVoiceDictation\(/);
   assert.match(appJs, /function stopVoiceDictation\(/);
-  assert.match(appJs, /Voice dictation requires Chrome, Edge, or Desktop WebView2 Speech API/);
+  assert.match(appJs, /Voice dictation needs Chrome, Edge or the Windows desktop app/);
   assert.match(appJs, /combo:\s*'alt\+v'/);
-  assert.match(appJs, /function loadUsageWindows\(/);
+  assert.match(appJs, /getUsageWindows\(\{ workspace_id: wsId \}\)/);
   assert.match(appJs, /function handleToggleComputerUse\(/);
   assert.match(appJs, /function handleDecideComputerApproval\(/);
   assert.match(appJs, /function handleExportComputerAudit\(/);
@@ -4515,7 +4636,6 @@ test('v3.8.0 API helpers (all 9 endpoints), index.html markup, app.js wizard/voi
   assert.match(v380Section, /\.usage-meter-bar\.is-warn\b/);
   assert.match(v380Section, /\.usage-meter-bar\.is-over\b/);
   assert.match(v380Section, /\.computer-use-card\b/);
-  assert.match(v380Section, /\.ny-section-computer\b/);
   assert.match(v380Section, /@media\s*\(max-width:\s*780px\)/);
   for (const fm of v380Section.matchAll(/font-size:\s*([0-9.]+)px/gi)) {
     assert.ok(Number(fm[1]) >= 11, `v3.8.0 CSS font-size ${fm[1]}px must be >= 11px`);
@@ -4542,9 +4662,9 @@ test('v3.9.0 renderRepoSwitcherHtml omits single repo and renders multi-repo sel
 
   assert.match(html, /<select id="diffRepoSelect" class="field-select field-select-xs"[^>]*aria-label="Select repository">/);
   assert.match(html, /value="apps\/api" selected/);
-  assert.match(html, /api&lt;script&gt;alert\(1\)&lt;\/script&gt; \(feat\/v39\) · 4 dirty/);
-  assert.match(html, /web-client \(dev\) · 2 dirty/);
-  assert.match(html, /class="tag-pill diff-repo-dirty-badge"[^>]*>4 dirty<\/span>/);
+  assert.match(html, /api&lt;script&gt;alert\(1\)&lt;\/script&gt; \(feat\/v39\) · 4 changed/);
+  assert.match(html, /web-client \(dev\) · 2 changed/);
+  assert.match(html, /class="tag-pill diff-repo-dirty-badge"[^>]*>4 changed<\/span>/);
   assert.doesNotMatch(html, /<script>/i);
   assert.doesNotMatch(html, /\sstyle=/i);
   assert.doesNotMatch(html, /\son[a-z]+=/i);
@@ -4569,6 +4689,9 @@ test('v3.9.0 renderProjectScriptsBar renders script chips, previewUrl shortcuts,
 
   const nullHtml = renderProjectScriptsBar(null);
   assert.match(nullHtml, /Create agent-hub\.json/);
+  const cleanStatus = { isGit: true, branch: 'main', files: [] };
+  assert.doesNotMatch(renderDiffDrawer({ status: cleanStatus, projectConfig: { found: false, scripts: [] } }), /Create agent-hub\.json/);
+  assert.match(renderDiffDrawer({ status: cleanStatus, projectConfig: { found: true, scripts: [{ name: 'Test', command: 'npm test' }] } }), /data-run-project-script="npm test"/);
 
   // Configured scripts with safe previewUrl + blocked javascript: URL + XSS name/command
   const scriptsHtml = renderProjectScriptsBar({
@@ -4634,7 +4757,7 @@ test('v3.9.0 renderVisualReplyCard renders strict sandbox="" iframe, escaped tit
   assert.match(svgHtml, /class="tag-pill visual-reply-kind">SVG<\/span>/);
   assert.match(svgHtml, /src="\/api\/messages\/43\/visual"/);
 
-  // Integrated in renderMessageHtml (both feed and thread) + Copy Prompt Link button
+  // Integrated in renderMessageHtml (both feed and thread), with the prompt link in the … menu
   const msgState = {
     agents: [{ id: 'claude', display_name: 'Claude' }],
     channels: [{ name: 'general' }],
@@ -4644,10 +4767,11 @@ test('v3.9.0 renderVisualReplyCard renders strict sandbox="" iframe, escaped tit
   };
   const feedHtml = renderMessageHtml(chartMsg, msgState);
   assert.match(feedHtml, /class="visual-reply-card"/);
-  assert.match(feedHtml, /data-copy-prompt-link-seq="42"/);
+  assert.match(feedHtml, /data-msg-menu="42"/);
+  assert.match(renderMessageMenu(chartMsg, msgState), /data-copy-prompt-link-seq="42"/);
   const threadHtml = renderMessageHtml(chartMsg, msgState, { inThread: true });
   assert.match(threadHtml, /class="visual-reply-card"/);
-  assert.match(threadHtml, /data-copy-prompt-link-seq="42"/);
+  assert.match(renderMessageMenu(chartMsg, msgState, { inThread: true }), /data-copy-prompt-link-seq="42"/);
 });
 
 test('v3.9.0 parsePromptLinkQuery, buildPromptLinkUrl & parseHandoffSlashCommand handle round-trips, clamps, blind mode & edge cases', () => {
@@ -4779,14 +4903,14 @@ test('v3.9.0 API helpers, index.html strict CSP, app.js wiring & app.css integri
   assert.match(appJs, /async function executeThreadHandoff\(/);
   assert.match(appJs, /if \(!result\?\.queued\) throw/);
   assert.match(appJs, /Handoff queued for @\$\{to_agent\}/);
-  assert.match(appJs, /Hand Off Thread to Another Agent\.\.\./);
+  assert.match(appJs, /Hand off thread #\$\{reply_to\}/);
   assert.match(appJs, /\/handoff @agent \[note\]/);
   assert.match(appJs, /function openVisualReplyModal\(/);
   assert.match(appJs, /data-expand-visual-seq/);
   assert.match(appJs, /function hydratePromptLinkFromUrl\(/);
-  assert.match(appJs, /Loaded shared prompt draft — review and press Send/);
+  assert.match(appJs, /The shared prompt is in the message box\. Read it before you send it\./);
   assert.match(appJs, /window\.history\.replaceState/);
-  assert.match(appJs, /Copy Prompt Link from Draft/);
+  assert.match(appJs, /Copy draft as a prompt link/);
   assert.match(appJs, /data-copy-prompt-link-seq/);
 
   // 4. Verify app.css zero undefined CSS vars & all v3.9.0 font-sizes >= 11px
@@ -4936,7 +5060,7 @@ test('v4.0.0 findThreadMatches matches body/subject/sender case-insensitively an
   const root = path.resolve(import.meta.dirname, '..');
   const html = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
   assert.match(html, /<div id="findInThreadBar" class="find-thread-bar"[^>]*hidden>/);
-  assert.match(html, /<input id="findInThreadInput"[^>]*type="search"[^>]*placeholder="Find in channel\.\.\."[^>]*aria-label="Find in channel"/);
+  assert.match(html, /<input id="findInThreadInput"[^>]*type="search"[^>]*placeholder="Find in this room…"[^>]*aria-label="Find in this room"/);
   assert.match(html, /<span id="findInThreadCount" class="find-thread-count\b[^>]*>0 \/ 0<\/span>/);
   assert.match(html, /id="findInThreadPrevBtn"[^>]*>Prev<\/button>/);
   assert.match(html, /id="findInThreadNextBtn"[^>]*>Next<\/button>/);
@@ -5034,7 +5158,7 @@ test('v4.0.0 loadPinnedChannels, savePinnedChannels, partitionChannelsByPinned, 
   assert.equal(unpinItem.id, 'unpin');
   assert.equal(unpinItem.label, 'Unpin room');
 
-  // renderChannelList renders collapsible Pinned group above Channels when user pins custom rooms
+  // renderChannelList renders collapsible Pinned group above the other rooms when user pins custom rooms
   const chHtml = renderChannelList({
     view: 'chat',
     workspaceId: 'default',
@@ -5050,12 +5174,12 @@ test('v4.0.0 loadPinnedChannels, savePinnedChannels, partitionChannelsByPinned, 
   });
   assert.match(chHtml, /<details class="channel-group channel-pinned-group" id="pinnedChannels" open>/);
   assert.match(chHtml, /<span>Pinned<\/span>/);
-  assert.match(chHtml, /class="channel-group-divider"[^>]*><span>Channels<\/span>/);
+  assert.match(chHtml, /class="channel-group-divider"[^>]*><span>Rooms<\/span>/);
   const idxGen = chHtml.indexOf('data-ch="general"');
   const idxPinned = chHtml.indexOf('id="pinnedChannels"');
   const idxDesign = chHtml.indexOf('data-ch="design"');
   const idxBackend = chHtml.indexOf('data-ch="backend"');
-  assert.ok(idxGen < idxPinned && idxPinned < idxDesign && idxDesign < idxBackend, '#general -> Pinned group -> unpinned Channels');
+  assert.ok(idxGen < idxPinned && idxPinned < idxDesign && idxDesign < idxBackend, '#general -> Pinned group -> other rooms');
   assert.doesNotMatch(chHtml, /\sstyle=/i);
   assert.doesNotMatch(chHtml, /\son[a-z]+=/i);
 });
@@ -5081,18 +5205,18 @@ test('v4.0.0 Pop-Out mode (#popoutChannelBtn, .is-popout-mode), app.js wiring & 
   assert.match(appJs, /function openFindInThread\(/);
   assert.match(appJs, /function stepFindInThread\(/);
   assert.match(appJs, /combo:\s*'mod\+shift\+f'/);
-  assert.match(appJs, /Find in Current Room/);
+  assert.match(appJs, /label: 'Find in this room'/);
   assert.match(appJs, /function openPopoutChannelWindow\(/);
   assert.match(appJs, /\/\?channel=\$\{encodeURIComponent\(ch\)\}&popout=1/);
   assert.match(appJs, /window\.open\(url,\s*'_blank',\s*'noopener,noreferrer'\)/);
-  assert.match(appJs, /Pop Out Current Room in New Window/);
+  assert.match(appJs, /label: 'Open this room in a new window'/);
   assert.match(appJs, /params\.get\('popout'\)\s*===\s*'1'/);
   assert.match(appJs, /document\.body\.classList\.add\('is-popout-mode'\)/);
   assert.match(appJs, /async function sendAllQueuedPromptsForAgent\(/);
   assert.match(appJs, /\[data-send-all-queue-agent\]/);
   assert.match(appJs, /combineQueuedPrompts\(/);
   assert.match(appJs, /function togglePinnedChannel\(/);
-  assert.match(appJs, /function injectPinMenuItemForChannel\(/);
+  assert.match(appJs, /getPinItem: \(ch\) => buildChannelPinMenuItem\(/);
   assert.match(appJs, /loadPinnedChannels\(/);
   assert.match(appJs, /savePinnedChannels\(/);
 
@@ -5146,7 +5270,6 @@ test('Orchestration Workflows dialog, button, /workflows slash command, and CSP-
   const html = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
   assert.match(html, /id="workflowsBtn"/);
   assert.match(html, /id="workflowsDialog"/);
-  assert.match(html, /id="workflowsFilterBar"/);
   assert.match(html, /id="workflowsList"/);
   assert.match(html, /id="workflowsDetail"/);
 
@@ -5217,4 +5340,355 @@ test('preview: per-channel auto_notify previews 1 or multiple room AIs on plain 
   const typo = resolveRecipients('@gemni thoughts?', pairCtx);
   assert.deepEqual(typo.recipients, []);
   assert.equal(typo.problems.length, 1);
+});
+
+test('A teammate sees who will answer, and no button that only the owner can use', () => {
+  const listener = { ...inst('claude', 'coder', { trigger: 'channel' }) };
+  const base = { defaultHuman: 'human', sender: 'riley', teammate: true, channel: 'general', agents: [agent('human'), agent('riley'), managedAgent('claude', 'coder')], managed: { claude: listener } };
+  assert.deepEqual(resolveRecipients('hello', base).recipients.map((r) => r.id), ['claude'], 'an agent that listens to the room answers a teammate too');
+  assert.deepEqual(resolveRecipients('hello', { ...base, teammate: false }).recipients, [], 'but not another agent');
+  const quiet = { ...base, managed: { claude: inst('claude', 'coder') }, channelAutoNotify: true, channelRoster: { channel: 'general', restricted: true, members: ['claude'], kicked: [], effective_all: ['claude'] } };
+  assert.deepEqual(resolveRecipients('hello', quiet).recipients, [], 'auto-notify is for the owner');
+
+  const outside = { ...base, managed: { claude: inst('claude', 'coder') }, channel: 'design', channelLabel: 'design', channelRoster: { channel: 'design', restricted: true, members: [], kicked: [], effective_all: [] } };
+  for (const draft of ['hello', '@claude hello']) {
+    const result = resolveRecipients(draft, outside);
+    assert.match(renderNotifyBar(result), /data-open-room-roster|data-add-agent/);
+    assert.doesNotMatch(renderNotifyBar(result, { owner: false }), /<button/);
+  }
+  assert.doesNotMatch(renderPromptQueueStrip({ claude: [{ id: 'q1', mode: 'queue', text: 'One' }, { id: 'q2', mode: 'queue', text: 'Two' }] }, { owner: false }), /<button/);
+
+  const ownerOnly = (html, attr) => { const tag = html.match(new RegExp(`<[^>]*${attr}[^>]*>`))?.[0]; assert.match(tag || '', /data-owner-only="1"/, attr); };
+  const mission = renderMissionCard({ runnersEnabled: true, uiMode: 'full' });
+  ownerOnly(mission, 'data-mission-action="connect"');
+  ownerOnly(mission, 'data-mission-action="agents"');
+  const compare = [...EVERYDAY_STARTERS, ...PLAYBOOK_TEMPLATES].filter((pb) => pb.prompt.startsWith('/compare '));
+  assert.ok(compare.length);
+  for (const pb of compare) ownerOnly(renderPlaybookCards(), `data-playbook-id="${pb.id}"`);
+  const run = renderMessageHtml({ seq: 4, channel: 'general', sender: 'claude', kind: 'chat', body: 'Done.', created_at: '2026-12-22T10:00:00Z', meta: { managed: true, status: 'done', run_id: 'r1', diff_files: 1, diff_file_list: ['src/cart.js'], checkpoint_before: 'a', checkpoint_after: 'b' } }, { agents: [], channels: [], publicConfig: {}, uiMode: 'full' });
+  ownerOnly(run, 'data-open-turn-diff');
+  ownerOnly(run, 'class="turn-diff-chips"');
+});
+
+const visibleText = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const menuLabels = (html) => [...String(html).matchAll(/role="menuitem"[^>]*>([^<]*)</g)].map((m) => m[1]);
+const readPublic = async (file) => {
+  const fs = await import('node:fs');
+  return fs.readFileSync(new URL(`../src/public/${file}`, import.meta.url), 'utf8');
+};
+
+test('A scope card shows its next steps and its menu holds the rest, less what a teammate may not change', () => {
+  const now = Date.parse('2026-12-22T10:00:00Z');
+  const scope = (over = {}) => ({ id: 7, scope_key: 'auth', target: 'src/auth.mjs', owner: 'claude', status: 'active', paths: ['src/auth.mjs'], updated_at: new Date(now).toISOString(), ...over });
+  const steps = (html) => [...html.matchAll(/data-claim-status="(\w+)"/g)].map((m) => m[1]);
+
+  const all = { active: ['done', 'released', 'blocked'], blocked: ['active', 'released', 'done'], done: ['active', 'released'], released: ['active'] };
+  for (const [status, next] of Object.entries(all)) {
+    const claim = scope({ status });
+    assert.deepEqual([...steps(renderClaimsList([claim], new Set(), { nowMs: now })), ...steps(renderClaimMenu(claim))], next, `${status}: card and menu together offer every step once`);
+    assert.deepEqual(steps(renderClaimMenu(claim, { board: true })), next, `${status}: a board card has no buttons, so its menu has every step`);
+    assert.deepEqual(steps(renderScopesKanban([claim], new Set(), { nowMs: now })), []);
+  }
+
+  const mate = { owner: false, viewer: 'riley' };
+  assert.equal(renderClaimMenu(scope(), mate), '', 'nothing a teammate can do with a scope of someone else');
+  const theirs = renderClaimsList([scope()], new Set(), { nowMs: now, ...mate });
+  assert.doesNotMatch(theirs, /data-claim-status|data-claim-menu|data-renew-claim/);
+  assert.doesNotMatch(renderScopesKanban([scope()], new Set(), { nowMs: now, ...mate }), /draggable="true"|data-claim-menu/);
+  const own = renderClaimMenu(scope({ owner: 'riley' }), mate);
+  assert.match(own, /data-delete-claim="7"/);
+  assert.doesNotMatch(own, /data-run-claim-worktree/, 'running agents is for the owner');
+});
+
+test('Ready marks a scope whose dependencies are done, not every scope without one', () => {
+  const claim = (over) => ({ id: 1, scope_key: 'ui', target: 'UI', owner: 'codex', status: 'active', priority: 'high', updated_at: '2026-12-22T10:00:00Z', ...over });
+  const ready = new Set(['ui']);
+  assert.match(renderClaimsList([claim({ depends_on: ['api'] })], ready), /scope-ready-badge[^>]*>Ready</);
+  assert.doesNotMatch(renderClaimsList([claim({ depends_on: [] })], ready), /scope-ready-badge/);
+  assert.doesNotMatch(renderClaimsList([claim({ depends_on: ['api'] })], new Set()), /scope-ready-badge/);
+});
+
+test('The menu of a message offers only what its reader can do with it', () => {
+  const state = {
+    agents: [agent('claude'), agent('human'), agent('riley')], channels: [{ name: 'general' }], channel: 'general',
+    publicConfig: { defaultHuman: 'human' }, currentSender: 'human',
+  };
+  const msg = { seq: 9, channel: 'general', sender: 'claude', kind: 'chat', body: 'Done.', created_at: '2026-12-22T10:00:00Z' };
+  const owner = renderMessageMenu(msg, state);
+  for (const attr of ['data-quick-handoff-seq="9"', 'data-fork-seq="9"', 'data-save-skill-seq="9"', 'data-pin-seq="9"', 'data-start-edit="9"', 'data-delete-seq="9"']) assert.ok(owner.includes(attr), attr);
+
+  const mate = { ...state, publicConfig: { defaultHuman: 'human', currentActor: { role: 'teammate' } }, currentSender: 'riley' };
+  const theirs = renderMessageMenu(msg, mate);
+  assert.doesNotMatch(theirs, /data-quick-handoff-seq|data-fork-seq|data-save-skill-seq|data-remember-seq|data-start-edit|data-delete-seq/);
+  assert.match(theirs, /data-read-aloud-seq="9"/);
+  assert.match(renderMessageMenu({ ...msg, sender: 'riley' }, mate), /data-delete-seq="9"/, 'a teammate can delete their own message');
+
+  assert.doesNotMatch(renderMessageMenu({ ...msg, kind: 'proposal' }, state), /data-reaction="approved"/, 'an approved reaction would look like the decision');
+  assert.deepEqual(menuLabels(renderMessageMenu({ ...msg, meta: { blind_sealed: true } }, state)).filter((label) => /aloud|memory|link|skill|Hand off/.test(label)), [], 'nothing copies a sealed answer out');
+  assert.doesNotMatch(renderMessageMenu(msg, state, { inThread: true }), /data-pin-seq|data-start-edit|data-delete-seq/);
+
+  // A reply that lists its changed files has "View diff" in its own line, so the menu does not repeat it.
+  const turn = { ...msg, meta: { managed: true, checkpoint_before: 'refs/before', checkpoint_after: 'refs/after' } };
+  const canDiff = (m, st) => menuLabels(renderMessageMenu(m, st)).includes('View diff');
+  assert.match(renderMessageMenu(turn, state), /data-open-turn-diff data-checkpoint-from="refs\/before" data-checkpoint-to="refs\/after"/);
+  assert.deepEqual([canDiff(turn, mate), canDiff(turn, { ...state, uiMode: 'simple' }), canDiff(msg, state), canDiff({ ...turn, meta: { ...turn.meta, diff_files: 2 } }, state)], [false, false, false, false]);
+});
+
+test('Git Diff names the turn it shows, and still offers its checkpoints', () => {
+  const checkpoints = [{ ref: 'refs/after', label: 'After @claude turn' }, { ref: 'refs/before', label: 'Before @claude turn' }];
+  const drawer = (opts) => renderDiffDrawer({ status: { isGit: true, branch: 'main', files: [] }, scope: 'checkpoint', checkpoints, selectedCheckpoint: 'refs/before', ...opts });
+  const picked = (html) => [...html.matchAll(/<option value="([^"]*)" selected>([^<]*)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(picked(drawer({ turnEnd: 'refs/after' })), [['', '@claude turn']]);
+  assert.deepEqual(picked(drawer({ turnEnd: 'refs/gone' })), [['', 'This turn']]);
+  assert.match(drawer({ turnEnd: 'refs/after' }), /value="refs\/before">Before @claude turn[\s\S]*No files changed in this turn\./);
+  assert.deepEqual(picked(drawer()), [['refs/before', 'Before @claude turn']]);
+  assert.doesNotMatch(drawer({ turnEnd: 'refs/after', error: 'Could not load' }), /No files changed/);
+});
+
+test('No menu starts or ends with a separator, also where Simple mode has fewer entries', () => {
+  const state = { agents: [agent('claude'), agent('human')], channels: [{ name: 'general' }], channel: 'general', publicConfig: { defaultHuman: 'human' }, currentSender: 'human' };
+  const msg = { seq: 9, channel: 'general', kind: 'chat', body: 'Done.', created_at: '2026-12-22T10:00:00Z' };
+  const people = [{ agent: agent('gemini', { client: 'gemini' }) }, { agent: managedAgent('builder', 'coder'), managedAgent: inst('builder', 'coder') }, { agent: agent('riley', { metadata: { teammate: true } }) }];
+  for (const uiMode of ['simple', 'full']) {
+    const menus = [
+      ...['human', 'claude'].map((sender) => renderMessageMenu({ ...msg, sender }, { ...state, uiMode })),
+      ...people.map((entry) => renderRosterMenu(entry, { roomLabel: 'general', uiMode })),
+    ];
+    for (const html of menus) {
+      const shown = uiMode === 'simple' ? html.replace(/<button[^>]*data-dev-only[^>]*>[^<]*<\/button>/g, '') : html; // as the style sheet does
+      const parts = [...shown.matchAll(/role="(menuitem|separator)"/g)].map((m) => m[1]).join(' ');
+      assert.match(parts, /^menuitem( separator menuitem| menuitem)*$/, `${uiMode}: ${html}`);
+    }
+  }
+  assert.deepEqual(menuLabels(renderRosterMenu(people[2], { roomLabel: 'general' })), ['Manage teammate invites…', 'Remove from #general']);
+});
+
+test('Run times read in minutes and hours, and relative times take an ISO date or milliseconds', () => {
+  assert.deepEqual([840, 9500, 59_900, 125_000, 3_725_000].map(formatDur), ['840ms', '9.5s', '59.9s', '2m 5s', '1h 2m']);
+  const at = Date.now() - 5 * 60_000;
+  assert.equal(formatRelativeTime(at), '5m ago');
+  assert.equal(formatRelativeTime(Date.now() - 50_000), 'just now');
+  assert.equal(formatRelativeTime(new Date(at).toISOString()), '5m ago');
+  assert.equal(formatRelativeTime(''), 'never');
+});
+
+test('A worktree card offers Merge only when there are commits to merge, and names its port', () => {
+  const wt = { id: 'codex-api', branch: 'agent/codex/api', agent: 'codex', path: '/repo/.agent-hub-worktrees/codex-api', managed: true, port: 21044, ahead: 2, behind: 1, dirty_count: 0 };
+  const card = renderWorktreesList({ worktrees: [wt] });
+  assert.match(card, /data-wt-merge="codex-api"/);
+  assert.match(card, />Port 21044</);
+  assert.match(card, />2 ahead, 1 behind</);
+  const dirty = renderWorktreesList({ worktrees: [{ ...wt, ahead: 0, behind: 0, dirty_count: 3 }] });
+  assert.doesNotMatch(dirty, /data-wt-merge/, 'uncommitted work cannot be merged yet');
+  assert.match(dirty, />3 uncommitted</);
+  const main = renderWorktreesList({ worktrees: [{ id: 'main', branch: 'main', is_main: true, ahead: 0 }] });
+  assert.doesNotMatch(main, /data-wt-diff|data-wt-merge|data-wt-remove/);
+});
+
+test('Approval modes have one name in every screen', async () => {
+  assert.deepEqual(Object.values(APPROVAL_LABELS).filter((label) => /yolo|_/i.test(label)), []);
+  const { renderKitchenInspector: inspect } = await import('../src/public/assets/kitchen.js');
+  for (const [mode, label] of Object.entries(APPROVAL_LABELS)) {
+    const config = { id: 'claude', provider: 'claude', role: 'coder', enabled: true, approvalMode: mode, channels: [] };
+    const html = visibleText(inspect({ agent: managedAgent('claude', 'coder'), managed: { config, state: { run_id: null, queue: 0 } }, runs: [], claims: [] }));
+    assert.ok(html.includes(label), `${mode} is called “${label}”: ${html.slice(0, 160)}`);
+  }
+});
+
+test('A bare "/" lists every command once, and an alias is found only when typed', () => {
+  const titles = matchSlashCommands('/').map((c) => c.title);
+  assert.equal(new Set(titles).size, titles.length);
+  assert.ok(titles.includes('/help'));
+  assert.equal(titles.includes('/invite'), false, '/invite is another name for a command in the list');
+  assert.ok(matchSlashCommands('/inv').some((c) => c.title === '/invite'));
+  assert.deepEqual(matchSlashCommands('/').filter((c) => !c.hint).map((c) => c.title), [], 'each command says what it does');
+});
+
+test('The "/" list of a teammate has no command that only the owner can use', () => {
+  const skills = Array.from({ length: 8 }, (_, i) => ({ name: `skill-${i}`, description: 'Steps' }));
+  const list = matchSlashCommands('/', { teammate: true, skills });
+  assert.deepEqual(list.map((c) => c.title).filter((title) => !title.startsWith('/skill-')), ['/members', '/blind', '/inspect', '/board', '/usage', '/claim', '/memory', '/keys', '/about', '/feedback', '/help']);
+  assert.equal(list.length, 11 + skills.length, 'a teammate has no Skills page to find the others on');
+  assert.equal(list.find((c) => c.title === '/memory').hint, 'Open Memory');
+  assert.deepEqual(matchSlashCommands('/model ', { teammate: true }), []);
+  assert.equal(isOwnerCommand('stop'), true);
+  assert.equal(isOwnerCommand('handoff'), true);
+  assert.equal(isOwnerCommand('blind'), false);
+});
+
+test('Every icon the interface names exists', async () => {
+  const fs = await import('node:fs');
+  const { iconSvg } = await import('../src/public/assets/icons.js');
+  const dir = new URL('../src/public/assets/', import.meta.url);
+  const sources = [await readPublic('index.html'), ...fs.readdirSync(dir).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(new URL(f, dir), 'utf8'))];
+  const names = new Set(sources.flatMap((src) => [...src.matchAll(/(?:iconSvg\(\s*'|data-icon="|\bicon:\s*')([A-Za-z]+)['"]/g)].map((m) => m[1])));
+  assert.ok(names.size > 40);
+  assert.deepEqual([...names].filter((name) => iconSvg(name) === iconSvg('')), []);
+});
+
+test('Owner-only controls are hidden from teammates by one rule', async () => {
+  const css = await readPublic('assets/app.css');
+  assert.match(css, /\[data-actor-role="teammate"\] \[data-owner-only="1"\],[^{]*\{\s*display: none;/);
+  const html = await readPublic('index.html');
+  const marked = new Set([...html.matchAll(/id="(\w+)"[^>]*data-owner-only="1"|data-owner-only="1"[^>]*id="(\w+)"/g)].map((m) => m[1] || m[2]));
+  for (const id of ['threadsBtn', 'agentsBtn', 'workflowsBtn', 'sidebarSettingsBtn', 'settingsBtn', 'diffToggleBtn', 'terminalToggleBtn', 'browserDrawerBtn', 'inspectorToggleBtn', 'claimViewWorktreesBtn', 'roomAddAiBtn', 'chDlgDelete', 'memoryForm']) {
+    assert.ok(marked.has(id), `#${id} belongs to the owner`);
+  }
+  const shortcuts = html.match(/id="shortcutsDialog"[\s\S]*?<\/dialog>/)[0];
+  const rows = [...shortcuts.matchAll(/<div([^>]*)><dt>(.*?)<\/dt>/g)].filter(([, attrs]) => !attrs.includes('data-owner-only'));
+  const commands = rows.flatMap(([, , dt]) => [...dt.matchAll(/<code>\/([a-z]+)/g)].map((m) => m[1]));
+  assert.deepEqual(commands, ['usage', 'memory', 'help'], 'the shortcuts list names what a teammate can use');
+  assert.deepEqual(commands.filter(isOwnerCommand), []);
+});
+
+test('The command palette finds a command by its name first, then by keyword, then by letters', () => {
+  const items = [
+    { group: 'Tools', label: 'Settings', keywords: 'preferences options' },
+    { group: 'Rooms', label: '#opinions' },
+    { group: 'Rooms', label: 'Pin this room', keywords: 'favourite' },
+    { group: 'Scopes', label: 'src/settings.mjs', searchOnly: true },
+  ];
+  const labels = (query) => rankPaletteItems(items, query).map((it) => it.label);
+  assert.deepEqual(labels(''), ['Settings', '#opinions', 'Pin this room'], 'scopes wait for a search');
+  assert.deepEqual(labels('settings'), ['Settings', 'src/settings.mjs']);
+  assert.deepEqual(labels('pin'), ['Pin this room'], 'three letters inside another word do not count');
+  assert.deepEqual(labels('prefer'), ['Settings']);
+  assert.deepEqual(labels('stngs'), ['Settings', 'src/settings.mjs']);
+  assert.deepEqual(labels('room pin'), ['Pin this room']);
+  assert.deepEqual(labels('zzz'), []);
+  items.unshift({ group: 'Rooms', label: 'Settings for #general' }, { group: 'Rooms', label: 'Sort', keywords: 'handoff' });
+  items.push({ group: 'Agents', label: 'Pass the work on', meta: '/handoff' });
+  assert.equal(labels('settings')[0], 'Settings', 'exactly that name comes first');
+  assert.deepEqual(labels('/handoff'), ['Pass the work on']);
+  assert.deepEqual(labels('handoff'), ['Pass the work on', 'Sort'], 'the command counts more than a keyword');
+});
+
+test('A message says in words why an AI was not woken', () => {
+  const state = {
+    agents: [agent('codex')], channels: [{ name: 'general' }], channel: 'general', publicConfig: { defaultHuman: 'human' }, messages: [],
+    deliveryBySeq: new Map([[5, { undelivered: [
+      { agent: 'codex', reason: 'budget_paused' }, { agent: 'grok', reason: 'unknown_agent' }, { agent: 'gemini', reason: 'channel_roster_blocked' },
+    ] }]]),
+  };
+  const html = renderMessageWakeStrip({ seq: 5, channel: 'general', sender: 'human', body: '@codex @grok @gemini go', created_at: '2026-12-22T10:00:00Z' }, state);
+  const text = visibleText(html);
+  assert.match(text, /@codex was not woken: it reached its spending cap/);
+  assert.match(text, /@grok was not woken: no AI has that name/);
+  assert.match(text, /@gemini was not woken: it was not added to this room/);
+  assert.doesNotMatch(text, /[a-z]+_[a-z]+/, 'no reason code reaches the screen');
+  const failed = (reason) => visibleText(renderMessageWakeStrip({ seq: 6, channel: 'general', sender: 'human', body: '@codex go', created_at: '2026-12-22T10:00:00Z' }, {
+    ...state, deliveryBySeq: new Map(), wakeStatusBySeq: new Map([[6, [{ agent: 'codex', phase: 'failed', reason }]]]),
+  }));
+  assert.match(failed('circuit_open'), /Could not wake @codex ?: its last wakes failed/);
+  assert.match(failed('The hub did not answer'), /Could not wake @codex ?: The hub did not answer/);
+});
+
+test('A message offers to wake an AI only once the hub has said who is working', () => {
+  const msg = { seq: 5, channel: 'general', sender: 'human', body: '@builder go', mentions: ['builder'], created_at: '2026-12-22T10:00:00Z' };
+  const state = {
+    agents: [managedAgent('builder', 'claude')], managed: { builder: inst('builder', 'claude') }, channels: [{ name: 'general' }], channel: 'general',
+    publicConfig: { defaultHuman: 'human', runnersEnabled: true }, messages: [msg], _nowMs: Date.parse('2026-12-22T10:01:00Z'),
+  };
+  assert.match(visibleText(renderMessageWakeStrip(msg, state)), /Wake @builder now/);
+  assert.equal(renderMessageWakeStrip(msg, { ...state, runsUnknown: true }), '');
+});
+
+test('Unread counting starts at the newest message on a first visit and stays put after that', () => {
+  const storage = { data: {}, getItem(k) { return this.data[k] ?? null; }, setItem(k, v) { this.data[k] = String(v); } };
+  assert.equal(loadUnreadSince(storage, 120), 120);
+  assert.equal(loadUnreadSince(storage, 180), 120, 'a reload must not mark newer messages as read');
+  const known = { data: {}, getItem: storage.getItem, setItem: storage.setItem };
+  saveLastRead(known, 'general', 90);
+  assert.equal(loadUnreadSince(known, 180), 90, 'a browser that already kept read positions starts at its last one');
+});
+
+test('The inbox button names what waits on you before finished work and notices', () => {
+  const label = (counts) => summarizeNeedsYou({ counts })?.label;
+  assert.equal(label({ blocked: 2, review: 3, notices: 1 }), 'Needs you · 2');
+  assert.equal(label({ blocked: 0, review: 3, notices: 1 }), '3 to review');
+  assert.equal(label({ blocked: 0, review: 0, notices: 1 }), '1 notice');
+  assert.equal(label({ blocked: 0, review: 0, notices: 0 }), undefined);
+  assert.equal(summarizeNeedsYou(null), null);
+
+  const inbox = mentionsOnlyInbox({
+    unread_mentions: [{ seq: 4, channel: 'general', sender: 'claude', body: 'one\n two' }, { seq: 5, channel: 'general', sender: 'codex', body: 'ack me' }],
+    pending_acks: [{ seq: 5, channel: 'general', sender: 'codex', body: 'ack me' }],
+  }, () => 'default');
+  assert.deepEqual(inbox.counts, { blocked: 2, review: 0, notices: 0 });
+  assert.deepEqual(inbox.unread_mentions.map((m) => [m.seq, m.preview]), [[4, 'one two']], 'a message that asks for an ack is listed once');
+});
+
+test('Desktop notifications say who waits for what, without the text of any message', () => {
+  const secret = 'SECRET_TEXT';
+  const cases = {
+    desktop_approval: [{ id: 1, agent: 'claude', action: 'click', summary: secret }, '@claude is waiting to use your desktop (click)'],
+    relay: [{ id: 2, from_agent: 'claude', target_agent: 'codex', channel: 'general', original_body: secret }, '@claude → @codex in #general'],
+    paused: [{ target: 'codex', channel: 'general', maxHops: 6, body: secret }, '@codex is on hold in #general after 6 agent-to-agent messages in a row'],
+    proposal: [{ seq: 12, sender: 'claude', channel: 'general', body: secret }, '@claude asks for a decision in #general (#12)'],
+  };
+  for (const [kind, [payload, body]] of Object.entries(cases)) {
+    const note = formatDesktopNotification(kind, payload);
+    assert.equal(note.body, body);
+    assert.doesNotMatch(JSON.stringify(note), /SECRET_TEXT/);
+  }
+});
+
+test('A draft that would reach nobody offers the AIs that could answer', () => {
+  const base = { defaultHuman: 'human', sender: 'human', channel: 'general', agents: [agent('human'), managedAgent('claude', 'coder')], managed: { claude: inst('claude', 'coder') } };
+  const quiet = resolveRecipients('is this right?', { ...base, askFirst: ['claude'] });
+  assert.equal(quiet.unheard, true);
+  const bar = renderNotifyBar(quiet);
+  assert.match(bar, /Mention an AI to get a reply:/);
+  assert.match(bar, /data-insert-mention="claude"/);
+  assert.equal(renderNotifyBar(resolveRecipients('', { ...base, askFirst: ['claude'] })), '', 'no hint before anything is typed');
+  const asked = resolveRecipients('@claude is this right?', { ...base, askFirst: ['claude'] });
+  assert.equal(asked.unheard, false);
+  assert.deepEqual(asked.recipients.map((r) => r.id), ['claude']);
+
+  // An app that only reads its inbox does not answer, so it is not offered.
+  const cursor = agent('cursor', { client: 'cursor', status: 'online' });
+  const reachability = { agents: [{ id: 'cursor', state: 'manual', inbox_only: true }] };
+  const mixed = resolveRecipients('is this right?', { ...base, agents: [...base.agents, cursor], reachability, askFirst: ['cursor'] });
+  assert.deepEqual(mixed.askable, ['claude']);
+  const inboxOnly = renderNotifyBar(resolveRecipients('is this right?', { ...base, agents: [agent('human'), cursor], managed: {}, reachability }));
+  assert.match(visibleText(inboxOnly), /No AI in #general can answer right now/);
+  assert.match(inboxOnly, /data-open-room-roster="add"/);
+  const paused = renderNotifyBar(resolveRecipients('is this right?', { ...base, runnersPaused: true }));
+  assert.match(visibleText(paused), /Agents paused/);
+  assert.match(paused, /data-resume-agents="1"/);
+  assert.doesNotMatch(paused, /data-insert-mention/);
+});
+
+test('Settings show the free space of the disk that holds the hub, or nothing when it is unknown', () => {
+  const gb = 1024 ** 3;
+  const system = { volumes: [{ labels: ['Session folder'], free_bytes: 5 * gb }, { labels: ['Hub data'], free_bytes: 12 * gb }] };
+  assert.match(visibleText(renderDataSettingsTab({ dbStats: { messages: 3 }, system })), /12\.00 GB free on this disk/);
+  assert.doesNotMatch(visibleText(renderDataSettingsTab({ dbStats: { messages: 3 }, system: null })), /free on this disk|—/);
+});
+
+test('A provider has the same name in the forms, in Settings and in the chat', () => {
+  for (const [id, { label }] of [...Object.entries(PROVIDERS), ...Object.entries(CLI_TOOL_SPECS)]) assert.equal(label, PROVIDER_NAMES[id], id);
+});
+
+test('A paused AI is called Paused and gets no Wake button', () => {
+  const label = (reach) => reachBadgeInfo({ state: 'manual', ...reach }).label;
+  assert.equal(label({ agents_paused: true }), 'Paused');
+  assert.equal(label({ budget_paused: true }), 'Budget paused');
+  assert.equal(label({ circuit_open: true }), 'Wake paused');
+  assert.equal(label({}), 'Manual');
+
+  const row = (reach) => renderRosterList([agent('human'), agent('codex', { client: 'codex', status: 'offline' })], {}, 'human', {
+    channel: 'general', offlineSectionOpen: true,
+    reachability: { agents: [{ id: 'codex', cli_id: 'codex', state: 'manual', ...reach }] },
+  });
+  assert.match(row({}), /data-wake-agent="codex"/);
+  assert.match(row({ agents_paused: true }), />Paused</);
+  assert.doesNotMatch(row({ agents_paused: true }), /data-wake-agent/, 'waking it would do nothing until agents are resumed');
+
+  // An agent that runs in its own app is not paused. Only its second agent could not start.
+  const menu = (reach) => renderRosterMenu({ agent: agent('codex', { client: 'codex', status: 'offline' }), reach: { id: 'codex', cli_id: 'codex', state: 'manual', external_app: true, ...reach } });
+  assert.match(menu({}), /data-wake-agent="codex"[^>]*>(?:<[^>]+>)*Start its CLI as a second agent/);
+  assert.doesNotMatch(menu({ agents_paused: true }), /data-wake-agent/);
+  assert.equal(label({ external_app: true, auto_wake: false, agents_paused: true }), 'Manual');
+  assert.equal(label({ external_app: true, auto_wake: true, agents_paused: true }), 'Paused', 'with its own Auto-Wake on, the pause holds it back');
 });

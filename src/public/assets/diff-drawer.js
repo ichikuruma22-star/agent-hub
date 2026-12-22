@@ -50,10 +50,9 @@ function renderDiffLineCell(entry, commentedSet, side = '') {
   if (!entry) return `<div class="diff-split-cell diff-split-empty"${sideAttr}><span class="diff-lineno"></span><span class="diff-code"> </span></div>`;
   if (entry.commentable && entry.line) {
     const ref = `${entry.file}:L${entry.line}`;
-    const tip = side ? `Click to add review comment on ${ref}` : `Click to add inline review comment on ${ref} (Shift+click for instant chip)`;
     const attrs = `class="${baseCls} ${entry.cls} is-commentable${commentedSet.has(ref) ? ' is-commented' : ''}"` +
       `${sideAttr} data-diff-file="${escHtml(entry.file)}" data-diff-line="${entry.line}" ` +
-      `data-diff-text="${escHtml(entry.text)}" role="button" tabindex="0" title="${escHtml(tip)}"`;
+      `data-diff-text="${escHtml(entry.text)}" role="button" tabindex="0" title="Comment on ${escHtml(ref)}"`;
     return `<div ${attrs}><span class="diff-lineno">${entry.line}</span>` +
       `<span class="diff-code">${escHtml(entry.text || ' ')}</span><span class="diff-comment-hint" aria-hidden="true">+</span></div>`;
   }
@@ -61,7 +60,7 @@ function renderDiffLineCell(entry, commentedSet, side = '') {
 }
 
 function renderDiffRows(parsed, commentedSet, split) {
-  if (!parsed.length) return emptyNote('No diff lines in this view.');
+  if (!parsed.length) return emptyNote('No changes to show.');
   if (!split) return parsed.map((entry) => renderDiffLineCell(entry, commentedSet)).join('');
   return buildSplitDiffRows(parsed).map((r) =>
     r.kind === 'meta' || r.kind === 'hunk'
@@ -125,27 +124,27 @@ export function renderRepoSwitcherHtml(repos = [], selectedRepo = '') {
   const wanted = String(selectedRepo ?? '').trim();
   const active = normalized.find((r) => r.value === wanted) || normalized.find((r) => r.isRoot) || normalized[0];
   const optionsHtml = normalized.map((r) => {
-    const label = [r.name, r.branch ? `(${r.branch})` : '', r.dirtyCount > 0 ? `· ${r.dirtyCount} dirty` : ''].filter(Boolean).join(' ');
+    const label = [r.name, r.branch ? `(${r.branch})` : '', r.dirtyCount > 0 ? `· ${r.dirtyCount} changed` : ''].filter(Boolean).join(' ');
     return `<option value="${escHtml(r.value)}"${r.value === active.value ? ' selected' : ''}>${escHtml(label)}</option>`;
   }).join('');
   const badge = active.dirtyCount > 0
-    ? `<span class="tag-pill diff-repo-dirty-badge" title="${active.dirtyCount} uncommitted ${active.dirtyCount === 1 ? 'change' : 'changes'} in ${escHtml(active.name)}">${active.dirtyCount} dirty</span>`
+    ? `<span class="tag-pill diff-repo-dirty-badge" title="${active.dirtyCount} uncommitted ${active.dirtyCount === 1 ? 'change' : 'changes'} in ${escHtml(active.name)}">${active.dirtyCount} changed</span>`
     : `<span class="tag-pill diff-repo-count-badge">${normalized.length} repos</span>`;
   return `<div class="diff-repo-switcher"><select id="diffRepoSelect" class="field-select field-select-xs" data-diff-repo-select="1" aria-label="Select repository">${optionsHtml}</select>${badge}</div>`;
 }
 
-/** Render clickable agent-hub.json script chips & Preview URL shortcuts (or init CTA). */
+/** Render clickable agent-hub.json script chips & Preview URL shortcuts (or offer to create the file). */
 export function renderProjectScriptsBar(projectConfig = null) {
   if (!projectConfig?.found) {
     const initBtn = btn('btn-secondary btn-xs project-config-init-btn', `${iconSvg('plus')}<span>Create agent-hub.json</span>`, 'data-init-project-config="1"');
     return `<div class="project-scripts-bar is-empty" role="region" aria-label="Project scripts">` +
-      `<span class="project-scripts-label">Project Config</span>${initBtn}</div>`;
+      `<span class="mono-meta">Save this project’s commands as buttons here.</span>${initBtn}</div>`;
   }
   const scripts = (Array.isArray(projectConfig.scripts) ? projectConfig.scripts : []).filter((s) => s && typeof s === 'object' && String(s.command || '').trim());
   if (!scripts.length) {
     const srcLabel = escHtml(String(projectConfig.source || 'agent-hub.json').trim() || 'agent-hub.json');
     return `<div class="project-scripts-bar is-empty" role="region" aria-label="Project scripts">` +
-      `<span class="project-scripts-label">${srcLabel}</span><span class="mono-meta">No scripts configured</span></div>`;
+      `<span class="project-scripts-label">${srcLabel}</span><span class="mono-meta">No scripts yet</span></div>`;
   }
   const chipsHtml = scripts.slice(0, 12).map((s) => {
     const name = String(s.name || s.command || 'Script').trim();
@@ -155,7 +154,7 @@ export function renderProjectScriptsBar(projectConfig = null) {
       ? btn(
           'project-script-preview-btn',
           `${iconSvg('eye')}<span>Preview</span>`,
-          `data-open-preview-url="${escHtml(previewUrl)}" title="Open Browser Preview at ${escHtml(previewUrl)}" aria-label="Preview ${escHtml(name)}"`,
+          `data-open-preview-url="${escHtml(previewUrl)}" title="Open ${escHtml(previewUrl)}" aria-label="Preview ${escHtml(name)}"`,
         )
       : '';
     const chipAttrs = `data-run-project-script="${escHtml(cmd)}" data-project-script-name="${escHtml(name)}"` +
@@ -198,7 +197,7 @@ export function renderGitHubIssuesAndPrs({
 } = {}) {
   if (loading && !issuesData && !prsData) return emptyNote('Loading GitHub issues and pull requests…');
   if (issuesData?.available === false || prsData?.available === false) {
-    return '<div class="empty-state compact diff-gh-unavailable"><h3>GitHub CLI not connected</h3><p>Run <code>gh auth login</code> in a GitHub repo to list issues and pull requests here.</p></div>';
+    return '<div class="empty-state compact diff-gh-unavailable"><h3>GitHub is not connected</h3><p>This needs a GitHub repository and the GitHub CLI, signed in with <code>gh auth login</code>.</p></div>';
   }
   const agentList = [...new Set((Array.isArray(agents) ? agents : []).map((a) => String(a || '').trim()).filter(Boolean))];
   const primaryAgent = agentList.includes(selectedAgent) ? selectedAgent : agentList[0];
@@ -211,7 +210,7 @@ export function renderGitHubIssuesAndPrs({
   const agentBarHtml = !primaryAgent
     ? '<p class="review-note">Add an AI to the room to assign work. You can still copy PR feedback.</p>'
     : `<div class="diff-gh-agent-bar">
-        ${ghAgentSelect('Target AI', 'data-gh-agent-select', 'Target agent for issue worktree and PR feedback', agentList, primaryAgent)}
+        ${ghAgentSelect('Agent', 'data-gh-agent-select', 'Target agent for issue worktree and PR feedback', agentList, primaryAgent)}
         ${secondAgent && issues.length ? ghAgentSelect('Compare with', 'data-gh-compare-agent-select', 'Second agent for blind compare', others, secondAgent) : ''}
       </div>`;
 
@@ -261,27 +260,31 @@ export function renderGitHubIssuesAndPrs({
   </div>`;
 }
 
+/** The files a tab lists. Branch and Checkpoint list what is in the diff itself. */
+export const filesInScope = (scope, statusFiles, diffFiles = []) =>
+  scope === 'unstaged' ? statusFiles.filter((f) => f.unstaged || f.untracked) : scope === 'staged' ? statusFiles.filter((f) => f.staged) : scope === 'all' ? statusFiles : diffFiles;
+
 /** Render the complete Slide-Out Git Diff, Inline Review & Commit/Push/PR/CI Drawer body. */
 export function renderDiffDrawer({
   status = null, diffData = null, branches = null, checkpoints = [], prStatus = null, repos = [], selectedRepo = '',
-  projectConfig = null, scope = 'unstaged', viewMode = 'unified', selectedFile = '', fileFilter = '', selectedCheckpoint = '',
+  projectConfig = null, scope = 'unstaged', viewMode = 'unified', selectedFile = '', fileFilter = '', selectedCheckpoint = '', turnEnd = '',
   commitMessage = '', prFormOpen = false, prDraft = {}, loading = false, busyAction = '', error = '', diffChips = [],
   githubIssues = null, githubPrs = null, githubLoading = false, githubError = '', githubAgents = [], githubSelectedAgent = '', githubCompareAgent = '',
 } = {}) {
   const isGithubTab = scope === 'github';
   const repoSwitcherHtml = renderRepoSwitcherHtml(repos, selectedRepo);
-  const projectScriptsHtml = projectConfig !== null ? renderProjectScriptsBar(projectConfig) : '';
   if (status && status.isGit === false && !isGithubTab) {
+    const projectScriptsHtml = projectConfig?.found ? renderProjectScriptsBar(projectConfig) : '';
     const topBar = repoSwitcherHtml || projectScriptsHtml
       ? `<div class="diff-drawer-top">${repoSwitcherHtml ? `<div class="diff-branch-row">${repoSwitcherHtml}</div>` : ''}${projectScriptsHtml}</div>` : '';
-    return `${topBar}<div class="empty-state compact"><h3>Not a Git workspace</h3><p>Point this session at a Git repository in Session Settings to inspect diffs, attach inline review comments, commit, push, or open PRs.</p></div>`;
+    return `${topBar}<div class="empty-state compact"><h3>Not a Git repository</h3><p>Choose a Git project folder in Session Settings to see changes, comment on them and commit.</p></div>`;
   }
 
   const branchName = status?.branch || diffData?.branch || 'HEAD';
   const syncMeta = [Number(status?.ahead || 0) ? `↑${Number(status.ahead)}` : '', Number(status?.behind || 0) ? `↓${Number(status.behind)}` : ''].filter(Boolean).join(' ');
   const statusFiles = Array.isArray(status?.files) ? status.files : [];
   const diffFiles = Array.isArray(diffData?.files) ? diffData.files : [];
-  const mergedFiles = scope === 'unstaged' ? statusFiles.filter((f) => f.unstaged || f.untracked) : scope === 'staged' ? statusFiles.filter((f) => f.staged) : scope === 'all' ? statusFiles : diffFiles;
+  const mergedFiles = filesInScope(scope, statusFiles, diffFiles);
   const q = String(fileFilter || '').trim().toLowerCase();
   const visibleFiles = q ? mergedFiles.filter((f) => String(f.path || '').toLowerCase().includes(q)) : mergedFiles;
   const activeFilePath = selectedFile && visibleFiles.some((f) => f.path === selectedFile) ? selectedFile : visibleFiles[0]?.path || '';
@@ -295,18 +298,21 @@ export function renderDiffDrawer({
     : `<span class="diff-branch-chip">${iconSvg('gitBranch')}<code>${escHtml(branchName)}</code></span>`;
 
   const scopeTabsHtml = DIFF_SCOPES.map((s) => btn(`diff-scope-tab${scope === s.id ? ' active' : ''}`, escHtml(s.label), `data-diff-scope="${escHtml(s.id)}" aria-pressed="${scope === s.id ? 'true' : 'false'}"`)).join('');
+  const checkpointLabel = (cp, label) => [label, cp?.createdAt ? new Date(cp.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''].filter(Boolean).join(' · ');
+  const turnCheckpoint = checkpoints.find((cp) => cp.ref === turnEnd);
+  const turnOption = turnEnd ? `<option value="" selected>${escHtml(checkpointLabel(turnCheckpoint, turnCheckpoint?.label?.replace(/^After /, '') || 'This turn'))}</option>` : '';
   const checkpointPickerHtml = scope === 'checkpoint'
     ? `<div class="diff-checkpoint-row"><label class="sr-only" for="diffCheckpointSelect">Turn checkpoint</label><select id="diffCheckpointSelect" class="field-select compact flex-1" data-diff-checkpoint-select="1">${
-        checkpoints.length
-          ? checkpoints.map((cp) => {
+        turnOption || checkpoints.length
+          ? turnOption + checkpoints.map((cp) => {
               const ref = cp.ref || '';
-              const lbl = [cp.label || cp.runId || ref.split('/').pop(), cp.createdAt ? new Date(cp.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''].filter(Boolean).join(' · ');
-              return `<option value="${escHtml(ref)}"${ref === selectedCheckpoint ? ' selected' : ''}>${escHtml(lbl)}</option>`;
+              return `<option value="${escHtml(ref)}"${ref === selectedCheckpoint && !turnEnd ? ' selected' : ''}>${escHtml(checkpointLabel(cp, cp.label || cp.runId || ref.split('/').pop()))}</option>`;
             }).join('')
-          : '<option value="">No turn checkpoints recorded yet</option>'
+          : '<option value="">No checkpoints yet</option>'
       }</select></div>`
     : '';
 
+  const shown = escHtml([scope, turnEnd || selectedCheckpoint].join(' '));
   const filesTreeHtml = visibleFiles.length
     ? visibleFiles.map((f) => {
         const st = statusInfo(f.untracked ? '??' : f.status);
@@ -323,16 +329,18 @@ export function renderDiffDrawer({
         return `<div class="diff-file-item${f.path === activeFilePath ? ' active' : ''}">` +
           `${btn('diff-file-btn', fileBtnLabel, `data-diff-select-file="${fp}" title="${fp}"`)}${stageBtn}${discardBtn}</div>`;
       }).join('')
-    : emptyNote(loading ? 'Loading changes…' : q ? 'No files match filter.' : 'Working tree is clean for this scope.');
+    : emptyNote('No files match.');
 
   const activeFileObj = activeFilePath && diffFiles.length ? diffFiles.find((f) => f.path === activeFilePath) || null : null;
   const activePatch = activeFileObj?.rawDiff || diffData?.diff || diffData?.patch || '';
   const parsedLines = activePatch ? parseDiffLines(activePatch, activeFilePath || 'diff', 600) : [];
+  const nothingToShow = !isGithubTab && !mergedFiles.length && !parsedLines.length;
+  const projectScriptsHtml = projectConfig?.found ? renderProjectScriptsBar(projectConfig) : '';
   const commentedSet = new Set((diffChips || []).map((c) => `${c.file}:L${c.line}`));
   const isSplit = viewMode === 'split';
   const diffCodeHtml = loading && !parsedLines.length ? emptyNote('Loading diff…')
-    : activeFileObj?.binary ? emptyNote('Binary file changed — preview unavailable.')
-    : `<div class="${isSplit ? 'diff-split-table' : 'kitchen-diff-code diff-drawer-code'}" role="region" aria-label="${isSplit ? 'Split' : 'Unified'} diff view">${renderDiffRows(parsedLines, commentedSet, isSplit)}</div>`;
+    : activeFileObj?.binary ? emptyNote('This is a binary file, so there is no diff to show.')
+    : `<div class="${isSplit ? 'diff-split-table' : 'kitchen-diff-code diff-drawer-code'}" data-shown="${shown} ${escHtml(activeFilePath)}" role="region" aria-label="${isSplit ? 'Split' : 'Unified'} diff view">${renderDiffRows(parsedLines, commentedSet, isSplit)}</div>`;
 
   const hasOpenPr = prStatus?.pr && !['CLOSED', 'MERGED'].includes(prStatus.pr.state);
   const canCompose = status?.branch && !hasOpenPr && !prStatus?.ghMissing;
@@ -376,6 +384,10 @@ export function renderDiffDrawer({
         selectedAgent: githubSelectedAgent, compareAgent: githubCompareAgent,
         loading: githubLoading || loading, busyAction, error: githubError,
       })}</div>`
+    : nothingToShow ? `<div class="diff-drawer-body">${error && !loading ? '' : emptyNote(loading ? 'Loading changes…' : {
+        staged: 'Nothing is staged.', all: 'No uncommitted changes.', branch: 'No changes on this branch.',
+        checkpoint: turnEnd ? 'No files changed in this turn.' : checkpoints.length ? 'No changes since this checkpoint.' : 'An agent that works in a worktree saves one before and after each turn.',
+      }[scope] || 'No unstaged changes.')}</div>`
     : `<div class="diff-drawer-body">
         <div class="diff-file-pane">
           <div class="diff-file-toolbar">
@@ -383,12 +395,12 @@ export function renderDiffDrawer({
             ${unstagedCount > 0 && scope !== 'branch' && scope !== 'checkpoint' ? btn('btn-secondary btn-xs', 'Stage all', `data-diff-stage-all="1" title="Stage all changes"${busyAction ? ' disabled' : ''}`) : ''}
             ${stagedCount > 0 && scope === 'staged' ? btn('btn-secondary btn-xs', 'Unstage all', `data-diff-unstage-all="1" title="Unstage all changes"${busyAction ? ' disabled' : ''}`) : ''}
           </div>
-          <div class="diff-file-list" role="listbox" aria-label="Changed files">${filesTreeHtml}</div>
+          <div class="diff-file-list" data-shown="${shown}" role="listbox" aria-label="Changed files">${filesTreeHtml}</div>
         </div>
         <div class="diff-viewer-pane">
           <div class="diff-viewer-head">
             <span class="mono-meta diff-active-file-label">${escHtml(activeFilePath || 'All changes')}${diffData?.truncated ? ' (truncated)' : ''}</span>
-            <span class="mono-meta">Click any line to comment</span>
+            <span class="mono-meta">Click a line to comment</span>
           </div>
           ${diffCodeHtml}
         </div>
@@ -396,8 +408,8 @@ export function renderDiffDrawer({
 
   const footerHtml = !isGithubTab
     ? `<div class="diff-drawer-footer">${prFormHtml}<form class="diff-commit-row" data-diff-commit-form="1">
-        <input type="text" name="message" class="field-input compact flex-1" value="${escHtml(commitMessage)}" maxlength="200" placeholder="Commit message…" aria-label="Git commit message" />
-        <button type="submit" class="btn-primary btn-xs"${busyAction === 'commit' ? ' disabled' : ''}>${busyAction === 'commit' ? 'Committing…' : stagedCount > 0 ? `Commit (${stagedCount})` : 'Commit all'}</button>
+        ${statusFiles.length ? `<input type="text" name="message" class="field-input compact flex-1" value="${escHtml(commitMessage)}" maxlength="200" placeholder="Commit message…" aria-label="Git commit message" />
+        <button type="submit" class="btn-primary btn-xs"${busyAction === 'commit' ? ' disabled' : ''}>${busyAction === 'commit' ? 'Committing…' : stagedCount > 0 ? `Commit (${stagedCount})` : 'Commit all'}</button>` : '<span class="flex-1"></span>'}
         ${btn('btn-secondary btn-xs', busyAction === 'push' ? 'Pushing…' : 'Push', `data-diff-push="1"${busyAction === 'push' ? ' disabled' : ''} title="Push current branch"`)}
         ${btn('btn-secondary btn-xs', 'Pull', `data-diff-pull="1"${busyAction === 'pull' ? ' disabled' : ''} title="Pull latest from upstream"`)}
         ${prBtnHtml}

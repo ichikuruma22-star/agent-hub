@@ -14,7 +14,7 @@ export const PRESETS = {
       ledgerSubtitle: 'Decisions, bugs, discoveries, benchmarks, and references searchable across all connected agents',
       ledgerTab: 'Ledger',
       projectField: 'Project',
-      claimsTitle: 'Work Scopes & Claims',
+      claimsTitle: 'Scopes',
       claimsSubtitle: 'Claim files, modules, or tasks before editing so parallel agents never collide',
     },
     channels: [

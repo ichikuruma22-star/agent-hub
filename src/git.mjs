@@ -442,11 +442,10 @@ export async function listUntrackedFiles(root, fileFilter = '', env = process.en
   return res.ok ? splitNul(res.stdout) : [];
 }
 
-export async function collectUntrackedDiffs(root, untracked, maxBytes, excludeSet = null) {
+export async function collectUntrackedDiffs(root, untracked, maxBytes) {
   const parts = [];
   let additions = 0, budget = Math.max(maxBytes * 2, MAX_DIFF_BYTES);
   for (const relPath of untracked) {
-    if (excludeSet?.has(relPath)) continue;
     if (budget <= 0) break;
     const synth = await synthesizeUntrackedDiff(root, relPath, { maxBytes: budget });
     additions += synth.additions;
@@ -640,9 +639,10 @@ export async function getGitDiff(
   const relFile = trimStr(file) ? (await resolveSafeRepoPath(ctx.root, file)).relPosix : '';
   const branch = await getCurrentBranchLabel(ctx.root, env);
   const pathSpec = relFile ? ['--', relFile] : [];
-  const runDiff = (...extra) => execGit(['-c', 'core.quotepath=false', 'diff', '--no-color', ...extra, ...pathSpec], ctx.root, { env, maxBuffer: DIFF_MAX_BUFFER });
+  let gitEnv = env;
+  const runDiff = (...extra) => execGit(['-c', 'core.quotepath=false', 'diff', '--no-color', ...extra, ...pathSpec], ctx.root, { env: gitEnv, maxBuffer: DIFF_MAX_BUFFER });
   const diffParts = [];
-  let includeUntracked = cleanScope !== 'staged', excludeFromUntracked = null;
+  let includeUntracked = cleanScope !== 'staged', untracked = null;
 
   if (cleanScope === 'unstaged' || cleanScope === 'staged') {
     const d = await runDiff(...(cleanScope === 'staged' ? ['--cached'] : []));
@@ -667,19 +667,24 @@ export async function getGitDiff(
       if (d.stdout) diffParts.push(d.stdout);
       includeUntracked = false;
     } else {
-      const [d, lsTree] = await Promise.all([
-        runDiff(cleanFrom),
-        execGit(['ls-tree', '-r', '--name-only', '-z', cleanFrom], ctx.root, { env }),
-      ]);
-      if (!d.ok) throw statusError(400, `Failed to diff checkpoint '${cleanFrom}': ${(d.stderr || 'invalid ref').trim()}`);
-      if (d.stdout) diffParts.push(d.stdout);
-      excludeFromUntracked = new Set(lsTree.ok ? splitNul(lsTree.stdout) : []);
+      // A checkpoint also holds files that git does not track yet. With its own index they are compared, not listed as deleted.
+      const tmpIndex = path.join(os.tmpdir(), `ahub-diff-${process.pid}-${crypto.randomBytes(6).toString('hex')}.idx`);
+      gitEnv = { ...env, GIT_INDEX_FILE: tmpIndex };
+      try {
+        const read = await execGit(['read-tree', cleanFrom], ctx.root, { env: gitEnv });
+        const d = read.ok ? await runDiff(cleanFrom) : read;
+        if (!d.ok) throw statusError(400, `Failed to diff checkpoint '${cleanFrom}': ${(d.stderr || 'invalid ref').trim()}`);
+        if (d.stdout) diffParts.push(d.stdout);
+        untracked = await listUntrackedFiles(ctx.root, relFile, gitEnv);
+      } finally {
+        for (const file of [tmpIndex, `${tmpIndex}.lock`]) await fs.rm(file, { force: true }).catch(() => {});
+      }
     }
   }
 
   if (includeUntracked) {
-    const untracked = await listUntrackedFiles(ctx.root, relFile, env);
-    diffParts.push(...(await collectUntrackedDiffs(ctx.root, untracked, maxBytes, excludeFromUntracked)).parts);
+    untracked ??= await listUntrackedFiles(ctx.root, relFile, env);
+    diffParts.push(...(await collectUntrackedDiffs(ctx.root, untracked, maxBytes)).parts);
   }
   const combined = combineDiffParts(diffParts);
   const { text: boundedDiff, truncated } = truncateUtf8Bytes(combined, maxBytes);

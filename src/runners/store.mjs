@@ -31,7 +31,7 @@ const EXTRA_COLUMNS = [
   ['runner_sessions', ['reported_context_json', 'context_reading_json', 'context_revision'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_runs', ['instance_uid', 'diff_json', 'output_json', 'timeline_json', 'checkpoint_before', 'checkpoint_after', 'model', 'error_kind'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_runs', ['input_tokens', 'output_tokens', 'cached_tokens', 'context_used', 'context_window'], 'INTEGER NOT NULL DEFAULT 0'],
-  ['runner_approvals', ['instance_uid'], "TEXT NOT NULL DEFAULT ''"],
+  ['runner_approvals', ['instance_uid', 'expires_at'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_approvals', ['protected'], 'INTEGER NOT NULL DEFAULT 0'],
   ['agent_memory', ['owner_uid'], "TEXT NOT NULL DEFAULT ''"],
   ['agent_memory', ['scope'], "TEXT NOT NULL DEFAULT 'private'"],
@@ -395,13 +395,13 @@ export class RunnerStore {
 
   // ---------------- Approvals & rules ----------------
 
-  createApproval({ id, run_id, agent_id, instance_uid = '', reply_seq, tool_name, summary, input, reason, can_always, protectedAction = false }) {
+  createApproval({ id, run_id, agent_id, instance_uid = '', reply_seq, tool_name, summary, input, reason, can_always, protectedAction = false, expires_at = '' }) {
     const input_json = JSON.stringify(input || {});
     if (Buffer.byteLength(input_json) > MAX_APPROVAL_BYTES) return null;
     this.#insert('runner_approvals', {
       id, run_id, agent_id, instance_uid, reply_seq: reply_seq ?? null, tool_name,
       summary: summary || '', input_json, reason: reason || '', can_always: can_always ? 1 : 0,
-      protected: protectedAction ? 1 : 0, status: 'pending', created_at: nowIso(),
+      protected: protectedAction ? 1 : 0, status: 'pending', created_at: nowIso(), expires_at,
     });
     return this.getApproval(id);
   }

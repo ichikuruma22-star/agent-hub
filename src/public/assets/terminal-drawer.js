@@ -37,7 +37,7 @@ const sanitizeAnsiClass = (raw) => String(raw || '').split(/\s+/).filter((c) => 
 
 export function renderAnsiChunks(chunks = []) {
   if (!Array.isArray(chunks) || !chunks.length) {
-    return '<span class="mono-meta term-drawer-empty">Run a preset or type a command below. Output stays scoped to this room’s worktree folder.</span>';
+    return '<span class="mono-meta term-drawer-empty">Nothing has run yet. Pick a command above or type one below.</span>';
   }
   return chunks.slice(-300).map((chunk) => {
     const segs = Array.isArray(chunk.segments) && chunk.segments.length ? chunk.segments : parseAnsiLocal(chunk.text || '');
@@ -66,7 +66,7 @@ export function pushTerminalHistory(storage, command) {
 }
 
 const chunksForRun = (run) =>
-  !run ? [] : Array.isArray(run.chunks) && run.chunks.length ? run.chunks
+  !run ? [] : run.cleared || (Array.isArray(run.chunks) && run.chunks.length) ? run.chunks || []
     : Array.isArray(run.segments) && run.segments.length ? [{ stream: 'stdout', segments: run.segments, text: run.output || '' }]
       : typeof run.output === 'string' && run.output.length ? [{ stream: 'stdout', text: run.output }] : [];
 
@@ -77,12 +77,13 @@ export function buildSendOutputPrompt(run, targetAgent = '') {
     .join('').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim();
   const tail = plain.length > 3500 ? `...(truncated)\n${plain.slice(-3500)}` : plain;
   const exitInfo = run.exitCode != null ? ` (exit ${run.exitCode})` : '';
-  return `${targetAgent ? `@${targetAgent} ` : ''}Command \`${run.command || 'terminal'}\`${exitInfo} output:\n\`\`\`text\n${tail || '(no output)'}\n\`\`\`\n`;
+  return `${targetAgent ? `@${targetAgent} ` : ''}Command \`${run.command || 'terminal'}\`${exitInfo} output:\n\`\`\`text\n${tail || (run.cleared ? '(output cleared)' : '(no output)')}\n\`\`\`\n`;
 }
 
 export function renderTerminalDrawer({ cwd = '', branch = '', presets = [], runs = [], activeRunId = null, activeAgent = '' } = {}) {
   const activeRun = (runs || []).find((r) => r.id === activeRunId) || (runs || [])[0] || null;
   const isRunning = activeRun?.status === 'running';
+  const chunks = chunksForRun(activeRun);
   const stopped = activeRun?.status === 'killed' || activeRun?.status === 'stopped';
   const exitLabel = stopped ? 'stopped' : activeRun?.status === 'timed_out' ? 'timed out' : `exit ${activeRun?.exitCode ?? 0}`;
   const exitBadge = isRunning ? '<span class="tag-pill st-working">running</span>' : activeRun
@@ -102,15 +103,15 @@ export function renderTerminalDrawer({ cwd = '', branch = '', presets = [], runs
         ${runsSelectHtml}
         ${activeRun ? `<button type="button" class="btn-secondary btn-xs" data-term-send-agent="1" title="Insert recent terminal output into composer">${iconSvg('send')}<span>${escHtml(activeAgent ? `Send to @${activeAgent}` : 'Send to chat')}</span></button>` : ''}
         ${isRunning ? `<button type="button" class="btn-danger btn-xs" data-term-stop="${escHtml(activeRun.id)}">${iconSvg('stop')}<span>Stop</span></button>` : ''}
-        <button type="button" class="btn-secondary btn-xs" data-term-clear="1">Clear</button>
+        ${activeRun ? '<button type="button" class="btn-secondary btn-xs" data-term-clear="1">Clear</button>' : ''}
         <button type="button" class="ghost-icon-btn" data-term-close="1" title="Close terminal (Ctrl+J)" aria-label="Close terminal drawer">${iconSvg('close')}</button>
       </div>
     </div>
-    ${presetsHtml ? `<div class="term-preset-row" role="group" aria-label="Workspace command presets">${presetsHtml}</div>` : ''}
-    <pre class="term-drawer-output" id="termDrawerOutput" data-term-output="1" role="log" aria-live="polite">${renderAnsiChunks(chunksForRun(activeRun))}</pre>
+    ${presetsHtml ? `<div class="term-preset-row" role="group" aria-label="Common commands">${presetsHtml}</div>` : ''}
+    <pre class="term-drawer-output" id="termDrawerOutput" data-term-output="1" role="log" aria-live="polite">${activeRun && !chunks.length ? `<span class="mono-meta term-drawer-empty">${activeRun.cleared ? 'Cleared.' : isRunning ? 'No output yet.' : 'No output.'}</span>` : renderAnsiChunks(chunks)}</pre>
     <form class="term-drawer-form" data-term-form="1" autocomplete="off">
       <span class="term-prompt-sigil mono-meta" aria-hidden="true">$</span>
-      <input id="termCmdInput" type="text" class="field-input compact mono-input flex-1" name="command" placeholder="Run a command in this workspace (↑/↓ for history)…" aria-label="Terminal command" />
+      <input id="termCmdInput" type="text" class="field-input compact mono-input flex-1" name="command" placeholder="Type a command (↑/↓ for earlier ones)" aria-label="Terminal command" />
       <button type="submit" class="btn-primary btn-xs">Run</button>
     </form>
   </div>`;

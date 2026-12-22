@@ -18,8 +18,8 @@ Try these in `#general`:
 | Type | What you should see |
 | --- | --- |
 | `@claude hello` | A live card under the channel streams the reply, then it becomes a normal message threaded to yours. |
-| `@claude RUN: node -e "console.log(6*7)"` | The card switches to **needs approval** with an *Allow Bash?* card. The top bar shows "1 approval" and the tab title "(1)". **Allow once** runs it for real in the demo workspace; the reply says `Tool said: 42`. |
-| `@fake NEED_APPROVAL: npm test` | Approval card with **Always allow (session)**. Or type a note and **Deny**: the agent receives your note. |
+| `@claude RUN: node -e "console.log(6*7)"` | The card switches to **needs approval** with an *Allow Bash?* card. The top bar shows "Needs you · 1" and the tab title "(1)". **Allow once** runs it for real in the demo workspace; the reply says `Tool said: 42`. |
+| `@fake NEED_APPROVAL: npm test` | Approval card with **Allow this session**. Or type a note and **Deny**: the agent receives your note. |
 | `@fake SLOW` | Slow stream. Press **Stop** on the card; the reply ends with *Interrupted*. |
 | `@fake PINGPONG: fake claude` | The two agents hand off by @mention until the hop limit (4), then one system notice stops the chain. |
 
@@ -27,7 +27,7 @@ Open **Agents** (left sidebar, orange button) to see detected CLIs, add agents i
 
 The working-folder picker remembers the last eight folders saved in this browser. **Use Hub folder** restores the default. **Clear recent folders** removes the browser history. The picker checks each folder on the hub machine and skips missing or protected directories. On Windows it skips UNC and device paths during automatic checks. The working-folder text field remains available for manual entry.
 
-Set `runners.protectedFolders` in the installation's gitignored `hub.config.json` to exclude directories and their descendants from suggestions. The default is an empty array. Relative entries are resolved from the config file's directory. The setting filters suggestions only.
+Set `runners.protectedFolders` in the installation's gitignored `hub.config.json` to protect directories and everything below them. The default is an empty array. Relative entries are resolved from the config file's directory. The picker does not suggest these folders, and Claude Code's edit tools are blocked there. Other agents are refused only when they ask for permission.
 
 Flags: `--port <n>`, `--dir <folder>` (keep the data between runs), `--no-open`.
 

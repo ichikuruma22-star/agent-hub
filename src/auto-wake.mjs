@@ -13,7 +13,7 @@ import { normalizeAgent, normalizeChannel, nowIso } from './config.mjs';
 import { mentionPattern, mentionText } from './public/assets/mentions.js';
 import { resolveCommand } from './runners/env.mjs';
 import { PROVIDERS } from './runners/schema.mjs';
-import { detectWorktreeKey } from './worktrees.mjs';
+import { detectWorktreeKey, normalizeWorktreeKey } from './worktrees.mjs';
 
 export const DEFAULT_AUTO_WAKE_CONFIG = Object.freeze({
   enabled: true,
@@ -99,12 +99,6 @@ function joinPurePath(rawBase, rawRel) {
   return normalizePurePath(`${base}/${rel}`);
 }
 
-function normalizeWorktreeKey(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return 'main';
-  return s.includes('/') || s.includes('\\') ? detectWorktreeKey(s) : s.toLowerCase();
-}
-
 function extractPreToolEditPaths(toolInput) {
   let obj = toolInput;
   if (typeof obj === 'string') {
@@ -170,7 +164,7 @@ export const LOCAL_CLI_CATALOG = Object.freeze([
     preset: 'copilot',
     acpCommand: ['copilot', '--acp', '--stdio'],
   }),
-  cliEntry('grok', 'xAI Grok CLI', ['grok', 'grok-cli', 'xai'], {
+  cliEntry('grok', 'Grok CLI', ['grok', 'grok-cli', 'xai'], {
     provider: 'acp',
     preset: 'grok',
     acpCommand: ['grok', 'agent', 'stdio'],
@@ -1114,13 +1108,14 @@ export class AutoWakeEngine {
         outcomes.push({ agent: targetId, status: 'already_handled', reason: 'managed', via: 'auto_wake' });
         continue;
       }
-      if (!this.settings.enabled || !this.#isPerAgentEnabled(targetId, resolved.cli?.id)) {
+      // A paused built-in agent would not answer with Auto-Wake on either, so its pause is the reason to give.
+      const pauseReason = this.#pauseReasonFor(resolved.managed, { checkDisabled: true });
+      if ((!this.settings.enabled || !this.#isPerAgentEnabled(targetId, resolved.cli?.id)) && !(resolved.managed && pauseReason)) {
         recordBlocked(targetId, 'auto_wake_disabled', viaBroadcastAll);
         continue;
       }
       if (!resolved.cliFound && !resolved.managed) continue;
 
-      const pauseReason = this.#pauseReasonFor(resolved.managed, { checkDisabled: true });
       if (pauseReason) {
         recordBlocked(targetId, pauseReason, viaBroadcastAll);
         continue;
@@ -1379,9 +1374,9 @@ export class AutoWakeEngine {
       if (!manual && !isHuman) this.channelHops.set(channel, (this.channelHops.get(channel) || 0) + 1);
       this.#emitWakeStatus({ agent: targetId, channel, seq, phase: 'waking', ...(manual ? { manual: true } : {}) });
 
+      if (this.runnerManager?.paused) throw new Error('Managed runners are paused');
       const managed = this.#ensureManagedRunnerFor(this.resolveTarget(targetId), channel, { manual });
       const managedId = managed?.config?.id || targetId;
-      if (this.runnerManager.paused) throw new Error('Managed runners are paused');
 
       this.activeWakeTargets.set(managedId, targetId);
       const dispatchMsg = {
@@ -1439,12 +1434,13 @@ export class AutoWakeEngine {
   // ---------------- Reachability Snapshot ----------------
 
   #classifyReachability({
-    id, rec, isExternalUnopted, waiterActive, pushActive, pushKind, authPaused, budgetPaused,
+    id, rec, isExternalUnopted, waiterActive, pushActive, authPaused, budgetPaused,
     managedListeningInChannel, effectiveManaged, wakeable, perAgentEnabled, circuitOpen, runnersAvailable,
   }) {
-    const pushDetail = pushKind === 'claude_channel' ? 'Connected via Claude Code live channel' : 'Connected via live push hook watcher';
+    const pushDetail = 'Gets @mentions right away, in its open window.';
+    const listeningDetail = 'Gets @mentions right away.';
     if (isExternalUnopted) {
-      if (waiterActive) return { state: 'listening', detail: 'External MCP app listening on hub_wait' };
+      if (waiterActive) return { state: 'listening', detail: listeningDetail };
       if (pushActive) return { state: 'push', detail: pushDetail };
       const seenMs = rec.dbAgent?.last_seen ? Date.parse(rec.dbAgent.last_seen) : NaN;
       const onlineWindowMs = (Number(this.config?.presence?.onlineMinutes) || 5) * 60 * 1000;
@@ -1452,39 +1448,36 @@ export class AutoWakeEngine {
         !Number.isNaN(seenMs) &&
         Date.now() - seenMs <= onlineWindowMs &&
         ['online', 'working', 'busy'].includes(rec.dbAgent?.status || '');
-      if (extOnline) {
-        return {
-          state: 'listening',
-          detail: "External MCP app online. Messages go to its inbox until it calls hub_wait. Auto-Wake won't spawn a duplicate CLI clone.",
-        };
+      if (rec.dbAgent?.metadata?.teammate) {
+        return extOnline ? { state: 'listening', detail: 'Has Agent Hub open.' } : { state: 'manual', detail: 'Sees messages when they open Agent Hub.' };
       }
+      if (extOnline) return { state: 'listening', detail: 'Its app is open. It sees messages when it next checks Agent Hub, and Auto-Wake does not start a second copy.' };
       return {
         state: 'manual',
-        detail:
-          wakeable && resolveCliSpec(id)
-            ? 'External MCP app registered — click Wake via CLI only if you want a separate CLI runner'
-            : 'External app — check Agent Hub manually or call hub_wait',
+        detail: wakeable && resolveCliSpec(id) && !this.runnerManager?.paused
+          ? 'Its app is not connected. It sees messages when it next checks Agent Hub, or you can start its CLI as a second agent.'
+          : 'Its app is not connected. It sees messages when it next checks Agent Hub.',
       };
     }
-    if (waiterActive) return { state: 'listening', detail: 'Actively listening on hub_wait' };
-    if (authPaused) return { state: 'manual', detail: 'Paused after login/auth error — run /login, then click Wake to retry' };
-    if (budgetPaused) return { state: 'manual', detail: 'Paused after hitting budget cap — raise or clear budget to resume' };
+    if (waiterActive) return { state: 'listening', detail: listeningDetail };
+    if (authPaused) return { state: 'manual', detail: 'It could not sign in. Sign in to its CLI again or check its API key in Agents, then click Wake.' };
+    if (budgetPaused) return { state: 'manual', detail: 'It reached its spending cap. Raise or clear the cap in Agents.' };
     if (managedListeningInChannel) {
       return {
         state: 'listening',
-        detail: effectiveManaged.state?.status === 'running' ? 'Running a turn right now' : 'Managed runner listening on @mention',
+        detail: effectiveManaged.state?.status === 'running' ? 'Working on a turn now.' : listeningDetail,
       };
     }
     if (pushActive) return { state: 'push', detail: pushDetail };
     if (wakeable && this.settings.enabled && perAgentEnabled && !circuitOpen && runnersAvailable) {
-      return { state: 'auto_wake', detail: 'Idle right now — wakes automatically on @mention' };
+      return { state: 'auto_wake', detail: 'Idle. An @mention starts it.' };
     }
-    if (wakeable && circuitOpen) return { state: 'manual', detail: 'Auto-wake paused after repeated failures — click Wake to retry' };
-    if (wakeable && (!this.settings.enabled || !perAgentEnabled)) {
-      return { state: 'manual', detail: 'Auto-wake is off — click Wake or re-enable Auto-Wake' };
-    }
-    if (wakeable && !runnersAvailable) return { state: 'manual', detail: 'Managed runners are paused or disabled' };
-    return { state: 'manual', detail: 'External app — check Agent Hub manually or call hub_wait' };
+    if (wakeable && this.runnerManager?.paused) return { state: 'manual', agentsPaused: true, detail: 'All agents are paused. Resume them in Settings, under Safety & Approvals.' };
+    if (wakeable && !runnersAvailable) return { state: 'manual', detail: 'Built-in agents are off, so Agent Hub cannot start it.' };
+    if (wakeable && circuitOpen) return { state: 'manual', detail: 'Its last wakes failed, so Auto-Wake stopped trying. Click Wake to retry.' };
+    if (wakeable && !this.settings.enabled) return { state: 'manual', detail: 'Auto-Wake is off. Turn it on, or click Wake to start it.' };
+    if (wakeable && !perAgentEnabled) return { state: 'manual', detail: 'Auto-Wake is off for this agent. Click Wake to start it.' };
+    return { state: 'manual', detail: 'Its app is not connected. It sees messages when it next checks Agent Hub.' };
   }
 
   getReachability(arg1 = {}, arg2 = null) {
@@ -1580,7 +1573,6 @@ export class AutoWakeEngine {
       const managedId = rec.managed_id || managed?.config?.id || null;
       const waiterActive = this.hasActiveWaiter(id, cleanChannel);
       const pushActive = this.hasActivePushSubscriber(id);
-      const pushKind = pushActive ? this.#getPushKind(id) : null;
       const circuitOpen = Boolean(this.circuitOpen.get(id));
       const perAgentEnabled = this.#isPerAgentEnabled(id, cliId);
       const wakeable = Boolean(cliId || managedId);
@@ -1616,8 +1608,8 @@ export class AutoWakeEngine {
           ? 'offline'
           : rec.dbAgent?.status || (managedListeningInChannel ? (effectiveManaged?.state?.status === 'running' ? 'working' : 'online') : 'offline');
 
-      const { state, detail } = this.#classifyReachability({
-        id, rec, isExternalUnopted, waiterActive, pushActive, pushKind, authPaused, budgetPaused,
+      const { state, detail, agentsPaused } = this.#classifyReachability({
+        id, rec, isExternalUnopted, waiterActive, pushActive, authPaused, budgetPaused,
         managedListeningInChannel, effectiveManaged, wakeable, perAgentEnabled, circuitOpen, runnersAvailable,
       });
 
@@ -1639,6 +1631,7 @@ export class AutoWakeEngine {
         status,
         auth_paused: authPaused,
         budget_paused: budgetPaused,
+        ...(agentsPaused || (externalApp && wakeable && this.runnerManager?.paused) ? { agents_paused: true } : {}),
         ...(rec.cli_aliases?.length ? { cli_aliases: rec.cli_aliases } : {}),
       });
     }

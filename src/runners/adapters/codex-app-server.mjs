@@ -31,7 +31,7 @@ export function buildCodexAppServerArgs(config, { disableMcp = [], hubMcp = null
 
 export class CodexAppServerSession extends StdioSession {
   constructor(opts) {
-    super(opts, ['model', 'effort', 'approvalMode', 'planMode', 'cwd', 'worktreeCwd']);
+    super(opts, ['model', 'effort', 'approvalMode', 'planMode']);
     this.codexMcp = opts.codexMcp || {};
     this.readOnlyDirs = opts.readOnlyDirs || [];
     this.initialized = false;
@@ -184,7 +184,8 @@ export class CodexAppServerSession extends StdioSession {
     } else if (rec.kind === 'permissions') {
       result = { permissions: decision.behavior === 'allow' ? rec.params?.permissions || {} : {}, scope: decision.always ? 'session' : 'turn' };
     } else if (rec.kind === 'user_input') {
-      result = { answers: decision.updatedInput?.answers ?? (decision.updatedInput && typeof decision.updatedInput === 'object' ? decision.updatedInput : {}) };
+      const given = decision.behavior === 'allow' ? decision.updatedInput?.answers ?? decision.updatedInput ?? {} : {};
+      result = { answers: Object.fromEntries(Object.entries(given).map(([id, a]) => [id, { answers: [a?.answers ?? a ?? ''].flat().map(String).filter(Boolean) }])) };
     } else {
       result = { decision: decision.behavior === 'allow' ? 'accept' : 'decline' };
     }

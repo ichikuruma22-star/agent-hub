@@ -603,7 +603,12 @@ function stripTrailingSlashes(raw) {
 function parseJsonObjectRaw(rawText, filePath) {
   const raw = stripJsonc(rawText).trim();
   if (!raw) return {};
-  const parsed = JSON.parse(raw);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new SyntaxError(`Invalid JSON in ${filePath}`);
+  }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Expected JSON object in ${filePath}`);
   }
@@ -702,12 +707,10 @@ export function buildChatGptConnectorSnippet({ agent = 'chatgpt', port = 18790, 
   const safePort = Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535 ? portNum : 18790;
   return [
     '# ChatGPT (Web & Desktop) — Custom MCP Connector (Developer Mode)',
-    '# 1. Expose Agent Hub over HTTPS with a quick tunnel:',
-    `#      tailscale funnel ${safePort}`,
-    '#    OR:',
-    `#      cloudflared tunnel --url http://127.0.0.1:${safePort}`,
-    '# 2. In Agent Hub -> Settings -> Remote Access, enable the 1-click toggle for',
-    '#    https://chatgpt.com & https://chat.openai.com.',
+    '# 1. In Agent Hub -> Settings -> Connections -> Remote Access, start a Quick Tunnel (needs cloudflared).',
+    `#    OR run: tailscale funnel ${safePort}`,
+    '#    and click "Allow Tailscale Address" there.',
+    '# 2. In the same place, click "Allow chatgpt.com" (https://chatgpt.com and https://chat.openai.com).',
     '# 3. In ChatGPT -> Settings -> Connectors -> Developer Mode, configure:',
     `MCP Server URL: https://<your-tailscale-or-tunnel-host>/mcp?agent=${encodeURIComponent(cleanAgentName(agent, 'chatgpt'))}`,
     `Auth Header:    Authorization: Bearer ${tokenHint}`,
