@@ -1648,11 +1648,19 @@ function syncMemoryDrawerTabs() {
   if (tab !== 'notes') renderMemoryProfilePane();
 }
 
+/** What is typed but not saved, per profile. Closing the dialog drops it. */
+const memoryDrafts = new Map();
+const memoryDraftKey = (scope) => `${scope === 'workspace' ? state.workspaceId || 'default' : ''} ${scope}`;
+const readMemoryForm = (form) => ({
+  content: form.querySelector('textarea[name="content"]')?.value || '',
+  syncDisk: form.querySelector('input[name="syncDisk"]')?.checked !== false,
+});
+
 function renderMemoryProfilePane() {
   const pane = $('memoryProfilePane');
   if (!pane) return;
   const scope = state.memoryTab === 'workspace' ? 'workspace' : state.memoryTab === 'soul' ? 'soul' : 'user';
-  const prof = state.memoryProfiles?.[scope] || { content: '', updatedAt: '', diskPath: '' };
+  const prof = { content: '', updatedAt: '', diskPath: '', ...state.memoryProfiles?.[scope], ...memoryDrafts.get(memoryDraftKey(scope)) };
   const opts = {
     content: prof.content || '', updatedAt: prof.updatedAt || '', diskPath: prof.diskPath || '',
     syncDisk: prof.syncDisk !== false, saving: Boolean(state.memoryProfileSaving),
@@ -1731,6 +1739,8 @@ function bindMemoryDialog() {
     if (state.memoryTab === 'notes') loadMemoryList(); else loadMemoryProfiles();
   }]]);
   on('memoryProfilePane', 'input', (e) => {
+    const typedIn = e.target.closest('[data-memory-profile-form]');
+    if (typedIn) memoryDrafts.set(memoryDraftKey(typedIn.dataset.memoryProfileForm), readMemoryForm(typedIn));
     const ta = e.target.closest('textarea[name="content"]');
     if (!ta) return;
     const form = ta.closest('[data-memory-profile-form]');
@@ -1758,8 +1768,9 @@ function bindMemoryDialog() {
     if (!form) return;
     e.preventDefault();
     const scope = form.dataset.memoryProfileForm || 'user';
-    const content = form.querySelector('textarea[name="content"]')?.value || '';
-    const syncDisk = form.querySelector('input[name="syncDisk"]')?.checked !== false;
+    const { content, syncDisk } = readMemoryForm(form);
+    const draftKey = memoryDraftKey(scope);
+    memoryDrafts.set(draftKey, { content, syncDisk });
     state.memoryProfileSaving = true;
     renderMemoryProfilePane();
     try {
@@ -1773,6 +1784,7 @@ function bindMemoryDialog() {
         diskPath: updated.disk_path || state.memoryProfiles[scope]?.diskPath || '',
         ...(scope === 'soul' ? { maxChars: Number(updated.maxChars || updated.max_chars || state.memoryProfiles.soul?.maxChars || SOUL_PROFILE_LIMIT) || SOUL_PROFILE_LIMIT } : {}),
       };
+      if (memoryDrafts.get(draftKey)?.content === content) memoryDrafts.delete(draftKey);
       showToast(scope === 'soul' ? 'Saved Room Persona (SOUL.md)' : scope === 'user' ? 'Saved About Me (USER.md)' : 'Saved Project Memory (MEMORY.md)', 'success');
     } catch (err) {
       showToast(err.message, 'error');
@@ -1794,7 +1806,7 @@ function bindMemoryDialog() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(loadMemoryList, 200);
   });
-  on('memoryDialog', 'close', () => { if (state.view === 'findings') loadLedgerMemory(); });
+  on('memoryDialog', 'close', () => { memoryDrafts.clear(); if (state.view === 'findings') loadLedgerMemory(); });
   delegate('memoryList', 'click', [
     ['[data-archive-note]', (arch) => withToast(async () => {
       await postJson(`/api/memory/${arch.dataset.archiveNote}/archive`, { archived: arch.dataset.archived !== '1' });
@@ -9459,6 +9471,36 @@ const downloadAttachment = (id, filename = 'attachment') => { if (id) downloadAu
 
 // ---------------- Settings Modal ----------------
 
+/** What is typed or picked in Settings but not saved, per tab. Closing the dialog drops it. */
+const settingsDrafts = new Map();
+const settingsFields = (pane) => [...pane.querySelectorAll('form :is(input, select, textarea)')].map((el) => ({
+  el, key: JSON.stringify([el.form.dataset, el.name, el.matches('[type="checkbox"], [type="radio"]') ? el.value : '']),
+}));
+const isUnsaved = (el) => el.matches('[type="checkbox"], [type="radio"]') ? el.checked !== el.defaultChecked
+  : el.matches('select') ? el.value !== ([...el.options].find((o) => o.defaultSelected) || el.options[0])?.value
+    : el.value !== el.defaultValue;
+
+function drawSettingsTab(pane, tab, html) {
+  if (pane.dataset.tab) {
+    settingsDrafts.set(pane.dataset.tab, new Map(settingsFields(pane).filter(({ el }) => isUnsaved(el)).map(({ el, key }) => [key, el.matches('[type="checkbox"], [type="radio"]') ? el.checked : el.value])));
+  }
+  keepTyping(pane, () => {
+    pane.innerHTML = html;
+    pane.dataset.tab = tab;
+    const drafts = settingsDrafts.get(tab);
+    if (!drafts?.size) return;
+    for (const { el, key } of settingsFields(pane)) {
+      if (!drafts.has(key)) continue;
+      if (typeof drafts.get(key) === 'boolean') el.checked = drafts.get(key);
+      else el.value = drafts.get(key);
+      el.dispatchEvent(new Event('change', { bubbles: true })); // the On/Off label and the Telegram field follow the choice
+    }
+  });
+}
+
+/** After a save the stored values are the right ones for this card. Other cards keep what is typed there. */
+const settingsCardSaved = (card) => $('settingsTabDynamic').querySelector(card)?.reset();
+
 function renderSettingsModal() {
   const nav = $('settingsNav'), genPane = $('settingsTabGeneral'), dynPane = $('settingsTabDynamic');
   if (!nav || !genPane || !dynPane) return;
@@ -9469,8 +9511,9 @@ function renderSettingsModal() {
   dynPane.classList.toggle('hidden', isGeneral);
   const data = state.settingsData || { settings: {}, effective: state.publicConfig, dbStats: {}, backups: [] };
   if (isGeneral) {
-    if ($('setHubName') && document.activeElement !== $('setHubName')) $('setHubName').value = data.settings?.hubName || data.effective?.hubName || state.publicConfig.hubName || 'Agent Hub';
-    if ($('setDefaultHuman') && document.activeElement !== $('setDefaultHuman')) $('setDefaultHuman').value = data.settings?.defaultHuman || data.effective?.defaultHuman || state.publicConfig.defaultHuman || 'human';
+    // The default value shows only until somebody types, so an update from elsewhere does not overwrite that.
+    if ($('setHubName')) $('setHubName').defaultValue = data.settings?.hubName || data.effective?.hubName || state.publicConfig.hubName || 'Agent Hub';
+    if ($('setDefaultHuman')) $('setDefaultHuman').defaultValue = data.settings?.defaultHuman || data.effective?.defaultHuman || state.publicConfig.defaultHuman || 'human';
     if (state.serverVersion) setText('settingsAboutVersion', `v${state.serverVersion}`);
     return;
   }
@@ -9520,7 +9563,7 @@ function renderSettingsModal() {
       lastBackup: state.settingsLastBackup || null,
     }),
   };
-  if (tabs[tab]) dynPane.innerHTML = tabs[tab]();
+  if (tabs[tab]) drawSettingsTab(dynPane, tab, tabs[tab]());
 }
 
 async function loadSettingsData({ refreshProviders = false } = {}) {
@@ -9602,13 +9645,18 @@ function bindSettingsDialog() {
   onClick('settingsBtn', () => openSettingsDialog('general'));
   onClick('sidebarSettingsBtn', () => openSettingsDialog('general'));
   bindDialog('settingsDialog', 'closeSettingsBtn');
+  on('settingsDialog', 'close', () => {
+    settingsDrafts.clear();
+    delete $('settingsTabDynamic').dataset.tab;
+    $('settingsGeneralForm').reset();
+  });
   delegate('settingsNav', { '[data-settings-tab]': (b) => { state.settingsTab = b.dataset.settingsTab; renderSettingsModal(); } });
   on('settingsTabDynamic', 'change', async (e) => {
     const compReadCb = e.target.closest('[data-toggle-computer-read-approval]');
     if (compReadCb) return handleToggleComputerUse(Boolean(state.computerStatus?.enabled), { requireApprovalForRead: Boolean(compReadCb.checked) });
     const kindSel = e.target.closest('[data-webhook-kind]');
     if (kindSel) return kindSel.closest('[data-settings-webhook-form]')?.querySelector('[data-webhook-telegram-wrap]')?.classList.toggle('hidden', kindSel.value !== 'telegram');
-    const enToggle = e.target.closest('[data-settings-webhook-form] input[name="enabled"]');
+    const enToggle = e.target.closest('.settings-switch input');
     if (enToggle) {
       const lbl = enToggle.closest('.settings-switch')?.querySelector('span');
       if (lbl) lbl.textContent = enToggle.checked ? 'On' : 'Off';
@@ -9622,6 +9670,8 @@ function bindSettingsDialog() {
       state.publicConfig = { ...state.publicConfig, ...res.effective };
       setText('hubNameEl', state.publicConfig.hubName || 'Agent Hub');
       updateDocumentTitle();
+      renderSettingsModal();
+      $('settingsGeneralForm').reset();
       showToast('Saved', 'success');
     });
   });
@@ -9638,6 +9688,7 @@ function bindSettingsDialog() {
         });
         if (state.settingsData) state.settingsData.settings = res.settings;
         state.publicConfig.autoUpdateClis = Boolean(res.settings.autoUpdateClis);
+        settingsCardSaved('[data-settings-autoupdate-form]');
         renderSettingsModal();
         showToast(autoUpdateClis ? 'Automatic updates are on' : 'Automatic updates are off', 'success');
       });
@@ -9650,6 +9701,7 @@ function bindSettingsDialog() {
         const res = await patchJson('/api/settings', { defaultApprovalMode: safetyForm.querySelector('[name="defaultApprovalMode"]')?.value || 'ask', maxHops: Number(safetyForm.querySelector('[name="maxHops"]')?.value || 4) });
         if (state.settingsData) Object.assign(state.settingsData, { settings: res.settings, effective: res.effective });
         state.publicConfig.defaultApprovalMode = res.settings.defaultApprovalMode;
+        settingsCardSaved('[data-settings-safety-form]');
         renderSettingsModal();
         showToast('Saved', 'success');
       });
@@ -9672,6 +9724,7 @@ function bindSettingsDialog() {
       try {
         const res = await putJson('/api/webhooks', payload);
         state.settingsWebhook = res.webhook || res.config || res;
+        settingsCardSaved('[data-settings-webhook-form]');
         showToast(enabled ? 'Webhook alerts are on' : 'Saved. Webhook alerts are off.', 'success');
       } catch (err) { state.webhookTestResult = { ok: false, message: err.message }; showToast(err.message, 'error'); }
       finally { state.webhookSaving = false; renderSettingsModal(); }
@@ -9687,6 +9740,7 @@ function bindSettingsDialog() {
       try {
         const res = await putJson('/api/bridges/telegram', payload);
         state.settingsTelegramBridge = res.bridge || res.config || res;
+        settingsCardSaved('[data-settings-telegram-form]');
         showToast(enabled ? 'The Telegram bot is on' : 'Saved. The Telegram bot is off.', 'success');
       } catch (err) { state.telegramTestResult = { ok: false, message: err.message }; showToast(err.message, 'error'); }
       finally { state.telegramSaving = false; renderSettingsModal(); }
@@ -9703,6 +9757,7 @@ function bindSettingsDialog() {
       try {
         const res = await createInvite({ handle, ...(display_name ? { display_name } : {}), ttl_hours: ttlRaw === '' ? 0 : Number(ttlRaw) });
         state.createdInvite = res;
+        settingsCardSaved('[data-invite-create-form]');
         const fresh = await listInvites().catch(() => null);
         if (Array.isArray(fresh?.invites)) state.settingsInvites = fresh.invites;
         else if (res?.invite) state.settingsInvites = [res.invite, ...(state.settingsInvites || [])];
@@ -10555,8 +10610,10 @@ function bindEvents() {
         renderKitchenInspectorUI();
       });
     },
+    '[data-revert-blocked]': (b) => showToast(b.dataset.revertBlocked, 'info', 6000),
     '[data-revert-run-diff]': (b) => {
-      if (!window.confirm('Undo every change in this diff? It can include your own unsaved changes and those of other agents in the same folder. If the same lines were changed again since, nothing is undone.')) return;
+      const keepsNew = state.inspectedData.diff?.files?.some((f) => f.untracked) ? ' New files stay.' : '';
+      if (!window.confirm(`Undo what changed in these files while this run was working?${keepsNew} If the same lines were changed again since, nothing is undone.`)) return;
       return withBtnBusy(b, async () => {
         const res = await postJson(`/api/runner/runs/${encodeURIComponent(b.dataset.revertRunDiff)}/revert`, { confirm: true });
         if (res.diff) state.inspectedData.diff = res.diff;

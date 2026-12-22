@@ -18,7 +18,7 @@ const JOB_COLS =
 const RUN_PATCH_COLS = [
   'reply_seq', 'status', 'session_id', 'cost_usd', 'error', 'ended_at', 'diff_json', 'output_json',
   'input_tokens', 'output_tokens', 'cached_tokens', 'context_used', 'context_window', 'timeline_json',
-  'checkpoint_before', 'checkpoint_after', 'model', 'error_kind',
+  'checkpoint_before', 'checkpoint_after', 'model', 'error_kind', 'cwd',
 ];
 const JOB_PATCH_COLS = [
   'name', 'command', 'args_json', 'cwd', 'restart_policy', 'interval_sec', 'auto_start', 'status',
@@ -29,7 +29,7 @@ const USAGE_AGG =
 
 const EXTRA_COLUMNS = [
   ['runner_sessions', ['reported_context_json', 'context_reading_json', 'context_revision'], "TEXT NOT NULL DEFAULT ''"],
-  ['runner_runs', ['instance_uid', 'diff_json', 'output_json', 'timeline_json', 'checkpoint_before', 'checkpoint_after', 'model', 'error_kind'], "TEXT NOT NULL DEFAULT ''"],
+  ['runner_runs', ['instance_uid', 'diff_json', 'output_json', 'timeline_json', 'checkpoint_before', 'checkpoint_after', 'model', 'error_kind', 'cwd'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_runs', ['input_tokens', 'output_tokens', 'cached_tokens', 'context_used', 'context_window'], 'INTEGER NOT NULL DEFAULT 0'],
   ['runner_approvals', ['instance_uid', 'expires_at'], "TEXT NOT NULL DEFAULT ''"],
   ['runner_approvals', ['protected'], 'INTEGER NOT NULL DEFAULT 0'],
@@ -329,6 +329,8 @@ export class RunnerStore {
       ORDER BY status IN ('queued', 'running', 'awaiting_approval') DESC, rowid DESC LIMIT 2`, seq, seq);
   }
 
+  /** The folder the run worked in. Kept out of the run lists, which others can read. */
+  getRunFolder(id) { return this.#get('SELECT cwd FROM runner_runs WHERE id = ?', id)?.cwd || ''; }
   getRunDiff(id) { return this.#getRunJson(id, 'diff_json', null); }
   getRunOutput(id) { return this.#getRunJson(id, 'output_json', null); }
   getRunTimeline(id) { return this.#getRunJson(id, 'timeline_json', []); }

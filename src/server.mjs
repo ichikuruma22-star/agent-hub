@@ -3333,10 +3333,14 @@ function createOwnedHubServer(options, config, roomLock) {
       let checkpointRes = null;
       if (mode === 'files_and_chat') {
         if (!body.ref) throw new HttpError(400, 'ref is required when mode is files_and_chat');
-        checkpointRes = await rewindToCheckpoint(target.cwd, body.ref, {
+        // The files belong where that turn worked. An agent with its own worktree does not work in the room's folder.
+        const runId = body.cwd || body.repo ? '' : /\/([^/]+)-(?:before|after)$/.exec(String(body.ref))?.[1];
+        const cwd = (runId && runner?.runFolder(runId)) || target.cwd;
+        await runner?.assertFolderIdle(cwd);
+        checkpointRes = await rewindToCheckpoint(cwd, body.ref, {
           allowNonWorktree: Boolean(body.allowNonWorktree ?? body.allow_non_worktree), env: gitEnv,
         });
-        invalidateFileCache(target.cwd);
+        invalidateFileCache(cwd);
       }
       let chatRes = null;
       if (body.up_to_seq !== undefined && body.up_to_seq !== null && body.up_to_seq !== '') {

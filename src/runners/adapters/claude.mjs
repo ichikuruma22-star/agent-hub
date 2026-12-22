@@ -130,6 +130,8 @@ export class ClaudeSession extends StdioSession {
     const req = this.pendingPermissions.get(requestId);
     if (!req) return false;
     this.pendingPermissions.delete(requestId);
+    const planApproved = decision.behavior === 'allow' && req.toolName === 'ExitPlanMode';
+    if (planApproved) this.activeApprovalMode = 'ask'; // so that the next turn switches plan mode on again
     const response =
       decision.behavior === 'allow'
         ? {
@@ -138,6 +140,7 @@ export class ClaudeSession extends StdioSession {
             ...(decision.always && Array.isArray(req.suggestions) && req.suggestions.length
               ? { updatedPermissions: req.suggestions.map((s) => ({ ...s, destination: 'session' })) }
               : {}),
+            ...(planApproved ? { updatedPermissions: [{ type: 'setMode', mode: claudePermissionMode('ask'), destination: 'session' }] } : {}),
           }
         : { behavior: 'deny', message: decision.message || 'Denied by the human in Agent Hub.', ...(decision.interrupt ? { interrupt: true } : {}) };
     this.writeJson({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });

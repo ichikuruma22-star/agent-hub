@@ -32,6 +32,11 @@ All notable changes to Agent Hub are documented here.
 ### Fixed
 - Opening a room lands on the newest message, also when a run card is showing.
 - Unread counts survive a reload.
+- **Revert** on a run also undid your own changes that were not committed yet, and what other agents wrote in the same folder. It now undoes only what changed in the folder during that run. If another agent worked there at the same time, or something was committed, the button says why it cannot.
+- **Revert** used the wrong folder for a room with its own worktree, and left out files outside the agent's sub-folder but still reported success.
+- **Undo file edits** did not work for an agent with its own worktree. It now restores that worktree, and waits while an agent works there.
+- After you approved a plan, every edit in it was still refused. The agent can now carry it out and asks before each edit. Your next message starts in plan mode again.
+- Settings and the memory profiles dropped what you had typed when they were drawn again or you switched tabs. So did the answers and notes on an approval when you looked into another room.
 - Text you had not sent moved along to the next room when you created a room, started a workflow or opened the room of an approval. It now stays where you typed it. A workflow that starts in the open room uses that text as its task instead of overwriting it.
 - Closing Agent Hub right after a turn lost the reply or the turn's checkpoint. It now waits for both.
 - Turning Plan on and off gave a read-only agent write access in that room. It now gets its own approval mode back.
