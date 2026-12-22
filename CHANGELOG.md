@@ -2,7 +2,7 @@
 
 All notable changes to Agent Hub are documented here.
 
-## [Unreleased]
+## [4.4.0] - 2026-12-22
 
 ### Added
 - **One inbox for what waits on you**: The "Needs you" drawer now also holds proposals, mentions and requested acknowledgements. What blocks an agent comes first, then finished work to review, then notices, and the number on the button counts only the first group. `GET /api/needs-you` returns the split as `counts: { blocked, review, notices }`.
@@ -45,6 +45,7 @@ All notable changes to Agent Hub are documented here.
 - Merging a worktree also brought in commits that were added after you opened the diff. Now nothing is merged in that case and you see the new diff. Git changes also says when an agent is still working there.
 - Other open windows kept listing a worktree that was already merged or removed.
 - The Git Diff drawer did not update after a click on one of its tabs or buttons.
+- Git Diff showed only about a dozen lines at a time, however tall the drawer was. The file now fills it.
 - "View diff" on a reply also showed later changes, and listed files that Git does not track yet as deleted. It now shows what changed during that turn.
 - Opening a file under Branch or Checkpoint in Git Diff emptied the rest of the file list.
 - Codex did not receive your answers to its questions.

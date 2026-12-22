@@ -862,6 +862,8 @@ async function reviewAndCommit({ page, db, url }) {
 
   await drawer.locator('[data-diff-select-file="price.js"]').click();
   await drawer.locator('.diff-drawer-code', { hasText: '// price.js' }).waitFor();
+  const room = await drawer.locator('.diff-drawer-code').evaluate(el => el.parentElement.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom);
+  assert.ok(room < 4, `The file leaves ${room}px of the drawer empty`);
   await tab('Split').click();
   await drawer.locator('.diff-split-table').waitFor();
 
