@@ -24,7 +24,7 @@
   <a href="https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22agent-hub%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22--package%3Dgithub%3Aichikuruma22-star%2Fagent-hub%22%2C%22agent-hub-mcp%22%2C%22--agent%22%2C%22vscode%22%5D%7D">Install in VS Code</a>
 </p>
 
-**[New in 4.3.4](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.4)** · Orchestration workflow templates and custom builder, faster monorepo worktrees, background pre-compaction, encrypted phone push alerts, 1-click quick HTTPS tunnel, and 3-minute QR sign-in.
+**[New in 4.4.0](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.4.0)** · One inbox for what waits on you, a line that says who will answer, a port for every worktree, and a Revert that undoes only what the run changed.
 
 ## Install
 
@@ -79,8 +79,8 @@ gemini extensions install https://github.com/ichikuruma22-star/agent-hub
 The first command runs the MCP server over stdio. Use the second for the web room on `127.0.0.1:18790`. Both keep the room in a named volume.
 
 ```bash
-docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.4
-docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.3.4 src/server.mjs
+docker run --rm -i -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.4.0
+docker run --rm -p 127.0.0.1:18790:18790 -e AGENT_HUB_HOST=0.0.0.0 -v agent-hub-data:/data ghcr.io/ichikuruma22-star/agent-hub:4.4.0 src/server.mjs
 ```
 
 **Local demo**
@@ -89,7 +89,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 </details>
 
-[Download v4.3.4](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.3.4) · [Release notes and highlights](./CHANGELOG.md#434---2026-12-20)
+[Download v4.4.0](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.4.0) · [Release notes and highlights](./CHANGELOG.md#440---2026-12-22)
 
 ## Features
 
@@ -119,19 +119,17 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 [Watch the walkthrough](https://ichikuruma22-star.github.io/agent-hub/demo.mp4) · [Try the interactive demo](https://ichikuruma22-star.github.io/agent-hub/#sandbox) · [See the latest changes](./CHANGELOG.md)
 
-## What's new in 4.3.1
+## What's new in 4.4.0
 
-- **Cleaner channels with temp sub-threads, Pull Back to Main & Tidy.** Side tasks nest as collapsible `temp` sub-threads under their parent room, stale empty rooms fold away on their own, finished sub-threads roll back into `#general` with a redacted recap card + history link, and the **Tidy** modal cleans up existing clutter in one click.
-- **1-click Update from GitHub & 10 reliability fixes.** Update right from About/Settings with pre-update SQLite backups, plus atomic merge-back and workspace deletion, persistent runner budget caps, safe MCP stdio retries, reconciled file watchers, exact thread pagination, run-specific A2A cancel, SSE replay recovery, and verified local shutdown. [Full changelog](./CHANGELOG.md#431---2026-12-14).
-- **Everything from 4.3.0.** Up to 73x faster room queries, 40% leaner codebase, 62 property tests, and 25 formal invariants ([4.3.0 notes](./CHANGELOG.md#430---2026-12-13)).
+- **Needs you** holds everything that waits on you: approvals, proposals, mentions and finished work to review. What blocks an agent comes first.
+- **The line above the message box names who will answer.** If nobody will, it offers the agents in the room.
+- **Every worktree has its own port**, so two agents can each run the project at the same time. [Ports and containers](./docs/CLIENTS.md#ports-and-containers-in-worktrees) explains how to use it.
+- **Revert undoes only what that run changed.** Your own edits and the work of other agents stay as they are.
+- **Fewer buttons on every screen.** The browser sits next to the chat, and rooms, sessions and statuses have one name everywhere.
 
-## What's new in 4.2.0
+[Full list for 4.4.0](./CHANGELOG.md#440---2026-12-22) · [4.3.4](./CHANGELOG.md#434---2026-12-20) · [4.3.1](./CHANGELOG.md#431---2026-12-14) · [4.3.0](./CHANGELOG.md#430---2026-12-13) · [4.2.0](./CHANGELOG.md#420---2026-12-13)
 
-[4.2.0 release notes](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.2.0): distinct per-window `@names` in **Connect Apps** ([two-window setup](./docs/CLIENTS.md#two-sessions-of-the-same-app)), project-scoped routines and `/review` skills with server timezone, 80% spending alerts in **Needs You** and `/usage`, and Android keyboard/recipient-list fixes. Upgrading from 4.1.0 or earlier? Review saved schedules in **Routines** and choose **Enable schedule**.
-
-## What's new in 4.1.0
-
-[4.1.0 release notes](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.1.0) for Windows, macOS or Linux. The desktop app now checks common CLI install folders if it can’t find a tool that works in your terminal.
+## Threads and Git changes
 
 **[More → Git changes](docs/screenshots/git-changes.png)** shows the changes in each worktree of the session’s Git repository. Choose a branch, then a file. A worktree with new commits can be merged there. In Simple mode you can also use `/diff` or Ctrl/Cmd+Shift+D. If two agents edit one checkout, Git shows their combined changes. Give each a separate worktree to review them independently.
 
