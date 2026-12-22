@@ -2,6 +2,7 @@
 import { iconSvg } from './icons.js';
 import { escHtml } from './markdown.js';
 import { renderQrSvg } from './qr.js';
+import { isDesktopShell } from './ux.js';
 import { APPROVAL_LABELS, formatRelativeTime, plural, PROVIDER_NAMES } from './views.js';
 import { renderTelegramBridgeCard } from './automations-ui.js';
 
@@ -282,7 +283,7 @@ export function renderSafetySettingsTab({
     : '<p class="mono-meta">No rules yet. "Always allow" on an approval card adds one.</p>';
   const foldersHtml = protectedFolders.length
     ? `<ul class="settings-path-list">${protectedFolders.map((f) => `<li class="mono-meta"><code>${escHtml(f)}</code></li>`).join('')}</ul>`
-    : '<p class="mono-meta">None. Folders listed under <code>runners.protectedFolders</code> in <code>hub.config.json</code> are read-only for every built-in agent.</p>';
+    : '<p class="mono-meta">None. List folders under <code>runners.protectedFolders</code> in <code>hub.config.json</code>. Claude Code\'s edit tools are blocked there. Other agents are refused only when they ask for permission.</p>';
 
   const restricted = (Array.isArray(allAgents) ? allAgents : []).filter((a) => a && a.id !== 'system' && (a.metadata?.removed_at || a.metadata?.excluded_channels?.length > 0));
   const restrictedSection = restricted.length
@@ -354,12 +355,20 @@ function formatInviteExpiryLabel(expiresAt, nowMs = Date.now()) {
 
 const LOOPBACK_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i;
 
+/** HTTPS addresses the owner allowed: a proxy or tunnel of their own, or Tailscale where the hub cannot detect it. */
+function allowedHttpsUrls(ra) {
+  const ts = ra?.tailscale;
+  return (Array.isArray(ra?.allowedOrigins) ? ra.allowedOrigins : []).filter((o) => /^https:\/\//i.test(o)
+    && !/^https:\/\/(?:chatgpt\.com|chat\.openai\.com)$/i.test(o) && !LOOPBACK_URL_RE.test(o)
+    && !(ts?.running && o === ts.httpsUrl) && !(ts?.installed && !ts.running && /\.ts\.net(?::\d+)?$/i.test(o)));
+}
+
 /** The address another device can open right now, or '' while the hub only answers on this computer. */
-function reachableHubUrl(ra) {
+export function reachableHubUrl(ra) {
   const url = (v) => String(v || '').trim();
   const tailscale = ra?.tailscale?.running ? url(ra.tailscale.httpsUrl) : '';
   const allowed = Array.isArray(ra?.allowedOrigins) ? ra.allowedOrigins : [];
-  return (ra?.tunnel?.running && url(ra.tunnel.url)) || (allowed.includes(tailscale) && tailscale) || url(ra?.lanUrls?.[0]);
+  return (ra?.tunnel?.running && url(ra.tunnel.url)) || (allowed.includes(tailscale) && tailscale) || allowedHttpsUrls(ra)[0] || url(ra?.lanUrls?.[0]);
 }
 
 export function renderTeammateInvitesSection({ invites = [], createdInvite = null, creating = false, error = '', isOwner = true, baseUrl = '', reachableUrl = '', nowMs = Date.now() } = {}) {
@@ -461,10 +470,11 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
   const chatgptEnabled = typeof ra?.chatgptOriginsEnabled === 'boolean'
     ? ra.chatgptOriginsEnabled : allowedOrigins.some((o) => String(o || '').trim().toLowerCase() === 'https://chatgpt.com');
   const tsFunnelCmd = String(ra?.tunnelCommands?.tailscaleFunnel || `tailscale funnel ${port}`).trim();
-  const cfCmd = String(ra?.tunnelCommands?.cloudflared || `cloudflared tunnel --url http://127.0.0.1:${port}`).trim();
+  const serveCmd = `<code>tailscale serve --bg http://127.0.0.1:${port}</code>`;
 
   // Tailscale running is not enough: the hub refuses the address until it is on the allow list.
   const tsAllowed = Boolean(tsHttpsUrl) && allowedOrigins.includes(tsHttpsUrl);
+  const ownUrls = allowedHttpsUrls({ ...ra, allowedOrigins });
   const tsMeta = [tsDnsName && !tsHttpsUrl.includes(tsDnsName) ? tsDnsName : '', String(ts?.ip || '').trim()].filter(Boolean).join(' · ');
   const urlRows = [
     tunnelUrl
@@ -487,6 +497,7 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
           copyLabel: 'Tailscale HTTPS URL copied',
         })
       : '',
+    ...ownUrls.map((url) => remoteCopyRow({ rowCls: 'remote-url-row', mainCls: 'remote-url-main', badgeHtml: '<span class="tag-pill remote-url-badge">Allowed HTTPS</span>', code: url, copyLabel: 'HTTPS URL copied' })),
     ...lanUrls.map((url) => remoteCopyRow({ rowCls: 'remote-url-row', mainCls: 'remote-url-main', badgeHtml: '<span class="tag-pill remote-url-badge">LAN</span>', code: url, copyLabel: 'LAN URL copied' })),
   ].join('');
   const phoneUrl = reachableHubUrl({ ...ra, allowedOrigins });
@@ -495,12 +506,16 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
     `<strong>Quick Tunnel</strong> gives you a temporary HTTPS address through Cloudflare.${cfInstalled === false
       ? ' It needs <code>cloudflared</code>: <code>winget install Cloudflare.cloudflared</code> or <code>brew install cloudflared</code>.' : ''}`,
     `<strong>Tailscale</strong> ${tsHttpsUrl
-      ? `is running. Run <code>tailscale serve --bg http://127.0.0.1:${port}</code>, then allow <code>${escHtml(tsHttpsUrl)}</code>.`
+      ? `is running. Run ${serveCmd}, then allow <code>${escHtml(tsHttpsUrl)}</code>.`
       : ts?.installed ? 'is installed but not running. Start it for a private address.' : 'was not found. Install it on both devices for a private address.'}`,
-    lanAddress ? `<strong>Same network:</strong> restart the hub with <code>AGENT_HUB_HOST=${escHtml(lanAddress)}</code>.` : '',
+    // 0.0.0.0 keeps 127.0.0.1 working for the apps on this computer. The desktop app sets its own address.
+    lanAddress && !isDesktopShell() ? `<strong>Same network:</strong> restart the hub with <code>AGENT_HUB_HOST=0.0.0.0</code> and <code>AGENT_HUB_ALLOWED_ORIGINS=http://${escHtml(lanAddress)}:${port}</code>.` : '',
   ].filter(Boolean);
-  const waysInHtml = phoneUrl ? '' : `<p class="remote-hint-text">Right now this hub only answers on this computer. Any one of these opens it to your phone:</p>
+  // Not said before the hub has told where it answers, nor on a page that was opened at another address.
+  const onlyHere = !phoneUrl && Array.isArray(ra?.lanUrls) && (typeof location === 'undefined' || LOOPBACK_URL_RE.test(location.origin));
+  const waysInHtml = !onlyHere ? '' : `<p class="remote-hint-text">Right now this hub only answers on this computer. Any one of these opens it to your phone:</p>
       <ul class="remote-hint-text remote-ways-in">${waysIn.map((way) => `<li>${way}</li>`).join('')}</ul>`;
+  const tsHintHtml = tsAllowed ? `<p class="remote-hint-text">The Tailscale address needs ${serveCmd} on this computer.</p>` : '';
   const chatgptBtnLabel = chatgptEnabled ? 'Stop Allowing chatgpt.com' : 'Allow chatgpt.com';
   const chatgptBtn = btn(
     `${chatgptEnabled ? 'btn-secondary' : 'btn-primary'} btn-xs remote-chatgpt-toggle`,
@@ -545,7 +560,7 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
   const phoneQrSvg = !pairQrSvg && phoneUrl ? renderQrSvg(phoneUrl, { label: `QR code for ${phoneUrl}` }) : '';
   const phoneQrHtml = phoneQrSvg
     ? `<details class="remote-qr-details">
-        <summary>QR code for the address only (${tunnelUrl ? 'Quick Tunnel' : tsAllowed ? 'Tailscale HTTPS' : 'LAN'})</summary>
+        <summary>QR code for the address only (${tunnelUrl ? 'Quick Tunnel' : tsAllowed ? 'Tailscale HTTPS' : ownUrls.length ? 'Allowed HTTPS' : 'LAN'})</summary>
         <div class="remote-qr-body">
           ${phoneQrSvg}
           <div class="remote-qr-copy">
@@ -568,9 +583,9 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
   return `<section class="settings-card remote-access-card" aria-label="Remote Access">
     ${cardHead('<h3>Remote Access</h3>', 'Open this hub on your phone, get alerts while you are away, or connect ChatGPT.')}
     <div class="remote-access-block">
-      <div class="remote-block-head"><h4 class="remote-block-title">Phone &amp; LAN URLs</h4>${tunnelUrl ? '<span class="tag-pill st-active remote-origin-pill">Tunnel Live</span>' : tsAllowed ? '<span class="tag-pill st-active remote-origin-pill">Tailscale Ready</span>' : ''}</div>
+      <div class="remote-block-head"><h4 class="remote-block-title">Phone &amp; LAN URLs</h4>${tunnelUrl ? '<span class="tag-pill st-active remote-origin-pill">Tunnel Live</span>' : tsAllowed ? '<span class="tag-pill st-active remote-origin-pill">Tailscale Allowed</span>' : ''}</div>
       ${urlRows ? `<ul class="remote-url-list">${urlRows}</ul>` : ''}
-      ${waysInHtml}
+      ${tsHintHtml}${waysInHtml}
       <div class="remote-action-row">${tunnelBtn}${tsBtn}${pairBtn}</div>
       ${pairBoxHtml}${phoneQrHtml}
     </div>
@@ -588,10 +603,9 @@ export function renderRemoteAccessSection(remoteAccess = null, opts = {}) {
         <h4 class="remote-block-title">ChatGPT Connector</h4>
         <span class="tag-pill ${chatgptEnabled ? 'st-active' : ''} remote-origin-pill">${chatgptEnabled ? 'chatgpt.com allowed' : 'Off'}</span>
       </div>
-      <p class="remote-hint-text">ChatGPT needs a public HTTPS address. Run one of these, add the address with <code>/mcp?agent=chatgpt</code> at the end as a connector in ChatGPT, then allow chatgpt.com.</p>
+      <p class="remote-hint-text">ChatGPT needs a public HTTPS address. Start a Quick Tunnel above, or run this command and allow your Tailscale address above. Add the address with <code>/mcp?agent=chatgpt</code> at the end as a connector in ChatGPT, with your hub token as the bearer token, then allow chatgpt.com.</p>
       <ul class="remote-cmd-list">
         ${remoteCopyRow({ rowCls: 'remote-cmd-row', mainCls: 'remote-cmd-main', badgeHtml: '<span class="remote-cmd-label">Tailscale Funnel</span>', code: tsFunnelCmd, copyLabel: 'Tailscale Funnel command copied' })}
-        ${remoteCopyRow({ rowCls: 'remote-cmd-row', mainCls: 'remote-cmd-main', badgeHtml: '<span class="remote-cmd-label">Cloudflare Tunnel</span>', code: cfCmd, copyLabel: 'Cloudflare tunnel command copied' })}
       </ul>
       <div class="remote-action-row">${chatgptBtn}</div>
     </div>
@@ -615,7 +629,7 @@ export function renderConnectionsSettingsTab({
   const origins = Array.isArray(remoteAccess?.allowedOrigins) ? remoteAccess.allowedOrigins : Array.isArray(effective.allowedOrigins) ? effective.allowedOrigins : [];
   const kvRows = [
     ['Address', `<code>${escHtml(effective.baseUrl || '')}</code>`],
-    ['Session', `${escHtml(activeWorkspace?.name || 'Default Workspace')}${activeWorkspace?.cwd ? ` · <code>${escHtml(activeWorkspace.cwd)}</code>` : ''}`],
+    ['Session', `${escHtml(activeWorkspace?.name || 'Default')}${activeWorkspace?.cwd ? ` · <code>${escHtml(activeWorkspace.cwd)}</code>` : ''}`],
     ['Preset', escHtml(effective.preset || 'general')],
     ...(effective.bridgeEnabled ? [['File-Bus Bridge', 'On']] : []),
     ...(effective.runnersEnabled ? [] : [['Built-in Agents', 'Off']]),
@@ -627,7 +641,7 @@ export function renderConnectionsSettingsTab({
       <div class="settings-action-row">
         ${isOwner ? btn('btn-primary btn-xs', 'Open Setup Wizard', 'data-settings-open="onboarding"') : ''}
         ${btn('btn-secondary btn-xs', 'Connect Apps', 'data-settings-open="connect"')}
-        ${effective.runnersEnabled ? btn('btn-secondary btn-xs', 'Built-in Agents…', 'data-settings-open="agents"') : ''}
+        ${effective.runnersEnabled ? btn('btn-secondary btn-xs', 'Agents', 'data-settings-open="agents"') : ''}
       </div>
     </section>
     ${renderTeammateInvitesSection({ invites, createdInvite, creating: creatingInvite, error: inviteError, isOwner, baseUrl: effective.baseUrl || '', reachableUrl: reachableHubUrl({ ...remoteAccess, allowedOrigins: origins }), nowMs })}

@@ -199,7 +199,7 @@ export function planUserMcp(provider, { inherit = false, hubTools = true, env = 
     const taken = new Set(hubTools ? ['agent-hub'] : []);
     for (const u of readClaudeMcp(env, cwd, opts)) {
       if (!inherit) {
-        plan.off.push(`${u.name} (${u.scope})`);
+        plan.off.push(`${u.name} (${u.scope}${u.hub ? '; Agent Hub entry' : ''})`);
         if (!u.hub) plan.suppressedNonHub.push(u.name);
       } else if (!u.hub) {
         plan.loads.push(`${u.name} (${u.scope})`);

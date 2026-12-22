@@ -4,6 +4,8 @@ import test from 'node:test';
 import { blindDraftPlan, renderNotifyBar, resolveRecipients } from '../src/public/assets/recipients.js';
 import { ONBOARDING_STARTERS, starterDraft, starterParticipants } from '../src/public/assets/starters.js';
 import { renderMarkdown } from '../src/public/assets/markdown.js';
+import { CLI_TOOL_SPECS } from '../src/runners/cli-tools.mjs';
+import { PROVIDERS } from '../src/runners/schema.mjs';
 import { agentContext, mentionAtCursor, rankMentions, sessionInstructions, suggestWindowHandle } from '../src/public/assets/mentions.js';
 import { buildFeedbackDraft, feedbackEnvironment } from '../src/public/assets/feedback.js';
 import {
@@ -13,6 +15,7 @@ import {
   MAX_SPEECH_CHARS,
   PINNED_CHANNELS_STORAGE_KEY,
   PLAYBOOK_TEMPLATES,
+  PROVIDER_NAMES,
   SOUL_PROFILE_LIMIT,
   agentBadges,
   buildChannelPinMenuItem,
@@ -118,7 +121,7 @@ import {
   updateRemoteOrigins,
 } from '../src/public/assets/api.js';
 import { buildChannelMenuItems } from '../src/public/assets/channel-menu.js';
-import { matchSlashCommands, parseSlashCommand } from '../src/public/assets/slash.js';
+import { isOwnerCommand, matchSlashCommands, parseSlashCommand } from '../src/public/assets/slash.js';
 import {
   WORKSPACE_MODE_STORAGE_KEY,
   buildBlindCrosscheckPrompt,
@@ -163,6 +166,7 @@ import {
   renderComputerUseSection,
   renderConnectionsSettingsTab,
   renderDataSettingsTab,
+  reachableHubUrl,
   renderRemoteAccessSection,
   renderSafetySettingsTab,
   renderSettingsNav,
@@ -197,6 +201,7 @@ test('Git changes keeps file boundaries, treats patches as text and labels workt
   assert.ok(button.includes('&lt;test&gt;'));
   assert.doesNotMatch(button, /<test\b/i);
   assert.match(checkoutButton({ id: 'missing', prunable: true }, false), /disabled/);
+  assert.doesNotMatch(checkoutButton({ id: 'missing', prunable: true, ahead: 1 }, false), /disabled/, 'its commits can still be reviewed');
 });
 
 test('Thread library scopes bookmarks by workspace and escapes room contents', async () => {
@@ -934,6 +939,9 @@ test('an agent that waits for approval is not shown as working, on Radar or in i
   assert.match(details, /Waits for an approval in the room/);
   assert.doesNotMatch(details, />awaiting_approval<|Thinking…/);
   assert.match(details, /<summary>2 more MCP servers on this computer, not loaded<\/summary>/);
+  const mcp = (state, config = {}) => renderKitchenInspector({ agent: builder, managed: { config: { id: 'builder', provider: 'claude', enabled: true, ...config }, state: { status: 'idle', mcp: { loads: ['agent-hub (this hub)'], ...state } } } });
+  assert.doesNotMatch(mcp({ off: ['agent-hub (user; Agent Hub entry)'], suppressed_count: 0 }), /not loaded|data-enable-user-mcp/, 'the entry that Agent Hub replaces is not a missing server');
+  assert.match(mcp({ off: ['agent-hub (user; Agent Hub entry)', 'figma (user)'], suppressed_count: 1 }), /1 more MCP server on this computer, not loaded[^]*data-enable-user-mcp/);
 });
 
 test('Board, Radar and the details give an agent the same status, and people are not called Idle', async () => {
@@ -951,9 +959,36 @@ test('Board, Radar and the details give an agent the same status, and people are
     assert.equal(pill(tile(a.id)), label);
     assert.equal(pill(details(a)), label);
   }
+  // An app that is closed: one that an @mention starts is not shown as offline, one that only reads its inbox is.
+  const closed = [agent('grok', { status: 'offline' }), agent('atlas', { status: 'offline' })];
+  const reach = [{ id: 'grok', state: 'auto_wake', cli_id: 'grok' }, { id: 'atlas', state: 'manual', inbox_only: true }];
+  const closedRadar = renderSwarmGraph({ agents: closed, managed: {}, reachability: { agents: reach } });
+  const closedBoard = renderBoardView(buildBoardModel({ agents: closed, reachability: { agents: reach } }), {});
+  const people = renderRosterList(closed, {}, 'human', { reachability: { agents: reach } });
+  closed.forEach((a, i) => {
+    const shown = pill(renderKitchenInspector({ agent: a, reach: reach[i] }));
+    assert.equal(shown === 'Offline', a.id === 'atlas');
+    assert.equal(under(a.id, closedRadar), shown);
+    assert.equal(pill(closedBoard.slice(closedBoard.indexOf(`data-board-agent="${a.id}"`))), shown);
+    assert.ok(visibleText(people).includes(shown), `People shows ${shown} for @${a.id}`);
+  });
+  // A turn goes on after its agent was switched off, so its status counts, not "Disabled".
+  const [off, idle] = [agent('builder'), agent('tester')].map((a) => ({ ...a, status: 'offline', metadata: { managed: true } }));
+  const run = { run_id: 'r1', agent: 'builder', channel: 'general', status: 'awaiting_approval', started_at: '2026-12-22T10:00:00Z' };
+  const switchedOff = (id, live) => ({ config: { id, provider: 'claude', enabled: false }, state: { status: 'disabled' }, run: live });
+  const managed = { builder: switchedOff('builder', run), tester: switchedOff('tester') };
+  const offBoard = renderBoardView(buildBoardModel({ agents: [off, idle], managed, liveRuns: [run] }), {});
+  for (const [a, label, liveRun] of [[off, 'Needs approval', run], [idle, 'Disabled', null]]) {
+    assert.equal(pill(renderRosterList([a], managed, 'human')), label);
+    assert.equal(under(a.id, renderSwarmGraph({ agents: [a], managed })), label);
+    assert.equal(pill(offBoard.slice(offBoard.indexOf(`data-board-agent="${a.id}"`))), label);
+    assert.equal(pill(renderKitchenInspector({ agent: a, managed: { ...managed[a.id], run: undefined }, liveRun })), label);
+  }
   assert.equal(under('human'), 'You');
   assert.equal(pill(details(agents[0])), 'You');
-  assert.match(visibleText(radar), /0 active/, 'people are not counted as active agents');
+  assert.match(visibleText(radar), /1 AI on/, 'an app with an inbox counts, people do not');
+  const joined = renderSwarmGraph({ agents: [...agents.slice(0, 2), { ...agents[2], status: 'online' }], managed: {}, reachability });
+  assert.match(visibleText(joined), /1 AI on/, 'nor does a teammate who is online');
 
   const forRobin = renderSwarmGraph({ agents, managed: {}, reachability, currentSender: 'robin' });
   assert.equal(under('human', forRobin), 'Owner');
@@ -1173,6 +1208,7 @@ test('Phase 3A: Kitchen Inspector renders read-only terminal output (live & pers
   assert.match(panel, /class="usage-meter is-exceeded"/);
   assert.match(panel, /Cap hit/);
   assert.doesNotMatch(panel, /style=/);
+  assert.match(visibleText(panel), /11-22 \$0\.00 0 runs 11-28 \$0\.85 6 runs All sessions\./, 'the folded part shows each day');
 });
 
 test('Phase 3B: Kitchen Inspector surfaces worktree and pinned read-only folders, and Command Board shows low-disk warnings only when triggered', () => {
@@ -1262,7 +1298,7 @@ test('Phase 3D: /compare slash command, side-by-side Compare Deck, ultra effort,
 
 test('Phase 4B: Connect Apps scoped token list escapes safely and buildConnectSnippet embeds scoped tokens cleanly', () => {
   const emptyHtml = renderScopedTokensList([]);
-  assert.match(emptyHtml, /No scoped agent tokens/);
+  assert.match(emptyHtml, /No per-app tokens/);
 
   const listHtml = renderScopedTokensList([
     { id: 7, agent_id: 'codex', label: 'Laptop <work>', token_prefix: 'ahub_ag_123456', created_at: '2026-11-28T05:00:00Z', last_used_at: '2026-11-28T05:30:00Z', active: true },
@@ -1822,6 +1858,9 @@ test('UI renders per-channel and Hub-wide external participant removal & restore
   const menuActive = renderRosterMenu({ agent: activeExt }, { roomLabel: 'general' });
   assert.match(menuActive, /data-kick-agent="v2astra"[^>]*>Remove from #general</);
   assert.match(menuActive, /data-remove-agent="v2astra"[^>]*>Remove from Agent Hub</);
+  const wakeable = { agent: activeExt, reach: { id: 'v2astra', state: 'auto_wake', cli_id: 'codex' } };
+  assert.match(renderRosterMenu(wakeable), /data-wake-agent="v2astra"/);
+  assert.doesNotMatch(renderRosterMenu({ ...wakeable, reason: 'kicked' }), /data-wake-agent/, 'nobody outside the room can be woken into it');
 
   const inspectorActive = renderKitchenInspector({
     agent: activeExt,
@@ -2148,7 +2187,7 @@ test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, says 
   assert.match(html, /data-kick-offline="1"[^>]*>Remove from room \(15\)<\/button>/);
   assert.match(html, /data-agent-id="claude" title="Runs in its own app · claude-desktop"/);
   assert.match(html, /data-agent-id="codex-2" title="Runs inside Agent Hub"/);
-  assert.match(html, /title="[^"]*\/login[^"]*click Wake[^"]*"[^>]*>(?:<span[^>]*><\/span>)?<span>Needs sign-in</);
+  assert.match(html, /title="[^"]*Sign in to its CLI again[^"]*click Wake[^"]*"[^>]*>(?:<span[^>]*><\/span>)?<span>Needs sign-in</);
   assert.match(html, /data-wake-agent="claude-2"/, 'Auth-paused managed runner keeps actionable Wake button');
   assert.doesNotMatch(html, /\sstyle=/i, 'roster list must contain zero inline style attributes');
   assert.doesNotMatch(html, /\son[a-z]+=/i, 'roster list must contain zero inline event handlers');
@@ -2210,7 +2249,7 @@ test('v3.0.3 Room Roster UX: separates Active vs collapsed Offline drawer, says 
   });
   const notifyHtml = renderNotifyBar(notifyAuth);
   assert.match(notifyHtml, /needs sign-in/);
-  assert.match(notifyHtml, /Its CLI could not sign in\. Run \/login there, then click Wake\./);
+  assert.match(notifyHtml, /It could not sign in\. Sign in to its CLI again or check its API key in Agents, then click Wake\./);
 
   const fallbackAll = resolveRecipients('@all hello', {
     agents: [
@@ -2797,7 +2836,7 @@ test('v3.4.0 Unified Needs You Drawer groups by what the owner has to do, with A
           channel: 'general',
           seq: 205,
           active_leases: [
-            { id: 77, scope_key: 'auth:oauth', target: 'src/auth/oauth.mjs', expires_at: iso(25 * 60000) },
+            { id: 77, scope_key: 'auth:oauth', target: 'OAuth', paths: ['src/auth/oauth.mjs'], expires_at: iso(25 * 60000) },
           ],
           created_at: iso(-60000),
         },
@@ -2894,6 +2933,41 @@ test('v3.4.0 Unified Needs You Drawer groups by what the owner has to do, with A
   assert.match(partialHtml, /<h3>Ready to review <span class="mono-meta">1<\/span><\/h3>/);
   assert.doesNotMatch(partialHtml, /Waiting on you|Notices/);
   assert.match(partialHtml, /Still being worked on: <code>feat\/y<\/code>/);
+});
+
+test('The inbox sends a question or a plan to its card in the room instead of allowing it unanswered', () => {
+  const row = (tool_name, summary) => renderNeedsYouDrawer({ pending_approvals: [{ id: 'apr_1', agent_id: 'codex', tool_name, summary, channel: 'backend' }] });
+  for (const tool of ['AskUserQuestion', 'requestUserInput']) {
+    const html = row(tool, 'When should the migration run?');
+    assert.match(html, /<strong>@codex<\/strong> has a question for you/);
+    assert.match(html, /When should the migration run\?/);
+    assert.match(html, /data-ny-open-approval="apr_1"[^>]*>Open Question<\/button>/);
+    assert.doesNotMatch(html, /Allow once|Deny|data-ny-approve-tool/);
+  }
+  const plan = row('ExitPlanMode', 'Plan ready for review');
+  assert.match(plan, /data-ny-open-approval="apr_1"[^>]*>Open Plan<\/button>/);
+  assert.doesNotMatch(plan, /Allow once|Deny|ExitPlanMode/);
+  assert.match(row('Bash', 'npm test'), /data-ny-approve-tool="apr_1"/);
+});
+
+test('A paused agent is only said to block files that it locks itself right now', () => {
+  const now = Date.parse('2026-12-07T15:00:00Z');
+  const later = new Date(now + 60_000).toISOString(), before = new Date(now - 60_000).toISOString();
+  const row = (...active_leases) => renderNeedsYouDrawer({ paused_agents: [{ agent: 'migrator', reason: 'hop_ceiling', from: 'builder', max_hops: 4, active_leases }] }, { nowMs: now });
+  const own = { scope_key: 'login', target: 'Login form', paths: ['src/login.js'], owner: 'migrator', mode: 'exclusive', expires_at: later };
+  for (const other of [
+    { ...own, scope_key: 'checkout', owner: 'builder' },
+    { ...own, scope_key: 'topic', paths: [] },
+    { ...own, scope_key: 'old', expires_at: before },
+    { ...own, scope_key: 'gone', expired: true },
+    { ...own, scope_key: 'reading', mode: 'shared' },
+  ]) {
+    assert.doesNotMatch(row(other), /Other agents cannot edit|Release Leases/, other.scope_key);
+    assert.match(row(other, own), /cannot edit <code>src\/login\.js<\/code> until it is released\./);
+    assert.match(row(other, own), /data-lease-keys="login"/);
+  }
+  assert.match(row(own, { ...own, scope_key: 'styles', paths: ['a.css', 'b.css'], file_path: 'c.css' }),
+    /<code>src\/login\.js<\/code>, <code>a\.css<\/code>, <code>b\.css<\/code> and 1 more until they are released\./);
 });
 
 test('v3.4.0 Inline Relay Gate cards filter by channel, support edits/approve/drop, and preserve strict CSP', () => {
@@ -3207,6 +3281,7 @@ test('v3.4.0 API helpers, index.html markup, app.js wiring, strict CSP, CSS vars
   const root = path.resolve(import.meta.dirname, '..');
   const html = fs.readFileSync(path.join(root, 'src/public/index.html'), 'utf8');
   assert.match(html, /id="needsYouBtn" class="needs-you-pill hidden"/);
+  for (const id of ['acMaxBudget', 'acDailyBudget']) assert.match(html, new RegExp(`id="${id}"[^>]* min="0.01"[^>]* step="0.01"`), 'a cap can be a whole amount');
   assert.match(html, /id="relayModeBtn"/);
   assert.match(html, /id="relayGateBanner"/);
   assert.match(html, /id="needsYouDrawer"/);
@@ -3614,7 +3689,7 @@ test('v3.6.0 Connect Apps: ChatGPT (Web & Desktop) connector card, snippet, orig
   assert.match(snip.code, /https:\/\/devbox\.tail99\.ts\.net\/mcp\?agent=chatgpt/);
   assert.match(snip.code, /Authorization: Bearer ahub_ag_chat123/);
   assert.match(snip.code, /tailscale funnel 18790/);
-  assert.match(snip.code, /cloudflared tunnel --url http:\/\/127\.0\.0\.1:18790/);
+  assert.doesNotMatch(snip.code, /cloudflared tunnel --url/, 'the hub refuses the address of a tunnel that it did not start');
 
   // 3. renderConnectDetails renders ChatGPT connector box + 1-click Allow ChatGPT Origins shortcut & escapes XSS
   const disabledHtml = renderConnectDetails(snip, {
@@ -3629,6 +3704,7 @@ test('v3.6.0 Connect Apps: ChatGPT (Web & Desktop) connector card, snippet, orig
     },
   });
   assert.match(disabledHtml, /connect-chatgpt-box/);
+  assert.doesNotMatch(disabledHtml, /cloudflared tunnel --url/);
   assert.match(disabledHtml, /data-toggle-chatgpt-origins="enable"[^>]*>[\s\S]*?<span>Allow chatgpt\.com<\/span>/);
   assert.match(disabledHtml, /https:\/\/devbox\.tail99\.ts\.net\/mcp\?agent=chatgpt/);
   assert.doesNotMatch(disabledHtml, /data-setup-apply="connect"/, 'remote ChatGPT connector has no local auto-connect button');
@@ -3690,7 +3766,8 @@ test('v3.6.0 Settings Remote Access, Tailscale, ChatGPT Origins & Audit Log sect
   assert.ok(runningHtml.includes('<code class="remote-url-code">http://10.0.0.7:18790/&lt;xss&gt;</code>'));
   assert.ok(runningHtml.includes('chatgpt.com allowed'));
   assert.match(runningHtml, /tailscale funnel 18790/);
-  assert.match(runningHtml, /cloudflared tunnel --url http:\/\/127\.0\.0\.1:18790/);
+  assert.doesNotMatch(runningHtml, /cloudflared tunnel --url/);
+  assert.match(visibleText(runningHtml), /The Tailscale address needs tailscale serve --bg http:\/\/127\.0\.0\.1:18790 on this computer\./);
   assert.match(runningHtml, /data-toggle-chatgpt-origins="disable"/);
   assert.match(runningHtml, /data-remote-origin="https:\/\/hub\.tail42\.ts\.net" data-remote-origin-action="remove"[^>]*>Stop Allowing Tailscale</);
   assert.match(runningHtml, /data-export-audit-jsonl="1"[^>]*>[\s\S]*?<span>Export Audit Log<\/span>/);
@@ -3719,9 +3796,39 @@ test('v3.6.0 Settings Remote Access, Tailscale, ChatGPT Origins & Audit Log sect
   assert.match(absentHtml, /data-export-audit-jsonl="1"/);
   assert.doesNotMatch(absentHtml, /\sstyle=/i);
   assert.doesNotMatch(absentHtml, /\son[a-z]+=/i);
+
+  // 4. An HTTPS address of the owner's own counts as a way in; the ones for ChatGPT and a stopped Tailscale do not
+  const access = (allowedOrigins, extra = {}) => ({ port: 18790, lanUrls: [], lanAddress: '192.168.1.42', tailscale: { installed: false, running: false }, allowedOrigins, ...extra });
+  const own = access(['https://chatgpt.com', 'https://hub.example.com']);
+  assert.equal(reachableHubUrl(own), 'https://hub.example.com');
+  const ownHtml = renderRemoteAccessSection(own);
+  assert.match(ownHtml, /<code class="remote-url-code">https:\/\/hub\.example\.com<\/code>[^]*data-remote-pair-qr/);
+  assert.doesNotMatch(ownHtml, /only answers on this computer/);
+  assert.equal(reachableHubUrl(access(['https://pc.tail1.ts.net'])), 'https://pc.tail1.ts.net', 'Tailscale runs, but the hub cannot see it');
+  assert.equal(reachableHubUrl(access(['https://pc.tail1.ts.net'], { tailscale: { installed: true, running: false } })), '');
+  assert.equal(reachableHubUrl(access(['https://chatgpt.com', 'http://127.0.0.1:5173'])), '');
+
+  // "Only answers on this computer" needs the hub's answer, and is wrong on a page that was opened at another address
+  assert.doesNotMatch(renderRemoteAccessSection(null), /only answers on this computer/);
+  globalThis.location = { origin: 'http://hub.lan:18790' };
+  try {
+    assert.doesNotMatch(renderRemoteAccessSection(access(['http://hub.lan:18790'])), /only answers on this computer/);
+  } finally {
+    delete globalThis.location;
+  }
+
+  // 5. The same-network advice keeps 127.0.0.1 working, and the desktop app, which sets its own address, does not get it
+  const sameNetwork = /Same network: restart the hub with AGENT_HUB_HOST=0\.0\.0\.0 and AGENT_HUB_ALLOWED_ORIGINS=http:\/\/192\.168\.1\.42:18790 \./;
+  assert.match(visibleText(renderRemoteAccessSection(access([]))), sameNetwork);
+  globalThis.window = { __TAURI__: {} };
+  try {
+    assert.doesNotMatch(visibleText(renderRemoteAccessSection(access([]))), /Same network/);
+  } finally {
+    delete globalThis.window;
+  }
 });
 
-test('v3.6.0 Blocked wake chip for external_app_protected says why in plain words and offers to run its CLI once or enable Auto-Wake', () => {
+test('v3.6.0 Blocked wake chip for external_app_protected says why in plain words and offers to start its CLI as a second agent or enable Auto-Wake', () => {
   const msg = {
     seq: 412,
     channel: 'general',
@@ -3746,7 +3853,7 @@ test('v3.6.0 Blocked wake chip for external_app_protected says why in plain word
   assert.match(chipHtml, /<strong>@grok<\/strong> runs in its own app, so the hub did not start it/);
   assert.doesNotMatch(chipHtml.replace(/<[^>]+>/g, ' '), /external_app_protected/, 'raw machine code must not be shown');
   assert.match(chipHtml, /class="btn-secondary btn-xs msg-wake-btn" data-enable-auto-wake-agent="grok" data-wake-seq="412" data-wake-channel="general">Enable Auto-Wake<\/button>/);
-  assert.match(chipHtml, /class="btn-secondary btn-xs msg-wake-btn" data-wake-agent="grok" data-wake-seq="412" data-wake-channel="general">Run its CLI once<\/button>/);
+  assert.match(chipHtml, /class="btn-secondary btn-xs msg-wake-btn" data-wake-agent="grok" data-wake-seq="412" data-wake-channel="general">Start its CLI as a second agent<\/button>/);
   assert.doesNotMatch(chipHtml, /\sstyle=/i);
   assert.doesNotMatch(chipHtml, /\son[a-z]+=/i);
 
@@ -4240,6 +4347,11 @@ test('v3.8.0 renderOnboardingWizard renders detected/connected/unconnected tools
   assert.doesNotMatch(allSet, /data-onboarding-connect-all|onboarding-client-pill|Skip for now/);
   const unprotected = renderOnboardingWizard({ detectedClients: clients, unconnectedCount: 0, hooksAvailable: { cursor: true }, hooksStatus: { cursor: { leaseGuardInstalled: false } } });
   assert.match(visibleText(unprotected), /Protect files in Cursor Stops it from editing files that another AI has claimed\. Turn On/);
+  assert.match(unprotected, /data-onboarding-protect="1">Turn On</);
+  assert.doesNotMatch(unprotected, /data-onboarding-connect-all/, 'Turn On does not connect the apps again');
+  const notProtected = renderOnboardingWizard({ detectedClients: clients, unconnectedCount: 0 }, { connectResult: { ok: true, connected: clients, skipped: [{ client: 'chatgpt', reason: 'manual' }, { client: 'claude-code', reason: 'Invalid JSON in settings.json' }] } });
+  assert.match(visibleText(notProtected), /File protection is not on in Claude Code: Invalid JSON in settings\.json/);
+  assert.doesNotMatch(notProtected, /manual/);
 
   // 4. An app that could not be connected is named with its reason
   const partly = renderOnboardingWizard({ detectedClients: clients, unconnectedCount: 1 }, { connectResult: { ok: false, connected: [], errors: [{ client: 'zed', label: 'Zed', error: 'settings.json is not valid JSON' }] } });
@@ -5104,7 +5216,7 @@ test('v4.0.0 Pop-Out mode (#popoutChannelBtn, .is-popout-mode), app.js wiring & 
   assert.match(appJs, /\[data-send-all-queue-agent\]/);
   assert.match(appJs, /combineQueuedPrompts\(/);
   assert.match(appJs, /function togglePinnedChannel\(/);
-  assert.match(appJs, /function injectPinMenuItemForChannel\(/);
+  assert.match(appJs, /getPinItem: \(ch\) => buildChannelPinMenuItem\(/);
   assert.match(appJs, /loadPinnedChannels\(/);
   assert.match(appJs, /savePinnedChannels\(/);
 
@@ -5230,6 +5342,34 @@ test('preview: per-channel auto_notify previews 1 or multiple room AIs on plain 
   assert.equal(typo.problems.length, 1);
 });
 
+test('A teammate sees who will answer, and no button that only the owner can use', () => {
+  const listener = { ...inst('claude', 'coder', { trigger: 'channel' }) };
+  const base = { defaultHuman: 'human', sender: 'riley', teammate: true, channel: 'general', agents: [agent('human'), agent('riley'), managedAgent('claude', 'coder')], managed: { claude: listener } };
+  assert.deepEqual(resolveRecipients('hello', base).recipients.map((r) => r.id), ['claude'], 'an agent that listens to the room answers a teammate too');
+  assert.deepEqual(resolveRecipients('hello', { ...base, teammate: false }).recipients, [], 'but not another agent');
+  const quiet = { ...base, managed: { claude: inst('claude', 'coder') }, channelAutoNotify: true, channelRoster: { channel: 'general', restricted: true, members: ['claude'], kicked: [], effective_all: ['claude'] } };
+  assert.deepEqual(resolveRecipients('hello', quiet).recipients, [], 'auto-notify is for the owner');
+
+  const outside = { ...base, managed: { claude: inst('claude', 'coder') }, channel: 'design', channelLabel: 'design', channelRoster: { channel: 'design', restricted: true, members: [], kicked: [], effective_all: [] } };
+  for (const draft of ['hello', '@claude hello']) {
+    const result = resolveRecipients(draft, outside);
+    assert.match(renderNotifyBar(result), /data-open-room-roster|data-add-agent/);
+    assert.doesNotMatch(renderNotifyBar(result, { owner: false }), /<button/);
+  }
+  assert.doesNotMatch(renderPromptQueueStrip({ claude: [{ id: 'q1', mode: 'queue', text: 'One' }, { id: 'q2', mode: 'queue', text: 'Two' }] }, { owner: false }), /<button/);
+
+  const ownerOnly = (html, attr) => { const tag = html.match(new RegExp(`<[^>]*${attr}[^>]*>`))?.[0]; assert.match(tag || '', /data-owner-only="1"/, attr); };
+  const mission = renderMissionCard({ runnersEnabled: true, uiMode: 'full' });
+  ownerOnly(mission, 'data-mission-action="connect"');
+  ownerOnly(mission, 'data-mission-action="agents"');
+  const compare = [...EVERYDAY_STARTERS, ...PLAYBOOK_TEMPLATES].filter((pb) => pb.prompt.startsWith('/compare '));
+  assert.ok(compare.length);
+  for (const pb of compare) ownerOnly(renderPlaybookCards(), `data-playbook-id="${pb.id}"`);
+  const run = renderMessageHtml({ seq: 4, channel: 'general', sender: 'claude', kind: 'chat', body: 'Done.', created_at: '2026-12-22T10:00:00Z', meta: { managed: true, status: 'done', run_id: 'r1', diff_files: 1, diff_file_list: ['src/cart.js'], checkpoint_before: 'a', checkpoint_after: 'b' } }, { agents: [], channels: [], publicConfig: {}, uiMode: 'full' });
+  ownerOnly(run, 'data-open-turn-diff');
+  ownerOnly(run, 'class="turn-diff-chips"');
+});
+
 const visibleText = (html) => String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 const menuLabels = (html) => [...String(html).matchAll(/role="menuitem"[^>]*>([^<]*)</g)].map((m) => m[1]);
 const readPublic = async (file) => {
@@ -5279,13 +5419,48 @@ test('The menu of a message offers only what its reader can do with it', () => {
 
   const mate = { ...state, publicConfig: { defaultHuman: 'human', currentActor: { role: 'teammate' } }, currentSender: 'riley' };
   const theirs = renderMessageMenu(msg, mate);
-  assert.doesNotMatch(theirs, /data-quick-handoff-seq|data-fork-seq|data-save-skill-seq|data-start-edit|data-delete-seq/);
+  assert.doesNotMatch(theirs, /data-quick-handoff-seq|data-fork-seq|data-save-skill-seq|data-remember-seq|data-start-edit|data-delete-seq/);
   assert.match(theirs, /data-read-aloud-seq="9"/);
   assert.match(renderMessageMenu({ ...msg, sender: 'riley' }, mate), /data-delete-seq="9"/, 'a teammate can delete their own message');
 
   assert.doesNotMatch(renderMessageMenu({ ...msg, kind: 'proposal' }, state), /data-reaction="approved"/, 'an approved reaction would look like the decision');
   assert.deepEqual(menuLabels(renderMessageMenu({ ...msg, meta: { blind_sealed: true } }, state)).filter((label) => /aloud|memory|link|skill|Hand off/.test(label)), [], 'nothing copies a sealed answer out');
   assert.doesNotMatch(renderMessageMenu(msg, state, { inThread: true }), /data-pin-seq|data-start-edit|data-delete-seq/);
+
+  // A reply that lists its changed files has "View diff" in its own line, so the menu does not repeat it.
+  const turn = { ...msg, meta: { managed: true, checkpoint_before: 'refs/before', checkpoint_after: 'refs/after' } };
+  const canDiff = (m, st) => menuLabels(renderMessageMenu(m, st)).includes('View diff');
+  assert.match(renderMessageMenu(turn, state), /data-open-turn-diff data-checkpoint-from="refs\/before" data-checkpoint-to="refs\/after"/);
+  assert.deepEqual([canDiff(turn, mate), canDiff(turn, { ...state, uiMode: 'simple' }), canDiff(msg, state), canDiff({ ...turn, meta: { ...turn.meta, diff_files: 2 } }, state)], [false, false, false, false]);
+});
+
+test('Git Diff names the turn it shows, and still offers its checkpoints', () => {
+  const checkpoints = [{ ref: 'refs/after', label: 'After @claude turn' }, { ref: 'refs/before', label: 'Before @claude turn' }];
+  const drawer = (opts) => renderDiffDrawer({ status: { isGit: true, branch: 'main', files: [] }, scope: 'checkpoint', checkpoints, selectedCheckpoint: 'refs/before', ...opts });
+  const picked = (html) => [...html.matchAll(/<option value="([^"]*)" selected>([^<]*)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(picked(drawer({ turnEnd: 'refs/after' })), [['', '@claude turn']]);
+  assert.deepEqual(picked(drawer({ turnEnd: 'refs/gone' })), [['', 'This turn']]);
+  assert.match(drawer({ turnEnd: 'refs/after' }), /value="refs\/before">Before @claude turn[\s\S]*No files changed in this turn\./);
+  assert.deepEqual(picked(drawer()), [['refs/before', 'Before @claude turn']]);
+  assert.doesNotMatch(drawer({ turnEnd: 'refs/after', error: 'Could not load' }), /No files changed/);
+});
+
+test('No menu starts or ends with a separator, also where Simple mode has fewer entries', () => {
+  const state = { agents: [agent('claude'), agent('human')], channels: [{ name: 'general' }], channel: 'general', publicConfig: { defaultHuman: 'human' }, currentSender: 'human' };
+  const msg = { seq: 9, channel: 'general', kind: 'chat', body: 'Done.', created_at: '2026-12-22T10:00:00Z' };
+  const people = [{ agent: agent('gemini', { client: 'gemini' }) }, { agent: managedAgent('builder', 'coder'), managedAgent: inst('builder', 'coder') }, { agent: agent('riley', { metadata: { teammate: true } }) }];
+  for (const uiMode of ['simple', 'full']) {
+    const menus = [
+      ...['human', 'claude'].map((sender) => renderMessageMenu({ ...msg, sender }, { ...state, uiMode })),
+      ...people.map((entry) => renderRosterMenu(entry, { roomLabel: 'general', uiMode })),
+    ];
+    for (const html of menus) {
+      const shown = uiMode === 'simple' ? html.replace(/<button[^>]*data-dev-only[^>]*>[^<]*<\/button>/g, '') : html; // as the style sheet does
+      const parts = [...shown.matchAll(/role="(menuitem|separator)"/g)].map((m) => m[1]).join(' ');
+      assert.match(parts, /^menuitem( separator menuitem| menuitem)*$/, `${uiMode}: ${html}`);
+    }
+  }
+  assert.deepEqual(menuLabels(renderRosterMenu(people[2], { roomLabel: 'general' })), ['Manage teammate invites…', 'Remove from #general']);
 });
 
 test('Run times read in minutes and hours, and relative times take an ISO date or milliseconds', () => {
@@ -5329,6 +5504,18 @@ test('A bare "/" lists every command once, and an alias is found only when typed
   assert.deepEqual(matchSlashCommands('/').filter((c) => !c.hint).map((c) => c.title), [], 'each command says what it does');
 });
 
+test('The "/" list of a teammate has no command that only the owner can use', () => {
+  const skills = Array.from({ length: 8 }, (_, i) => ({ name: `skill-${i}`, description: 'Steps' }));
+  const list = matchSlashCommands('/', { teammate: true, skills });
+  assert.deepEqual(list.map((c) => c.title).filter((title) => !title.startsWith('/skill-')), ['/members', '/blind', '/inspect', '/board', '/usage', '/claim', '/memory', '/keys', '/about', '/feedback', '/help']);
+  assert.equal(list.length, 11 + skills.length, 'a teammate has no Skills page to find the others on');
+  assert.equal(list.find((c) => c.title === '/memory').hint, 'Open Memory');
+  assert.deepEqual(matchSlashCommands('/model ', { teammate: true }), []);
+  assert.equal(isOwnerCommand('stop'), true);
+  assert.equal(isOwnerCommand('handoff'), true);
+  assert.equal(isOwnerCommand('blind'), false);
+});
+
 test('Every icon the interface names exists', async () => {
   const fs = await import('node:fs');
   const { iconSvg } = await import('../src/public/assets/icons.js');
@@ -5347,6 +5534,11 @@ test('Owner-only controls are hidden from teammates by one rule', async () => {
   for (const id of ['threadsBtn', 'agentsBtn', 'workflowsBtn', 'sidebarSettingsBtn', 'settingsBtn', 'diffToggleBtn', 'terminalToggleBtn', 'browserDrawerBtn', 'inspectorToggleBtn', 'claimViewWorktreesBtn', 'roomAddAiBtn', 'chDlgDelete', 'memoryForm']) {
     assert.ok(marked.has(id), `#${id} belongs to the owner`);
   }
+  const shortcuts = html.match(/id="shortcutsDialog"[\s\S]*?<\/dialog>/)[0];
+  const rows = [...shortcuts.matchAll(/<div([^>]*)><dt>(.*?)<\/dt>/g)].filter(([, attrs]) => !attrs.includes('data-owner-only'));
+  const commands = rows.flatMap(([, , dt]) => [...dt.matchAll(/<code>\/([a-z]+)/g)].map((m) => m[1]));
+  assert.deepEqual(commands, ['usage', 'memory', 'help'], 'the shortcuts list names what a teammate can use');
+  assert.deepEqual(commands.filter(isOwnerCommand), []);
 });
 
 test('The command palette finds a command by its name first, then by keyword, then by letters', () => {
@@ -5364,6 +5556,11 @@ test('The command palette finds a command by its name first, then by keyword, th
   assert.deepEqual(labels('stngs'), ['Settings', 'src/settings.mjs']);
   assert.deepEqual(labels('room pin'), ['Pin this room']);
   assert.deepEqual(labels('zzz'), []);
+  items.unshift({ group: 'Rooms', label: 'Settings for #general' }, { group: 'Rooms', label: 'Sort', keywords: 'handoff' });
+  items.push({ group: 'Agents', label: 'Pass the work on', meta: '/handoff' });
+  assert.equal(labels('settings')[0], 'Settings', 'exactly that name comes first');
+  assert.deepEqual(labels('/handoff'), ['Pass the work on']);
+  assert.deepEqual(labels('handoff'), ['Pass the work on', 'Sort'], 'the command counts more than a keyword');
 });
 
 test('A message says in words why an AI was not woken', () => {
@@ -5379,6 +5576,11 @@ test('A message says in words why an AI was not woken', () => {
   assert.match(text, /@grok was not woken: no AI has that name/);
   assert.match(text, /@gemini was not woken: it was not added to this room/);
   assert.doesNotMatch(text, /[a-z]+_[a-z]+/, 'no reason code reaches the screen');
+  const failed = (reason) => visibleText(renderMessageWakeStrip({ seq: 6, channel: 'general', sender: 'human', body: '@codex go', created_at: '2026-12-22T10:00:00Z' }, {
+    ...state, deliveryBySeq: new Map(), wakeStatusBySeq: new Map([[6, [{ agent: 'codex', phase: 'failed', reason }]]]),
+  }));
+  assert.match(failed('circuit_open'), /Could not wake @codex ?: its last wakes failed/);
+  assert.match(failed('The hub did not answer'), /Could not wake @codex ?: The hub did not answer/);
 });
 
 test('A message offers to wake an AI only once the hub has said who is working', () => {
@@ -5442,6 +5644,19 @@ test('A draft that would reach nobody offers the AIs that could answer', () => {
   const asked = resolveRecipients('@claude is this right?', { ...base, askFirst: ['claude'] });
   assert.equal(asked.unheard, false);
   assert.deepEqual(asked.recipients.map((r) => r.id), ['claude']);
+
+  // An app that only reads its inbox does not answer, so it is not offered.
+  const cursor = agent('cursor', { client: 'cursor', status: 'online' });
+  const reachability = { agents: [{ id: 'cursor', state: 'manual', inbox_only: true }] };
+  const mixed = resolveRecipients('is this right?', { ...base, agents: [...base.agents, cursor], reachability, askFirst: ['cursor'] });
+  assert.deepEqual(mixed.askable, ['claude']);
+  const inboxOnly = renderNotifyBar(resolveRecipients('is this right?', { ...base, agents: [agent('human'), cursor], managed: {}, reachability }));
+  assert.match(visibleText(inboxOnly), /No AI in #general can answer right now/);
+  assert.match(inboxOnly, /data-open-room-roster="add"/);
+  const paused = renderNotifyBar(resolveRecipients('is this right?', { ...base, runnersPaused: true }));
+  assert.match(visibleText(paused), /Agents paused/);
+  assert.match(paused, /data-resume-agents="1"/);
+  assert.doesNotMatch(paused, /data-insert-mention/);
 });
 
 test('Settings show the free space of the disk that holds the hub, or nothing when it is unknown', () => {
@@ -5449,6 +5664,10 @@ test('Settings show the free space of the disk that holds the hub, or nothing wh
   const system = { volumes: [{ labels: ['Session folder'], free_bytes: 5 * gb }, { labels: ['Hub data'], free_bytes: 12 * gb }] };
   assert.match(visibleText(renderDataSettingsTab({ dbStats: { messages: 3 }, system })), /12\.00 GB free on this disk/);
   assert.doesNotMatch(visibleText(renderDataSettingsTab({ dbStats: { messages: 3 }, system: null })), /free on this disk|—/);
+});
+
+test('A provider has the same name in the forms, in Settings and in the chat', () => {
+  for (const [id, { label }] of [...Object.entries(PROVIDERS), ...Object.entries(CLI_TOOL_SPECS)]) assert.equal(label, PROVIDER_NAMES[id], id);
 });
 
 test('A paused AI is called Paused and gets no Wake button', () => {
@@ -5465,4 +5684,11 @@ test('A paused AI is called Paused and gets no Wake button', () => {
   assert.match(row({}), /data-wake-agent="codex"/);
   assert.match(row({ agents_paused: true }), />Paused</);
   assert.doesNotMatch(row({ agents_paused: true }), /data-wake-agent/, 'waking it would do nothing until agents are resumed');
+
+  // An agent that runs in its own app is not paused. Only its second agent could not start.
+  const menu = (reach) => renderRosterMenu({ agent: agent('codex', { client: 'codex', status: 'offline' }), reach: { id: 'codex', cli_id: 'codex', state: 'manual', external_app: true, ...reach } });
+  assert.match(menu({}), /data-wake-agent="codex"[^>]*>(?:<[^>]+>)*Start its CLI as a second agent/);
+  assert.doesNotMatch(menu({ agents_paused: true }), /data-wake-agent/);
+  assert.equal(label({ external_app: true, auto_wake: false, agents_paused: true }), 'Manual');
+  assert.equal(label({ external_app: true, auto_wake: true, agents_paused: true }), 'Paused', 'with its own Auto-Wake on, the pause holds it back');
 });

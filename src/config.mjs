@@ -212,7 +212,7 @@ export function loadConfig(options = {}) {
     host,
     port,
     allowedOrigins,
-    baseUrl: `http://${host}:${port}`,
+    baseUrl: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`,
     dbPath: options.dbPath || path.join(dataDir, 'hub.sqlite'),
     tokenPath: options.tokenPath || path.join(dataDir, 'secret.token'),
     pidPath: options.pidPath || path.join(dataDir, 'hub.pid'),

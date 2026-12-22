@@ -11,14 +11,14 @@ const failure = (code) => Object.assign(new Error(code), { code });
 const owner = { token, instance, port: 18790, pid: 1234, readPid: () => '1234\n' };
 
 // No filesystem, network, real clock waits, or OS process operations.
-function fixture() {
+function fixture({ closesAfter = 100 } = {}) {
   let elapsed = 0;
   const calls = [];
   const server = createRoomStop(owner);
   const io = {
     selfPid: 500,
     readPid() {
-      if (elapsed >= 100) throw failure('ENOENT');
+      if (elapsed >= closesAfter) throw failure('ENOENT');
       return '1234\n';
     },
     readToken: () => token,
@@ -82,6 +82,11 @@ test('CLI stop requires a matching local service, PID, instance and bound proof'
   io.readToken = () => 'different-test-room-secret';
   await assert.rejects(stopLocalHub(runtime, io), /Cannot verify/);
   assert.equal(calls.length, 1);
+});
+
+test('CLI stop waits for a hub that is still stopping its agents and writing a checkpoint', async () => {
+  await stopLocalHub(runtime, fixture({ closesAfter: 9500 }).io);
+  await assert.rejects(stopLocalHub(runtime, fixture({ closesAfter: 60_000 }).io));
 });
 
 test('CLI stop refuses a PID file replaced during verification', async () => {

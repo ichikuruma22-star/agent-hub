@@ -74,7 +74,6 @@ const provider = (id) => rs.info?.providers.find((p) => p.id === id) || null;
 const defaultHuman = () => rs.ctx.state.publicConfig.defaultHuman;
 const knownAgents = () => rs.ctx.state.agents.map((a) => a.id);
 const sortedApprovals = () => [...rs.approvals.values()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-const inputStateKey = (n) => (n.dataset.denyNote ? `d:${n.dataset.denyNote}` : `q:${n.dataset.qaInput}:${n.dataset.qaQidx}`);
 
 function upsertAgent(saved) {
   const idx = rs.agents.findIndex((a) => a.config.id === saved.config.id);
@@ -118,8 +117,10 @@ async function mutateQueue(agentId, req, fallback) {
 
 // ---------------- Exported runner state & API actions ----------------
 
-export const managedAgentStates = () =>
-  Object.assign(Object.create(null), Object.fromEntries(rs.agents.map((a) => [a.config.id, a])));
+export function managedAgentStates() {
+  const runs = new Map([...rs.live.values()].map((r) => [r.agent, r]));
+  return Object.assign(Object.create(null), Object.fromEntries(rs.agents.map((a) => [a.config.id, { ...a, run: runs.get(a.config.id) }])));
+}
 
 export function runnerSnapshot() {
   const live = [...rs.live.values()];
@@ -250,11 +251,11 @@ export async function resetManagedAgent(id, channel) {
   notifyRunnerChange();
 }
 export async function interruptManagedAgent(id) { await jsonApi(agentUrl(id, '/interrupt'), 'POST'); notifyRunnerChange(); }
-export function jumpToApprovalById(approvalId) {
+export async function jumpToApprovalById(approvalId) {
   const target = rs.approvals.get(approvalId) || sortedApprovals()[0];
   if (!target) return;
   const run = rs.live.get(target.run_id);
-  if (run) rs.ctx.openChannel(run.channel);
+  if (run) await rs.ctx.openChannel(run.channel);
   requestAnimationFrame(() => {
     const el = document.querySelector(`[data-approval-id="${CSS.escape(target.id)}"]`);
     el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -343,7 +344,9 @@ async function loadRecovery() {
   try {
     const { runs } = await api('/api/runner/runs?limit=100');
     const dismissed = loadDismissed();
-    rs.recovery = (runs || []).filter((r) => (r.status === 'not_started' || r.status === 'interrupted') && !dismissed.has(r.id));
+    // A run that a person stopped is 'interrupted' too. Only the hub writes these two reasons.
+    const cutOff = (r) => r.status === 'interrupted' && /^hub (?:restarted|stopped)/.test(r.error || '');
+    rs.recovery = (runs || []).filter((r) => (r.status === 'not_started' || cutOff(r)) && !dismissed.has(r.id));
   } catch { rs.recovery = []; }
   renderRecovery();
 }
@@ -356,11 +359,11 @@ function renderRecovery() {
     const id = esc(r.id);
     const where = r.trigger_seq ? btnHtml('tag-pill clickable', `data-recovery-jump="${r.trigger_seq}"`, `#${r.trigger_seq}`) : '';
     const fresh = r.status === 'not_started';
-    const what = fresh ? '<span>never started</span>' : '<span class="recovery-warn">stopped mid-run, so it may already have changed files</span>';
+    const what = fresh ? `<span>never started${r.error ? `: ${esc(r.error)}` : ''}</span>` : '<span class="recovery-warn">stopped mid-run, so it may already have changed files</span>';
     const retry = btnHtml(`${fresh ? 'btn-primary' : 'btn-secondary'} btn-xs`, `data-recovery-retry="${id}"${fresh ? '' : ' data-confirm="1"'}`, fresh ? 'Retry now' : 'Retry anyway');
     return `<li><strong>@${esc(r.agent_id)}</strong> in #${esc(r.channel)} ${where} ${what} ${retry} ${btnHtml('ghost-icon-btn', `data-recovery-dismiss="${id}" aria-label="Dismiss"`, iconSvg('close'))}</li>`;
   }).join('');
-  el.innerHTML = `<div class="recovery-head"><strong>The hub restarted while ${n} ${n === 1 ? 'request was' : 'requests were'} unfinished</strong> `
+  el.innerHTML = `<div class="recovery-head"><strong>${n} ${n === 1 ? 'request' : 'requests'} did not finish</strong> `
     + `${btnHtml('btn-secondary btn-xs', 'data-recovery-dismiss-all="1"', 'Dismiss all')}</div><ul>${items}</ul>`;
   el.classList.remove('hidden');
 }
@@ -662,26 +665,38 @@ function parseSingleNode(html) {
   return tpl.content.firstElementChild;
 }
 
+/** The parts of a run card that keep their state, by a name that still fits after the card is drawn again. */
+function cardParts(card) {
+  const parts = new Map();
+  for (const n of card.querySelectorAll('button, input, details, summary, .approval-plan, .turn-thinking-body, pre')) {
+    const name = `${n.tagName} ${n.classList[0]} ${n.closest('[data-approval-id]')?.dataset.approvalId} ${JSON.stringify(n.dataset)}`;
+    let i = 0;
+    while (parts.has(`${name} ${i}`)) i++;
+    parts.set(`${name} ${i}`, n);
+  }
+  return parts;
+}
+
 function replaceCardNode(el, html) {
   const next = parseSingleNode(html);
   if (!next) return null;
-  const sel = '[data-deny-note], [data-qa-input]';
-  const values = new Map([...el.querySelectorAll(sel)].map((n) => [inputStateKey(n), n.value]));
-  const active = document.activeElement;
-  const focus = active && el.contains(active) && (active.dataset?.denyNote || active.dataset?.qaInput)
-    ? { key: inputStateKey(active), start: typeof active.selectionStart === 'number' ? active.selectionStart : null, end: typeof active.selectionEnd === 'number' ? active.selectionEnd : null }
-    : null;
-  const openIdx = [...el.querySelectorAll('details')].flatMap((d, i) => (d.open ? [i] : []));
+  const was = [...cardParts(el)].map(([name, n]) => ({
+    name, value: n.value, open: n.open, picked: n.matches('[data-qa-pick][aria-pressed="true"]'), top: n.scrollTop,
+    focused: n === document.activeElement, range: n.matches('input') ? [n.selectionStart, n.selectionEnd] : null,
+  }));
   el.replaceWith(next);
-  const freshDetails = next.querySelectorAll('details');
-  for (const idx of openIdx) if (freshDetails[idx]) freshDetails[idx].open = true;
-  next.querySelectorAll(sel).forEach((n) => {
-    const k = inputStateKey(n);
-    if (values.get(k)) n.value = values.get(k);
-    if (focus?.key !== k) return;
-    n.focus();
-    if (focus.start != null) try { n.setSelectionRange(focus.start, focus.end ?? focus.start); } catch { /* ignore */ }
-  });
+  const now = cardParts(next);
+  for (const old of was) {
+    const n = now.get(old.name);
+    if (!n) continue;
+    if (old.value) n.value = old.value;
+    if (old.open) n.open = true;
+    if (old.picked) { n.setAttribute('aria-pressed', 'true'); n.classList.add('active'); }
+    if (old.top) n.scrollTop = old.top;
+    if (!old.focused) continue;
+    n.focus({ preventScroll: true });
+    if (old.range) n.setSelectionRange(...old.range);
+  }
   return next;
 }
 
@@ -787,7 +802,7 @@ function liveDiffChipsHtml(diffSummary) {
     const stat = f.untracked ? 'new' : `+${Number(f.added ?? f.additions ?? 0)} -${Number(f.deleted ?? f.deletions ?? 0)}`;
     return btnHtml('diff-file-pill', `data-open-diff-file="${esc(fp)}" title="Open ${esc(fp)} in Diff Drawer"`, `${iconSvg('gitDiff')}<span>${esc(fp)}</span>${metaSpan(stat)}`);
   }).join('');
-  return chips ? `<div class="turn-diff-chips live-diff-chips" data-dev-only="1">${chips}</div>` : '';
+  return chips ? `<div class="turn-diff-chips live-diff-chips" data-owner-only="1" data-dev-only="1">${chips}</div>` : '';
 }
 
 function liveOutputHtml(run) {
@@ -799,7 +814,8 @@ function liveOutputHtml(run) {
 
 function cardHtml(run) {
   const [uiMode, runIdEsc] = [rs.ctx?.state?.uiMode || 'full', esc(run.run_id)];
-  const metaParts = [PROVIDER_NAMES[run.provider] || run.provider, run.model, APPROVAL_LABELS[run.approvalMode] || run.approvalMode];
+  const fullAuto = run.approvalMode === 'yolo';
+  const metaParts = [PROVIDER_NAMES[run.provider] || run.provider, run.model, fullAuto ? '' : APPROVAL_LABELS[run.approvalMode] || run.approvalMode];
   const context = contextReading(run.usage_live);
   if (context) metaParts.push(`${context.kind} ${context.label}`);
   if (run.usage_live?.autoCompactedAt) metaParts.push('Automatically compacted');
@@ -815,7 +831,7 @@ function cardHtml(run) {
       <div class="msg-head">
         <span class="msg-sender">@${esc(run.agent)}</span>${statusPill(run.status)}
         <span class="run-elapsed mono-meta" data-started="${esc(run.started_at)}" title="Time since it started">${fmtElapsed(run.started_at)}</span>
-        ${run.approvalMode === 'yolo' ? pill('YOLO', 'yolo-pill') : ''}${metaSpan(metaParts.filter(Boolean).join(' · '))}
+        ${fullAuto ? pill(APPROVAL_LABELS.yolo, 'yolo-pill') : ''}${metaSpan(metaParts.filter(Boolean).join(' · '))}
         ${run.reply_to ? btnHtml('tag-pill clickable', `data-jump-seq="${run.reply_to}"`, `↳ #${run.reply_to}`) : ''}
         <span class="flex-1"></span>${isTeammate() ? '' : btnHtml('btn-secondary btn-xs', `data-stop-agent="${esc(run.agent)}" title="Interrupt this agent"`, `${iconSvg('stop')}<span>Stop</span>`)}
       </div>
@@ -892,7 +908,7 @@ async function onLiveClick(e) {
   const d = el.dataset;
   if (d.failedDismiss) return dismissFailedRun(d.failedDismiss);
   if (d.configAgent) return openAgentsDialog(d.configAgent);
-  if (d.openDiffFile) return rs.ctx?.openDiffDrawer?.({ file: d.openDiffFile });
+  if (d.openDiffFile) return rs.ctx?.openDiffDrawer?.({ scope: 'all', file: d.openDiffFile });
   if (d.jumpSeq) return rs.ctx.jumpToMessage(Number(d.jumpSeq));
   if (d.failedRetry) {
     const chosenModel = String(el.closest('[data-failed-run-id]')?.querySelector('[data-failed-model-select]')?.value || '').trim();
@@ -934,9 +950,9 @@ async function onLiveClick(e) {
 }
 
 function updateAgentsBadge() {
-  const busy = rs.agents.filter((a) => a.state.status === 'running' || a.state.status === 'awaiting_approval').length;
-  $('agentsBtnStatus').textContent = `${busy} working`;
-  show('agentsBtnStatus', busy > 0);
+  const working = rs.agents.filter((a) => a.state.status === 'running').length;
+  $('agentsBtnStatus').textContent = `${working} working`;
+  show('agentsBtnStatus', working > 0);
 }
 
 // ---------------- Agents dialog & BYO panel ----------------
@@ -973,7 +989,7 @@ function syncByoCapBadge() {
   badge.className = `tag-pill ${on ? 'hub-tools-pill' : 'chat-only-pill'}`;
   badge.title = on
     ? HUB_TOOLS_TIP
-    : `${CHAT_ONLY_TIP} Turn on Agent Hub tools under Advanced settings to change this.`;
+    : `${CHAT_ONLY_TIP} Turn on Agent Hub tools below to change this.`;
 }
 
 function renderPresetTiles(selected) {
@@ -1199,7 +1215,7 @@ function renderProviderStrip() {
     const d = p.detected || {};
     const state = !p.command ? 'byo' : d.found ? 'found' : 'missing';
     const tip = [p.label, d.version ? d.version.replace(/\(.*\)/, '').trim() : '', p.notes].filter(Boolean).join(' · ');
-    return btnHtml(`provider-pill provider-${state}`, `data-quick-provider="${esc(p.id)}" title="${esc(tip)}"`, `<span class="provider-pill-dot" aria-hidden="true"></span><span>${esc(p.id === 'openai-compat' ? 'API or local model' : PROVIDER_NAMES[p.id] || p.label)}</span>`);
+    return btnHtml(`provider-pill provider-${state}`, `data-quick-provider="${esc(p.id)}" title="${esc(tip)}"`, `<span class="provider-pill-dot" aria-hidden="true"></span><span>${esc(PROVIDER_NAMES[p.id] || p.label)}</span>`);
   }).join('');
   $('providerStrip').innerHTML = `${metaSpan('Quick add', 'provider-strip-label')}${chips}${btnHtml('ghost-icon-btn', 'data-refresh-providers="1" title="Detect installed tools again" aria-label="Detect installed tools again"', iconSvg('refresh'))}`;
 }
@@ -1466,6 +1482,8 @@ function bindDialog() {
   bindEvents([
     ['closeAgentsBtn', 'click', () => $('agentsDialog').close()],
     ['agentConfigForm', 'submit', saveForm],
+    // The browser can only point at a wrong value in a section that is open.
+    ['acAdvanced', 'invalid', () => { $('acAdvanced').open = true; }, true],
     ['acProvider', 'change', () => { setVal('acModel', ''); applyProviderToForm(val('acProvider'), {}); }],
     ['acModelSelect', 'change', () => {
       const selected = val('acModelSelect');

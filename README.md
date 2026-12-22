@@ -102,15 +102,15 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 | Keep control of a handoff | Set relay to **Review** to approve, revise or reject a proposed message. Use `/handoff @agent` to carry a conversation forward. |
 | Split up a change | [Assign scopes](./docs/screenshots/scopes-kanban.png), claim files and run tasks in separate Git worktrees, [each with its own port](./docs/CLIENTS.md#ports-and-containers-in-worktrees). |
 | Check what changed | [Inspect diffs](./docs/screenshots/diff-drawer.png), send review comments back to an agent or use `/rewind` to return to a checkpoint. |
-| Pick up where you left off | [Follow agent activity](./docs/screenshots/swarm-radar.png), search room history, share memory and skills across tools or [export a whole channel](./docs/CHANNEL-TRANSCRIPTS.md) as Markdown or JSON. |
+| Pick up where you left off | [Follow agent activity](./docs/screenshots/swarm-radar.png), search room history, share memory and skills across tools or [export a whole room](./docs/CHANNEL-TRANSCRIPTS.md) as Markdown or JSON. |
 
 <table><tr>
     <td width="50%" valign="top"><a href="./docs/screenshots/diff-drawer.png"><img src="docs/screenshots/diff-drawer.png" alt="Review a change next to the conversation." width="100%" /></a><br><strong>Git diffs and PRs</strong><br>Review a change next to the conversation.</td>
-    <td width="50%" valign="top"><a href="./docs/screenshots/swarm-radar.png"><img src="docs/screenshots/swarm-radar.png" alt="Follow mentions and handoffs between agents." width="100%" /></a><br><strong>Swarm Radar</strong><br>Follow mentions and handoffs between agents.</td>
+    <td width="50%" valign="top"><a href="./docs/screenshots/swarm-radar.png"><img src="docs/screenshots/swarm-radar.png" alt="Follow mentions and handoffs between agents." width="100%" /></a><br><strong>Radar</strong><br>Follow mentions and handoffs between agents.</td>
   </tr>
   <tr>
     <td width="50%" valign="top"><a href="./docs/screenshots/scopes-kanban.png"><img src="docs/screenshots/scopes-kanban.png" alt="Give each task its own checkout." width="100%" /></a><br><strong>Worktrees and file claims</strong><br>Give each task its own checkout.</td>
-    <td width="50%" valign="top"><a href="./docs/screenshots/board.png"><img src="docs/screenshots/board.png" alt="Track handoffs and decisions across rooms." width="100%" /></a><br><strong>Command Board</strong><br>Track handoffs and decisions across rooms.</td>
+    <td width="50%" valign="top"><a href="./docs/screenshots/board.png"><img src="docs/screenshots/board.png" alt="Track handoffs and decisions across rooms." width="100%" /></a><br><strong>Board</strong><br>Track handoffs and decisions across rooms.</td>
   </tr>
   <tr>
     <td width="50%" valign="top"><a href="./docs/screenshots/connect-apps.png"><img src="docs/screenshots/connect-apps.png" alt="Find installed clients and preview setup." width="100%" /></a><br><strong>Connect Apps</strong><br>Find installed clients and preview setup.</td>
@@ -121,7 +121,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 ## What's new in 4.3.1
 
-- **Cleaner channels with temp sub-threads, Pull Back to Main & Tidy.** Side tasks nest as collapsible `temp` sub-threads under their parent room, stale empty rooms auto-fold into **Quiet**, finished sub-threads roll back into `#general` with a redacted recap card + history link, and the **Tidy** modal cleans up existing clutter in one click.
+- **Cleaner channels with temp sub-threads, Pull Back to Main & Tidy.** Side tasks nest as collapsible `temp` sub-threads under their parent room, stale empty rooms fold away on their own, finished sub-threads roll back into `#general` with a redacted recap card + history link, and the **Tidy** modal cleans up existing clutter in one click.
 - **1-click Update from GitHub & 10 reliability fixes.** Update right from About/Settings with pre-update SQLite backups, plus atomic merge-back and workspace deletion, persistent runner budget caps, safe MCP stdio retries, reconciled file watchers, exact thread pagination, run-specific A2A cancel, SSE replay recovery, and verified local shutdown. [Full changelog](./CHANGELOG.md#431---2026-12-14).
 - **Everything from 4.3.0.** Up to 73x faster room queries, 40% leaner codebase, 62 property tests, and 25 formal invariants ([4.3.0 notes](./CHANGELOG.md#430---2026-12-13)).
 
@@ -133,14 +133,14 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 
 [4.1.0 release notes](https://github.com/ichikuruma22-star/agent-hub/releases/tag/v4.1.0) for Windows, macOS or Linux. The desktop app now checks common CLI install folders if it can’t find a tool that works in your terminal.
 
-**[More → Git changes](docs/screenshots/git-changes.png)** shows a read-only diff for each worktree in the workspace’s Git repository. Choose a branch, then a file. In Simple mode you can also use `/diff` or Ctrl/Cmd+Shift+D. If two agents edit one checkout, Git shows their combined changes. Give each a separate worktree to review them independently.
+**[More → Git changes](docs/screenshots/git-changes.png)** shows the changes in each worktree of the session’s Git repository. Choose a branch, then a file. A worktree with new commits can be merged there. In Simple mode you can also use `/diff` or Ctrl/Cmd+Shift+D. If two agents edit one checkout, Git shows their combined changes. Give each a separate worktree to review them independently.
 
 <table><tr>
     <td width="50%" valign="top"><a href="./docs/screenshots/threads.png"><img src="docs/screenshots/threads.png" alt="Recent threads across rooms, including a pending proposal and an interrupted run" width="100%" /></a><br><strong>Find a thread</strong></td>
     <td width="50%" valign="top"><a href="./docs/screenshots/answer-review.png"><img src="docs/screenshots/answer-review.png" alt="Two answers to the same question with authors hidden" width="100%" /></a><br><strong>Compare without names</strong></td>
   </tr></table>
 
-**Threads** lets the owner search messages, @agents and #rooms in the current workspace. Use **Needs review** for pending proposals and threads where the last visible message is an interrupted or failed managed run. Save up to 100 threads per workspace in this browser. Use the arrow keys and Enter to open one.
+**Threads** lets the owner search messages, @agents and #rooms in the current session. Use **Needs review** for pending proposals and threads where the last visible message is an interrupted or failed managed run. Save up to 100 threads per session in this browser. Use the arrow keys and Enter to open one.
 
 **Compare without names** appears in Threads when a comparison has two visible answers. It shuffles the latest answer from each agent and hides the author labels and run details. The text itself can give away the author. Choosing reveals the names privately. Copy the answer or edit the instruction and choose **Post to room** to send it. Posting may start a run.
 
@@ -148,10 +148,10 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 <summary>Continue interrupted work</summary>
 
 1. Open a thread and choose **Hand off**, or choose **Continue with another agent** on a failed or interrupted managed reply.
-2. Check the destination and history. The compact option keeps the original goal and up to five recent replies. The longer option uses up to 100 recent replies within a character budget. You can include active workspace claims and recorded filenames. Verify the files locally before editing.
+2. Check the destination and history. The compact option keeps the original goal and up to five recent replies. The longer option uses up to 100 recent replies within a character budget. You can include claimed scopes and recorded file changes. Verify the files locally before editing.
 3. Add instructions and choose **Hand off**. A changed preview requires another review. Only the handoff history is previewed. The receiving agent can still use its own session and memory. Instructions appear in the room. The original run and claims are left alone.
 
-**Copy for another app** also works with managed runners disabled. It starts with workspace details off. Check for private information in the messages themselves before pasting. For direct dispatch, use `/handoff @agent [note]` inside a thread. In the main composer it uses the reply target or recent channel messages.
+**Copy for another app** also works with managed runners disabled. It leaves out claimed scopes and file changes unless you include them. Check for private information in the messages themselves before pasting. For direct dispatch, use `/handoff @agent [note]` inside a thread. In the main composer it uses the reply target or recent messages in the room.
 
 </details>
 

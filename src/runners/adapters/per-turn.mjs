@@ -238,7 +238,7 @@ export class PerTurnSession extends EventEmitter {
   start() {}
 
   supportsLiveOverride(changedKeys = []) {
-    return Array.isArray(changedKeys) && changedKeys.every((k) => ['model', 'effort', 'approvalMode', 'planMode', 'cwd', 'worktreeCwd'].includes(k));
+    return Array.isArray(changedKeys) && changedKeys.every((k) => ['model', 'effort', 'approvalMode', 'planMode'].includes(k));
   }
 
   sendTurn(rawText, turnOpts = {}) {

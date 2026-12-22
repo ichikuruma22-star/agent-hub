@@ -228,7 +228,7 @@ export function renderSetupDetectedBar(setupData, { applyingAll = false } = {}) 
   if (!unconnected.length) return `<div class="detected-clients-meta">${detectedTitle(`${plural(configuredCount, 'app')} on this computer ${configuredCount === 1 ? 'is' : 'are'} connected`, true)}</div>`;
   const pills = unconnected.map((c) => {
     const label = String(c.label || c.id || '');
-    return btn('kitchen-detect-chip', { 'data-detected-tab': String(c.id || ''), title: `Connect ${label}` }, `<span>${escHtml(label)}</span>`);
+    return btn('kitchen-detect-chip', { 'data-detected-tab': String(c.id || ''), title: `Select ${label} to connect` }, `<span>${escHtml(label)}</span>`);
   }).join('');
   const bulkBtn = setupData.local_setup_available && unconnected.length >= 2
     ? btn('btn-primary btn-xs', { 'data-connect-all-detected': '1', disabled: applyingAll }, `${iconSvg('plug')}<span>${applyingAll ? 'Connecting…' : `Connect All Detected (${unconnected.length})`}</span>`)
@@ -374,11 +374,11 @@ export function renderRunDiff(diff, { runId = '' } = {}) {
   const summary = `${plural(files.length, 'file')} · +${Number(diff.added || 0)} -${Number(diff.deleted || 0)}${diff.truncated ? ' (truncated)' : ''}`;
   return `<div class="kitchen-diff-box"><div class="kitchen-diff-head"><div class="kitchen-diff-head-row">` +
     `${metaSpan(summary, 'kitchen-diff-stats')}${revertControl}</div>${metaSpan('Click a line to comment', 'diff-review-tip')}</div>` +
-    `${filesHtml ? `<div class="kitchen-diff-files">${filesHtml}</div>` : ''}${lines ? `<div class="kitchen-diff-code" role="region" aria-label="Unified diff">${lines}</div>` : ''}</div>`;
+    `${filesHtml ? `<div class="kitchen-diff-files">${filesHtml}</div>` : ''}${lines ? `<div class="kitchen-diff-code" data-shown="${escHtml(runId)}" role="region" aria-label="Unified diff">${lines}</div>` : ''}</div>`;
 }
 
 /** Render a bounded, read-only terminal command output box (live or persisted) with strict CSP. */
-export function renderRunOutput(output, { live = false } = {}) {
+export function renderRunOutput(output, { live = false, runId = '' } = {}) {
   const chunks = arr(output?.chunks);
   if (!chunks.length) return `<div class="kitchen-term-box">${metaSpan('No command output captured for this run.')}</div>`;
   const fullText = chunks.map((c) => String(c.text || '')).join('');
@@ -392,7 +392,7 @@ export function renderRunOutput(output, { live = false } = {}) {
   const label = `${live ? 'Live output' : 'Command output'}${output.truncated ? ' (cut short)' : ''}`;
   return `<div class="kitchen-term-box${live ? ' is-live' : ''}"><div class="kitchen-term-head">` +
     `<span class="mono-meta">${live ? '<span class="term-live-dot" aria-hidden="true"></span>' : ''}${escHtml(label)}</span>` +
-    `${secBtn({ 'data-copy-text': fullText.slice(0, 16000) }, 'Copy')}</div><pre class="kitchen-term-code">${body}</pre></div>`;
+    `${secBtn({ 'data-copy-text': fullText.slice(0, 16000) }, 'Copy')}</div><pre class="kitchen-term-code" data-shown="${escHtml(runId)}">${body}</pre></div>`;
 }
 
 function buildInspectorSpecs(agent, c, s, status, kitchenTitle, runs, usage) {
@@ -429,7 +429,8 @@ function buildInspectorSpecs(agent, c, s, status, kitchenTitle, runs, usage) {
 function renderMcpSection(agent, c, s) {
   if (!c || !s?.mcp) return '';
   const loads = arr(s.mcp.loads);
-  const offList = arr(s.mcp.off).length ? s.mcp.off : arr(s.mcp.suppressed_non_hub);
+  // Agent Hub's own entry is replaced for a built-in agent, so nothing is missing there.
+  const offList = (arr(s.mcp.off).length ? s.mcp.off : arr(s.mcp.suppressed_non_hub)).filter((name) => !/Agent Hub entry|replaced by this hub/.test(name));
   const failedList = arr(s.mcp.health?.failed);
   const normSet = (list) => new Set(arr(list).map((x) => String(typeof x === 'string' ? x : x?.name || '').toLowerCase()).filter(Boolean));
   const [failedSet, missingSet] = [normSet(failedList), normSet(s.mcp.health?.missing)];
@@ -447,7 +448,7 @@ function renderMcpSection(agent, c, s) {
   ];
   const notesHtml = arr(s.mcp.notes).length ? `<p class="mono-meta mcp-health-note">${escHtml(s.mcp.notes[0])}</p>` : '';
   const offCount = Number(offList.length || s.mcp.suppressed_count || 0);
-  const enableBtn = !c.inheritUserMcp && offCount ? `<div class="mcp-health-actions">${secBtn({ 'data-enable-user-mcp': agent.id }, 'Load them too')}</div>` : '';
+  const enableBtn = !c.inheritUserMcp && Number(s.mcp.suppressed_count ?? offCount) ? `<div class="mcp-health-actions">${secBtn({ 'data-enable-user-mcp': agent.id }, 'Load them too')}</div>` : '';
   const offHtml = offCount
     ? `<details class="mcp-off" data-owner-only="1"><summary>${plural(offCount, 'more MCP server')} on this computer, not loaded</summary>` +
       `${offList.length ? `<p class="mono-meta">${escHtml(offList.join(', '))}</p>` : ''}${notesHtml}${enableBtn}</details>`
@@ -464,8 +465,7 @@ export function renderKitchenInspector({
   if (!agent) return `<div class="empty-state compact"><p>Choose an agent to see its details.</p></div>`;
 
   const [c, s, idEsc] = [managed?.config || null, managed?.state || null, escHtml(agent.id)];
-  const rawStatus = liveRun?.status || presence(agent, managed);
-  const status = rawStatus === 'running' ? 'working' : rawStatus === 'waiting' ? 'listening' : rawStatus;
+  const status = presence(agent, managed, null, null, liveRun);
   const badge = statusBadge(agent, status, { reach, viewer, owner: defaultHuman });
   const providerMeta = c ? arr(providerInfo?.providers).find((p) => p.id === c.provider) : null;
   const kitchenTitle = c ? PROVIDER_NAMES[c.provider] || providerMeta?.label || c.provider : '';
@@ -535,7 +535,7 @@ export function renderKitchenInspector({
             `${r.has_output ? tagBtn({ 'data-view-run-output': r.id }, selectedOutputRunId === r.id ? 'Hide output' : 'Output', selectedOutputRunId === r.id) : ''}${metaSpan(meta)}</div>` +
             `${r.error ? `<div class="kitchen-run-err">${escHtml(r.error.slice(0, 200))}</div>` : ''}` +
             `${selectedDiffRunId === r.id && selectedDiff ? renderRunDiff(selectedDiff, { runId: r.id }) : ''}` +
-            `${selectedOutputRunId === r.id && selectedOutput ? renderRunOutput(selectedOutput) : ''}`,
+            `${selectedOutputRunId === r.id && selectedOutput ? renderRunOutput(selectedOutput, { runId: r.id }) : ''}`,
         );
       }), `No turns yet. Mention @${idEsc} in a room.`), runs.length)
     : kitchenSection('Recent messages', kitchenList(msgs.map((m) =>

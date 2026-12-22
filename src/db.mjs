@@ -1975,6 +1975,13 @@ export class HubDB {
         if (this.hasTable(t)) this._stmt(`UPDATE ${t} SET channel = ? WHERE channel = ?`).run(b, a);
       }
       if (this.hasTable('agent_memory')) this._stmt("UPDATE agent_memory SET channel = ? WHERE scope = 'room' AND channel = ?").run(b, a);
+      // Agents removed from the room are listed by its name, and stay out under the new one.
+      for (const { id, metadata_json } of this._stmt("SELECT id, metadata_json FROM agents WHERE instr(metadata_json, '\"excluded_channels\"') > 0").all()) {
+        const meta = safeJsonParse(metadata_json, {});
+        if (!Array.isArray(meta?.excluded_channels) || !meta.excluded_channels.some((c) => normalizeChannel(c) === a)) continue;
+        meta.excluded_channels = [...new Set(meta.excluded_channels.map((c) => (normalizeChannel(c) === a ? b : c)))].sort();
+        this._stmt('UPDATE agents SET metadata_json = ? WHERE id = ?').run(JSON.stringify(meta), id);
+      }
       this._stmt('DELETE FROM channels WHERE name = ?').run(a);
     });
     return this.getChannel(b);
@@ -2570,14 +2577,14 @@ export class HubDB {
     const map = new Map();
     const unique = [...new Set(replyTargets.filter((n) => Number.isFinite(n)))];
     if (!unique.length) return map;
-    const rows = this.#queryByIds(unique, 'SELECT seq, sender, subject, body, deleted_at, meta_json FROM messages WHERE seq');
+    const rows = this.#queryByIds(unique, 'SELECT seq, channel, sender, subject, body, deleted_at, meta_json FROM messages WHERE seq');
     const restrictSealed = viewer != null && !this.isOwnerOrSystemViewer(viewer);
     const normViewer = restrictSealed ? normalizeAgent(viewer, this.aliases) : '';
     for (const r of rows) {
       const sealedHidden = restrictSealed && r.sender !== normViewer
         && r.meta_json?.includes('blind_sealed') && safeJsonParse(r.meta_json, {})?.blind_sealed === true;
       const preview = r.deleted_at ? '[deleted message]' : sealedHidden ? '[sealed message]' : (r.subject || r.body.split(/\r?\n/)[0] || '').slice(0, 90);
-      map.set(Number(r.seq), { seq: Number(r.seq), sender: r.sender, preview });
+      map.set(Number(r.seq), { seq: Number(r.seq), channel: r.channel, sender: r.sender, preview });
     }
     return map;
   }
@@ -3362,6 +3369,7 @@ export class HubDB {
     const wsJoin = workspaceId ? 'JOIN channels c_ws ON c_ws.name = m.channel' : '';
     const wsCond = workspaceId ? 'AND c_ws.workspace_id = ?' : '';
     const wsArgs = workspaceId ? [workspaceId] : [];
+    const closed = this.getAgentExcludedChannels(human);
 
     const proposalRows = this._stmt(`
       SELECT m.* FROM messages m INDEXED BY idx_messages_pending_proposals ${wsJoin}
@@ -3369,12 +3377,14 @@ export class HubDB {
         AND (m.proposal_status IS NULL OR m.proposal_status = 'pending') ${wsCond}
       ORDER BY m.seq DESC LIMIT 50
     `).all(...wsArgs);
-    const proposals = this.filterMessagesForViewer(this.hydrateMessages(proposalRows, { viewer: human }), human);
+    const proposals = this.filterMessagesForViewer(this.hydrateMessages(proposalRows, { viewer: human }), human).filter((m) => !closed.has(m.channel));
     const proposalSeqs = new Set(proposals.map((p) => p.seq));
 
     const cursor = includeUnread ? this.getEffectiveCursor(human) : 0;
+    // The owner decides proposals, so those are listed as such. For everyone else a proposal that names them is a mention.
+    const ownerView = this.isOwnerOrSystemViewer(human);
     const unread_mentions = includeUnread
-      ? this.readUnreadMentions(human, { limit: 50, workspace_id: workspaceId }).filter((m) => !proposalSeqs.has(m.seq))
+      ? this.readUnreadMentions(human, { limit: 50, workspace_id: workspaceId }).filter((m) => !ownerView || !proposalSeqs.has(m.seq))
       : [];
 
     const ackRows = this._stmt(`
@@ -3388,12 +3398,12 @@ export class HubDB {
         AND (EXISTS (SELECT 1 FROM message_deliveries md WHERE md.seq = m.seq AND md.agent_id = ?) OR instr(m.meta_json, '"delivery_checked"') = 0)
     `).all(...wsArgs, human, human, human);
     const pending_acks = this.filterMessagesForViewer(this.hydrateMessages(ackRows, { viewer: human }), human).filter(
-      (m) => m.sender !== human && Array.isArray(m.awaiting_ack) && m.awaiting_ack.includes(human),
+      (m) => m.sender !== human && Array.isArray(m.awaiting_ack) && m.awaiting_ack.includes(human) && !closed.has(m.channel),
     );
 
     const blocked_claims = includeBlocked ? this.listClaims({ status: 'blocked', workspace_id: workspaceId }) : [];
     return {
-      count: proposals.length + unread_mentions.length + pending_acks.length + blocked_claims.length,
+      count: proposals.length + unread_mentions.filter((m) => !proposalSeqs.has(m.seq)).length + pending_acks.length + blocked_claims.length,
       agent: human, cursor, latest_seq: includeUnread ? this.getLatestSeq(workspaceId) : 0,
       workspace_id: workspaceId || 'all', proposals, unread_mentions, pending_acks, blocked_claims,
     };
@@ -3635,10 +3645,13 @@ export class HubDB {
 
   /** How many messages from others came after the reader's position in each room that `readTo` names. */
   countUnreadByRoom(readTo, reader) {
-    const count = this._stmt('SELECT COUNT(*) AS n FROM messages WHERE channel = ? AND deleted_at IS NULL AND seq > ? AND sender != ?');
     const me = normalizeAgent(reader, this.aliases);
+    const visible = this.isOwnerOrSystemViewer(me) ? '' : `AND ${blindVisibleSql('m')}`;
+    const count = this._stmt(`SELECT COUNT(*) AS n FROM messages m WHERE m.channel = ? AND m.deleted_at IS NULL AND m.seq > ? AND m.sender != ? ${visible}`);
+    const closed = this.getAgentExcludedChannels(me);
     const unread = {};
     for (const { name, last_seq } of this.listChannels()) {
+      if (closed.has(name)) continue;
       const from = Number(readTo?.[name]);
       const n = last_seq > from ? count.get(name, from, me).n : 0;
       if (n > 0) unread[name] = n;
@@ -4499,7 +4512,7 @@ export class HubDB {
     const chObj = channel && channel !== 'all' ? this.getChannel(channel) : null;
     const scopeLabel = channel && channel !== 'all'
       ? `#${chObj?.display_name || normalizeChannel(channel)}`
-      : ws && ws.id !== 'default' ? `All channels in ${ws.name}` : 'All channels';
+      : ws && ws.id !== 'default' ? `All rooms in ${ws.name}` : 'All rooms';
     const lines = [
       '# Agent Hub Transcript Export',
       `Exported: ${nowIso()}`,

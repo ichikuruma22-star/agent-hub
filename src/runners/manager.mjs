@@ -47,7 +47,7 @@ const SESSION_KEY_FIELDS = [
   'autocompact', 'allowedTools', 'disallowedTools', 'hubTools', 'inheritUserMcp', 'baseUrl',
   'fallbackModels', 'maxBudgetUsd', 'agyAccount', 'preset', 'env',
 ];
-const LIVE_OVERRIDE_KEYS = ['model', 'effort', 'approvalMode', 'cwd'];
+const LIVE_OVERRIDE_KEYS = ['model', 'effort', 'approvalMode'];
 const LIMITS = {
   queue: 10, rateWindowMs: 60_000, rateMaxRuns: 8, activity: 60, timeline: 60, events: 200,
   thinkingChars: 16 * 1024, outputBytes: 32 * 1024, outputChunks: 200, outputTail: 40,
@@ -141,12 +141,18 @@ function safePreview(value, maxChars = 1000) {
 }
 
 /** The run card goes away when the turn ends, so the room keeps a record that a request was never answered. */
-function unansweredNotice(c, { toolName, summary }) {
+function unansweredNotice(c, { toolName, summary, input }) {
   const sec = c.approvalTimeoutSec;
   const waited = sec < 120 ? `${sec} seconds` : `${Math.round(sec / 60)} minutes`;
-  if (toolName === 'AskUserQuestion') return `\`${c.id}\` asked you a question and got no answer within ${waited}, so it went on without one.`;
-  const what = safePreview(String(summary || '').replace(/\s+/g, ' ').replaceAll('`', "'"), 160);
-  const asked = toolName === 'ExitPlanMode' ? 'asked you to approve a plan' : `asked to use ${toolName}${what ? ` (\`${what}\`)` : ''}`;
+  const clean = (v, max) => safePreview(String(v || '').replace(/\s+/g, ' ').replaceAll('`', "'"), max);
+  if (toolName === 'AskUserQuestion') {
+    const question = input?.questions?.length ? clean(summary, 160) : '';
+    return `\`${c.id}\` asked ${question ? `"${question}"` : 'you a question'} and got no answer within ${waited}, so it went on without one.`;
+  }
+  // An ACP agent can put a whole command or address in the tool name, and repeat it as the summary.
+  const name = clean(toolName, 80);
+  const what = clean(summary, 80) === name ? '' : clean(summary, 160);
+  const asked = toolName === 'ExitPlanMode' ? 'asked you to approve a plan' : `asked to use \`${name}\`${what ? ` (\`${what}\`)` : ''}`;
   return `\`${c.id}\` ${asked} and got no answer within ${waited}, so it was denied. Mention it again if you still want this done.`;
 }
 
@@ -372,7 +378,7 @@ export class RunnerManager {
 
   #newState(config) {
     return {
-      config, session: null, sessionKey: '', sessionsByChannel: new Map(), channelOverrides: new Map(),
+      config, session: null, sessionKey: '', sessionsByChannel: new Map(), channelOverrides: new Map(), toldPorts: new Map(),
       queue: [], current: null, finalizing: false, precompacting: false, recentRuns: [], logs: [], inventory: null,
       worktreePath: '', worktreeCache: { value: null, at: 0, refreshing: false },
       budgetPaused: false, budgetPausedReason: '', authPaused: false, authPausedReason: '',
@@ -848,6 +854,10 @@ export class RunnerManager {
       if (st.sessionsByChannel?.has(from)) {
         st.sessionsByChannel.set(to, st.sessionsByChannel.get(from));
         st.sessionsByChannel.delete(from);
+      }
+      if (st.toldPorts.has(from)) {
+        st.toldPorts.set(to, st.toldPorts.get(from));
+        st.toldPorts.delete(from);
       }
       if (st.config.channels.includes(from)) {
         st.config = normalizeAgentConfig({ id: st.config.id, channels: st.config.channels.map((c) => (c === from ? to : c)) }, st.config);
@@ -1825,7 +1835,7 @@ export class RunnerManager {
           const errText = st.budgetPausedReason || `budget cap reached ($${spent.toFixed(4)} / ${c.maxBudgetUsd != null ? `$${c.maxBudgetUsd.toFixed(2)}` : 'configured cap'})`;
           const run = this.store.createRun({ agent_id: c.id, instance_uid: c.uid, channel: msg.channel, trigger_seq: msg.seq, hop });
           this.store.updateRun(run.id, { status: 'not_started', error: errText, ended_at: nowIso() });
-          this.#notice(msg, `\`${c.id}\` is budget-paused: ${errText}. Raise or clear Max Budget ($) in Agents to resume.`, `${c.id}:maxbudget`);
+          this.#notice(msg, `\`${c.id}\` is budget-paused: ${errText}. Raise or clear its spending cap in Agents to resume.`, `${c.id}:maxbudget`);
           deliveries.push({ agent: c.id, status: 'blocked', reason: 'budget_paused', via: 'managed' });
         } else if (reason !== 'self_mention') {
           deliveries.push({ agent: c.id, status: 'blocked', reason, via: 'managed' });
@@ -1973,8 +1983,10 @@ export class RunnerManager {
 
     const existing = st.sessionsByChannel.get(ch);
     const sameAuth = existing && existing.authEnvSlot === authEnvSlot && existing.authKeychainAlias === authKeychainAlias;
-    if (existing?.session?.alive && existing.baseSessionKey === baseSessionKey && sameAuth) {
-      const prev = existing.configSnapshot || {};
+    // A session keeps the environment it was started with, so another folder (and its port and Compose project) needs a restart.
+    const sameFolder = existing?.configSnapshot?.cwd === effectiveCwd;
+    if (existing?.session?.alive && existing.baseSessionKey === baseSessionKey && sameAuth && sameFolder) {
+      const prev = existing.configSnapshot;
       const changedKeys = LIVE_OVERRIDE_KEYS.filter((k) => prev[k] !== nextSnap[k]);
       const crossesPrivilege = prev.approvalMode !== c.approvalMode && (['yolo', 'auto'].includes(prev.approvalMode) || ['yolo', 'auto'].includes(c.approvalMode));
       if (existing.sessionKey === fullKey || (!crossesPrivilege && changedKeys.length && existing.session.supportsLiveOverride?.(changedKeys))) {
@@ -2018,7 +2030,7 @@ export class RunnerManager {
       output: (o) => this.#onOutput(st, o),
       diff: (d) => this.#onDiff(st, d),
       permission: (p) => this.#onPermission(st, p, session),
-      turn_end: (r) => this.#onTurnEnd(st, r),
+      turn_end: (r) => this.#trackGit(this.#onTurnEnd(st, r)),
       log: ({ stream, text }) => this.#pushLog(st, stream, text),
       exit: () => {
         if (st.sessionsByChannel.get(ch)?.session === session) st.sessionsByChannel.delete(ch);
@@ -2175,10 +2187,20 @@ export class RunnerManager {
 
     const sessionEnv = { ...worktreeEnv(cwd, this.baseEnv), ...extraEnv };
     const env = buildChildEnv(sessionEnv, this.baseEnv);
-    const port = sessionEnv.AGENT_HUB_WORKTREE_PORT;
+    const port = (c.provider !== 'openai-compat' && sessionEnv.AGENT_HUB_WORKTREE_PORT) || '';
+    const portText = port
+      ? `Other agents may be running their own copy of this project. Unless told otherwise, start dev servers on port ${port} (also in AGENT_HUB_WORKTREE_PORT) instead of the project's default port.`
+      : '';
     // Added here because #systemPrompt is hashed: a changed hash would drop every saved session.
-    if (port && c.provider !== 'openai-compat') {
-      systemPrompt += `\n\nOther agents may be running their own copy of this project. Unless told otherwise, start dev servers on port ${port} (also in AGENT_HUB_WORKTREE_PORT) instead of the project's default port.`;
+    if (portText) systemPrompt += `\n\n${portText}`;
+    if (st) {
+      // Only Claude Code gets the instructions again when it resumes. The others learn a new port from their next message.
+      const told = st.toldPorts.get(channel);
+      const outdated = told ? told.port !== port || Boolean(told.note) : Boolean(port);
+      const note = resumeId && c.provider !== 'claude' && outdated
+        ? `Your working folder is now ${cwd}. ${portText || "Start dev servers on the project's default port again."}`
+        : '';
+      st.toldPorts.set(channel, { port, note });
     }
     if (this.sessionFactory) {
       const s = this.sessionFactory(c.provider, { config: c, cwd, env, resumeSessionId: resumeId, resumeContext, systemPrompt, mcpConfigFile, channel });
@@ -2333,6 +2355,11 @@ export class RunnerManager {
     const c = st.config;
     const parts = [];
     if (planMode) parts.push('[Mode: PLAN (read-only) — Inspect, analyze, and propose a plan only. Do not modify files or execute mutating commands.]');
+    const told = st.toldPorts.get(msg.channel);
+    if (told?.note) {
+      parts.push(told.note);
+      told.note = '';
+    }
     const blindRound = (msg.seq ? this.db.getMessage?.(msg.seq)?.meta?.blind_round : null) || msg.meta?.blind_round || null;
     if (blindRound?.status === 'sealed' && blindRound.id) {
       parts.push(`[Blind compare round ${blindRound.id}: answer independently; sibling models cannot see your reply until everyone submits.]`);
@@ -2422,7 +2449,7 @@ export class RunnerManager {
         st.budgetPaused = true;
         st.budgetPausedReason = errText;
         this.#syncAgentRow(st.config, 'offline', st);
-        return failBudget(errText, `\`${st.config.id}\` is budget-paused: ${errText}. Raise or clear Max Budget ($) in Agents to resume.`, `${st.config.id}:maxbudget`);
+        return failBudget(errText, `\`${st.config.id}\` is budget-paused: ${errText}. Raise or clear its spending cap in Agents to resume.`, `${st.config.id}:maxbudget`);
       }
     }
     if (st.authPaused) {
@@ -2433,7 +2460,7 @@ export class RunnerManager {
       const { spent_usd } = this.store.agentDailySpend(st.config.id, todayUtcIso());
       if (spent_usd >= st.config.dailyBudgetUsd) {
         const errText = `daily budget cap reached ($${spent_usd.toFixed(4)} / $${st.config.dailyBudgetUsd.toFixed(2)})`;
-        return failBudget(errText, `\`${st.config.id}\` did not start: ${errText}. Raise or clear its daily budget cap in Agents to continue.`, `${st.config.id}:budget`);
+        return failBudget(errText, `\`${st.config.id}\` did not start: ${errText}. Raise or clear its daily spending cap in Agents to continue.`, `${st.config.id}:budget`);
       }
     }
     if (st.config.approvalMode === 'yolo' && st.config.yoloExpiresAt && Date.parse(st.config.yoloExpiresAt) <= Date.now()) {
@@ -2646,7 +2673,7 @@ export class RunnerManager {
     const ctx = st.current;
     if (!ctx) return;
     const id = String(t.id || crypto.randomUUID().slice(0, 8));
-    const name = String(t.name || 'tool');
+    const name = redactSecrets(String(t.name || 'tool')).slice(0, 240);
     const summary = redactSecrets(String(t.summary || '')).slice(0, 240);
     const inputPreview = safePreview(t.input, 1000);
     const existingAct = ctx.activity.find((a) => a.id === id);
@@ -2774,7 +2801,8 @@ export class RunnerManager {
 
     const replyNow = (behavior, summary, { message, name = p.toolName } = {}) => {
       targetSession?.respondPermission(p.requestId, message ? { behavior, message } : { behavior });
-      pushBounded(ctx.activity, { id: p.toolUseId || p.requestId, name, summary, status: behavior === 'allow' ? 'ok' : 'error' }, LIMITS.activity);
+      const shown = (v) => redactSecrets(String(v || '')).slice(0, 240);
+      pushBounded(ctx.activity, { id: p.toolUseId || p.requestId, name: shown(name), summary: shown(summary), status: behavior === 'allow' ? 'ok' : 'error' }, LIMITS.activity);
       this.#broadcast('run_activity', { run_id: ctx.run_id, activity: ctx.activity });
     };
 
@@ -2900,7 +2928,7 @@ export class RunnerManager {
     const wsGeneral = turnWorkspaceId && turnWorkspaceId !== 'default' ? `${turnWorkspaceId}__general` : 'general';
     const alertChannel = this.db.getChannel(wsGeneral) ? wsGeneral : 'general';
     const ownerHandle = this.config.defaultHuman || 'human';
-    const alertBody = `@${ownerHandle} Runner @${c.id} was automatically paused after reaching its $${c.maxBudgetUsd.toFixed(2)} budget cap ($${totalSpend.toFixed(4)} spent). Raise or clear Max Budget ($) in Agents to resume.`;
+    const alertBody = `@${ownerHandle} @${c.id} was automatically paused after reaching its $${c.maxBudgetUsd.toFixed(2)} spending cap ($${totalSpend.toFixed(4)} spent). Raise or clear the cap in Agents to resume.`;
     let alertSeq = null;
     try {
       alertSeq =
@@ -3114,7 +3142,8 @@ export class RunnerManager {
           }
         } catch (hookErr) { this.#pushLog(st, 'warning', `onAfterTurn error: ${hookErr.message}`); }
       }
-      if (this.closed || st.deleted) { this.#closeOutRun(st, ctx, 'hub stopped mid-run'); return; }
+      // The turn itself ended before the hub began to close, and close() waits for this, so its answer is still saved.
+      if (this.closeDone || st.deleted) { this.#closeOutRun(st, ctx, 'hub stopped mid-run'); return; }
 
       const thinkingClean = ctx.thinking ? redactSecrets(ctx.thinking).trim() : '';
       const errorExtra = status === 'error'
@@ -3197,6 +3226,7 @@ export class RunnerManager {
         } catch (err) { this.#pushLog(st, 'usage', err.message); }
       }
 
+      if (this.closed) { this.live.delete(ctx.run_id); return; }
       await this.#enforcePostTurnBudget(st, c, turnWorkspaceId);
       if (!finalDiff && (r.ok || ctx.activity.length > 0) && c.provider !== 'openai-compat') this.#scheduleAsyncDiff(ctx, st, c);
       this.live.delete(ctx.run_id);
@@ -3988,6 +4018,7 @@ export class RunnerManager {
     if (this.pendingGit.size) {
       await Promise.race([Promise.allSettled([...this.pendingGit]), new Promise((r) => setTimeout(r, 5000).unref?.())]);
     }
+    this.closeDone = true; // the database closes next
   }
 }
 

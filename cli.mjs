@@ -220,7 +220,9 @@ function resolveRuntime(flags = {}) {
   const baseUrl = explicitUrl
     ? parseValidatedHubUrl(explicitUrl)
     : buildValidatedLocalHubUrl(config.host, config.port);
-  return { config, baseUrl, defaultHuman };
+  // A hub that listens on all addresses is called at 127.0.0.1, but has to be started on 0.0.0.0 again.
+  const bindHost = !explicitUrl && config.host === '0.0.0.0' ? config.host : new URL(baseUrl).hostname;
+  return { config, baseUrl, bindHost, defaultHuman };
 }
 
 const splitCsv = (val) =>
@@ -321,7 +323,8 @@ export async function stopLocalHub({ config, baseUrl }, {
     throw new Error('Agent Hub shutdown was not acknowledged. Check room status before retrying.');
   }
   // The standalone server removes its PID record only after closing all services and the database.
-  const deadline = now() + 4000;
+  // Agent sessions can take 4 seconds to stop, and a checkpoint that is being written gets 5 more.
+  const deadline = now() + 12_000;
   for (;;) {
     let current;
     try {
@@ -336,7 +339,7 @@ export async function stopLocalHub({ config, baseUrl }, {
   }
 }
 
-async function ensureRunning({ config, baseUrl }) {
+async function ensureRunning({ config, baseUrl, bindHost }) {
   const h = (await isHealthy(baseUrl, 2500)) || (await sleep(250), await isHealthy(baseUrl, 2500));
   if (h) return h;
 
@@ -353,7 +356,7 @@ async function ensureRunning({ config, baseUrl }) {
         cwd: config.rootDir,
         env: {
           ...process.env,
-          AGENT_HUB_HOST: u.hostname,
+          AGENT_HUB_HOST: bindHost,
           AGENT_HUB_PORT: u.port || String(config.port),
           AGENT_HUB_DATA_DIR: config.dataDir,
           AGENT_HUB_PRESET: config.preset,

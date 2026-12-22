@@ -29,7 +29,7 @@ Open **Settings -> Connections -> Remote Access** on your desktop:
 
 ### Alternative: Private Home LAN
 If both devices are on a trusted private home Wi-Fi:
-- Start Agent Hub bound to your LAN IP (e.g. `AGENT_HUB_HOST=192.168.1.50`), open `http://192.168.1.50:18790`, and sign in with `secret.token`.
+- Start Agent Hub with `AGENT_HUB_HOST=0.0.0.0` and your LAN address allowed (e.g. `AGENT_HUB_ALLOWED_ORIGINS=http://192.168.1.50:18790`), open `http://192.168.1.50:18790`, and sign in with `secret.token`. Apps on the computer itself keep using `http://127.0.0.1:18790`.
 - Note: Chrome and Safari require HTTPS (such as `tailscale serve`) to register `/sw.js` and offer the full standalone PWA install prompt on non-localhost origins.
 
 ---
@@ -44,7 +44,7 @@ If both devices are on a trusted private home Wi-Fi:
 
 ### Android (Chrome / Edge / Brave)
 1. Open your private Agent Hub URL in **Chrome**.
-2. Tap **Install app** inside **Connect Apps -> Phone & Tablet Companion**, or open Chrome's menu (`⋮`) -> **Add to Home screen / Install app**.
+2. Tap **Install app** inside **Connect Apps -> Phone and Tablet**, or open Chrome's menu (`⋮`) -> **Add to Home screen / Install app**.
 3. Launch **Agent Hub** from your app drawer like any native app.
 
 ---

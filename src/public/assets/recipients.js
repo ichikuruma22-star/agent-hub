@@ -50,7 +50,7 @@ export function describeParticipant(agent) {
 export function resolveRecipients(
   text,
   {
-    agents = [], managed = {}, aliases = {}, defaultHuman = 'human', sender = '',
+    agents = [], managed = {}, aliases = {}, defaultHuman = 'human', sender = '', teammate = false,
     channel = 'general', channelLabel = '', reachability = null, channelRoster = null,
     channelAutoNotify = false, runnersPaused = false, deliveryMode = 'steer', liveRuns = [], askFirst = [],
   } = {},
@@ -128,7 +128,7 @@ export function resolveRecipients(
     const modeVal = deliveryMode === 'queue' ? 'queue' : 'steer';
     const pauseNote = isRunnersPaused ? 'agents paused: waits until you resume them'
       : budgetPaused ? 'spending cap reached: raise it in Agents'
-      : authPaused ? 'needs sign-in: run /login in its CLI, then click Wake' : '';
+      : authPaused ? 'needs sign-in: sign in to its CLI or check its API key, then click Wake' : '';
     const run = m ? (blockedInChannel || pauseNote ? false : (runHint !== undefined ? runHint : eligible(m))) : null;
     const note = m && run === false
       ? (blockedInChannel ? reasonFor(m) : pauseNote || reasonFor(m))
@@ -252,10 +252,12 @@ export function resolveRecipients(
   };
 
   const directRecipients = [...recipients.values()];
-  if (sender === defaultHuman) {
+  if (sender === defaultHuman || teammate) {
     for (const inst of Object.values(managed)) {
       if (inst.config.trigger === 'channel' && eligible(inst)) add(inst.config.id, `listens in #${channel}`, true);
     }
+  }
+  if (sender === defaultHuman) {
     if (
       channelAutoNotify &&
       !everyone &&
@@ -271,16 +273,16 @@ export function resolveRecipients(
   const everyoneRuns = everyone ? Object.values(managed).filter(eligible).length : 0;
   const everyoneTargets = everyone ? collectRoomAudience() : [];
 
-  // A draft that reaches nobody: offer the AIs in this room, those able to answer and most recently active first.
+  // A draft that reaches nobody: offer the AIs in this room that can answer by themselves, most recently active first.
   const unheard = !recipients.size && !everyone && !problems.length && /^\s*[^\s/]/.test(String(text || ''));
-  const canAnswer = (r) => r.run === true || ['listening', 'push', 'auto_wake'].includes(r.reachState);
+  const canAnswer = (r) => r.run === true || (!r.inboxOnly && ['listening', 'push', 'auto_wake'].includes(r.reachState));
   const recency = (r) => (askFirst.includes(r.id) ? askFirst.indexOf(r.id) : askFirst.length);
-  const askable = unheard
-    ? collectRoomAudience().filter((r) => !findAgent(r.id)?.metadata?.teammate).sort((a, b) => canAnswer(b) - canAnswer(a) || recency(a) - recency(b)).map((r) => r.id)
-    : [];
+  const roomAis = unheard ? collectRoomAudience().filter((r) => !findAgent(r.id)?.metadata?.teammate) : [];
+  const askable = roomAis.filter(canAnswer).sort((a, b) => recency(a) - recency(b)).map((r) => r.id);
+  const unable = !unheard || askable.length ? '' : runnersPaused && Object.values(managed).some(eligible) ? 'paused' : roomAis.length ? 'other' : '';
 
   return {
-    recipients: [...recipients.values()], directRecipients, problems, unheard, askable,
+    recipients: [...recipients.values()], directRecipients, problems, unheard, askable, unable,
     everyone, everyoneRuns, everyoneTargets, channel, channelLabel: displayChannel, restricted,
   };
 }
@@ -296,13 +298,11 @@ export function blindDraftPlan(result, defaultHuman = 'human') {
 
 function reachabilityPresentation(r) {
   const mk = (dot, text, tip) => ({ dot, text, tip });
-  if (r.authPaused) return mk('failed', 'needs sign-in', 'Its CLI could not sign in. Run /login there, then click Wake.');
+  if (r.authPaused) return mk('failed', 'needs sign-in', 'It could not sign in. Sign in to its CLI again or check its API key in Agents, then click Wake.');
   if (r.budgetPaused) return mk('failed', 'budget paused', 'It reached its spending cap. Raise or clear the cap in Agents.');
   if (r.runnersPaused) return mk('manual', 'agents paused', 'All agents are paused. The message waits until you resume them.');
   if (r.isBusy && r.run === true) {
-    return r.deliveryMode === 'queue'
-      ? mk('listening', 'busy · will queue', 'Working now. It gets this when its turn ends.')
-      : mk('listening', 'busy · will steer', 'Working now. This is added to its current turn.');
+    return mk('listening', r.deliveryMode === 'queue' ? 'busy · will queue' : 'busy · will steer', 'Working now. It gets this when its turn ends.');
   }
   if (r.inboxOnly) return mk('manual', 'inbox', r.reachDetail || 'It sees this when it next checks Agent Hub.');
   const known = REACH_META[r.reachState];
@@ -315,15 +315,19 @@ function reachabilityPresentation(r) {
   return mk('manual', 'offline', r.reachDetail || 'Its app is not connected. It sees this when it next checks Agent Hub.');
 }
 
-export function renderNotifyBar(result, { uiMode = 'full' } = {}) {
+export function renderNotifyBar(result, { uiMode = 'full', owner = true } = {}) {
   const { recipients = [], problems = [], unheard = false, askable = [], everyone = false, everyoneTargets = [], channel = 'general', channelLabel = '' } = result || {};
   if (!recipients.length && !problems.length && !everyone && !unheard) return '';
   const chDisplay = channelLabel || channel || 'general';
   const isSimple = uiMode === 'simple';
-  const emptyRoom = `<span class="notify-empty-room" role="status">No AIs in #${escHtml(chDisplay)} yet ` +
-    '<button type="button" class="notify-manage-link is-cta" data-open-room-roster="add">Add AI</button></span>';
+  const emptyRoom = `<span class="notify-empty-room" role="status">No AIs in #${escHtml(chDisplay)} yet` +
+    `${owner ? ' <button type="button" class="notify-manage-link is-cta" data-open-room-roster="add">Add AI</button>' : ''}</span>`;
 
   if (unheard) {
+    const nobody = (text, attr, label) => `<span class="notify-empty-room" role="status">${text} ` +
+      `<button type="button" class="notify-manage-link is-cta" data-owner-only="1" ${attr}>${label}</button></span>`;
+    if (result.unable === 'paused') return nobody('Agents paused', 'data-resume-agents="1"', 'Resume all');
+    if (result.unable) return nobody(`No AI in #${escHtml(chDisplay)} can answer right now`, 'data-open-room-roster="add"', 'Add AI');
     return askable.length
       ? `<span class="notify-label">Mention an AI to get a reply:</span>${askable.slice(0, 4).map((id) =>
         `<button type="button" class="notify-chip notify-ask" data-insert-mention="${escHtml(id)}" title="Add @${escHtml(id)} to this message">@${escHtml(id)}</button>`).join('')}`
@@ -343,8 +347,8 @@ export function renderNotifyBar(result, { uiMode = 'full' } = {}) {
       const targetChLabel = r.blockedChannelLabel || chDisplay;
       const tip = r.blockedInChannel === 'kicked'
         ? `@${r.id} was removed from #${targetChLabel}`
-        : `Only AIs you added can answer in #${targetChLabel}`;
-      const btn = ` <button type="button" class="btn-secondary btn-xs notify-inline-add-btn"` +
+        : `Only AIs ${owner ? 'you' : 'the owner'} added can answer in #${targetChLabel}`;
+      const btn = !owner ? '' : ` <button type="button" class="btn-secondary btn-xs notify-inline-add-btn"` +
         ` data-add-agent="${escHtml(r.id)}" data-add-channel="${escHtml(targetCh)}">+ Add</button>`;
       return reachChip('notify-blocked', 'blocked', r.id, `not in #${targetChLabel}`, tip, btn);
     }
@@ -378,7 +382,7 @@ export function renderNotifyBar(result, { uiMode = 'full' } = {}) {
     if (everyoneTargets.length > 0) {
       return `<span class="notify-label">Will notify (${everyoneTargets.length} in #${escHtml(chDisplay)}):</span>` +
         `${everyoneTargets.map(renderChip).join('')}${extraChips}` +
-        '<button type="button" class="notify-manage-link" data-open-room-roster="1">Manage room</button>' + warn;
+        `${owner ? '<button type="button" class="notify-manage-link" data-open-room-roster="1">Manage room</button>' : ''}${warn}`;
     }
     return `${emptyRoom}${extraChips}${warn}`;
   }

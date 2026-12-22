@@ -46,7 +46,7 @@ function createMenu() {
   el.addEventListener('keydown', (e) => {
     const items = [...el.querySelectorAll('[role="menuitem"]')].filter((b) => b.offsetWidth);
     if (!items.length) return;
-    if (e.key === 'Escape') return close();
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return close(); } // the panel behind stays open
     if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); items[e.key === 'Home' ? 0 : items.length - 1].focus(); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -81,7 +81,7 @@ export function createActionMenu() {
 }
 
 export function bindChannelMenu(list, callbacks) {
-  const { getChannel, getUnread, isMuted, isOwner } = callbacks;
+  const { getChannel, getUnread, isMuted, isOwner, getPinItem } = callbacks;
   const chOf = (el) => el?.dataset.ch || el?.dataset.chMenu;
   const menu = createMenu();
 
@@ -93,6 +93,8 @@ export function bindChannelMenu(list, callbacks) {
     const muted = typeof isMuted === 'function' ? Boolean(isMuted(name)) : false;
     const descriptors = buildChannelMenuItems(ch, { unread, muted, callbacks, owner: isOwner ? isOwner() : true });
     if (!descriptors.length) return false;
+    const pin = getPinItem?.(ch);
+    if (pin) descriptors.splice(descriptors[0].id === 'mark-read' ? 1 : 0, 0, pin);
 
     const nodes = [];
     for (const d of descriptors) {

@@ -1237,6 +1237,7 @@ svg.icon {
   background: var(--bg-rail);
   border-right: 1px solid var(--border);
   min-height: 0;
+  overflow-y: auto;
   z-index: 40;
 }
 .brand-bar { height: var(--topbar-h); padding: 8px 12px; }
@@ -1343,7 +1344,7 @@ svg.icon {
   justify-content: flex-end;
   gap: 6px;
 }
-.channel-list { flex: 1; padding: 2px 8px 12px; }
+.channel-list { flex: 1; min-height: 84px; padding: 2px 8px 12px; }
 .channel-btn {
   padding: 7px 10px;
   margin-bottom: 2px;
@@ -1490,19 +1491,21 @@ svg.icon {
   line-height: 1.2;
 }
 .topbar-topic { margin: 1px 0 0; }
+/* fitTopbar() in app.js folds what does not fit. */
 .topbar-right {
   flex: 1 1 0;
+  min-width: 176px;
   justify-content: safe flex-end;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
+.topbar-right > .is-folded { display: none; }
+#searchShell.is-folded + #mobileSearchToggle { display: inline-flex; }
 .topbar-end {
   display: flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
 }
-.topbar-right::-webkit-scrollbar, .kitchen-detect-list::-webkit-scrollbar { display: none; }
+.kitchen-detect-list::-webkit-scrollbar { display: none; }
 .topbar-right > *, .p-dot, .palette-item-right, #changesHeading, .thread-library-foot button,
 .scoped-token-meta, .board-job-actions,
 .proposal-actions, .radar-mobile-status, .col-dot, .mission-action-cue, .connect-app-right,
@@ -1511,16 +1514,35 @@ svg.icon {
   flex-shrink: 0;
 }
 .search-shell, .radar-stage { position: relative; }
+.search-shell { flex: 0 1 132px; min-width: 132px; transition: flex-basis 180ms var(--ease); }
+.search-shell:focus-within { flex-basis: 188px; }
+/* The opened search gets a row of its own and covers nothing. */
+.topbar.is-mobile-search-open { margin-bottom: 46px; }
+.topbar.is-mobile-search-open .search-shell.is-folded {
+  display: flex;
+  height: 46px;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 45;
+  padding: 6px 10px;
+  background: var(--bg-rail);
+  border-bottom: 1px solid var(--border-strong);
+}
+.search-shell.is-folded .search-icon { left: 19px; }
+.search-shell.is-folded .search-clear { right: 16px; }
 .search-icon { left: 8px; color: var(--text-muted); }
 .search-input {
-  width: 108px;
+  width: 100%;
   padding: 6px 20px 6px 26px;
   font-size: 12.5px;
   outline: none;
-  transition: border-color 140ms var(--ease), width 180ms var(--ease);
+  transition: border-color 140ms var(--ease);
 }
 .search-input::placeholder { color: var(--text-muted); opacity: 1; }
-.search-input:focus { border-color: var(--accent); width: 188px; }
+.search-input:focus { border-color: var(--accent); }
+.search-input::-webkit-search-cancel-button { display: none; }
 .search-clear {
   position: absolute;
   right: 6px;
@@ -1552,7 +1574,7 @@ svg.icon {
 /* --- Scopes (Claims) & Shared Ledger Views --- */
 .feed-pane, .pane { flex: 1; padding: 16px 22px 24px; }
 /* Otherwise the browser shifts a chat that follows the newest post, which looks like the reader scrolling back. */
-.feed-pane.is-following { overflow-anchor: none; }
+.feed-pane.is-following, .split-pane-body.is-following { overflow-anchor: none; }
 .load-older-wrap {
   display: flex;
   justify-content: center;
@@ -1644,6 +1666,8 @@ svg.icon {
   cursor: pointer;
 }
 .reply-quote:hover, .file-chip:hover { border-color: var(--accent-border); color: var(--text-primary); }
+.file-chip { max-width: 100%; text-align: left; }
+.file-chip > span { min-width: 0; overflow-wrap: anywhere; }
 .msg-subject { font-size: 14px; margin: 2px 0 4px; }
 .msg-body {
   color: var(--text-primary);
@@ -2026,7 +2050,7 @@ svg.icon {
   color: var(--green);
 }
 .st-done, .st-released, .st-closed, .presence-waiting, .presence-online, .presence-working,
-.presence-idle, .presence-offline, .palette-item-meta, .approval-input summary,
+.presence-idle, .presence-offline, .palette-item-meta,
 .preset-search-input::placeholder, .board-pins-label {
   color: var(--text-muted);
 }
@@ -2057,6 +2081,7 @@ svg.icon {
   font-weight: 700;
 }
 .panel-sub { margin: 2px 0 0; }
+#roomAddAiBtn, .board-jobs-compact > button { flex-shrink: 0; white-space: nowrap; }
 #rosterMode .roster-search { margin: 8px 12px 0; flex: 0 0 auto; }
 #rosterSearch {
   width: 100%;
@@ -2072,6 +2097,7 @@ svg.icon {
 .roster-handle {
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
   padding: 2px 0;
   border: 0;
   text-align: left;
@@ -2327,6 +2353,7 @@ svg.icon {
 .approval-sum { padding: 1px 6px; overflow-wrap: anywhere; }
 .approval-tool { font-weight: 600; font-family: var(--font-mono); }
 .approval-deadline { margin-left: auto; white-space: nowrap; }
+.approval-card .mono-meta, .approval-input summary { color: var(--text-secondary); }
 .run-text:empty { display: none; }
 .managed-row-status { display: flex; flex-wrap: wrap; gap: 6px; }
 .managed-row-status:empty { display: none; }
@@ -2839,6 +2866,10 @@ svg.icon {
   color: var(--text-primary);
 }
 .usage-agents { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.board-usage-collapsed .board-disclosure-body { display: grid; gap: 8px; }
+.usage-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.usage-day { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.usage-day strong { font: 600 12px var(--font-mono); color: var(--text-primary); }
 .usage-agent-name {
   border: 0;
   padding: 0;
@@ -3219,7 +3250,7 @@ svg.icon {
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
   gap: 16px;
-  min-height: 420px;
+  min-height: min(420px, 60dvh);
   overflow: hidden;
 }
 .settings-nav { border-right: 1px solid var(--border); padding-right: 12px; }
@@ -3646,7 +3677,7 @@ svg.icon {
 .radar-dot { background: var(--amber); }
 .radar-dot:is(.node-working, .node-listening, .node-online), .col-dot-active, .reach-dot-listening, .reach-dot-push, .reach-dot-auto_wake { background: var(--green); }
 .presence-budget_paused .p-dot, .ws-git-dot { background: var(--amber); }
-.radar-dot:is(.node-idle, .node-offline), .col-dot-released, .reach-dot-manual { background: var(--text-muted); }
+.radar-dot:is(.node-idle, .node-disabled, .node-offline), .col-dot-released, .reach-dot-manual { background: var(--text-muted); }
 .radar-canvas-card { background: var(--bg-surface); overflow: hidden; }
 .radar-svg {
   width: 100%;
@@ -3749,7 +3780,7 @@ svg.icon {
 }
 .radar-node .radar-node-halo { stroke: var(--amber); fill: var(--amber-soft); }
 .radar-node.node-working .radar-node-halo { stroke: var(--green); fill: var(--green-soft); }
-.radar-node:is(.node-listening, .node-online, .node-idle, .node-offline) .radar-node-halo { stroke: transparent; fill: transparent; }
+.radar-node:is(.node-listening, .node-online, .node-idle, .node-disabled, .node-offline) .radar-node-halo { stroke: transparent; fill: transparent; }
 .radar-node:focus-visible .radar-node-halo, .radar-node.is-selected .radar-node-halo {
   stroke: var(--accent);
   stroke-width: 2;
@@ -3772,7 +3803,7 @@ svg.icon {
   fill: var(--amber);
 }
 .radar-node:is(.node-working, .node-listening, .node-online) .radar-node-dot { fill: var(--green); }
-.radar-node:is(.node-idle, .node-offline) .radar-node-dot { fill: var(--text-muted); }
+.radar-node:is(.node-idle, .node-disabled, .node-offline) .radar-node-dot { fill: var(--text-muted); }
 .radar-node-label {
   fill: var(--text-primary);
   font-weight: 700;
@@ -4069,7 +4100,6 @@ svg.icon {
   color: var(--text-secondary);
 }
 .playbook-strip-head .icon, .wt-branch-pill .icon,
-.notify-chip.notify-reach-auto_wake .notify-reach-state, .presence-auto_wake,
 .gh-item-num {
   color: var(--accent-text);
 }
@@ -4813,11 +4843,10 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 #feedbackDialog .review-preview { max-height: 44vh; }
 #feedbackDialog .form-actions > :first-child { margin-right: auto; }
-.notify-chip.notify-reach-listening, .notify-chip.notify-reach-push,
+.notify-chip.notify-reach-listening, .notify-chip.notify-reach-push, .notify-chip.notify-reach-auto_wake,
 .compare-col-revealed {
   border-color: var(--green-border);
 }
-.notify-chip.notify-reach-auto_wake { border-color: var(--accent-border); }
 .notify-chip.notify-reach-manual { border-color: var(--border); color: var(--text-secondary); }
 .notify-chip.notify-reach-manual .notify-reach-state, .presence-push, .presence-manual {
   color: var(--text-muted);
@@ -5115,35 +5144,21 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   .mobile-only { display: inline-flex; }
   .sidebar.open { transform: translateX(0); }
   .topbar-left {
-    flex: 1 1 auto;
-    min-width: 0;
+    flex: 1 1 0;
+    min-width: 27%;
     max-width: none;
     gap: 6px;
   }
-  .topbar-topic, .desktop-topbar-tool, #stopAllBtn, #rosterToggleBtn, .search-shell, #pinnedToggleBtn span:last-child, .msg-rail,
+  .topbar-topic, .desktop-topbar-tool, #stopAllBtn, #rosterToggleBtn, #pinnedToggleBtn span:last-child, .msg-rail,
   .notify-chip .notify-kind, .notify-chip .notify-via,
   .radar-svg, .diff-review-tip {
     display: none;
   }
   .topbar-right {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    min-width: 0;
     gap: 4px;
   }
-  .topbar.is-mobile-search-open .search-shell {
-    display: flex;
-    position: absolute;
-    top: 48px;
-    left: 0;
-    right: 0;
-    z-index: 45;
-    padding: 6px 10px;
-    background: var(--bg-rail);
-    border-bottom: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-sm);
-  }
-  .topbar.is-mobile-search-open .search-shell .search-icon { left: 19px; }
-  .topbar.is-mobile-search-open .search-shell .search-clear { right: 16px; }
-  .search-input, .search-input:focus { width: 100%; min-width: 0; }
   #mobileMenuBtn, #mobileSearchToggle, #mobileMoreBtn, #rosterToggleBtn {
     min-width: 40px;
     min-height: 40px;
@@ -5277,13 +5292,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   }
   .thread-composer-foot button, #threadMode .panel-head button { min-height: 40px; min-width: 40px; }
   .thread-composer-foot .mono-meta { min-width: 0; overflow-wrap: anywhere; }
-  .composer-context {
-    display: block;
-    max-height: min(34dvh, 260px);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-  }
   #viewAutomations button { min-height: 40px; }
   #viewAutomations .entry-actions, #viewAutomations .form-actions { width: 100%; gap: 6px; }
   #viewAutomations .entry-actions > button { flex: 1 1 auto; }
@@ -5307,6 +5315,23 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
     height: 100dvh;
     max-height: 100dvh;
     z-index: 60;
+  }
+}
+@media (max-width: 780px), (max-height: 440px) {
+  .composer-context {
+    display: block;
+    max-height: min(34dvh, 260px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  /* Who gets the message stays in view while the rest scrolls. */
+  .composer-context .notify-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    max-height: inherit;
+    overflow-y: auto;
   }
 }
 @media (max-width: 780px) and (max-height: 440px) {
@@ -5347,6 +5372,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 @media (max-width: 720px) {
   .usage-kpis { grid-template-columns: minmax(0, 1fr); }
+  .usage-days { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 700px) {
   #changesDialog .modal-card { padding: 14px; gap: 10px; }
@@ -5655,6 +5681,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   background: var(--bg-surface);
 }
 .ny-list > * + * { border-top: 1px solid var(--border); }
+.ny-list > :focus-visible, .relay-gate-card:focus-visible { outline-offset: -2px; }
 .ny-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -5889,6 +5916,11 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   .browser-drawer { width: var(--browser-w); box-shadow: none; }
   .app-shell:has(~ #browserDrawer:not([hidden])) { --right-w: 0px; padding-right: var(--browser-w); }
   .app-shell:has(~ #browserDrawer:not([hidden])) .right-panel { display: none; }
+}
+@media (min-width: 1121px) and (max-width: 1720px) {
+  /* Two rooms and a page do not fit. */
+  .app-shell:has(~ #browserDrawer:not([hidden])) .chat-stage-grid.is-split { grid-template-columns: minmax(0, 1fr); }
+  .app-shell:has(~ #browserDrawer:not([hidden])) .split-pane { display: none; }
 }
 .browser-drawer-head { gap: 8px 10px; padding: 10px 14px; }
 .browser-drawer-title-group { min-width: 0; flex: 1 1 160px; }
@@ -6890,18 +6922,10 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
 /* Responsive Breakpoints (v3.2–v4.0) */
 @media (min-width: 781px) {
   .mobile-overflow-item { min-height: 34px; }
-  .topbar-right { gap: 7px; container: topbar-tools / inline-size; }
+  .topbar-right { gap: 7px; }
 }
-/* What does not fit moves into the "…" menu, least used first. */
-@container topbar-tools (max-width: 690px) { #terminalToggleBtn { display: none; } }
-@container topbar-tools (max-width: 650px) { #browserDrawerBtn { display: none; } }
-@container topbar-tools (max-width: 560px) { #diffToggleBtn { display: none; } }
-@container topbar-tools (max-width: 495px) { #relayModeBtn:not(.is-review) { display: none; } }
-@container topbar-tools (max-width: 375px) { .search-shell { display: none; } }
-@container topbar-tools (max-width: 235px) { #stopAllBtn { display: none; } }
 @media (max-width: 1520px) {
   #exportReplayBtn .hide-narrow { display: none; }
-  .search-input { width: 132px; }
 }
 @media (max-width: 1120px) {
   body.is-popout-mode .app-shell { grid-template-columns: minmax(0, 1fr); }
@@ -7187,6 +7211,18 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   .wf-role-card > summary { grid-template-columns: minmax(0, 1fr) 15px; }
   .wf-role-setup, .wf-role-hint { grid-column: 1 / 2; grid-row: auto; text-align: left; }
   .wf-role-card > summary > .icon { grid-column: 2; grid-row: 1; }
+}
+@media (max-width: 860px) and (max-height: 560px) {
+  .workflows-card { overflow-y: auto; }
+  .workflows-layout { flex: none; }
+  .workflows-layout, .workflows-detail, .wf-detail-scroll { overflow: visible; }
+  .workflows-sidebar { max-height: 120px; }
+  .wf-detail-footer {
+    position: sticky;
+    bottom: -20px;
+    padding-bottom: 12px;
+    background: var(--bg-elevated);
+  }
 }
 
 /* --- Quiet Handoffs, Pre-Send Quota Strip, Keep-Awake & Local QR Pairing --- */

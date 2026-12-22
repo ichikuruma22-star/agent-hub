@@ -4,37 +4,38 @@ const cmd = (name, args, desc, flags = '') => {
   if (flags.includes('z')) entry.zeroArg = true;
   if (flags.includes('d')) entry.devOnly = true;
   if (flags.includes('a')) entry.alias = true; // works, but stays out of the full list
+  if (flags.includes('o')) entry.ownerOnly = true;
   return entry;
 };
 
 export const SLASH_COMMANDS = [
-  cmd('add', '@agent', 'Add an AI to this room'),
-  cmd('invite', '@agent', 'Same as /add', 'a'),
-  cmd('kick', '@agent', 'Remove an AI from this room and stop its run here'),
-  cmd('remove', '@agent', 'Same as /kick', 'a'),
+  cmd('add', '@agent', 'Add an AI to this room', 'o'),
+  cmd('invite', '@agent', 'Same as /add', 'ao'),
+  cmd('kick', '@agent', 'Remove an AI from this room and stop its run here', 'o'),
+  cmd('remove', '@agent', 'Same as /kick', 'ao'),
   cmd('members', '', 'Show who is in this room', 'z'),
-  cmd('workflows', '', 'Run a workflow with several agents', 'z'),
-  cmd('model', '[@agent] <model-id>', 'Change an agent’s model (or "default")'),
-  cmd('effort', '[@agent] <low|medium|high|xhigh|ultra|max>', 'Change reasoning effort', 'd'),
-  cmd('speed', '[@agent] <standard|fast>', 'Switch between standard and fast', 'd'),
-  cmd('context', '[@agent] <default|1m>', 'Switch between the default and the 1M context window', 'd'),
-  cmd('mode', '[@agent] <ask|auto-safe|auto-edits|auto|plan|read-only>', 'Change what it may do without asking', 'd'),
-  cmd('compare', '[--blind] @a @b [@c] <prompt>', 'Run the same prompt on 2+ agents side by side'),
+  cmd('workflows', '', 'Run a workflow with several agents', 'zo'),
+  cmd('model', '[@agent] <model-id>', 'Change an agent’s model (or "default")', 'o'),
+  cmd('effort', '[@agent] <low|medium|high|xhigh|ultra|max>', 'Change reasoning effort', 'do'),
+  cmd('speed', '[@agent] <standard|fast>', 'Switch between standard and fast', 'do'),
+  cmd('context', '[@agent] <default|1m>', 'Switch between the default and the 1M context window', 'do'),
+  cmd('mode', '[@agent] <ask|auto-safe|auto-edits|auto|plan|read-only>', 'Change what it may do without asking', 'do'),
+  cmd('compare', '[--blind] @a @b [@c] <prompt>', 'Run the same prompt on 2+ agents side by side', 'o'),
   cmd('blind', '@a @b [@c] <prompt>', 'Ask 2+ AIs; their answers stay hidden until all are in'),
-  cmd('diff', '', 'Open Git Diff', 'zd'),
-  cmd('terminal', '', 'Open or close the terminal', 'zd'),
-  cmd('compact', '[@agent]', 'Shorten an agent’s context to save tokens', 'd'),
-  cmd('rewind', '', 'Go back to an earlier turn', 'zd'),
-  cmd('fork', '[room-name]', 'Copy this room up to the latest turn', 'd'),
-  cmd('automations', '', 'Open Routines', 'zd'),
-  cmd('skills', '', 'Browse and edit skills', 'zd'),
-  cmd('new', '[@agent]', 'Start a new session for an agent'),
-  cmd('stop', '[@agent|all]', 'Stop an agent (/stop all stops everyone)'),
-  cmd('ram', '', 'Open RAM Guard', 'z'),
+  cmd('diff', '', 'Open Git Diff', 'zdo'),
+  cmd('terminal', '', 'Open or close the terminal', 'zdo'),
+  cmd('compact', '[@agent]', 'Shorten an agent’s context to save tokens', 'do'),
+  cmd('rewind', '', 'Go back to an earlier turn', 'zdo'),
+  cmd('fork', '[room-name]', 'Copy this room up to the latest turn', 'do'),
+  cmd('automations', '', 'Open Routines', 'zdo'),
+  cmd('skills', '', 'Browse and edit skills', 'zdo'),
+  cmd('new', '[@agent]', 'Start a new session for an agent', 'o'),
+  cmd('stop', '[@agent|all]', 'Stop an agent (/stop all stops everyone)', 'o'),
+  cmd('ram', '', 'Open RAM Guard', 'zo'),
   cmd('inspect', '[@agent]', 'Show an agent’s details', 'd'),
   cmd('board', '', 'Open the Board', 'zd'),
-  cmd('secrets', '', 'Open shared secrets', 'zd'),
-  cmd('worktrees', '', 'Open worktrees', 'zd'),
+  cmd('secrets', '', 'Open shared secrets', 'zdo'),
+  cmd('worktrees', '', 'Open worktrees', 'zdo'),
   cmd('usage', '', 'Show tokens and spend', 'zd'),
   cmd('claim', '<target>', 'Claim a file or task', 'd'),
   cmd('memory', '[note]', 'Save a note for this room, or open Memory'),
@@ -46,6 +47,10 @@ export const SLASH_COMMANDS = [
 ];
 
 const CMD_BY_NAME = new Map(SLASH_COMMANDS.map((c) => [c.name, c]));
+// /handoff has a parser of its own and is not in the list above.
+export const isOwnerCommand = (name) => name === 'handoff' || Boolean(CMD_BY_NAME.get(name)?.ownerOnly);
+// Only the owner saves notes, so a teammate's /memory just opens the list.
+const TEAMMATE_MEMORY = cmd('memory', '', 'Open Memory', 'z');
 const ROOM_MEMBER_CMDS = new Set(['add', 'invite', 'kick', 'remove']);
 const cleanHandle = (tok) => String(tok || '').replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
 const skillSlug = (s) => String(s?.id || s?.slug || s?.name || '').trim();
@@ -69,14 +74,15 @@ const VALUE_SPECS = {
   }),
 };
 
-export function matchSlashCommands(rawInput, { skills = [], simpleMode = false } = {}) {
+export function matchSlashCommands(rawInput, { skills = [], simpleMode = false, teammate = false } = {}) {
   const text = String(rawInput || '');
   if (!text.startsWith('/') || text.includes('\n')) return [];
   const rest = text.slice(1);
   if (!/\s/.test(rest)) {
     const q = rest.toLowerCase();
     const builtIn = SLASH_COMMANDS
-      .filter((c) => (!simpleMode || !c.devOnly) && c.name.startsWith(q) && (q || !c.alias))
+      .filter((c) => (!simpleMode || !c.devOnly) && (!teammate || !c.ownerOnly) && c.name.startsWith(q) && (q || !c.alias))
+      .map((c) => (teammate && c.name === 'memory' ? TEAMMATE_MEMORY : c))
       .map((c) => ({
         insert: c.zeroArg ? `/${c.name}` : `/${c.name} `,
         title: `/${c.name}`, hint: c.desc, usage: c.usage, zeroArg: Boolean(c.zeroArg),
@@ -86,7 +92,7 @@ export function matchSlashCommands(rawInput, { skills = [], simpleMode = false }
         const slug = skillSlug(s).toLowerCase();
         return slug && !CMD_BY_NAME.has(slug) && (slug.startsWith(q) || String(s?.name || '').toLowerCase().includes(q));
       })
-      .slice(0, 6)
+      .slice(0, teammate ? Infinity : 6) // a teammate has no Skills page to find the others on
       .map((s) => {
         const slug = skillSlug(s);
         return {
@@ -103,7 +109,7 @@ export function matchSlashCommands(rawInput, { skills = [], simpleMode = false }
       ? [{ insert: '/compare --blind ', title: '/compare --blind', hint: CMD_BY_NAME.get('blind').desc, usage: '/compare --blind @a @b [@c] <prompt>' }]
       : [];
   }
-  const options = VALUE_SPECS[name]?.suggest;
+  const options = teammate ? null : VALUE_SPECS[name]?.suggest;
   const hasAgent = parts.length >= 2 && parts[1].startsWith('@');
   const valIdx = hasAgent ? 2 : 1;
   if (!options || parts.length > valIdx + 1) return [];
@@ -149,7 +155,7 @@ export function parseSlashCommand(rawInput, { defaultAgentId = null, managedIds 
     }
     const prompt = tokens.slice(i).join(' ').trim();
     if (agents.length < 2 || !prompt) {
-      return { command, error: `Usage: /${command === 'blind' ? 'blind' : 'compare [--blind]'} @agent1 @agent2 [@agent3] <prompt>` };
+      return { command, blind, error: `Usage: /${command === 'blind' ? 'blind' : 'compare [--blind]'} @agent1 @agent2 [@agent3] <prompt>` };
     }
     if (agents.length > 6) return { command, error: `${blind ? 'Blind compare' : 'Compare'} supports up to 6 agents at once.` };
     return { command, compare: true, blind, agentId: null, agents, value: prompt, args: rawArgs };

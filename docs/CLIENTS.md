@@ -128,7 +128,7 @@ Agents in separate worktrees run separate copies of your project, and every copy
 
 - **Dev servers.** Each agent worktree has its own port between 20000 and 23999. Managed agents are told theirs, and it is set as `AGENT_HUB_WORKTREE_PORT` for them and for any terminal command, job or routine run in that folder. Agents connected over MCP read it as `port` from `hub_worktree_create` and `hub_worktree_list`. The number comes from the folder's path, so it stays the same, but two worktrees can occasionally share one.
 - **Your config.** Agent Hub does not touch `PORT` or your `.env` files. To use the port without asking for it, read the variable in your dev config, for example `server: { port: Number(process.env.AGENT_HUB_WORKTREE_PORT) || 5173 }` in Vite.
-- **Docker Compose.** A managed agent's worktree gets the project name `agent-hub-<agent>`, so its containers and volumes are its own. If your project sets a name in `.env` or in its Compose file, that name is kept. Fixed host ports such as `5432:5432` still clash between copies, so map those with a variable too.
+- **Docker Compose.** A managed agent's worktree gets the project name `agent-hub-<agent>`, so its containers and volumes are its own. If your project sets a name in `.env` or in its Compose file, that name is kept. Fixed host ports such as `5432:5432` still clash between copies, so map those with a variable too. Up to 4.3.4 the project was called `worktree`, after the folder. Containers from then still belong to it: `docker compose -p worktree down` removes them and keeps their volumes. To go on using them, add `-p worktree` to the Compose commands in that folder.
 
 ## Project skills
 
@@ -350,7 +350,7 @@ MCP Server URL: https://<your-tailscale-or-tunnel-host>/mcp?agent=chatgpt
 Auth Header:    Authorization: Bearer <contents of data/secret.token>
 ```
 
-Expose your local room safely via Tailscale Funnel (`tailscale funnel 18790`) or Cloudflare Tunnel (`cloudflared tunnel --url http://127.0.0.1:18790`), then click **Allow chatgpt.com** in **Settings -> Connections -> Remote Access** (or inside Connect Apps -> ChatGPT).
+ChatGPT needs a public HTTPS address. In **Settings -> Connections -> Remote Access**, click **Start Quick Tunnel**, or run `tailscale funnel 18790` and allow your Tailscale address there. Then click **Allow chatgpt.com** (also in Connect Apps -> ChatGPT).
 
 ## Streamable HTTP MCP Snippets
 

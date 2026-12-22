@@ -192,7 +192,7 @@ export const CLI_PRESETS = [
   ['qwen', 'Qwen Code', 'Alibaba', 'qwen', ['-p', '<prompt>', '-o', 'stream-json'], 'stream-json', 'DASHSCOPE_API_KEY', 'npm i -g @qwen-code/qwen-code', 'Alibaba Qwen Code CLI (`qwen -p <text> -o stream-json`).'],
   ['kimi', 'Kimi Code', 'Moonshot AI', 'kimi', ['-p', '<prompt>', '--output-format', 'stream-json'], 'stream-json', 'MOONSHOT_API_KEY', 'npm i -g @moonshot-ai/kimi-code', 'Moonshot Kimi Code CLI (`kimi -p <text> --output-format stream-json`).'],
   ['codebuddy', 'CodeBuddy', 'Tencent', 'codebuddy', ['-p', '<prompt>', '--output-format', 'stream-json'], 'stream-json', '', 'npm i -g @tencent-ai/codebuddy-code', 'Tencent CodeBuddy CLI (`codebuddy -p <text> --output-format stream-json`).'],
-  ['qoder', 'Qoder', 'Alibaba', 'qodercli', ['-p', '<prompt>', '--output-format', 'json'], 'json', '', 'npm i -g @qoder-ai/qodercli', 'Alibaba Qoder CLI (`qodercli -p <text> --output-format json`).'],
+  ['qoder', 'Qoder CLI', 'Alibaba', 'qodercli', ['-p', '<prompt>', '--output-format', 'json'], 'json', '', 'npm i -g @qoder-ai/qodercli', 'Alibaba Qoder CLI (`qodercli -p <text> --output-format json`).'],
 ].map(([id, label, vendor, command, args, outputFormat, envKey, install, note]) => ({
   id, label, vendor, provider: id, region: 'china', command, args, fullCommand: [command], commandLine: command, outputFormat, envKey, install, note,
 }));

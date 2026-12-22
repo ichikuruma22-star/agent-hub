@@ -20,8 +20,6 @@ const JOB_FORM_INPUTS = [
   ['cwd', 'Working folder', 'field-input compact mono-input', 'maxlength="500" placeholder="Folder (optional)"'],
 ];
 
-const agentStatus = (agent, managed, liveRun) =>
-  liveRun ? (liveRun.status === 'running' ? 'working' : liveRun.status) : presence(agent, managed);
 const fmtUsdVal = (v) => { const n = Number(v || 0); return n >= 0.0001 ? `$${n.toFixed(n < 0.01 ? 4 : 2)}` : '$0.00'; };
 const fmtTokCompact = (n) => {
   const v = Number(n || 0);
@@ -54,7 +52,7 @@ export function buildBoardModel({
       const pendingApproval = approvals.find((ap) => ap.agent_id === a.id && ap.status === 'pending') || null;
       return {
         agent: a, reach: reachById.get(a.id), managed: m, run, pendingApproval,
-        status: pendingApproval ? 'awaiting_approval' : agentStatus(a, m, run),
+        status: presence(a, m, null, null, pendingApproval ? { status: 'awaiting_approval' } : run),
         step: run?.activity?.findLast?.((x) => x.status === 'running') || null,
         claimCount: activeClaimCounts.get(a.id) || 0,
       };
@@ -117,13 +115,18 @@ export function renderUsagePanel(usage, { paused = false } = {}) {
         </div>`;
       }).join('')
     : `<p class="mono-meta">Nothing spent in the last ${days} days.</p>`;
+  const daily = (usage.daily || []).some((d) => d.runs > 0 || d.spent_usd > 0) ? usage.daily : [];
+  const daysHtml = daily.length
+    ? `<div class="usage-days">${daily.map((d) =>
+        `<div class="usage-day"><span class="mono-meta">${escHtml(String(d.date || '').slice(5))}</span><strong>${escHtml(fmtUsdVal(d.spent_usd))}</strong><span class="mono-meta">${plural(d.runs, 'run')}</span></div>`).join('')}</div>`
+    : '';
 
   return `<details class="board-disclosure board-usage-collapsed" aria-label="Cost and usage">
     <summary class="board-disclosure-head">
       <span class="board-disclosure-title">Cost &amp; Usage (${days}d)</span>
       <span class="mono-meta">${paused ? 'Agents paused · ' : ''}${escHtml(fmtUsdVal(t.spent_usd))} · ${plural(t.runs, 'run')}</span>
     </summary>
-    <div class="board-disclosure-body">${kpisHtml}<div class="usage-agents">${agentRows}</div><p class="mono-meta">All sessions. Days end at midnight UTC.</p></div>
+    <div class="board-disclosure-body">${kpisHtml}<div class="usage-agents">${agentRows}</div>${daysHtml}<p class="mono-meta">All sessions. Days end at midnight UTC.</p></div>
   </details>`;
 }
 
@@ -283,8 +286,9 @@ export function renderBoardView(model, {
     })),
     ...model.recovery.map((r) => boardCard({
       cls: 'board-card-amber',
-      head: `<span class="tag-pill sev-medium">Interrupted</span><span class="mono-meta">@${escHtml(r.agent_id)} · #${escHtml(channelLabel(r.channel))}</span>`,
-      title: r.status === 'not_started' ? 'A restart dropped this queued request' : 'A restart stopped this run',
+      head: `<span class="tag-pill sev-medium">Unfinished</span><span class="mono-meta">@${escHtml(r.agent_id)} · #${escHtml(channelLabel(r.channel))}</span>`,
+      title: r.status === 'not_started' ? 'This request never started' : 'This run stopped before it finished',
+      sub: r.error ? `<p class="board-card-sub">${escHtml(r.error.slice(0, 110))}</p>` : '',
       footLeft: r.trigger_seq ? jumpBtn(r.trigger_seq, r.channel, `#${Number(r.trigger_seq)}`, 'tag-pill clickable') : '<span></span>',
       footRight: btn('btn-secondary btn-xs', `data-board-go-chat="${escHtml(r.channel)}"`, 'Open room'),
     })),

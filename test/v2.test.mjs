@@ -3614,10 +3614,18 @@ test('v2.3.0 Git Worktrees: create, .git/info/exclude, diff, 409 conflict with c
     assert.equal(cleanDiff.additions, 1);
     assert.match(cleanDiff.diff, /\+clean merge payload/);
 
+    const staleMerge = await fetch(`${ctx.url}/api/worktrees/codex-clean-fix/merge`, {
+      method: 'POST',
+      headers: ctx.owner,
+      body: JSON.stringify({ expected_head: diffJson.worktree.head }),
+    });
+    assert.equal(staleMerge.status, 409);
+    assert.match((await staleMerge.json()).error, /has changed in the meantime/);
+
     const cleanMerge = await fetch(`${ctx.url}/api/worktrees/codex-clean-fix/merge`, {
       method: 'POST',
       headers: ctx.owner,
-      body: JSON.stringify({ strategy: 'merge', remove_after: false }),
+      body: JSON.stringify({ strategy: 'merge', remove_after: false, expected_head: cleanDiff.worktree.head, expected_base: cleanDiff.base_branch }),
     });
     assert.equal(cleanMerge.status, 200);
     const cleanMergeJson = await cleanMerge.json();

@@ -254,7 +254,7 @@ export function renderChannelList(state) {
   const quietBlock = quietEmpty.length
     ? `<details class="channel-group channel-quiet-group" id="quietChannels"${state.quietGroupOpen ? ' open' : ''}>
         <summary class="channel-group-summary"><span class="channel-group-title"><span>Empty rooms</span></span><span class="channel-group-count mono-meta">${quietEmpty.length}</span></summary>
-        <div class="channel-group-list">${quietEmpty.map((c) => row(c)).join('')}</div>
+        <div class="channel-group-list">${quietEmpty.map((c) => row(c)).join('')}<button type="button" class="channel-btn" data-open-tidy="1" data-owner-only="1"><span class="channel-name-wrap"><span class="channel-prefix channel-temp-prefix" aria-hidden="true">${iconSvg('archive')}</span><span class="channel-label">Tidy rooms…</span></span></button></div>
       </details>`
     : '';
 
@@ -357,7 +357,7 @@ export function renderTidyChannelsBody(channels = [], workspaceId = 'default') {
     ${sorted.length ? `<div class="tidy-section-head">
       <span class="tidy-section-title">Choose rooms</span>
       <div class="tidy-select-links">
-        <button type="button" class="btn-ghost-xs" data-tidy-select="small">20 messages or fewer</button>
+        <button type="button" class="btn-ghost-xs" data-tidy-select="small">Main rooms up to 20 messages</button>
         <button type="button" class="btn-ghost-xs" data-tidy-select="all">All</button>
         <button type="button" class="btn-ghost-xs" data-tidy-select="none">None</button>
       </div>
@@ -395,7 +395,7 @@ export function avatar(agent, config, status, human) {
 }
 
 const AUTH_PAUSED_LABEL = 'Needs sign-in';
-const AUTH_PAUSED_TIP = 'Its CLI could not sign in. Run /login there, then click Wake.';
+const AUTH_PAUSED_TIP = 'It could not sign in. Sign in to its CLI again or check its API key in Agents, then click Wake.';
 
 const isAgentAuthPaused = (agent, managedEntry, reach, avail) =>
   Boolean(managedEntry?.state?.auth_paused || agent?.metadata?.auth_paused || reach?.auth_paused || avail?.auth_paused);
@@ -409,7 +409,9 @@ function isAgentExternalApp(agent, managedEntry, reach, avail, defaultHuman = 'h
   return Boolean(agent);
 }
 
-export function presence(agent, managed, reach = null, avail = null) {
+/** The one status of an agent, in People, on Board and Radar and in its details. A turn goes on after its agent was switched off, so it comes first. */
+export function presence(agent, managed, reach = null, avail = null, run = managed?.run) {
+  if (run) return run.status === 'running' ? 'working' : run.status;
   if (isAgentAuthPaused(agent, managed, reach, avail)) return 'auth_paused';
   if (managed?.state?.budget_paused || managed?.state?.status === 'budget_paused') return 'budget_paused';
   const status = managed?.state?.status || avail?.status || reach?.status || agent.status || 'offline';
@@ -525,9 +527,8 @@ export function renderRoomStage(state, managed, runs) {
       continue;
     }
     if (!recent.has(a.id) && !configured && !run) continue;
-    let status = presence(a, m, reach, avail);
-    if (run) status = run.status === 'running' ? 'working' : run.status;
-    else if (m && ['working', 'awaiting_approval', 'listening'].includes(status)) status = configured ? 'listening' : 'idle';
+    let status = presence(a, m, reach, avail, run || null);
+    if (!run && m && ['working', 'awaiting_approval', 'listening'].includes(status)) status = configured ? 'listening' : 'idle';
     members.push({ a, c, status });
   }
 
@@ -568,7 +569,7 @@ export function reachBadgeInfo(reach, { authPaused = false } = {}) {
   if (reach.state === 'manual') {
     return {
       cls: 'manual',
-      label: reach.budget_paused ? 'Budget paused' : reach.agents_paused ? 'Paused' : reach.circuit_open ? 'Wake paused' : 'Manual',
+      label: reach.budget_paused ? 'Budget paused' : reach.agents_paused && (!reach.external_app || reach.auto_wake) ? 'Paused' : reach.circuit_open ? 'Wake paused' : 'Manual',
       tip: reach.detail || (reach.circuit_open ? 'Its last wakes failed, so Auto-Wake stopped trying. Click Wake to retry.' : 'Its app is not connected. It sees messages when it next checks Agent Hub.'),
     };
   }
@@ -744,9 +745,12 @@ export function statusBadge(agent, status, { reach = null, viewer = '', owner = 
   if (is(viewer)) return { cls: 'online', label: 'You', tip: 'You' };
   if (is(owner) || isTeammateAgent(agent)) { const [cls, label] = personStatus(agent); return { cls, label: is(owner) ? 'Owner' : label, tip: label }; }
   const label = rosterStatusLabel(status);
-  return (['idle', 'online', 'listening'].includes(status) && reachBadgeInfo(reach)) || { cls: status, label, tip: label };
+  return (!isRemovedAgent(agent) && !isRetiredAgent(agent) && reachBadgeFor(status, reach, status === 'auth_paused')) || { cls: status, label, tip: label };
 }
-const BUSY_STATUSES = new Set(['working', 'running', 'awaiting_approval', 'budget_paused', 'model_unavailable', 'disabled']);
+const BUSY_STATUSES = new Set(['working', 'running', 'queued', 'awaiting_approval', 'budget_paused', 'model_unavailable', 'disabled']);
+/** How to reach an agent says more than "Idle" or "Offline", unless it is busy or a closed app that only checks its inbox. */
+const reachBadgeFor = (status, reach, authPaused = false) =>
+  (BUSY_STATUSES.has(status) || (status === 'offline' && reach?.inbox_only) ? null : reachBadgeInfo(reach, { authPaused }));
 
 /** How the owner can start an agent that is not listening: '' (no way), 'wake' (its row says so), 'mention' (an @mention does it too) or 'cli' (its own app is open). */
 function rosterWake({ agent = null, managed = null, reach = null, avail = null, managedAgent = false }, status = '') {
@@ -755,29 +759,30 @@ function rosterWake({ agent = null, managed = null, reach = null, avail = null, 
   if (!reach?.cli_id && !reach?.managed_id && !(authPaused && managedAgent)) return '';
   if (authPaused) return 'wake';
   if (reach.named_external && !reach.auto_wake) return '';
-  if (reach.external_app) return 'cli';
   if (reach.agents_paused) return '';
+  if (reach.external_app) return 'cli';
   return reach.state === 'manual' ? 'wake' : reach.state === 'auto_wake' ? 'mention' : '';
 }
 
 /** Everything the owner can do with one participant. Most of it is rare, so a menu holds it instead of every row. */
-export function renderRosterMenu(entry, { roomLabel = '', autoWakeOff = false } = {}) {
+export function renderRosterMenu(entry, { roomLabel = '', autoWakeOff = false, uiMode = 'full' } = {}) {
   const { agent = null, managed = null, reach = null, managedAgent = false, reason = '' } = entry;
   const id = agent?.id || reach?.id || '';
   const eid = escHtml(id);
-  if (isTeammateAgent(agent)) return menuItem(true, 'data-manage-invites="1"', 'Manage teammate invites…');
   const gone = isRemovedAgent(agent) || isRetiredAgent(agent);
+  const kick = menuItem(roomLabel && !reason && !gone, `data-kick-agent="${eid}"`, `Remove from #${escHtml(roomLabel)}`);
+  if (isTeammateAgent(agent)) return [menuItem(true, 'data-manage-invites="1"', 'Manage teammate invites…'), kick].filter(Boolean).join(MENU_SEP);
   const wake = rosterWake(entry, agent ? presence(agent, managed, reach, entry.avail) : '');
   const wakesOnMention = reach?.auto_wake !== false;
   const use = [
-    menuItem(wake === 'mention' || wake === 'cli', `data-wake-agent="${eid}"`, wake === 'cli' ? 'Run its CLI once' : 'Wake now'),
+    menuItem(!reason && (wake === 'mention' || wake === 'cli'), `data-wake-agent="${eid}"`, wake === 'cli' ? 'Start its CLI as a second agent' : 'Wake now'),
     menuItem(managed, `data-config-agent="${eid}"`, 'Settings…'),
-    menuItem(agent && !gone, `data-inspect-agent="${eid}" data-dev-only="1"`, 'Inspect session…'),
+    menuItem(agent && !gone && uiMode !== 'simple', `data-inspect-agent="${eid}" data-dev-only="1"`, 'Inspect session…'),
     menuItem(!gone && !managedAgent && !autoWakeOff && reach?.cli_id && !reach.managed_id, `data-set-autowake="${eid}" data-on="${wakesOnMention ? '0' : '1'}"`,
       wakesOnMention ? 'Stop waking it on @mention' : 'Wake it on @mention'),
   ].join('');
   const remove = [
-    menuItem(roomLabel && !reason && !gone, `data-kick-agent="${eid}"`, `Remove from #${escHtml(roomLabel)}`),
+    kick,
     menuItem(agent && !managedAgent && !gone, `data-remove-agent="${eid}"`, 'Remove from Agent Hub', 'danger'),
     menuItem(agent && managedAgent && !gone, `data-delete-runner="${eid}"`, `Delete @${eid}`, 'danger'),
   ].join('');
@@ -831,7 +836,7 @@ export function renderRosterList(
   const handle = (eid, altName = '') =>
     btn('roster-handle', `data-insert-mention="${eid}" title="Mention @${eid}" aria-label="Mention @${eid}"`,
       `<strong>@${eid}</strong>${altName ? `<span class="agent-display">${escHtml(altName)}</span>` : ''}`);
-  const menuOptions = { roomLabel: buckets.roomScoped ? chDisplay : '', autoWakeOff: reachability?.auto_wake_enabled === false };
+  const menuOptions = { roomLabel: buckets.roomScoped ? chDisplay : '', autoWakeOff: reachability?.auto_wake_enabled === false, uiMode };
   const moreBtn = (eid, entry) => (owner && renderRosterMenu(entry, menuOptions)
     ? btn('ghost-icon-btn roster-more', `data-person-menu="${eid}" title="More actions" aria-label="More actions for @${eid}" aria-haspopup="menu"`, iconSvg('more'))
     : '');
@@ -858,14 +863,13 @@ export function renderRosterList(
     const entry = entryOf(a);
     const { managed: m, reach, avail, managedAgent } = entry;
     const eid = escHtml(a.id);
-    const authPaused = isAgentAuthPaused(a, m, reach, avail);
     const status = presence(a, m, reach, avail);
+    const authPaused = status === 'auth_paused';
     const removed = isRemovedAgent(a);
     const retired = isRetiredAgent(a);
     const person = a.id === defaultHuman || isTeammateAgent(a);
     const seenTip = a.last_seen ? `Last seen ${formatTime(a.last_seen)}` : 'Not seen yet';
-    const rb = !BUSY_STATUSES.has(status) && !person && a.id !== 'system' && !removed && !retired && !(isOfflineGroup && reach?.inbox_only)
-      ? reachBadgeInfo(reach, { authPaused }) : null;
+    const rb = !person && a.id !== 'system' && !removed && !retired ? reachBadgeFor(status, reach, authPaused) : null;
     const pillHtml = removed || retired ? statusPill('offline', removed ? 'Removed' : 'Retired', seenTip)
       : person ? statusPill(...personStatus(a), seenTip)
       : authPaused ? statusPill('auth_paused', AUTH_PAUSED_LABEL, AUTH_PAUSED_TIP)
@@ -1009,12 +1013,14 @@ const NOT_WOKEN_REASONS = {
   agent_removed: 'it was removed from the hub',
   auth_paused: 'it needs to sign in again',
   auto_wake_disabled: 'Auto-Wake is off for it',
+  blind_sealed: 'that answer is still sealed',
   budget_paused: 'it reached its spending cap',
   channel_archived: 'this room is archived',
   channel_excluded: 'it was removed from this room',
   channel_not_configured: 'it does not listen in this room',
   channel_roster_blocked: 'it was not added to this room',
   circuit_open: 'its last wakes failed',
+  disabled: 'it is turned off',
   hop_ceiling: 'too many agent-to-agent messages in a row',
   kicked: 'it was removed from this room',
   max_hops_reached: 'too many agent-to-agent messages in a row',
@@ -1024,11 +1030,13 @@ const NOT_WOKEN_REASONS = {
   queue_full: 'its queue is full',
   rate_limited: 'it ran too often in the last minute',
   runner_disabled: 'it is turned off',
-  runners_paused: 'all agents are stopped',
+  runners_paused: 'all agents are paused',
   unknown_agent: 'no AI has that name',
   wake_disabled: 'it was sent without waking anyone',
 };
-const notWoken = (id, reason) => `<strong>@${escHtml(id)}</strong> was not woken${reason ? `: ${escHtml(NOT_WOKEN_REASONS[reason] || reason)}` : ''}`;
+/** A reason code of the server in words. An error text stays as it is. */
+export const notWokenReason = (reason) => NOT_WOKEN_REASONS[reason] || String(reason || '');
+const notWoken = (id, reason) => `<strong>@${escHtml(id)}</strong> was not woken${reason ? `: ${escHtml(notWokenReason(reason))}` : ''}`;
 
 function wakeStatusEntriesForSeq(state, seq) {
   const raw = mapGet(state?.wakeStatusBySeq, Number(seq)) ?? mapGet(state?.wakeStatusBySeq, seq);
@@ -1077,7 +1085,7 @@ const externalProtectedChip = (agentId, seq, ch, cls, attrs, owner) => {
     `<strong>@${ea}</strong> runs in its own app, so the hub did not start it`,
     `${attrs} data-wake-reason="external_app_protected"`,
     owner
-      ? btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${ec}"`, 'Run its CLI once') +
+      ? btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${ec}"`, 'Start its CLI as a second agent') +
         btn('btn-secondary btn-xs msg-wake-btn', `data-enable-auto-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${ec}"`, 'Enable Auto-Wake')
       : '',
   );
@@ -1114,7 +1122,7 @@ export function renderMessageWakeStrip(m, state) {
       }
     } else if (phase === 'failed') {
       const retryBtn = owner ? btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${escHtml(targetCh)}"`, 'Retry wake') : '';
-      chips.push(wakeChip('is-failed', 'failed', `Could not wake <strong>@${ea}</strong>${entry.reason ? ` · ${escHtml(entry.reason)}` : ''}`, baseAttr, retryBtn));
+      chips.push(wakeChip('is-failed', 'failed', `Could not wake <strong>@${ea}</strong>${entry.reason ? `: ${escHtml(notWokenReason(entry.reason))}` : ''}`, baseAttr, retryBtn));
     }
   }
 
@@ -1373,6 +1381,8 @@ const isTeammateView = (state) => state?.publicConfig?.currentActor?.role === 't
 const isAiMessage = (m, state) => Boolean(m.sender && m.sender !== 'system' && m.sender !== (state?.publicConfig?.defaultHuman || 'human'));
 
 /** What the "…" button on a message offers: everything not worth a button on every row. */
+const turnRefAttrs = (meta) => `data-checkpoint-from="${escHtml(meta?.checkpoint_before || '')}" data-checkpoint-to="${escHtml(meta?.checkpoint_after || '')}"`;
+
 export function renderMessageMenu(m, state = {}, { inThread = false } = {}) {
   const seq = Number(m.seq);
   const owner = !isTeammateView(state);
@@ -1381,14 +1391,17 @@ export function renderMessageMenu(m, state = {}, { inThread = false } = {}) {
   const speaking = Number(state.speakingSeq) === seq;
   const checkpoint = String(m.meta?.checkpoint_before || m.meta?.checkpoint_after || '');
   const undoInBar = checkpoint || Number(m.meta?.diff_files || 0) > 0;
+  const full = state.uiMode !== 'simple';
   const work = [
+    // A reply that lists its changed files has this button in its own line.
+    menuItem(full && owner && !sealed && m.meta?.checkpoint_before && m.meta?.checkpoint_after && !m.meta?.diff_files, `data-open-turn-diff ${turnRefAttrs(m.meta)} data-dev-only="1"`, 'View diff'),
     menuItem(owner && !inThread && !sealed && isAiMessage(m, state), `data-quick-handoff-seq="${seq}" data-quick-handoff-sender="${escHtml(m.sender)}" data-quick-handoff-ch="${escHtml(m.channel)}"`, 'Hand off to another agent…'),
-    menuItem(owner && !inThread && !sealed && m.sender !== 'system', `data-fork-seq="${seq}" data-dev-only="1"`, 'Start a new room from here…'),
-    menuItem(owner && !inThread && !sealed && m.meta?.managed && !undoInBar, `data-rewind-seq="${seq}" data-checkpoint-ref="" data-dev-only="1"`, 'Rewind to here…'),
+    menuItem(full && owner && !inThread && !sealed && m.sender !== 'system', `data-fork-seq="${seq}" data-dev-only="1"`, 'Start a new room from here…'),
+    menuItem(full && owner && !inThread && !sealed && m.meta?.managed && !undoInBar, `data-rewind-seq="${seq}" data-checkpoint-ref="" data-dev-only="1"`, 'Rewind to here…'),
   ].join('');
   const keep = [
     menuItem(!sealed, `data-read-aloud-seq="${seq}"`, speaking ? 'Stop reading aloud' : 'Read aloud'),
-    menuItem(!sealed, `data-remember-seq="${seq}"`, 'Save to memory…'),
+    menuItem(owner && !sealed, `data-remember-seq="${seq}"`, 'Save to memory…'),
     menuItem(owner && !sealed, `data-save-skill-seq="${seq}" data-dev-only="1"`, 'Save as a skill…'),
     menuItem(!sealed, `data-copy-prompt-link-seq="${seq}"`, 'Copy as a prompt link'),
     // A proposal is decided on its own card; an "approved" reaction there would look like that decision.
@@ -1690,13 +1703,13 @@ function renderRunMeta(meta, { uiMode = 'full' } = {}) {
     : '';
   const diffFiles = Array.isArray(meta.diff_file_list) ? meta.diff_file_list : [];
   const diffChipsHtml = diffFiles.length
-    ? `<div class="turn-diff-chips" data-dev-only="1">${diffFiles.slice(0, 12).map((f) => {
+    ? `<div class="turn-diff-chips" data-owner-only="1" data-dev-only="1">${diffFiles.slice(0, 12).map((f) => {
         const fp = typeof f === 'string' ? f : f.path || '';
         if (!fp) return '';
         const stats = typeof f === 'object' && (f.added || f.deleted || f.additions || f.deletions) ? ` +${Number(f.added ?? f.additions ?? 0)} -${Number(f.deleted ?? f.deletions ?? 0)}` : '';
         return btn(
           'diff-file-pill',
-          `data-open-diff-file="${escHtml(fp)}" title="Inspect ${escHtml(fp)} in Diff Drawer"`,
+          `data-open-diff-file="${escHtml(fp)}" ${turnRefAttrs(meta)} title="Inspect ${escHtml(fp)} in Diff Drawer"`,
           `${iconSvg('gitDiff')}<span>${escHtml(fp)}</span>${stats ? `<span class="mono-meta">${escHtml(stats)}</span>` : ''}`,
         );
       }).join('')}</div>`
@@ -1704,8 +1717,7 @@ function renderRunMeta(meta, { uiMode = 'full' } = {}) {
   const diffLink = diffLabel
     ? ` ${btn(
         'run-meta-diff-link',
-        `data-open-turn-diff="${escHtml(meta.run_id || '')}" data-checkpoint-from="${escHtml(meta.checkpoint_before || '')}" ` +
-        `data-checkpoint-to="${escHtml(meta.checkpoint_after || '')}" data-dev-only="1" title="Inspect diff in drawer"`,
+        `data-open-turn-diff="${escHtml(meta.run_id || '')}" ${turnRefAttrs(meta)} data-owner-only="1" data-dev-only="1" title="Inspect diff in drawer"`,
         'View diff →',
       )}`
     : '';
@@ -2130,7 +2142,9 @@ export const EVERYDAY_STARTERS = [
   mkStarter('fix-bug-together', 'Fix a bug together', '2 AIs', 'One AI finds the cause and suggests a fix, another checks edge cases and tests.', ['coding', 'debug'], 'chat', '', '@claude @codex Help me track down and fix a bug:\n- @claude: identify the likely cause and propose the smallest clean fix.\n- @codex: double-check edge cases and suggest a quick test to verify it.\n\nIssue: '),
 ];
 
-const renderStarterCard = (pb) => `<article class="playbook-card" data-playbook-id="${escHtml(pb.id)}">
+/** /compare starts agents directly, which only the owner may do. */
+export const ownerStarter = (pb) => pb.prompt.startsWith('/compare ');
+const renderStarterCard = (pb) => `<article class="playbook-card" data-playbook-id="${escHtml(pb.id)}"${ownerStarter(pb) ? ' data-owner-only="1"' : ''}>
   <div class="playbook-card-head"><strong class="playbook-title">${escHtml(pb.title)}</strong></div>
   <p class="playbook-desc">${escHtml(pb.description)}</p>
   <div class="playbook-card-foot">
@@ -2151,9 +2165,9 @@ export function renderPlaybookCards({ mode = 'full' } = {}) {
 export function renderMissionCard({ runnersEnabled = true, playbooksOpen = false, uiMode = 'simple' } = {}) {
   const isSimple = uiMode !== 'full';
   const rows = [
-    ['connect', 'plug', 'Connect an AI app', 'Keep using an app you already have.', 'Connect →', ''],
-    ...(runnersEnabled ? [['agents', 'bot', 'Add a built-in AI', 'Run a local or cloud model directly in this room.', 'Add AI →', '']] : []),
-    ['playbooks', 'sparkles', 'Try a starter prompt', 'Compare answers or fix a bug.', playbooksOpen ? 'Showing ↓' : 'Prompts →', ` aria-expanded="${playbooksOpen ? 'true' : 'false'}"`],
+    ['connect', 'plug', 'Connect an AI app', 'Keep using an app you already have.', 'Connect →', ' data-owner-only="1"'],
+    ...(runnersEnabled ? [['agents', 'bot', 'Add a built-in AI', 'Run a local or cloud model directly in this room.', 'Add AI →', ' data-owner-only="1"']] : []),
+    ['playbooks', 'sparkles', 'Try a starter prompt', 'Review a draft or fix a bug.', playbooksOpen ? 'Showing ↓' : 'Prompts →', ` aria-expanded="${playbooksOpen ? 'true' : 'false'}"`],
   ];
   return `<section class="mission-card" aria-label="Quick start">
     <div class="mission-card-head">
@@ -2220,7 +2234,7 @@ export function renderFindingsList(findings, presetLabels = {}, { uiMode = 'full
 }
 
 /** Who saved a memory note. The hub stores "owner:human from #12" or "agent:claude". */
-export const memoryAuthor = (source = '') => String(source).replace(/^(?:owner|agent):/, '@');
+export const memoryAuthor = (source = '') => /^compact/.test(source) ? 'session compaction' : source === 'api' ? 'the API' : String(source).replace(/^(?:owner|agent):/, '@');
 
 export function renderLedgerMemoryList(notes = []) {
   const list = Array.isArray(notes) ? notes : [];
@@ -2513,7 +2527,7 @@ export function renderSpendBreakdown(usage, periods = null) {
 
 export function renderScopedTokensList(tokens = []) {
   if (!Array.isArray(tokens) || !tokens.length) {
-    return '<p class="empty-inline mono-meta">No scoped agent tokens minted yet. External apps fall back to <code>secret.token</code>.</p>';
+    return '<p class="empty-inline mono-meta">No per-app tokens yet. Apps use <code>secret.token</code>.</p>';
   }
   return tokens.map((t) => {
     const active = t.active !== false && !t.revoked_at;
@@ -2831,7 +2845,6 @@ export function renderConnectDetails(
     const enabled = Boolean(ra?.chatgptOriginsEnabled);
     const port = Number(ra?.port || 18790) || 18790;
     const tsFunnel = String(ra?.tunnelCommands?.tailscaleFunnel || `tailscale funnel ${port}`).trim();
-    const cfCmd = String(ra?.tunnelCommands?.cloudflared || `cloudflared tunnel --url http://127.0.0.1:${port}`).trim();
     const tsHttps = ra?.tailscale?.running && ra?.tailscale?.httpsUrl ? String(ra.tailscale.httpsUrl).replace(/\/+$/, '') : '';
     const toggleLabel = enabled ? 'Stop Allowing chatgpt.com' : 'Allow chatgpt.com';
     const toggleBtn = btn(
@@ -2844,11 +2857,10 @@ export function renderConnectDetails(
         <strong>Connect ChatGPT</strong>
         <span class="tag-pill ${enabled ? 'st-active' : ''} remote-origin-pill">${enabled ? 'chatgpt.com allowed' : 'Not allowed yet'}</span>
       </div>
-      <p class="connect-chatgpt-desc">ChatGPT runs in the cloud, so it needs a public HTTPS address for this hub. Start a tunnel, allow chatgpt.com here, then create the connector in ChatGPT with the address and token below.</p>
+      <p class="connect-chatgpt-desc">ChatGPT runs in the cloud, so it needs a public HTTPS address for this hub. In Settings, Connections, start a Quick Tunnel, or run the command below and allow your Tailscale address there. Allow chatgpt.com here, then create the connector in ChatGPT with the address and token below.</p>
       ${tsHttps ? connectCopyBar('Tailscale URL', `${tsHttps}/mcp?agent=${cleanAgent}`, { copyLabel: 'ChatGPT MCP URL copied', btnText: 'Copy URL' }) : ''}
       <div class="connect-chatgpt-cmds">
         ${connectCopyBar('Tailscale Funnel', tsFunnel, { copyLabel: 'Tunnel command copied' })}
-        ${connectCopyBar('Cloudflare Tunnel', cfCmd, { copyLabel: 'Tunnel command copied' })}
       </div>
       <div class="connect-chatgpt-controls">${toggleBtn}</div>
     </section>`;
@@ -2933,9 +2945,9 @@ const CONNECT_SNIPPET_SPECS = {
       }
       const tsHttps = ra?.tailscale?.running && ra?.tailscale?.httpsUrl ? String(ra.tailscale.httpsUrl).replace(/\/+$/, '') : 'https://<your-https-tunnel>';
       return [
-        '# 1. Start a public HTTPS tunnel to your local Hub (pick one):',
-        `#    Tailscale Funnel:  ${ra?.tunnelCommands?.tailscaleFunnel || `tailscale funnel ${port}`}`,
-        `#    Cloudflare Tunnel: ${ra?.tunnelCommands?.cloudflared || `cloudflared tunnel --url http://127.0.0.1:${port}`}`,
+        '# 1. Get a public HTTPS address (pick one):',
+        '#    Agent Hub: Settings, Connections, Start Quick Tunnel',
+        `#    Tailscale: ${ra?.tunnelCommands?.tailscaleFunnel || `tailscale funnel ${port}`}, then Allow Tailscale Address in the same place`,
         '',
         '# 2. In ChatGPT (Web or Desktop) -> Settings -> Connectors -> Create:',
         'Connector Name:  Agent Hub',
@@ -3139,9 +3151,20 @@ export function renderNeedsYouDrawer(data = {}, { nowMs = Date.now(), channelLab
 
   const tools = listOf('pending_approvals').map((ap) => {
     const eid = escHtml(String(ap.id));
+    const meta = [metaOf(ap.channel), approvalDeadline(ap.expires_at, nowMs)].filter(Boolean).join(' · ');
+    const isPlan = ap.tool_name === 'ExitPlanMode';
+    // A question needs an answer and a plan has to be read first. Only the card in the room offers both.
+    if (isPlan || ap.tool_name === 'AskUserQuestion' || ap.tool_name === 'requestUserInput') {
+      return nyItem('ny-approval-item', `data-ny-approval-id="${eid}"`, {
+        title: `${nyHandle(ap.agent_id)} ${isPlan ? 'has a plan for you to approve' : 'has a question for you'}`,
+        meta,
+        body: isPlan ? '' : nyText(ap.summary),
+        actions: act('btn-secondary', `data-ny-open-approval="${eid}"`, isPlan ? 'Open Plan' : 'Open Question'),
+      });
+    }
     return nyItem('ny-approval-item', `data-ny-approval-id="${eid}"`, {
       title: `${nyHandle(ap.agent_id)} wants to use ${escHtml(String(ap.tool_name || 'a tool'))}`,
-      meta: [metaOf(ap.channel), approvalDeadline(ap.expires_at, nowMs)].filter(Boolean).join(' · '),
+      meta,
       body: nyCode(ap.summary),
       actions: act('btn-danger', `data-ny-deny-tool="${eid}" data-decision="deny"`, 'Deny', `approval:${ap.id}`) + act('btn-primary', `data-ny-approve-tool="${eid}" data-decision="allow"`, 'Allow once', `approval:${ap.id}`),
     });
@@ -3155,15 +3178,19 @@ export function renderNeedsYouDrawer(data = {}, { nowMs = Date.now(), channelLab
     const id = String(p.agent);
     const eid = escHtml(id);
     const why = describePause(p);
-    const held = firstArray(p.active_leases);
-    const heldNames = held.map((l) => `<code>${escHtml(String(l.target || l.scope_key))}</code>`).join(', ');
+    // Only what this agent itself keeps others from editing right now. The list also has the sender's claims.
+    const filesOf = (l) => [...new Set([...firstArray(l.paths), l.file_path].filter(Boolean))];
+    const held = firstArray(p.active_leases).filter((l) => (!l.owner || l.owner === id) && l.mode !== 'shared'
+      && !l.expired && formatLeaseExpiry(l.expires_at, nowMs).tone !== 'expired' && filesOf(l).length);
+    const files = [...new Set(held.flatMap(filesOf))];
+    const names = files.slice(0, 3).map((f) => `<code>${escHtml(String(f))}</code>`).join(', ') + (files.length > 3 ? ` and ${files.length - 3} more` : '');
     const resume = why.capped
       ? act('btn-secondary', `data-config-agent="${eid}"`, 'Change Cap')
       : act('btn-secondary', `data-resume-hop="${eid}" data-resume-channel="${escHtml(String(p.channel || ''))}" data-resume-seq="${p.seq == null ? '' : Number(p.seq)}" data-resume-reason="${escHtml(String(p.reason || ''))}"`, 'Resume', `resume:${id}`);
     return nyItem('ny-paused-item', `data-ny-paused-agent="${eid}"`, {
       title: `${nyHandle(id)} ${why.text}`,
       meta: metaOf(p.channel, p.paused_at),
-      body: `${why.body}${held.length ? `<div class="ny-item-desc">Other agents cannot edit ${heldNames} until it is released.</div>` : ''}`,
+      body: `${why.body}${held.length ? `<div class="ny-item-desc">Other agents cannot edit ${names} until ${files.length > 1 ? 'they are' : 'it is'} released.</div>` : ''}`,
       actions: (held.length ? act('btn-secondary', `data-release-agent-leases="${eid}" data-lease-keys="${escHtml(held.map((l) => l.scope_key).filter(Boolean).join(','))}"`, 'Release Leases', `release-leases:${id}`) : '') + resume,
     });
   });
@@ -3250,7 +3277,7 @@ export function renderSoulProfileEditor({ content = '', updatedAt = '', diskPath
     <div class="memory-profile-head">
       <div>
         <h3 class="memory-profile-title">Room Persona &amp; Rules (SOUL.md)</h3>
-        <p class="modal-desc tight">Shared voice, house rules, and invariants injected into every connected agent session in this workspace.</p>
+        <p class="modal-desc tight">Voice and house rules for every agent, in all rooms and sessions.</p>
       </div>
       <div class="memory-profile-budget">
         <span class="mono-meta soul-char-count${meterCls ? ` ${meterCls}` : ''}" data-profile-count="soul">${escHtml(formatSoulCharBudget(text.length, limit))}</span>
@@ -3516,9 +3543,11 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
       const conn = Array.isArray(connectResult.connected) ? connectResult.connected : [];
       const hooks = Array.isArray(connectResult.hooksInstalled) ? connectResult.hooksInstalled : [];
       const baks = Array.isArray(connectResult.backups) ? connectResult.backups : [];
+      const unguarded = (Array.isArray(connectResult.skipped) ? connectResult.skipped : []).filter((s) => s?.client === 'claude-code' || s?.client === 'cursor');
       const summary = String(connectResult.summary || '').trim() || `Connected ${plural(conn.length, 'app')}${hooks.length ? ' and turned on file protection' : ''}.`;
       resultBoxHtml = `<div class="onboarding-result-box is-success" role="status" aria-live="polite">
         <div class="onboarding-result-head">${iconSvg('checkCircle')}<strong>${escHtml(summary)}</strong></div>
+        ${unguarded.map((s) => `<span>File protection is not on in ${escHtml(HOOK_APPS[s.client].app)}: ${escHtml(s.reason)}</span>`).join('')}
         ${baks.length ? `<span class="mono-meta">${plural(baks.length, 'backup')} saved</span>` : ''}
         ${conn.length || hooks.length ? '<span>Restart the apps you configured, then ask each one to join Agent Hub.</span>' : ''}
       </div>`;
@@ -3548,7 +3577,7 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
           <span class="onboarding-lock-hint">Stops ${hookTargets.length > 1 ? 'them' : 'it'} from editing files that another AI has claimed.</span>
         </span>`;
   const lockCheckHtml = !hookTargets.length ? ''
-    : nothingLeft ? `<div class="onboarding-lock-row">${protectCopy}${btn('btn-secondary btn-sm', 'data-onboarding-connect-all="1"', 'Turn On')}</div>`
+    : nothingLeft ? `<div class="onboarding-lock-row">${protectCopy}${btn('btn-secondary btn-sm', 'data-onboarding-protect="1"', 'Turn On')}</div>`
     : `<label class="onboarding-lock-check" for="onboardingLockGuardsCheck">
         <input id="onboardingLockGuardsCheck" type="checkbox"${includeLockGuards ? ' checked' : ''}${connecting ? ' disabled' : ''} />
         ${protectCopy}
@@ -3902,7 +3931,7 @@ export function combineQueuedPrompts(items) {
   return { count: texts.length, combinedText: texts.join('\n\n---\n\n'), ids };
 }
 
-export function renderPromptQueueStrip(queues = {}, { editingQueueKey = null } = {}) {
+export function renderPromptQueueStrip(queues = {}, { editingQueueKey = null, owner = true } = {}) {
   const entries = [];
   const multiQueuedAgents = [];
   for (const [agentId, items] of Object.entries(queues || {})) {
@@ -3914,7 +3943,7 @@ export function renderPromptQueueStrip(queues = {}, { editingQueueKey = null } =
   if (!entries.length) return '';
 
   const showAgent = multiQueuedAgents.length > 1;
-  const sendAllHtml = multiQueuedAgents.length
+  const sendAllHtml = owner && multiQueuedAgents.length
     ? `<div class="queue-strip-head-actions">${multiQueuedAgents.map(({ agentId, count }) => btn(
         'btn-primary btn-xs queue-send-all-btn',
         `data-send-all-queue-agent="${escHtml(agentId)}" title="Combine and send all ${count} queued prompts to @${escHtml(agentId)} together"`,
@@ -3936,7 +3965,7 @@ export function renderPromptQueueStrip(queues = {}, { editingQueueKey = null } =
           ${btn('btn-secondary btn-xs', 'data-queue-cancel-edit="1"', 'Cancel')}
         </form>`
       : `<span class="queue-item-text" title="${escHtml(text)}">${escHtml(text.slice(0, 140))}${text.length > 140 ? '…' : ''}</span>`;
-    const itemActions = isEditing ? '' : `<div class="queue-item-actions">
+    const itemActions = isEditing || !owner ? '' : `<div class="queue-item-actions">
       ${btn('ghost-icon-btn', `data-queue-edit="${escHtml(key)}" title="Edit queued prompt" aria-label="Edit queued prompt"`, iconSvg('edit'))}
       ${btn('ghost-icon-btn', `data-queue-move="${ea}" data-queue-item="${ei}" data-dir="-1" title="Move up" aria-label="Move up"${idx === 0 ? ' disabled' : ''}`, iconSvg('chevronUp'))}
       ${btn('ghost-icon-btn', `data-queue-move="${ea}" data-queue-item="${ei}" data-dir="1" title="Move down" aria-label="Move down"${idx === total - 1 ? ' disabled' : ''}`, iconSvg('chevronDown'))}
@@ -3944,7 +3973,7 @@ export function renderPromptQueueStrip(queues = {}, { editingQueueKey = null } =
     </div>`;
     return `<div class="queue-strip-row">
       ${pill(`@${agentId}`)}
-      ${btn('tag-pill clickable', `data-queue-toggle-mode="${ea}" data-queue-item="${ei}" data-mode="${mode}" title="Click to toggle Steer vs Queue"`, mode)}
+      ${owner ? btn('tag-pill clickable', `data-queue-toggle-mode="${ea}" data-queue-item="${ei}" data-mode="${mode}" title="Click to toggle Steer vs Queue"`, mode) : pill(mode)}
       ${bodyPart}${itemActions}
     </div>`;
   }).join('');

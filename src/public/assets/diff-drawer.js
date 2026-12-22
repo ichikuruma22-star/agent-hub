@@ -260,10 +260,14 @@ export function renderGitHubIssuesAndPrs({
   </div>`;
 }
 
+/** The files a tab lists. Branch and Checkpoint list what is in the diff itself. */
+export const filesInScope = (scope, statusFiles, diffFiles = []) =>
+  scope === 'unstaged' ? statusFiles.filter((f) => f.unstaged || f.untracked) : scope === 'staged' ? statusFiles.filter((f) => f.staged) : scope === 'all' ? statusFiles : diffFiles;
+
 /** Render the complete Slide-Out Git Diff, Inline Review & Commit/Push/PR/CI Drawer body. */
 export function renderDiffDrawer({
   status = null, diffData = null, branches = null, checkpoints = [], prStatus = null, repos = [], selectedRepo = '',
-  projectConfig = null, scope = 'unstaged', viewMode = 'unified', selectedFile = '', fileFilter = '', selectedCheckpoint = '',
+  projectConfig = null, scope = 'unstaged', viewMode = 'unified', selectedFile = '', fileFilter = '', selectedCheckpoint = '', turnEnd = '',
   commitMessage = '', prFormOpen = false, prDraft = {}, loading = false, busyAction = '', error = '', diffChips = [],
   githubIssues = null, githubPrs = null, githubLoading = false, githubError = '', githubAgents = [], githubSelectedAgent = '', githubCompareAgent = '',
 } = {}) {
@@ -280,7 +284,7 @@ export function renderDiffDrawer({
   const syncMeta = [Number(status?.ahead || 0) ? `↑${Number(status.ahead)}` : '', Number(status?.behind || 0) ? `↓${Number(status.behind)}` : ''].filter(Boolean).join(' ');
   const statusFiles = Array.isArray(status?.files) ? status.files : [];
   const diffFiles = Array.isArray(diffData?.files) ? diffData.files : [];
-  const mergedFiles = scope === 'unstaged' ? statusFiles.filter((f) => f.unstaged || f.untracked) : scope === 'staged' ? statusFiles.filter((f) => f.staged) : scope === 'all' ? statusFiles : diffFiles;
+  const mergedFiles = filesInScope(scope, statusFiles, diffFiles);
   const q = String(fileFilter || '').trim().toLowerCase();
   const visibleFiles = q ? mergedFiles.filter((f) => String(f.path || '').toLowerCase().includes(q)) : mergedFiles;
   const activeFilePath = selectedFile && visibleFiles.some((f) => f.path === selectedFile) ? selectedFile : visibleFiles[0]?.path || '';
@@ -294,18 +298,21 @@ export function renderDiffDrawer({
     : `<span class="diff-branch-chip">${iconSvg('gitBranch')}<code>${escHtml(branchName)}</code></span>`;
 
   const scopeTabsHtml = DIFF_SCOPES.map((s) => btn(`diff-scope-tab${scope === s.id ? ' active' : ''}`, escHtml(s.label), `data-diff-scope="${escHtml(s.id)}" aria-pressed="${scope === s.id ? 'true' : 'false'}"`)).join('');
+  const checkpointLabel = (cp, label) => [label, cp?.createdAt ? new Date(cp.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''].filter(Boolean).join(' · ');
+  const turnCheckpoint = checkpoints.find((cp) => cp.ref === turnEnd);
+  const turnOption = turnEnd ? `<option value="" selected>${escHtml(checkpointLabel(turnCheckpoint, turnCheckpoint?.label?.replace(/^After /, '') || 'This turn'))}</option>` : '';
   const checkpointPickerHtml = scope === 'checkpoint'
     ? `<div class="diff-checkpoint-row"><label class="sr-only" for="diffCheckpointSelect">Turn checkpoint</label><select id="diffCheckpointSelect" class="field-select compact flex-1" data-diff-checkpoint-select="1">${
-        checkpoints.length
-          ? checkpoints.map((cp) => {
+        turnOption || checkpoints.length
+          ? turnOption + checkpoints.map((cp) => {
               const ref = cp.ref || '';
-              const lbl = [cp.label || cp.runId || ref.split('/').pop(), cp.createdAt ? new Date(cp.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''].filter(Boolean).join(' · ');
-              return `<option value="${escHtml(ref)}"${ref === selectedCheckpoint ? ' selected' : ''}>${escHtml(lbl)}</option>`;
+              return `<option value="${escHtml(ref)}"${ref === selectedCheckpoint && !turnEnd ? ' selected' : ''}>${escHtml(checkpointLabel(cp, cp.label || cp.runId || ref.split('/').pop()))}</option>`;
             }).join('')
           : '<option value="">No checkpoints yet</option>'
       }</select></div>`
     : '';
 
+  const shown = escHtml([scope, turnEnd || selectedCheckpoint].join(' '));
   const filesTreeHtml = visibleFiles.length
     ? visibleFiles.map((f) => {
         const st = statusInfo(f.untracked ? '??' : f.status);
@@ -333,7 +340,7 @@ export function renderDiffDrawer({
   const isSplit = viewMode === 'split';
   const diffCodeHtml = loading && !parsedLines.length ? emptyNote('Loading diff…')
     : activeFileObj?.binary ? emptyNote('This is a binary file, so there is no diff to show.')
-    : `<div class="${isSplit ? 'diff-split-table' : 'kitchen-diff-code diff-drawer-code'}" role="region" aria-label="${isSplit ? 'Split' : 'Unified'} diff view">${renderDiffRows(parsedLines, commentedSet, isSplit)}</div>`;
+    : `<div class="${isSplit ? 'diff-split-table' : 'kitchen-diff-code diff-drawer-code'}" data-shown="${shown} ${escHtml(activeFilePath)}" role="region" aria-label="${isSplit ? 'Split' : 'Unified'} diff view">${renderDiffRows(parsedLines, commentedSet, isSplit)}</div>`;
 
   const hasOpenPr = prStatus?.pr && !['CLOSED', 'MERGED'].includes(prStatus.pr.state);
   const canCompose = status?.branch && !hasOpenPr && !prStatus?.ghMissing;
@@ -377,9 +384,9 @@ export function renderDiffDrawer({
         selectedAgent: githubSelectedAgent, compareAgent: githubCompareAgent,
         loading: githubLoading || loading, busyAction, error: githubError,
       })}</div>`
-    : nothingToShow ? `<div class="diff-drawer-body">${emptyNote(loading ? 'Loading changes…' : {
+    : nothingToShow ? `<div class="diff-drawer-body">${error && !loading ? '' : emptyNote(loading ? 'Loading changes…' : {
         staged: 'Nothing is staged.', all: 'No uncommitted changes.', branch: 'No changes on this branch.',
-        checkpoint: checkpoints.length ? 'No changes since this checkpoint.' : 'An agent that works in a worktree saves one before and after each turn.',
+        checkpoint: turnEnd ? 'No files changed in this turn.' : checkpoints.length ? 'No changes since this checkpoint.' : 'An agent that works in a worktree saves one before and after each turn.',
       }[scope] || 'No unstaged changes.')}</div>`
     : `<div class="diff-drawer-body">
         <div class="diff-file-pane">
@@ -388,7 +395,7 @@ export function renderDiffDrawer({
             ${unstagedCount > 0 && scope !== 'branch' && scope !== 'checkpoint' ? btn('btn-secondary btn-xs', 'Stage all', `data-diff-stage-all="1" title="Stage all changes"${busyAction ? ' disabled' : ''}`) : ''}
             ${stagedCount > 0 && scope === 'staged' ? btn('btn-secondary btn-xs', 'Unstage all', `data-diff-unstage-all="1" title="Unstage all changes"${busyAction ? ' disabled' : ''}`) : ''}
           </div>
-          <div class="diff-file-list" role="listbox" aria-label="Changed files">${filesTreeHtml}</div>
+          <div class="diff-file-list" data-shown="${shown}" role="listbox" aria-label="Changed files">${filesTreeHtml}</div>
         </div>
         <div class="diff-viewer-pane">
           <div class="diff-viewer-head">

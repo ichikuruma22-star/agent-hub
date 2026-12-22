@@ -47,7 +47,7 @@ export function renderMemoryProfileEditor({ scope = 'user', content = '', update
   const text = String(content || '');
   const pct = Math.min(100, Math.round((text.length / limit) * 100));
   const meterCls = text.length > limit ? 'is-exceeded' : pct >= 85 ? 'is-warn' : '';
-  const heading = isUser ? 'About Me (USER.md)' : uiMode === 'simple' ? 'Project Memory' : 'Workspace Memory (MEMORY.md)';
+  const heading = isUser ? 'About Me (USER.md)' : uiMode === 'simple' ? 'Project Memory' : 'Project Memory (MEMORY.md)';
   const desc = isUser
     ? 'How you like to work. Each agent reads this when it starts a session, so a change reaches it in its next one.'
     : 'Conventions and notes about this project. Agents read this when they start a session here.';

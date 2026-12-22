@@ -614,7 +614,133 @@ test('Unread counts leave out your own messages, for the owner and for a teammat
     assert.deepEqual(await unread(), { general: 2 }, 'the owner has read their own message, and a deleted one is not news');
     assert.deepEqual(await unread({ cookie: '', headers: { 'X-Invite-Token': raw_token } }), { general: 2 }, 'a teammate counts for their own name');
     assert.deepEqual((await ctx.req('POST', '/api/channels/unread', { read: {} })).json.unread, {}, 'a room this browser never opened is not counted');
+
+    start.design = db.postMessage({ sender: 'human', channel: 'design', body: '@claude @codex which font?', meta: { blind_compare: true } }).seq;
+    post('claude', 'design', 'Inter');
+    assert.deepEqual(await unread(), { general: 2, design: 1 });
+    assert.deepEqual(await unread({ cookie: '', headers: { 'X-Invite-Token': raw_token } }), { general: 2 }, 'a sealed answer is not news to someone who cannot see it');
   } finally {
+    await ctx.cleanup();
+  }
+});
+
+test('A teammate receives nothing from a room that is closed to them, and no approval, on any route or live event', async () => {
+  const ctx = await startTestHub({
+    seed: false,
+    runnersEnabled: true,
+    runnerSessionFactory: (_kind, opts) => {
+      const session = new MockAdapterSession((s) => {
+        const word = opts.config.id === 'vaulter' ? 'zebra' : 'payroll';
+        s.emit('text', { delta: `${word === 'zebra' ? 'zebra' : 'open'} answer` });
+        s.emit('tool_start', { id: 't1', name: 'Bash', input: { command: word === 'zebra' ? 'cat zebra.txt' : 'ls' } });
+        s.emit('permission', { requestId: `req_${word}`, toolName: 'Bash', input: { command: `send ${word}` }, summary: `send ${word}` });
+      });
+      session.respondPermission = () => true;
+      return session;
+    },
+  });
+  let live = null, ownerLive = null;
+  try {
+    const { db } = ctx.hub;
+    const until = async (read) => {
+      for (let i = 0; i < 100; i++) {
+        const found = await read();
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      return assert.fail('timed out');
+    };
+    db.ensureChannel('zebra-room', 'Zebra plans');
+    db.ensureChannel('offshoot', '', 'human', { kind: 'temp', parent_channel: 'zebra-room' });
+    for (const [id, channels] of [['vaulter', ['zebra-room']], ['worker', ['general', 'zebra-room']]]) {
+      assert.equal((await ctx.req('POST', '/api/runner/agents', { id, provider: 'claude', role: id, enabled: true, approvalMode: 'ask', channels })).status, 201);
+    }
+    const { raw_token } = (await ctx.req('POST', '/api/invites', { handle: 'riley', display_name: 'Riley' })).json;
+    const mate = { cookie: '', headers: { 'X-Invite-Token': raw_token } };
+    const joined = await ctx.req('GET', `/join?invite=${encodeURIComponent(raw_token)}`, undefined, { cookie: '', redirect: 'manual' });
+    // Asked for while the room was still open to everybody.
+    db.postMessage({ sender: 'claude', channel: 'zebra-room', body: '@riley confirm the zebra', ack_required: true });
+    db.postMessage({ sender: 'claude', channel: 'zebra-room', kind: 'proposal', subject: 'Buy a zebra', body: 'Buy one zebra' });
+    db.postMessage({ sender: 'claude', channel: 'general', body: '@riley confirm the date', ack_required: true });
+    db.setChannelMember('zebra-room', 'vaulter', 'add');
+    db.setChannelMembersRestricted('zebra-room', true);
+    db.removeAgent('claude', { channel: 'zebra-room' });
+
+    live = sseCollector(ctx.url, { cookie: joined.headers.get('set-cookie').split(';')[0] });
+    ownerLive = sseCollector(ctx.url, { cookie: ctx.ownerCookie });
+    await Promise.all([live.ready, ownerLive.ready]);
+    await ctx.req('POST', '/api/messages', { channel: 'zebra-room', body: '@vaulter count the zebra' });
+    await ctx.req('POST', '/api/messages', { channel: 'general', body: '@worker do the open work' });
+    const pending = await until(async () => {
+      const { approvals } = (await ctx.req('GET', '/api/runner/approvals')).json;
+      return approvals.length === 2 && approvals;
+    });
+    await ctx.req('POST', '/api/messages', { channel: 'zebra-room', body: '@vaulter and the zebra after that' });
+    const zebraRun = pending.find((a) => /zebra/.test(a.summary)).run_id;
+
+    const attention = (await ctx.req('GET', '/api/attention', undefined, mate)).json;
+    assert.deepEqual([attention.count, attention.pending_acks.length, attention.proposals.length], [2, 1, 0], 'one mention that also asks for a confirmation');
+    assert.equal((await ctx.req('POST', '/api/attention/read', { channel: 'general' }, mate)).json.count, 1);
+    assert.deepEqual((await ctx.req('POST', '/api/channels/unread', { read: { 'zebra-room': 0, general: 0 } }, mate)).json.unread, { general: 2 });
+
+    const routes = [
+      '/api/attention', '/api/overview', '/api/channels?include_archived=true', '/api/workspaces', '/api/config/public', '/api/agents',
+      '/api/agents/reachability', '/api/messages', '/api/memory', '/api/claims', '/api/findings', '/api/skills', '/api/usage',
+      '/api/channels/offshoot/members', '/api/runner/agents', '/api/runner/agents/vaulter', '/api/runner/agents/vaulter/queue', '/api/runner/live',
+      '/api/runner/runs', '/api/runner/approvals', '/api/runner/approvals?status=all', '/api/runner/usage', '/api/runner/budget', '/api/runner/jobs',
+      '/.well-known/agents.json',
+    ];
+    for (const route of routes) {
+      const { status, text } = await ctx.req('GET', route, undefined, mate);
+      assert.equal(status, 200, route);
+      assert.doesNotMatch(text, /zebra|payroll/i, route);
+    }
+    // An answer to a message in the closed room does not quote it.
+    const hiddenSeq = db.readMessages({ channel: 'zebra-room', limit: 1 })[0].seq;
+    assert.doesNotMatch((await ctx.req('POST', '/api/messages', { channel: 'general', body: 'noted', reply_to: hiddenSeq }, mate)).text, /zebra/i);
+    assert.doesNotMatch((await ctx.req('GET', `/api/messages?reply_to=${hiddenSeq}`, undefined, mate)).text, /zebra/i);
+    const closed = [
+      ['GET', '/api/channels/zebra-room/members'], ['GET', '/api/channels/%23Zebra-Room/members'], ['GET', '/api/channels/zebra-room/worktree'], ['GET', '/api/agents/reachability?channel=zebra-room'],
+      ['PATCH', '/api/channels/zebra-room', { topic: 'mine' }], ['POST', '/api/channels/zebra-room/merge-back', {}], ['POST', '/api/channels', { name: 'zebra-room' }],
+      ['GET', '/api/messages?channel=zebra-room'], ['GET', '/api/runner/agents/worker/overrides?channel=zebra-room'],
+      ...['events', 'diff', 'output'].map((part) => ['GET', `/api/runner/runs/${zebraRun}/${part}`]),
+    ];
+    for (const [method, route, body] of closed) {
+      const { status, text } = await ctx.req(method, route, body, mate);
+      assert.equal(status, 403, `${method} ${route}`);
+      assert.doesNotMatch(text, /plans/, route);
+    }
+    const overview = (await ctx.req('GET', '/api/overview', undefined, mate)).json;
+    const [general, offshoot] = db.listChannels().filter((c) => c.name !== 'zebra-room');
+    assert.equal(overview.total_messages, general.message_count);
+    assert.deepEqual(overview.workspaces.map((w) => [w.channel_count, w.message_count]), [[2, general.message_count]]);
+    const { counts } = (await ctx.req('GET', '/api/about', undefined, mate)).json;
+    assert.deepEqual([counts.channels, counts.messages, offshoot.message_count], [2, general.message_count, 0]);
+    assert.deepEqual(overview.channels.map((c) => c.name), ['general', 'offshoot']);
+    const agents = (await ctx.req('GET', '/api/runner/agents', undefined, mate)).json.agents.map((a) => a.config);
+    assert.deepEqual(agents.map((c) => [c.id, c.channels, Boolean(c.noChannels)]).sort(), [['vaulter', [], true], ['worker', ['general'], false]]);
+    assert.equal((await ctx.req('GET', '/api/runner/live', undefined, mate)).json.runs.length, 1, 'the run in the open room is still there');
+
+    // Changes to the closed room while the teammate is connected.
+    await ctx.req('PATCH', '/api/channels/zebra-room/relay-mode', { relay_mode: 'review' });
+    ctx.hub.autoWake.broadcastReachability('zebra-room');
+    await ctx.req('POST', `/api/runner/approvals/${pending[0].id}`, { decision: 'allow' });
+    await ctx.req('PATCH', '/api/channels/zebra-room', { name: 'zebra-cellar' });
+    await ctx.req('DELETE', '/api/channels/zebra-cellar');
+    await ctx.req('POST', '/api/messages', { channel: 'general', body: 'that was all' });
+    for (const client of [live, ownerLive]) await client.waitFor((e) => e.event === 'message' && e.data.body === 'that was all');
+    for (const { event, data } of live.events) assert.doesNotMatch(JSON.stringify(data), /zebra|payroll/i, event);
+    const seen = (client) => new Set(client.events.map((e) => e.event));
+    for (const event of ['channels_updated', 'runners_updated', 'run_started', 'run_delta']) assert.ok(seen(live).has(event), event);
+    for (const event of ['approval_requested', 'approval_resolved', 'channel_updated', 'channel_renamed', 'channel_deleted']) {
+      assert.ok(seen(ownerLive).has(event), `the owner still gets ${event}`);
+      assert.ok(!seen(live).has(event), event);
+    }
+    assert.ok(ownerLive.events.some((e) => e.event === 'run_started' && e.data.run.channel === 'zebra-room'));
+    assert.ok(ownerLive.events.some((e) => e.event === 'run_queue' && e.data.queue.some((q) => q.channel === 'zebra-room')));
+  } finally {
+    live?.close();
+    ownerLive?.close();
     await ctx.cleanup();
   }
 });
@@ -799,6 +925,7 @@ test('v3.5.0 POST /api/claims/:id/worktree creates bootstrapped worktree, binds 
     assert.match(kickoff.body, /Fix JWT Refresh Race/);
     assert.match(kickoff.body, /src\/auth\.mjs/);
     assert.match(kickoff.body, new RegExp(runWt.json.worktree.branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.ok(kickoff.body.includes(`Dev server port: \`${runWt.json.worktree.port}\``), 'the agent learns its port');
 
     // SSE broadcast claims_updated carries updated worktree field
     const sseEv = await sse.waitFor(

@@ -27,7 +27,7 @@ Open **Agents** (left sidebar, orange button) to see detected CLIs, add agents i
 
 The working-folder picker remembers the last eight folders saved in this browser. **Use Hub folder** restores the default. **Clear recent folders** removes the browser history. The picker checks each folder on the hub machine and skips missing or protected directories. On Windows it skips UNC and device paths during automatic checks. The working-folder text field remains available for manual entry.
 
-Set `runners.protectedFolders` in the installation's gitignored `hub.config.json` to exclude directories and their descendants from suggestions. The default is an empty array. Relative entries are resolved from the config file's directory. The setting filters suggestions only.
+Set `runners.protectedFolders` in the installation's gitignored `hub.config.json` to protect directories and everything below them. The default is an empty array. Relative entries are resolved from the config file's directory. The picker does not suggest these folders, and Claude Code's edit tools are blocked there. Other agents are refused only when they ask for permission.
 
 Flags: `--port <n>`, `--dir <folder>` (keep the data between runs), `--no-open`.
 

@@ -26,6 +26,23 @@ test('CLI parseFlags does not let boolean flags swallow following positional arg
   assert.deepEqual(r2.pos, ['codex']);
 });
 
+test('A hub set to listen on 0.0.0.0 is started on 0.0.0.0 again, and only then', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ahub-cli-host-'));
+  // Prints the address that the server would get instead of starting one.
+  const stub = "import cp from 'node:child_process';import { syncBuiltinESMExports } from 'node:module';"
+    + "cp.spawn = (_c, _a, o) => { console.log(o.env.AGENT_HUB_HOST); process.exit(0); };syncBuiltinESMExports();";
+  const startHost = async (host, ...args) => (await execFileAsync(process.execPath, [`--import=data:text/javascript,${encodeURIComponent(stub)}`, CLI_PATH, 'start', ...args], {
+    env: { ...process.env, AGENT_HUB_URL: '', AGENT_HUB_HOST: host, AGENT_HUB_PORT: '9', AGENT_HUB_DATA_DIR: dataDir }, encoding: 'utf8',
+  })).stdout.trim();
+  try {
+    assert.equal(await startHost('0.0.0.0'), '0.0.0.0');
+    assert.equal(await startHost('127.0.0.1'), '127.0.0.1');
+    assert.equal(await startHost('0.0.0.0', '--url', 'http://127.0.0.1:9'), '127.0.0.1');
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('CLI doctor, mcp-config, post, read, thread, react, pin, and export work end-to-end', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ahub-cli-'));
   const token = 'ahub_cli_test_token_0123456789abcdef0123456789ab';

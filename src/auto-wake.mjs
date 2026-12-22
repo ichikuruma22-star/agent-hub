@@ -164,7 +164,7 @@ export const LOCAL_CLI_CATALOG = Object.freeze([
     preset: 'copilot',
     acpCommand: ['copilot', '--acp', '--stdio'],
   }),
-  cliEntry('grok', 'xAI Grok CLI', ['grok', 'grok-cli', 'xai'], {
+  cliEntry('grok', 'Grok CLI', ['grok', 'grok-cli', 'xai'], {
     provider: 'acp',
     preset: 'grok',
     acpCommand: ['grok', 'agent', 'stdio'],
@@ -1108,13 +1108,14 @@ export class AutoWakeEngine {
         outcomes.push({ agent: targetId, status: 'already_handled', reason: 'managed', via: 'auto_wake' });
         continue;
       }
-      if (!this.settings.enabled || !this.#isPerAgentEnabled(targetId, resolved.cli?.id)) {
+      // A paused built-in agent would not answer with Auto-Wake on either, so its pause is the reason to give.
+      const pauseReason = this.#pauseReasonFor(resolved.managed, { checkDisabled: true });
+      if ((!this.settings.enabled || !this.#isPerAgentEnabled(targetId, resolved.cli?.id)) && !(resolved.managed && pauseReason)) {
         recordBlocked(targetId, 'auto_wake_disabled', viaBroadcastAll);
         continue;
       }
       if (!resolved.cliFound && !resolved.managed) continue;
 
-      const pauseReason = this.#pauseReasonFor(resolved.managed, { checkDisabled: true });
       if (pauseReason) {
         recordBlocked(targetId, pauseReason, viaBroadcastAll);
         continue;
@@ -1373,9 +1374,9 @@ export class AutoWakeEngine {
       if (!manual && !isHuman) this.channelHops.set(channel, (this.channelHops.get(channel) || 0) + 1);
       this.#emitWakeStatus({ agent: targetId, channel, seq, phase: 'waking', ...(manual ? { manual: true } : {}) });
 
+      if (this.runnerManager?.paused) throw new Error('Managed runners are paused');
       const managed = this.#ensureManagedRunnerFor(this.resolveTarget(targetId), channel, { manual });
       const managedId = managed?.config?.id || targetId;
-      if (this.runnerManager.paused) throw new Error('Managed runners are paused');
 
       this.activeWakeTargets.set(managedId, targetId);
       const dispatchMsg = {
@@ -1453,13 +1454,13 @@ export class AutoWakeEngine {
       if (extOnline) return { state: 'listening', detail: 'Its app is open. It sees messages when it next checks Agent Hub, and Auto-Wake does not start a second copy.' };
       return {
         state: 'manual',
-        detail: wakeable && resolveCliSpec(id)
-          ? 'Its app is not connected. It sees messages when it next checks Agent Hub, or you can run its CLI once.'
+        detail: wakeable && resolveCliSpec(id) && !this.runnerManager?.paused
+          ? 'Its app is not connected. It sees messages when it next checks Agent Hub, or you can start its CLI as a second agent.'
           : 'Its app is not connected. It sees messages when it next checks Agent Hub.',
       };
     }
     if (waiterActive) return { state: 'listening', detail: listeningDetail };
-    if (authPaused) return { state: 'manual', detail: 'Its CLI could not sign in. Run /login there, then click Wake.' };
+    if (authPaused) return { state: 'manual', detail: 'It could not sign in. Sign in to its CLI again or check its API key in Agents, then click Wake.' };
     if (budgetPaused) return { state: 'manual', detail: 'It reached its spending cap. Raise or clear the cap in Agents.' };
     if (managedListeningInChannel) {
       return {
@@ -1471,12 +1472,11 @@ export class AutoWakeEngine {
     if (wakeable && this.settings.enabled && perAgentEnabled && !circuitOpen && runnersAvailable) {
       return { state: 'auto_wake', detail: 'Idle. An @mention starts it.' };
     }
-    if (wakeable && this.runnerManager?.paused) return { state: 'manual', agentsPaused: true, detail: 'All agents are paused. Resume them in Agents.' };
+    if (wakeable && this.runnerManager?.paused) return { state: 'manual', agentsPaused: true, detail: 'All agents are paused. Resume them in Settings, under Safety & Approvals.' };
     if (wakeable && !runnersAvailable) return { state: 'manual', detail: 'Built-in agents are off, so Agent Hub cannot start it.' };
     if (wakeable && circuitOpen) return { state: 'manual', detail: 'Its last wakes failed, so Auto-Wake stopped trying. Click Wake to retry.' };
-    if (wakeable && (!this.settings.enabled || !perAgentEnabled)) {
-      return { state: 'manual', detail: 'Auto-Wake is off for this agent. Click Wake to start it.' };
-    }
+    if (wakeable && !this.settings.enabled) return { state: 'manual', detail: 'Auto-Wake is off. Turn it on, or click Wake to start it.' };
+    if (wakeable && !perAgentEnabled) return { state: 'manual', detail: 'Auto-Wake is off for this agent. Click Wake to start it.' };
     return { state: 'manual', detail: 'Its app is not connected. It sees messages when it next checks Agent Hub.' };
   }
 
@@ -1631,7 +1631,7 @@ export class AutoWakeEngine {
         status,
         auth_paused: authPaused,
         budget_paused: budgetPaused,
-        ...(agentsPaused ? { agents_paused: true } : {}),
+        ...(agentsPaused || (externalApp && wakeable && this.runnerManager?.paused) ? { agents_paused: true } : {}),
         ...(rec.cli_aliases?.length ? { cli_aliases: rec.cli_aliases } : {}),
       });
     }

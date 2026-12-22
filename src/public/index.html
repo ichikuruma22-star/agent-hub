@@ -20,7 +20,7 @@
     <div id="drawerBackdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
 
     <!-- LEFT NAVIGATION RAIL -->
-    <aside id="leftSidebar" class="sidebar" aria-label="Workspace navigation">
+    <aside id="leftSidebar" class="sidebar" aria-label="Navigation">
       <div class="brand-bar">
         <div class="brand-mark">
           <img class="brand-mark-svg" src="/favicon.svg" alt="" width="24" height="24" />
@@ -42,7 +42,7 @@
           </button>
         </div>
         <div id="workspaceCwdLabel" class="workspace-cwd mono-meta hidden" title="Session project folder"></div>
-        <div id="workspaceGitBar" class="workspace-git-bar hidden" data-dev-only="1" aria-label="Workspace git status"></div>
+        <div id="workspaceGitBar" class="workspace-git-bar hidden" data-dev-only="1" aria-label="Git status"></div>
       </div>
 
       <nav class="view-nav" aria-label="Primary views">
@@ -120,7 +120,7 @@
           <span id="agentsBtnLabel">Agents</span>
           <span id="agentsBtnStatus" class="agents-btn-status hidden"></span>
         </button>
-        <div id="uiModeSwitch" class="ui-mode-switch" role="group" aria-label="Workspace mode">
+        <div id="uiModeSwitch" class="ui-mode-switch" role="group" aria-label="View">
           <button type="button" class="ui-mode-btn" data-ui-mode-btn="simple" aria-pressed="false" title="Rooms, threads and notes">Simple</button>
           <button type="button" class="ui-mode-btn" data-ui-mode-btn="full" aria-pressed="false" title="Adds Board, Scopes, Ledger, Radar, Routines and the developer tools">Full</button>
         </div>
@@ -140,7 +140,7 @@
     </aside>
 
     <!-- CENTER WORKSPACE -->
-    <main class="workspace" aria-label="Main workspace">
+    <main class="workspace">
       <header class="topbar">
         <div class="topbar-left">
           <button type="button" id="mobileMenuBtn" class="ghost-icon-btn mobile-only" aria-label="Show or hide the room list">
@@ -245,12 +245,12 @@
           </button>
 
           <div class="mobile-overflow-wrap">
-            <button type="button" id="mobileMoreBtn" class="ghost-icon-btn" aria-label="More workspace actions" aria-haspopup="menu" aria-expanded="false" aria-controls="mobileOverflowMenu">
+            <button type="button" id="mobileMoreBtn" class="ghost-icon-btn" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="mobileOverflowMenu">
               <svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
             </button>
           </div>
         </div>
-            <div id="mobileOverflowMenu" class="mobile-overflow-menu hidden" role="menu" aria-label="More workspace actions">
+            <div id="mobileOverflowMenu" class="mobile-overflow-menu hidden" role="menu" aria-label="More actions">
               <button type="button" class="mobile-overflow-item" data-mobile-proxy="stopAllBtn" role="menuitem">
                 <span data-icon="stop"></span>
                 <span>Stop all agents</span>
@@ -360,7 +360,7 @@
       </div>
 
       <!-- RESTART RECOVERY (requests the hub could not finish) -->
-      <div id="recoveryBanner" class="recovery-banner hidden" role="region" aria-label="Requests interrupted by a restart"></div>
+      <div id="recoveryBanner" class="recovery-banner hidden" role="region" aria-label="Requests that did not finish"></div>
 
       <!-- SUB-THREAD / PULL-BACK CONTEXT BAR -->
       <div id="subthreadBar" class="subthread-bar hidden" role="region" aria-label="Sub-thread context"></div>
@@ -745,7 +745,7 @@
               </label>
 
               <label class="sr-only" for="deliveryModeSelect" data-dev-only="1">Delivery mode</label>
-              <select id="deliveryModeSelect" class="field-select compact" data-dev-only="1" title="If the agent is already working: Steer adds this to its current turn, Queue sends it when the turn ends">
+              <select id="deliveryModeSelect" class="field-select compact" data-dev-only="1" title="Follow-up delivery mode when an agent is working">
                 <option value="steer">Steer</option>
                 <option value="queue">Queue</option>
               </select>
@@ -1332,7 +1332,7 @@
       <div id="memoryDrawerTabs" data-owner-only="1" class="ledger-subtabs memory-drawer-tabs" role="tablist" aria-label="Memory sections">
         <button type="button" class="ledger-subtab active" data-mem-tab="notes" role="tab" aria-selected="true">Notes</button>
         <button type="button" class="ledger-subtab" data-mem-tab="user" role="tab" aria-selected="false">About Me (USER.md)</button>
-        <button type="button" class="ledger-subtab" data-mem-tab="workspace" role="tab" aria-selected="false">Workspace Memory</button>
+        <button type="button" class="ledger-subtab" data-mem-tab="workspace" role="tab" aria-selected="false">Project Memory (MEMORY.md)</button>
         <button type="button" class="ledger-subtab" data-mem-tab="soul" role="tab" aria-selected="false">Room Persona (SOUL.md)</button>
       </div>
       <div id="memoryNotesPane">
@@ -1420,7 +1420,7 @@
 
       <details id="scopedTokensDetails" class="connect-advanced-details" data-dev-only="1">
         <summary>Advanced: per-app tokens</summary>
-        <section id="scopedTokensSection" class="scoped-tokens-section" aria-label="Per-agent scoped tokens">
+        <section id="scopedTokensSection" class="scoped-tokens-section" aria-label="Per-app tokens">
           <div class="scoped-tokens-head">
             <div>
               <h3 class="scoped-tokens-title">Per-App Tokens</h3>
@@ -1548,7 +1548,7 @@
             </div>
             <label class="field-label" id="acMaxBudgetWrap">
               <span>Spending cap (USD, optional)</span>
-              <input id="acMaxBudget" class="field-input mono-input" type="number" min="0.01" max="10000" step="0.05" placeholder="No cap" />
+              <input id="acMaxBudget" class="field-input mono-input" type="number" min="0.01" max="10000" step="0.01" placeholder="No cap" />
             </label>
           </div>
 
@@ -1664,7 +1664,7 @@
               </label>
               <label class="field-label">
                 <span>Daily spending cap (USD, optional)</span>
-                <input id="acDailyBudget" class="field-input mono-input" type="number" min="0.01" max="10000" step="0.5" placeholder="No cap" />
+                <input id="acDailyBudget" class="field-input mono-input" type="number" min="0.01" max="10000" step="0.01" placeholder="No cap" />
               </label>
               <div class="field-label">
                 <label for="acChannels">Rooms it listens in (comma-separated)</label>
@@ -1705,7 +1705,7 @@
               </label>
             </div>
             <label class="field-label" id="acReadOnlyDirsWrap">
-              <span>Read-only folders (one path per line; edits and destructive commands there are always blocked)</span>
+              <span>Read-only folders (one path per line)</span>
               <textarea id="acReadOnlyDirs" class="field-textarea mono-input" rows="2" placeholder="Full path to a folder"></textarea>
             </label>
           </details>
@@ -1819,12 +1819,13 @@
           <h3>Navigation</h3>
           <dl class="shortcuts-list">
             <div><dt><kbd>Ctrl</kbd>+<kbd>K</kbd> / <kbd>⌘</kbd>+<kbd>K</kbd></dt><dd>Command palette. Type <code>#123</code> to go to a message.</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>1</kbd> .. <kbd>6</kbd></dt><dd>Rooms, Board, Scopes, Ledger, Radar, Routines</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></dt><dd>Git Diff</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>J</kbd> / <kbd>Ctrl</kbd>+<kbd>`</kbd></dt><dd>Terminal</dd></div>
+            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>1</kbd> .. <kbd>5</kbd></dt><dd>Rooms, Board, Scopes, Ledger, Radar</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>6</kbd></dt><dd>Routines</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></dt><dd>Git Diff</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>J</kbd> / <kbd>Ctrl</kbd>+<kbd>`</kbd></dt><dd>Terminal</dd></div>
             <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>\</kbd></dt><dd>Split view</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd></dt><dd>Go to the next agent waiting on you</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>MCP Inspector</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd></dt><dd>Go to the next agent waiting on you</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>MCP Inspector</dd></div>
             <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></dt><dd>Find in this room</dd></div>
             <div><dt><kbd>/</kbd> / <kbd>c</kbd></dt><dd>Search / write a message</dd></div>
             <div><dt><kbd>?</kbd> / <kbd>Esc</kbd></dt><dd>This list / close or cancel</dd></div>
@@ -1835,17 +1836,19 @@
           <dl class="shortcuts-list">
             <div><dt><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Send / new line</dd></div>
             <div><dt><kbd>Alt</kbd>+<kbd>V</kbd> / <kbd>Space</kbd></dt><dd>Dictate while held. <kbd>Esc</kbd> discards it.</dd></div>
-            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></dt><dd>Stop every running and queued agent</dd></div>
-            <div><dt><code>/stop all</code>, <code>/ram</code></dt><dd>Stop every agent, open RAM Guard</dd></div>
+            <div data-owner-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></dt><dd>Stop every running and queued agent</dd></div>
+            <div data-owner-only="1"><dt><code>/stop all</code>, <code>/ram</code></dt><dd>Stop every agent, open RAM Guard</dd></div>
             <div><dt><kbd>↑</kbd> (empty box)</dt><dd>Edit your last message in this room</dd></div>
-            <div data-dev-only="1"><dt><kbd>Tab</kbd> (empty box)</dt><dd>Switch between Plan (read-only) and Build</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> / <kbd>E</kbd> / <kbd>A</kbd></dt><dd>Next model / reasoning effort / permission mode</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><kbd>Tab</kbd> (empty box)</dt><dd>Switch between Plan (read-only) and Build</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> / <kbd>E</kbd> / <kbd>A</kbd></dt><dd>Next model / reasoning effort / permission mode</dd></div>
             <div><dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Save an edited message</dd></div>
             <div><dt><code>@name</code></dt><dd>Suggests agents, and files in Full mode</dd></div>
-            <div data-dev-only="1"><dt><code>/diff</code>, <code>/terminal</code>, <code>/compact</code>, <code>/rewind</code></dt><dd>Git Diff, terminal, compact the session, go back to a checkpoint</dd></div>
-            <div data-dev-only="1"><dt><code>/handoff @agent [note]</code></dt><dd>Hand this thread to another agent</dd></div>
-            <div data-dev-only="1"><dt><code>/secrets</code>, <code>/worktrees</code>, <code>/usage</code>, <code>/skills</code></dt><dd>Secrets, worktrees, usage, skills</dd></div>
-            <div><dt><code>/compare</code>, <code>/memory</code>, <code>/help</code></dt><dd>Compare answers, save a note, list every command</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><code>/diff</code>, <code>/terminal</code>, <code>/compact</code>, <code>/rewind</code></dt><dd>Git Diff, terminal, compact the session, go back to a checkpoint</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><code>/handoff @agent [note]</code></dt><dd>Hand this thread to another agent</dd></div>
+            <div data-owner-only="1" data-dev-only="1"><dt><code>/secrets</code>, <code>/worktrees</code>, <code>/skills</code></dt><dd>Secrets, worktrees, skills</dd></div>
+            <div data-dev-only="1"><dt><code>/usage</code></dt><dd>Tokens and spend</dd></div>
+            <div data-owner-only="1"><dt><code>/compare</code>, <code>/memory [note]</code></dt><dd>Compare answers, save a note</dd></div>
+            <div><dt><code>/memory</code>, <code>/help</code></dt><dd>Open Memory, list every command</dd></div>
           </dl>
         </section>
       </div>
@@ -1918,7 +1921,7 @@
       <div class="modal-head">
         <div>
           <h2 id="ramDialogHeading">RAM Guard</h2>
-          <p class="modal-desc tight">Watches memory on this computer. When it runs low, idle agent sessions are closed; they resume where they left off.</p>
+          <p class="modal-desc tight">Watches memory on this computer. Closes agent sessions that sit idle, sooner when memory runs low. They resume where they left off.</p>
         </div>
         <div class="panel-head-actions">
           <button type="button" id="ramRefreshBtn" class="btn-secondary btn-xs"><span data-icon="refresh"></span><span>Refresh</span></button>

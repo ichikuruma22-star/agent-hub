@@ -5,6 +5,7 @@ import { mentionPattern, mentionText } from './mentions.js';
 export const DRAFTS_STORAGE_KEY = 'ahub_drafts_v1';
 export const LAST_READ_STORAGE_KEY = 'ahub_last_read_v1';
 export const UNREAD_SINCE_STORAGE_KEY = 'ahub_unread_since_v1';
+export const SEEN_MENTIONS_STORAGE_KEY = 'ahub_seen_mentions_v1';
 export const MUTED_STORAGE_KEY = 'ahub_muted_v1';
 export const ACTIVE_WORKSPACE_STORAGE_KEY = 'ahub_workspace_v1';
 export const WORKSPACE_MODE_STORAGE_KEY = 'ahub_workspace_mode_v1';
@@ -179,6 +180,9 @@ export function loadUnreadSince(storage, latestSeq) {
   if (saved !== null) return Number(saved);
   return persist(storage, UNREAD_SINCE_STORAGE_KEY, Math.max(0, ...Object.values(loadLastRead(storage))) || latestSeq);
 }
+/** Mentions that were read while an older one in their room was not. The hub cannot tell them apart. */
+export const loadSeenMentions = (storage) => asArr(readJson(storage, SEEN_MENTIONS_STORAGE_KEY)).filter(Number.isInteger);
+export const saveSeenMentions = (storage, seqs) => writeJson(storage, SEEN_MENTIONS_STORAGE_KEY, [...seqs], seqs.size === 0);
 export function findFirstUnreadSeq(messages = [], lastReadSeq = 0, currentActor = '') {
   const cursor = Math.floor(Number(lastReadSeq) || 0);
   if (cursor <= 0 || !Array.isArray(messages) || !messages.length) return null;
@@ -268,24 +272,31 @@ function wordStartIndex(text, word) {
 }
 
 /**
- * Command palette search. Each word has to appear in the name, or start a keyword.
+ * Command palette search. Each word has to appear in the name, start a keyword or start the slash command.
+ * An entry with exactly that name comes first.
  * Only when nothing does are the letters matched in order, so "stngs" still finds Settings.
  */
 export function rankPaletteItems(items, query) {
   const words = low(query).split(/\s+/).filter(Boolean);
+  const name = words.join(' ');
   if (!words.length) return items.filter((it) => !it.searchOnly).map((it) => ({ ...it, matchIndices: [] }));
   const byScore = (a, b) => b.score - a.score;
   const found = [];
   for (const it of items) {
     const label = String(it.label || '').toLowerCase();
     const keywords = `${it.group || ''} ${it.meta || ''} ${it.keywords || ''}`.toLowerCase();
+    const command = String(it.meta || '').startsWith('/') ? it.meta.toLowerCase() : '';
     const matchIndices = [];
-    let score = 0;
+    let score = label === name ? 50 : 0;
     const hit = words.every((w) => {
       const start = wordStartIndex(label, w);
       // Three letters turn up inside too many words to count there, like "pin" in "opinion".
       const at = start < 0 && w.length > 3 ? label.indexOf(w) : start;
-      if (at < 0) { score += 20; return wordStartIndex(keywords, w) >= 0; }
+      if (at < 0) {
+        const isCommand = command.startsWith(w.startsWith('/') ? w : `/${w}`);
+        score += isCommand ? 130 : 20;
+        return isCommand || wordStartIndex(keywords, w) >= 0;
+      }
       score += (start < 0 ? 100 : 130) - Math.min(at, 20);
       for (let i = at; i < at + w.length; i++) matchIndices.push(i);
       return true;

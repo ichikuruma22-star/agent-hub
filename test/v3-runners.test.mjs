@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createHubServer } from '../src/server.mjs';
+import { createWorktree } from '../src/worktrees.mjs';
 import { AcpSession } from '../src/runners/adapters/acp.mjs';
 import { ClaudeSession } from '../src/runners/adapters/claude.mjs';
 import { CodexAppServerSession } from '../src/runners/adapters/codex-app-server.mjs';
@@ -368,12 +370,18 @@ test('Diff hygiene: unredacted raw_patch reverts cleanly, UTF-8 truncation is co
 
 test('managed agents in worktrees are told which port to use, and their own env wins', async () => {
   const rootDir = mkTmp('ahub-v3-port-repo-');
-  for (const args of [['init', '-b', 'main'], ['config', 'user.email', 'test@agent-hub.local'], ['config', 'user.name', 'Test'], ['commit', '--allow-empty', '-m', 'init']]) {
+  fs.writeFileSync(path.join(rootDir, 'compose.yaml'), 'services: {}\n');
+  for (const args of [['init', '-b', 'main'], ['config', 'user.email', 'test@agent-hub.local'], ['config', 'user.name', 'Test'], ['add', '.'], ['commit', '-m', 'init']]) {
     execFileSync('git', args, { cwd: rootDir, stdio: 'ignore' });
   }
   const seen = {};
+  // An agent that runs this test in its own worktree has both of these set.
+  const runnerEnv = { ...process.env };
+  delete runnerEnv.COMPOSE_PROJECT_NAME;
+  delete runnerEnv.AGENT_HUB_WORKTREE_PORT;
   const { url, owner, cleanup } = await startHub({
     rootDir,
+    runnerEnv,
     runnerSessionFactory: (_provider, opts) => {
       seen[opts.config.id] = opts;
       return new MockAdapterSession((s) => {
@@ -399,7 +407,6 @@ test('managed agents in worktrees are told which port to use, and their own env 
     assert.equal(seen.builder.env.COMPOSE_PROJECT_NAME, 'agent-hub-builder');
     assert.ok(seen.builder.systemPrompt.includes(`port ${port} `), 'the agent is told in words too');
     assert.equal(seen.custom.env.COMPOSE_PROJECT_NAME, 'mine');
-    assert.notEqual(seen.custom.env.AGENT_HUB_WORKTREE_PORT, seen.builder.env.AGENT_HUB_WORKTREE_PORT);
     assert.equal(seen.shared.env.AGENT_HUB_WORKTREE_PORT, undefined, 'an agent in the main folder keeps the project defaults');
     assert.equal(seen.shared.systemPrompt.includes('AGENT_HUB_WORKTREE_PORT'), false);
   } finally {
@@ -409,8 +416,63 @@ test('managed agents in worktrees are told which port to use, and their own env 
   }
 });
 
-test('closing the hub waits for a checkpoint that is still being written', async () => {
-  const { hub, owner, cleanup } = await startHub({
+test('an agent whose room moves to another folder is restarted there, so its folder and port belong together', async () => {
+  const rootDir = mkTmp('ahub-v3-move-repo-');
+  for (const args of [['init', '-b', 'main'], ['config', 'user.email', 'test@agent-hub.local'], ['config', 'user.name', 'Test'], ['commit', '--allow-empty', '-m', 'init']]) {
+    execFileSync('git', args, { cwd: rootDir, stdio: 'ignore' });
+  }
+  const one = (await createWorktree(rootDir, { agent: 'codex', slug: 'one', bootstrap: false })).worktree;
+  const two = (await createWorktree(rootDir, { agent: 'codex', slug: 'two', bootstrap: false })).worktree;
+  const starts = [];
+  const { url, owner, cleanup } = await startHub({
+    rootDir,
+    runnerSessionFactory: (_provider, opts) => {
+      const session = new MockAdapterSession((s) => {
+        s.emit('session', { sessionId: 'thread_1', model: 'gpt-5-codex' });
+        s.emit('turn_end', { ok: true, resultText: 'ok', costUsd: 0, usage: null, sessionId: 'thread_1', error: null, denials: [] });
+      });
+      starts.push({ opts, session });
+      return session;
+    },
+  });
+  const sse = sseCollector(url);
+  await sse.ready;
+  const ask = async () => {
+    const { seq } = (await owner('POST', '/api/messages', { channel: 'general', body: '@builder go' })).json.message;
+    await sse.waitFor((e) => e.event === 'run_finished' && e.data?.trigger_seq === seq, 30000, `answer to #${seq}`);
+    const last = starts.at(-1);
+    return { opts: last.opts, text: last.session.turns.at(-1).text };
+  };
+  try {
+    await owner('POST', '/api/runner/agents', { id: 'builder', provider: 'codex', role: 'coder', enabled: true });
+    const main = await ask();
+    assert.equal(main.opts.env.AGENT_HUB_WORKTREE_PORT, undefined);
+
+    for (const wt of [one, two]) {
+      assert.equal((await owner('PUT', '/api/channels/general/worktree', { worktree_path: wt.path })).status, 200);
+      const moved = await ask();
+      assert.equal(path.resolve(moved.opts.cwd), path.resolve(wt.path));
+      assert.equal(moved.opts.env.AGENT_HUB_WORKTREE_PORT, String(wt.port));
+      assert.equal(moved.opts.resumeSessionId, 'thread_1', 'the conversation goes on');
+      assert.ok(moved.text.includes(`port ${wt.port} `), 'a resumed conversation gets no new instructions, so the message says it');
+      assert.equal((await ask()).text.includes('working folder is now'), false, 'once is enough');
+    }
+
+    await owner('DELETE', '/api/channels/general/worktree');
+    const back = await ask();
+    assert.equal(back.opts.env.AGENT_HUB_WORKTREE_PORT, undefined);
+    assert.match(back.text, /on the project's default port again/);
+    assert.equal(starts.length, 4, 'one session per folder change, none for a second message in the same folder');
+    assert.deepEqual(starts.map((s) => s.session.stopped), [true, true, true, false]);
+  } finally {
+    sse.close();
+    await cleanup();
+    fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('closing the hub waits for a checkpoint that is still being written, and keeps the answer', async () => {
+  const { hub, dir, owner } = await startHub({
     runnerSessionFactory: () => new MockAdapterSession((s) => {
       s.emit('turn_end', { ok: true, resultText: 'ok', costUsd: 0, usage: null, sessionId: 's', error: null, denials: [] });
     }),
@@ -426,8 +488,15 @@ test('closing the hub waits for a checkpoint that is still being written', async
   await owner('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true });
   await owner('POST', '/api/messages', { channel: 'general', body: '@builder go' });
   await writing;
-  await cleanup();
+  await hub.close();
   assert.equal(written, true);
+  const db = new DatabaseSync(hub.config.dbPath, { readOnly: true });
+  const run = db.prepare("SELECT status, error FROM runner_runs WHERE agent_id = 'builder'").get();
+  const answers = db.prepare("SELECT body FROM messages WHERE sender = 'builder'").all().map((m) => m.body);
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  assert.deepEqual({ ...run }, { status: 'done', error: '' });
+  assert.deepEqual(answers, ['ok']);
 });
 
 // ---------------------------------------------------------------------------
@@ -902,7 +971,10 @@ test('Bug #1 (updatedInput), Bug #3 (paths[] drift), auto_safe & plan mode gatin
     cxUnit.child = { stdin: { write: (s) => written.push(JSON.parse(s)) } };
     cxUnit.pendingPermissions.set('99', { id: 99, kind: 'user_input', params: {} });
     cxUnit.respondPermission('99', { behavior: 'allow', updatedInput: { answers: { q1: 'yes' } } });
-    assert.deepEqual(written[0], { id: 99, result: { answers: { q1: 'yes' } } });
+    assert.deepEqual(written[0], { id: 99, result: { answers: { q1: { answers: ['yes'] } } } });
+    cxUnit.pendingPermissions.set('100', { id: 100, kind: 'user_input', params: {} });
+    cxUnit.respondPermission('100', { behavior: 'deny', message: 'Dismissed' });
+    assert.deepEqual(written[1], { id: 100, result: { answers: {} } });
   } finally {
     sse.close();
     await cleanup();

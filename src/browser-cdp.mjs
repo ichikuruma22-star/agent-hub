@@ -279,6 +279,8 @@ export function createBrowserCdpManager({
   let viewport = { ...DEFAULT_VIEWPORT };
   let currentUrl = '';
   let currentTitle = '';
+  let mainFrameId = '';
+  let showsErrorPage = false;
   let idleTimer = null;
   let connectPromise = null;
   let closingPromise = null;
@@ -385,7 +387,13 @@ export function createBrowserCdpManager({
         resolveLoadWaiters(true);
         break;
       case 'Page.frameNavigated':
-        if (!p.frame?.parentId) notePageUrl(p.frame?.unreachableUrl || p.frame?.url);
+        if (p.frame?.parentId) break;
+        mainFrameId = p.frame?.id;
+        showsErrorPage = Boolean(p.frame?.unreachableUrl);
+        notePageUrl(p.frame?.unreachableUrl || p.frame?.url);
+        break;
+      case 'Page.navigatedWithinDocument': // the page changed its own address without loading
+        if (p.frameId === mainFrameId) notePageUrl(p.url);
         break;
       default:
         break;
@@ -514,6 +522,7 @@ export function createBrowserCdpManager({
           profileDir = tempDir;
         }
         await openWebSocket(wsUrl);
+        currentUrl = ''; // a new browser has no page open yet
         for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await sendCdp(`${domain}.enable`);
         touchIdleTimer();
       } catch (err) {
@@ -612,28 +621,29 @@ export function createBrowserCdpManager({
     await sendCdp('Emulation.setDeviceMetricsOverride', { ...nextViewport, deviceScaleFactor: 1, mobile: false });
     viewport = nextViewport;
 
-    let isSameDocHashNav = false;
-    if (currentUrl) {
-      try {
-        const [prev, next] = [new URL(currentUrl), new URL(safeUrl)];
-        isSameDocHashNav = prev.origin === next.origin && prev.pathname === next.pathname && prev.search === next.search && prev.hash !== next.hash;
-      } catch { /* ignore */ }
-    }
+    // Chromium loads nothing for an address with a # when that page is already open. It only moves within the page.
+    const samePage = !showsErrorPage && safeUrl.includes('#') && safeUrl.split('#')[0] === currentUrl.split('#')[0];
+    const reload = samePage && safeUrl === currentUrl;
+    const loadsPage = reload || !samePage;
 
     // Each page load starts with an empty console, or an error that is already fixed would still count.
-    if (!isSameDocHashNav) resetBuffers();
+    if (loadsPage) resetBuffers();
     const loadWait = waitForLoadEvent(Math.min(commandTimeoutMs, 8000));
-    let navRes;
-    try { navRes = await sendCdp('Page.navigate', { url: safeUrl }); } catch (err) { loadWait.cancel(); throw err; }
-    if (navRes?.errorText) {
-      loadWait.cancel();
+    let errorText;
+    try {
+      ({ errorText } = await (reload ? sendCdp('Page.reload') : sendCdp('Page.navigate', { url: safeUrl })));
+    } catch (err) { loadWait.cancel(); throw err; }
+    if (errorText || !loadsPage) loadWait.cancel();
+    else await loadWait.promise;
+    // Only Page.navigate says why it failed.
+    if (reload && showsErrorPage) errorText = networkErrors[0]?.errorText || 'the page did not load';
+    if (errorText) {
+      showsErrorPage = true;
       currentUrl = safeUrl;
       currentTitle = '';
-      const reason = String(navRes.errorText).slice(0, 300);
+      const reason = String(errorText).slice(0, 300);
       throw statusError(502, redactSecrets(reason.includes('ERR_CONNECTION_REFUSED') ? `Nothing answers at ${safeUrl}. Is the app running?` : `Could not open ${safeUrl}: ${reason}`));
     }
-    if (isSameDocHashNav) loadWait.cancel();
-    else await loadWait.promise;
     await settleAndRefresh(safeUrl);
     return { ok: true, ...pageState(), ...errorCounts() };
   }

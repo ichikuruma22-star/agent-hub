@@ -24,7 +24,9 @@ const wf = {
   open: new Set(), // folds the reader opened
   roomMode: 'new',
   channelName: '',
+  roomTyped: false, // a name someone typed stays until a team started with it
   cwd: '',
+  folders: new Map(), // session id -> the folder typed there, kept the same way
   taskPrompt: '',
   busy: false,
 };
@@ -34,7 +36,7 @@ const selected = () => wf.templates.find((t) => t.id === wf.selectedId) || wf.te
 
 /**
  * One agent, in the shape both views edit. `edited` holds instructions changed before a
- * start. Until then they come from the template, so they follow a renamed agent or room.
+ * start. Like the template's they hold placeholders, so they follow a renamed agent or room.
  */
 const toAgent = (r) => ({
   key: r.key,
@@ -65,6 +67,28 @@ function noteChange() {
 function forgetChanges(id) {
   wf.drafts.delete(id);
   wf.changed.delete(id);
+}
+
+const TOOL_FIELDS = ['provider', 'model', 'effort', 'approvalMode'];
+/** What was changed in `mine` since `old` stays, everything else follows `now`. */
+function mergeAgent(mine, old, now) {
+  const kept = Object.keys(now).filter((name) => mine[name] !== old[name]);
+  // A model, effort and permissions fit one provider, so they stay with it.
+  if (mine.provider !== now.provider && kept.some((name) => TOOL_FIELDS.includes(name))) kept.push(...TOOL_FIELDS);
+  return { ...now, ...Object.fromEntries(kept.map((name) => [name, mine[name]])) };
+}
+
+/** Keep what was changed on a start page since its agents were `old`, now that the saved ones are `now`. */
+function keepChanges(id, old, now) {
+  const byKey = (agents, key) => agents?.find((a) => a.key === key);
+  const agents = now.map((a) => {
+    const mine = byKey(wf.drafts.get(id), a.key);
+    return mine ? mergeAgent(mine, byKey(old, a.key) || a, a) : a;
+  });
+  forgetChanges(id);
+  if (!agents.some((a, idx) => Object.keys(a).some((name) => a[name] !== now[idx][name]))) return;
+  wf.drafts.set(id, agents);
+  wf.changed.add(id);
 }
 
 // ---------------- Providers and models ----------------
@@ -127,11 +151,14 @@ async function loadLiveModels(pid) {
   if (!p?.supportsLiveModels || !p.detected?.found || wf.liveModels.has(pid)) return;
   wf.liveModels.set(pid, []);
   const res = await api(`/api/runner/providers/${encodeURIComponent(pid)}/models`).catch(() => null);
-  if (!res?.models?.length) return;
+  if (!res?.models?.length) { wf.liveModels.delete(pid); return; } // asked again the next time this tool is shown
   wf.liveModels.set(pid, res.models.map((m) => (typeof m === 'string' ? { id: m, label: m } : { id: String(m.id || ''), label: String(m.label || m.id || '') })).filter((m) => m.id));
   agentsNow().forEach((agent, idx) => {
     const list = agent.provider === pid && $('workflowsDetail')?.querySelector(`select[data-wf-field="model"][data-wf-idx="${idx}"]`);
-    if (list && list !== document.activeElement) list.innerHTML = fieldOptions(agent).model;
+    if (!list) return;
+    const fill = () => { list.innerHTML = fieldOptions(agent).model; };
+    if (list === document.activeElement) list.addEventListener('blur', fill, { once: true });
+    else fill();
   });
 }
 const loadModelsFor = (agents) => { for (const pid of new Set(agents.map((a) => a.provider))) loadLiveModels(pid); };
@@ -142,16 +169,29 @@ function currentRoom() {
   const ch = wf.ctx?.currentChannel?.() || 'general';
   return ch === '__all__' ? 'general' : ch;
 }
+const sessionId = () => wf.ctx?.currentWorkspaceId?.() || 'default';
 const roomLabel = (name) => wf.ctx?.roomLabel?.(name) || name;
 const roomName = () => (wf.roomMode === 'new' ? wf.channelName.trim() || selected()?.defaultChannel || '' : roomLabel(currentRoom()));
+
+const folderNote = () => { const folder = wf.cwd.split(/[\\/]/).filter(Boolean).pop(); return folder ? `in ${folder}` : ''; };
 
 /** What the agent will be told, with handles and room filled in. The builder shows the placeholders. */
 function instructionsOf(agent) {
   if (building()) return agent.promptTemplate;
-  if (agent.edited !== null) return agent.edited;
   const words = new Map(agentsNow().map((a) => [a.key, `@${a.handle}`]));
   words.set('self', `@${agent.handle}`).set('channel', roomName()).set('workflowName', selected()?.name || '');
-  return agent.promptTemplate.replace(/\{\{(\w+)\}\}/g, (whole, key) => words.get(key) ?? whole);
+  return (agent.edited ?? agent.promptTemplate).replace(/\{\{(\w+)\}\}/g, (whole, key) => words.get(key) ?? whole);
+}
+
+/** The other way round: names in changed instructions become placeholders again. */
+function withPlaceholders(agent, text) {
+  const names = new Map(agentsNow().map((a) => [`@${a.handle}`, `{{${a.key}}}`]));
+  names.set(`@${agent.handle}`, '{{self}}').set(`#${roomName()}`, '#{{channel}}').set(`"${selected().name}"`, '"{{workflowName}}"');
+  for (const [name, placeholder] of names) {
+    // @builder is not part of @builder-2.
+    if (name.length > 1) text = text.replaceAll(name, (found, at, all) => (/[\w-]/.test(all[at + name.length] || '') ? found : placeholder));
+  }
+  return text;
 }
 
 // ---------------- Advice ----------------
@@ -241,7 +281,9 @@ function addHandoffLines(agents) {
     if (next && !calls(next)) lines.push(`When you are done, mention ${call(next)} with the files you changed and what to do next.`);
     if (!next && !/\b(human|user|final summary|stop)\b/i.test(text)) lines.push('When everything is checked, post a short summary for the human and stop.');
     if (!lines.length) return;
-    agent[inBuilder ? 'promptTemplate' : 'edited'] = [text, ...lines].join('\n').trim();
+    const longer = [text, ...lines].join('\n').trim();
+    if (inBuilder) agent.promptTemplate = longer;
+    else agent.edited = withPlaceholders(agent, longer);
   });
 }
 
@@ -284,9 +326,9 @@ function renderFlow() {
   const src = building() ? wf.builder : selected();
   const agents = agentsNow();
   const handles = agents.map((a) => a.handle);
-  const names = new Map(agents.map((a) => [a.handle, `@${a.handle}`])); // every name a step may use for an agent
-  for (const a of agents) {
-    for (const name of [src.roles?.find((r) => r.key === a.key)?.defaultHandle, a.key]) if (name) names.set(name, `@${a.handle}`);
+  const names = new Map(); // every name a step may use for an agent. One agent's key can be another's handle, and the handle counts.
+  for (const nameOf of [(a) => a.key, (a) => a.handle, (a) => src.roles?.find((r) => r.key === a.key)?.defaultHandle]) {
+    for (const a of agents) names.set(nameOf(a), `@${a.handle}`);
   }
   let steps = building() ? [] : src.flowSteps || [];
   if (!steps.length) {
@@ -361,7 +403,6 @@ function adviceSlot() {
 function templateHtml(tpl) {
   const here = roomLabel(currentRoom());
   const inNew = wf.roomMode === 'new';
-  const folder = wf.cwd.split(/[\\/]/).filter(Boolean).pop() || '';
   const actions = tpl.custom
     ? '<button type="button" class="btn-secondary btn-xs" id="wfEditCustomBtn">Edit</button><button type="button" class="btn-secondary btn-xs" id="wfDeleteCustomBtn">Delete</button>'
     : '<button type="button" class="btn-secondary btn-xs" id="wfCloneCustomBtn" title="Change a copy of this workflow and save it as your own">Customize</button>';
@@ -375,7 +416,7 @@ function templateHtml(tpl) {
     + `<div class="wf-roles-head-row"><h4 class="wf-section-label">Agents</h4><button type="button" class="btn-secondary btn-xs${wf.changed.has(tpl.id) ? '' : ' hidden'}" id="wfResetBtn">Undo Changes</button></div>`
     + `<div class="wf-roles-list">${agentsOf(tpl).map(renderAgent).join('')}</div>`
     + `<h4 class="wf-section-label">Room</h4><div class="wf-roles-list"><details class="wf-role-card" data-wf-fold="room"${wf.open.has('room') ? ' open' : ''}>`
-    + `<summary><span class="wf-role-who">${inNew ? 'New room' : 'This room'} <span class="wf-room-now mono-meta">#${esc(roomName())}</span></span><span class="wf-role-setup" title="${esc(wf.cwd)}">${folder ? `in ${esc(folder)}` : ''}</span>${iconSvg('chevronDown')}</summary>`
+    + `<summary><span class="wf-role-who">${inNew ? 'New room' : 'This room'} <span class="wf-room-now mono-meta">#${esc(roomName())}</span></span><span class="wf-role-setup wf-folder-now" title="${esc(wf.cwd)}">${esc(folderNote())}</span>${iconSvg('chevronDown')}</summary>`
     + '<div class="wf-role-body"><div class="wf-role-grid">'
     + field('Room', `<select id="wfRoomMode" class="field-select compact"><option value="new"${inNew ? ' selected' : ''}>New room</option><option value="current"${inNew ? '' : ' selected'}>This room (#${esc(here)})</option></select>`)
     + (inNew ? field('Room name', `<input id="wfChannelName" type="text" class="field-input compact" value="${esc(wf.channelName)}" placeholder="${esc(tpl.defaultChannel)}" maxlength="64" autocomplete="off" />`) : '')
@@ -419,6 +460,8 @@ function refreshTexts() {
   flow.innerHTML = renderFlow();
   const room = pane.querySelector('.wf-room-now');
   if (room) room.textContent = `#${roomName()}`;
+  const folder = pane.querySelector('.wf-folder-now');
+  if (folder) { folder.textContent = folderNote(); folder.title = wf.cwd; }
   $('wfResetBtn')?.classList.toggle('hidden', !wf.changed.has(selected().id));
   agentsNow().forEach((agent, idx) => {
     const row = pane.querySelector(`[data-wf-agent="${idx}"]`);
@@ -451,7 +494,7 @@ function selectTemplate(id) {
   if (!wf.builder?.touched) wf.builder = null;
   wf.selectedId = tpl.id;
   // A room of that name may be left from an earlier run. "New room" should mean a new one.
-  wf.channelName = wf.ctx?.freeRoomName?.(tpl.defaultChannel) || tpl.defaultChannel;
+  if (!wf.roomTyped) wf.channelName = wf.ctx?.freeRoomName?.(tpl.defaultChannel) || tpl.defaultChannel;
   wf.advice = wf.changed.has(tpl.id) ? [] : worthFixing(tpl.health);
   renderList();
   renderDetail();
@@ -461,13 +504,25 @@ function selectTemplate(id) {
 
 function openBuilder(builder) {
   wf.builder = { touched: false, editingId: null, kept: new Map(), ...builder };
+  for (const key of [...wf.open]) if (key.startsWith('new:') || key === 'about') wf.open.delete(key);
+  showBuilder();
+}
+
+function showBuilder() {
   wf.mode = 'builder';
   wf.advice = [];
-  for (const key of [...wf.open]) if (key.startsWith('new:') || key === 'about') wf.open.delete(key);
   renderList();
   renderDetail();
   checkDraft(0);
   loadModelsFor(wf.builder.roles);
+}
+
+/** What someone typed goes only after a second click. */
+function mayDropDraft(btn) {
+  if (!wf.builder?.touched || wf.ctx?.confirmFirst?.(btn) !== false) return true;
+  const name = wf.builder.name.trim();
+  showToast(`This discards your draft${name ? ` "${name}"` : ''}.`, 'info', 3500);
+  return false;
 }
 
 function fromPattern(id) {
@@ -490,9 +545,8 @@ function fromPattern(id) {
   };
 }
 
-/** The saved workflow, or a copy of a built-in one with the changes made in the dialog. */
+/** The own workflow, or a copy of a built-in one, with the changes made in the dialog. */
 function fromTemplate(tpl, { copy = false } = {}) {
-  const agents = copy ? agentsOf(tpl) : tpl.roles.map(toAgent);
   return {
     editingId: copy ? null : tpl.id,
     pattern: tpl.pattern,
@@ -504,8 +558,9 @@ function fromTemplate(tpl, { copy = false } = {}) {
     howItWorks: tpl.howItWorks || '',
     whenToUse: tpl.whenToUse || '',
     kickoffPlaceholder: tpl.kickoffPlaceholder || '',
-    roles: agents.map((a, idx) => {
-      const role = tpl.roles[idx];
+    from: agentsOf(tpl).map((a) => ({ ...a })), // what the start page showed when this was made
+    roles: agentsOf(tpl).map((a) => {
+      const role = tpl.roles.find((r) => r.key === a.key);
       // The hub may have numbered the handle (builder-2) because it is taken today. That is not part of the workflow.
       const handle = a.handle === role.suggestedHandle ? role.defaultHandle : a.handle;
       return { ...a, handle, promptTemplate: a.edited ?? a.promptTemplate, edited: null };
@@ -518,8 +573,8 @@ function switchPattern(id) {
   const b = wf.builder;
   if (!b || id === b.pattern) return;
   b.kept.set(b.pattern, b);
-  const { editingId, name, defaultChannel, touched, kept } = b;
-  wf.builder = { ...(kept.get(id) || fromPattern(id)), editingId, name, defaultChannel, touched, kept };
+  const { editingId, from, name, defaultChannel, touched, kept } = b;
+  wf.builder = { ...(kept.get(id) || fromPattern(id)), editingId, from, name, defaultChannel, touched, kept };
   wf.advice = [];
   renderDetail();
   checkDraft(0);
@@ -553,10 +608,17 @@ function addAgent() {
 
 async function loadWorkflows(selectId = null) {
   const res = await api('/api/runner/workflows');
+  const before = wf.templates;
   wf.templates = res?.templates || [];
   wf.patterns = res?.patterns || [];
   wf.providers = res?.providers || [];
-  for (const id of [...wf.drafts.keys()]) if (!wf.changed.has(id)) wf.drafts.delete(id);
+  for (const id of [...wf.drafts.keys()]) {
+    // Another window may have saved the workflow, and a handle the hub suggested earlier may be taken by now.
+    const [old, now] = [before, wf.templates].map((list) => (list.find((t) => t.id === id)?.roles || []).map(toAgent));
+    keepChanges(id, old, now);
+  }
+  // A draft whose workflow was deleted is saved as a new one.
+  if (wf.builder && !wf.templates.some((t) => t.id === wf.builder.editingId)) wf.builder.editingId = null;
   if (!building()) { selectTemplate(selectId || wf.selectedId); return; }
   renderList();
   renderDetail();
@@ -604,7 +666,8 @@ async function saveBuilder() {
     });
     wf.builder = null;
     wf.mode = 'browse';
-    forgetChanges(res.workflow.id);
+    // What was changed on the start page after this draft was made is not in it, so it stays there.
+    if (b.editingId) keepChanges(b.editingId, b.from, wf.templates.find((t) => t.id === b.editingId).roles.map(toAgent));
     setBusy(false);
     await loadWorkflows(res.workflow.id);
     showToast(`Saved "${res.workflow.name}"`, 'success');
@@ -642,7 +705,7 @@ async function startSelected() {
         createChannel: inNew,
         channel,
         channelName: inNew ? channel : undefined,
-        workspace_id: wf.ctx?.currentWorkspaceId?.() || 'default',
+        workspace_id: sessionId(),
         cwd: wf.cwd.trim(),
         taskPrompt: wf.taskPrompt.trim(),
         agents: agentsOf(tpl).map((a) => ({
@@ -653,13 +716,14 @@ async function startSelected() {
           effort: a.effort,
           approvalMode: a.approvalMode,
           worktree: a.worktree,
-          ...(a.edited === null ? {} : { systemPrompt: a.edited }),
+          ...(a.edited === null ? {} : { systemPrompt: instructionsOf(a) }),
         })),
       }),
     });
     wf.taskPrompt = '';
-    wf.drafts.clear();
-    wf.changed.clear();
+    wf.roomTyped = false;
+    wf.folders.delete(sessionId());
+    forgetChanges(tpl.id);
     $('workflowsDialog')?.close();
     await wf.ctx?.onWorkflowApplied?.(res);
     showToast(res.kickoff_seq
@@ -679,7 +743,8 @@ function editAgent(idx, name, value) {
   if (!agent) return;
   noteChange();
   if (name === 'provider') setProvider(agent, value);
-  else if (name === 'instructions') agent[building() ? 'promptTemplate' : 'edited'] = value;
+  else if (name === 'instructions' && building()) agent.promptTemplate = value;
+  else if (name === 'instructions') agent.edited = withPlaceholders(agent, value);
   else if (name === 'handle') agent.handle = value.trim().toLowerCase().replace(/^@+/, '');
   else agent[name] = value;
   if (['label', 'roleHint', 'handle', 'instructions'].includes(name)) refreshTexts();
@@ -695,8 +760,8 @@ function onEdit(e) {
   if (el.dataset.wfField) editAgent(Number(el.dataset.wfIdx), el.dataset.wfField, value);
   else if (el.dataset.wfText) Object.assign(wf.builder, { [el.dataset.wfText]: value, touched: true });
   else if (el.id === 'wfRoomMode') { wf.roomMode = value; renderDetail(); }
-  else if (el.id === 'wfChannelName') { wf.channelName = value; refreshTexts(); }
-  else if (el.id === 'wfCwdInput') wf.cwd = value;
+  else if (el.id === 'wfChannelName') { wf.channelName = value; wf.roomTyped = Boolean(value.trim()); refreshTexts(); }
+  else if (el.id === 'wfCwdInput') { wf.cwd = value; wf.folders.set(sessionId(), value); refreshTexts(); }
   else if (el.id === 'wfTaskPrompt') { wf.taskPrompt = value; $('wfLaunchBtn').textContent = launchLabel(); }
 }
 
@@ -706,19 +771,26 @@ function onDetailClick(e) {
   const pattern = hit('[data-wf-pattern]');
   const remove = hit('[data-wf-remove-role]');
   const del = hit('#wfDeleteCustomBtn');
+  const undo = hit('#wfResetBtn');
+  const clone = hit('#wfCloneCustomBtn');
+  const edit = hit('#wfEditCustomBtn');
+  const cancel = hit('#wfCancelBuilderBtn');
   if (fix) applyFix(fix.dataset.wfFix);
   else if (pattern) switchPattern(pattern.dataset.wfPattern);
   else if (remove) {
+    if (wf.ctx?.confirmFirst?.(remove) === false) return;
     wf.builder.roles.splice(Number(remove.dataset.wfRemoveRole), 1);
     wf.builder.touched = true;
     renderDetail();
     checkDraft(0);
   } else if (del) { if (wf.ctx?.confirmFirst?.(del) !== false) deleteSelected(); }
   else if (hit('#wfAddRoleBtn')) addAgent();
-  else if (hit('#wfResetBtn')) { forgetChanges(selected().id); renderDetail(); checkDraft(0); }
-  else if (hit('#wfCloneCustomBtn')) openBuilder(fromTemplate(selected(), { copy: true }));
-  else if (hit('#wfEditCustomBtn')) openBuilder(fromTemplate(selected()));
-  else if (hit('#wfCancelBuilderBtn')) { wf.builder = null; selectTemplate(wf.selectedId); }
+  else if (undo) { if (wf.ctx?.confirmFirst?.(undo) !== false) { forgetChanges(selected().id); renderDetail(); checkDraft(0); } }
+  else if (clone) { if (mayDropDraft(clone)) openBuilder(fromTemplate(selected(), { copy: true })); }
+  else if (edit) {
+    if (wf.builder?.touched && wf.builder.editingId === selected().id) showBuilder();
+    else if (mayDropDraft(edit)) openBuilder(fromTemplate(selected()));
+  } else if (cancel) { if (mayDropDraft(cancel)) { wf.builder = null; selectTemplate(wf.selectedId); } }
   else if (hit('#wfSaveCustomBtn')) saveBuilder();
   else if (hit('#wfCancelBtn')) $('workflowsDialog')?.close();
   else if (hit('#wfLaunchBtn')) startSelected();
@@ -735,11 +807,8 @@ function bindWorkflowsDialog() {
     const card = e.target.closest('[data-wf-select]');
     if (card) selectTemplate(card.dataset.wfSelect);
     else if (e.target.closest('#wfNewCustomBtn') && !building()) {
-      if (!wf.builder?.touched) { openBuilder(fromPattern('sequential')); return; }
-      wf.mode = 'builder';
-      renderList();
-      renderDetail();
-      checkDraft(0);
+      if (wf.builder?.touched) showBuilder();
+      else openBuilder(fromPattern('sequential'));
     }
   });
   detail?.addEventListener('input', onEdit);
@@ -762,9 +831,9 @@ export async function openWorkflowsDialog() {
   if (!dlg) return;
   if (wf.ctx?.isTeammate?.()) { showToast('Only the owner can start workflows.', 'info'); return; }
   if (!wf.ctx?.runnersEnabled?.()) { showToast('Built-in agents are off on this hub, so workflows cannot run.', 'info'); return; }
-  // The task, changed agents and a workflow being written are still here, so closing the dialog by accident costs nothing.
+  // Everything typed is still here, so closing the dialog by accident costs nothing.
   if (!wf.builder?.touched) { wf.builder = null; wf.mode = 'browse'; }
-  wf.cwd = wf.ctx?.currentWorkspaceCwd?.() || '';
+  wf.cwd = wf.folders.get(sessionId()) ?? (wf.ctx?.currentWorkspaceCwd?.() || '');
   $('workflowsList').innerHTML = '<p class="wf-loading">Loading…</p>';
   $('workflowsDetail').innerHTML = '';
   dlg.showModal();

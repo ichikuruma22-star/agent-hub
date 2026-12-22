@@ -13,6 +13,8 @@ const STATUS_RANK = {
   awaiting_approval: 0, budget_paused: 1, auth_paused: 1, model_unavailable: 1, working: 2, listening: 3, online: 4, idle: 5, disabled: 6, offline: 7,
 };
 const ACTIVE_STATUSES = new Set(['awaiting_approval', 'working', 'listening', 'online']);
+/** Not counted as on. Radar shows the whole hub, the People panel only the open room. */
+const OUT_STATUSES = new Set(['offline', 'disabled', 'auth_paused', 'budget_paused']);
 /** Badge classes that are not a node status of their own. */
 const BADGE_STATUS = { push: 'listening', auto_wake: 'listening', manual: 'idle' };
 const SIGNAL_KINDS = new Set(['handoff', 'proposal', 'decision', 'alert']);
@@ -214,7 +216,7 @@ function renderRadarSvg(nodes, edges, nodeMap, latestEdgeSeq, activeFilter, hubS
       lockBadge + svgEl('title', {}, escHtml(aria)));
   }).join('');
   const hub = svgCircle('radar-hub-halo', G.cx, G.cy, G.haloR) + svgCircle('radar-hub-core', G.cx, G.cy, G.hubR) +
-    svgText('radar-hub-title', G.cx, G.cy - 5, escHtml(hubShort)) + svgText('radar-hub-sub', G.cx, G.cy + 13, escHtml(hubSub));
+    svgText('radar-hub-title', G.cx, G.cy - 11, escHtml(hubShort)) + hubSub.split(' · ').map((line, i) => svgText('radar-hub-sub', G.cx, G.cy + 7 + i * 14, escHtml(line))).join('');
   return svgEl('svg', { class: 'radar-svg', viewBox: `0 0 ${G.w} ${G.h}`, role: 'img', 'aria-label': 'Who is working and who mentioned whom' },
     svgEl('defs', {}, markers) + svgEl('g', { class: 'radar-backdrop', 'aria-hidden': 'true' }, backdrop) +
     svgEl('g', { class: 'radar-spokes' }, spokes) + svgEl('g', { class: 'radar-arcs' }, arcs) +
@@ -295,7 +297,7 @@ export function renderSwarmGraph(state = {}) {
   const claimsByOwner = new Map();
   for (const cl of activeClaims) if (low(cl.owner)) pushMap(claimsByOwner, low(cl.owner), cl);
 
-  const visible = arr(state.agents)
+  const everyone = arr(state.agents)
     .filter((a) => a?.id && a.id !== 'system' && !a.metadata?.removed_at && !a.metadata?.retired_at)
     .map((a) => {
       const [id, idLower] = [String(a.id), low(a.id)];
@@ -307,8 +309,8 @@ export function renderSwarmGraph(state = {}) {
       };
     })
     .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
-      (a.idLower === defaultHuman ? -1 : b.idLower === defaultHuman ? 1 : a.idLower.localeCompare(b.idLower)))
-    .slice(0, 12);
+      (a.idLower === defaultHuman ? -1 : b.idLower === defaultHuman ? 1 : a.idLower.localeCompare(b.idLower)));
+  const visible = everyone.slice(0, 12);
 
   const nodeMap = new Map();
   const nodes = visible.map(({ a, id, idLower, m, person, status, statusLabel }, idx) => {
@@ -352,7 +354,7 @@ export function renderSwarmGraph(state = {}) {
   }
 
   const renderId = saveRenderSnapshot({ nodes: nodeMap, edges: edgeSnapshotMap });
-  const hubSub = `${nodes.filter((n) => !n.person && ACTIVE_STATUSES.has(n.status)).length} active · ${plural(activeClaims.length, 'scope')}`;
+  const hubSub = `${plural(everyone.filter((n) => !n.person && !OUT_STATUSES.has(n.status)).length, 'AI')} on · ${plural(activeClaims.length, 'scope')}`;
   const selectedSnap = activeFilter !== 'all' ? nodeMap.get(activeFilter) || null : null;
   const latestSwimlane = swimlaneItems.slice(-20).reverse();
   const filterChips = [

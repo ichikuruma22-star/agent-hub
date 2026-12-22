@@ -1,6 +1,6 @@
 # Export a channel transcript
 
-In **Channels**, open **⋯ → Export transcript…** beside a channel. Choose Markdown to read the conversation or JSON to process it. Both formats include the entire visible history in message order across all participants, even when the room is filtered. The macOS desktop app saves the file in Downloads.
+In **Rooms**, open **⋯ → Export transcript…** beside a room. Choose Markdown to read the conversation or JSON to process it. Both formats include the entire visible history in message order across all participants, even when the room is filtered. The macOS desktop app saves the file in Downloads.
 
 Each download uses a snapshot taken when the export begins. Deleted messages, other channels (including sub-threads), private provider sessions and workspace records are excluded. Attachment references contain no file contents. Tool activity and command output are optional and available to the room owner. Review any output for sensitive information before sharing.
 
