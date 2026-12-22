@@ -4695,6 +4695,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 .diff-drawer-code, .diff-split-table {
   flex: 1;
   min-height: 0;
+  max-height: none;
   overflow: auto;
   line-height: 1.5;
   background: var(--bg-canvas);
