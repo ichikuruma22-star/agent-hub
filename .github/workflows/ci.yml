@@ -138,15 +138,15 @@ jobs:
       - name: Exercise a temporary room at phone sizes
         run: node --no-warnings --test test/browser/room.mjs
 
+  # main requires "test (ubuntu-latest, 24)", so a docs-only change still runs that one.
   test:
     needs: [changes]
-    if: needs.changes.outputs.all == 'true'
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        node-version: [22, 24]
+        os: ${{ fromJSON(needs.changes.outputs.all == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
+        node-version: ${{ fromJSON(needs.changes.outputs.all == 'true' && '[22, 24]' || '[24]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
