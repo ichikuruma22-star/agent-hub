@@ -597,7 +597,7 @@ export const MCP_TOOLS = [
     'ok:bool is_git:bool repo_root base_branch worktrees:arr',
   ),
   toolDef('hub_worktree_create', 'Create Isolated Git Worktree', RW_ACT,
-    'Create an isolated git worktree under .agent-hub-worktrees/<agent>-<slug> on branch agent/<agent>/<slug>, optionally auto-bootstrapping untracked .env* files and ignored dependency directories.',
+    'Create an isolated git worktree under .agent-hub-worktrees/<agent>-<slug> on branch agent/<agent>/<slug>, optionally auto-bootstrapping untracked .env* files and ignored dependency directories. Start dev servers there on the returned worktree.port, so parallel copies of the project do not collide.',
     {
       agent: strProp('Agent id owning the worktree (defaults to connection agent).'),
       slug: strProp('Short task slug (e.g. auth-fix, issue-42).'),
@@ -628,7 +628,7 @@ export const MCP_TOOLS = [
       message: strProp('Optional commit message when strategy is squash.'),
       workspace_id: WORKSPACE_OPT,
     },
-    'ok:bool id branch base_branch strategy merged:bool removed:bool conflict:bool output error',
+    'ok:bool id branch base_branch strategy merged:bool removed:bool uncommitted:int conflict:bool output error',
     { required: ['id'] },
   ),
   toolDef('hub_browser_open', 'Open URL in Headless Browser', RW_ACT,
@@ -678,7 +678,7 @@ export const MCP_TOOLS = [
     'ok:bool mimeType bytes:int url title viewport:obj posted_seq:intNull posted_channel:strNull',
   ),
   toolDef('hub_browser_console', 'Read Browser Console & Network Errors', RO_IDEM,
-    'Read buffered console logs, uncaught exceptions, and failed/4xx+/5xx network requests from the active headless browser page (with secrets automatically redacted).',
+    'Read console logs, uncaught exceptions, and failed/4xx+/5xx network requests of the active headless browser page since hub_browser_open last loaded it (with secrets automatically redacted).',
     {
       limit: intProp('Maximum console entries to return (default 50, max 200).'),
       level: enumProp(['all', 'error', 'warn', 'info', 'log', 'debug'], 'Filter by log level (default: all).'),

@@ -172,7 +172,6 @@ test('computeComposerQuotaWarnings stays silent when healthy and warns with 1-cl
   const healthy = computeComposerQuotaWarnings({
     recipientIds: ['claude'],
     managed: { claude: { config: { dailyBudgetUsd: 10 }, todayUsd: 2.1, budgetPaused: false, authPaused: false } },
-    usageWindows: { windows: { five_hour: { budget_pct: 30 } } },
   });
   assert.deepEqual(healthy, []);
   assert.equal(renderComposerQuotaStrip(healthy), '');
@@ -183,14 +182,12 @@ test('computeComposerQuotaWarnings stays silent when healthy and warns with 1-cl
       claude: { config: { dailyBudgetUsd: 10 }, todayUsd: 9.2, budgetPaused: false, authPaused: false },
       codex: { config: { dailyBudgetUsd: 5 }, todayUsd: 5, budgetPaused: true, authPaused: false },
     },
-    usageWindows: { windows: { five_hour: { budget_pct: 91, resets_in_label: 'resets in 25m' } } },
   });
-  assert.equal(warned.length, 3);
+  assert.equal(warned.length, 2);
   const html = renderComposerQuotaStrip(warned);
   assert.match(html, /notify-quota-strip is-crit/);
   assert.match(html, /@claude at 92% of \$10\.00 daily budget/);
   assert.match(html, /@codex is paused/);
-  assert.match(html, /5h workspace window at 91% · resets in 25m/);
   assert.match(html, /data-quota-handoff="claude"/);
   assert.doesNotMatch(html, /\sstyle="/i);
 });
@@ -309,6 +306,6 @@ test('HTTP server blocks browser preview against its own port and persists Keep-
   // 3) RAM dialog renderer includes Keep-Awake toggle safely
   const ramHtml = renderRamGuardBody(patchData.snapshot);
   assert.match(ramHtml, /id="ramKeepAwakeToggle"/);
-  assert.match(ramHtml, /Armed · auto-holds on run/);
+  assert.match(ramHtml, /On, no agent running/);
   assert.doesNotMatch(ramHtml, /\sstyle="/i);
 });

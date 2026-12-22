@@ -55,11 +55,13 @@ export function rankMentions(candidates, query, limit = 6) {
   return ranked.slice(0, limit).map((e) => e.item);
 }
 
+/** Role, model and current task in one line. "claude default" only says that no model was picked, so it is left out. */
 export function agentContext(agent) {
   if (!agent) return '';
+  if (agent.metadata?.teammate || agent.client === 'teammate') return 'Teammate';
   const detail = [
     String(agent.role || agent.metadata?.role || '').trim(),
-    String(agent.model || agent.metadata?.model || '').trim(),
+    String(agent.model || agent.metadata?.model || '').trim().replace(/^\S+ default(?: · |$)/, ''),
     String(agent.focus || '').replace(/\s+/g, ' ').trim(),
   ].filter((s) => s && s !== agent.id && s !== agent.display_name);
   return [...new Set(detail)].join(' · ');

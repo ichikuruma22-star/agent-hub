@@ -366,6 +366,70 @@ test('Diff hygiene: unredacted raw_patch reverts cleanly, UTF-8 truncation is co
   assert.ok(!/function\s+readVersion\s*\(/.test(managerSrc), 'dead readVersion function must be removed');
 });
 
+test('managed agents in worktrees are told which port to use, and their own env wins', async () => {
+  const rootDir = mkTmp('ahub-v3-port-repo-');
+  for (const args of [['init', '-b', 'main'], ['config', 'user.email', 'test@agent-hub.local'], ['config', 'user.name', 'Test'], ['commit', '--allow-empty', '-m', 'init']]) {
+    execFileSync('git', args, { cwd: rootDir, stdio: 'ignore' });
+  }
+  const seen = {};
+  const { url, owner, cleanup } = await startHub({
+    rootDir,
+    runnerSessionFactory: (_provider, opts) => {
+      seen[opts.config.id] = opts;
+      return new MockAdapterSession((s) => {
+        s.emit('session', { sessionId: `s_${opts.config.id}`, model: 'sonnet' });
+        s.emit('text', { delta: 'ok' });
+        s.emit('turn_end', { ok: true, resultText: 'ok', costUsd: 0, usage: null, sessionId: `s_${opts.config.id}`, error: null, denials: [] });
+      });
+    },
+  });
+  const sse = sseCollector(url);
+  await sse.ready;
+  try {
+    const agents = { builder: { worktree: true }, custom: { worktree: true, env: { COMPOSE_PROJECT_NAME: 'mine' } }, shared: { worktree: false } };
+    for (const [id, extra] of Object.entries(agents)) {
+      assert.equal((await owner('POST', '/api/runner/agents', { id, provider: 'claude', role: 'coder', enabled: true, ...extra })).status, 201);
+      await owner('POST', '/api/messages', { channel: 'general', body: `@${id} go` });
+      await sse.waitFor((e) => e.event === 'run_finished' && e.data?.agent === id, 30000, `${id} finished`); // a new worktree takes some 25 git calls
+    }
+
+    const rows = (await owner('GET', '/api/worktrees')).json.worktrees;
+    const port = rows.find((w) => w.id === 'runner-builder').port;
+    assert.equal(seen.builder.env.AGENT_HUB_WORKTREE_PORT, String(port));
+    assert.equal(seen.builder.env.COMPOSE_PROJECT_NAME, 'agent-hub-builder');
+    assert.ok(seen.builder.systemPrompt.includes(`port ${port} `), 'the agent is told in words too');
+    assert.equal(seen.custom.env.COMPOSE_PROJECT_NAME, 'mine');
+    assert.notEqual(seen.custom.env.AGENT_HUB_WORKTREE_PORT, seen.builder.env.AGENT_HUB_WORKTREE_PORT);
+    assert.equal(seen.shared.env.AGENT_HUB_WORKTREE_PORT, undefined, 'an agent in the main folder keeps the project defaults');
+    assert.equal(seen.shared.systemPrompt.includes('AGENT_HUB_WORKTREE_PORT'), false);
+  } finally {
+    sse.close?.();
+    await cleanup();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('closing the hub waits for a checkpoint that is still being written', async () => {
+  const { hub, owner, cleanup } = await startHub({
+    runnerSessionFactory: () => new MockAdapterSession((s) => {
+      s.emit('turn_end', { ok: true, resultText: 'ok', costUsd: 0, usage: null, sessionId: 's', error: null, denials: [] });
+    }),
+  });
+  let written = false;
+  const writing = new Promise((started) => {
+    hub.runtime.runner.onAfterTurn = async () => {
+      started();
+      await new Promise((r) => setTimeout(r, 300));
+      written = true;
+    };
+  });
+  await owner('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true });
+  await owner('POST', '/api/messages', { channel: 'general', body: '@builder go' });
+  await writing;
+  await cleanup();
+  assert.equal(written, true);
+});
+
 // ---------------------------------------------------------------------------
 // 5. Bug #2: Codex exit code masking (app-server AND per-turn)
 // ---------------------------------------------------------------------------

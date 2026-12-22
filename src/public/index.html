@@ -25,19 +25,19 @@
         <div class="brand-mark">
           <img class="brand-mark-svg" src="/favicon.svg" alt="" width="24" height="24" />
           <span id="hubNameEl" class="brand-title">Agent Hub</span>
-          <span id="connIndicator" class="conn-indicator conn-connecting" title="Connecting…" aria-label="Live SSE stream status"><span class="conn-dot" aria-hidden="true"></span><span id="connStatusText" class="conn-label">Syncing</span></span>
+          <span id="connIndicator" class="conn-indicator conn-connecting" title="Connecting…" aria-label="Connection status"><span class="conn-dot" aria-hidden="true"></span><span id="connStatusText" class="conn-label">Syncing</span></span>
         </div>
-        <button type="button" id="versionBadge" class="brand-ver-btn" title="About Agent Hub &amp; System Info" aria-label="About Agent Hub and system info">v…</button>
+        <button type="button" id="versionBadge" class="brand-ver-btn" title="About Agent Hub" aria-label="About Agent Hub">v…</button>
       </div>
 
       <div id="workspaceBar" class="workspace-bar" aria-label="Project session switcher">
         <div class="workspace-select-row">
           <label class="sr-only" for="workspaceSelect">Active session</label>
           <select id="workspaceSelect" class="field-select compact workspace-select" title="Switch project session"></select>
-          <button type="button" id="newWorkspaceBtn" class="ghost-icon-btn" title="New project session" aria-label="New project session">
+          <button type="button" id="newWorkspaceBtn" data-owner-only="1" class="ghost-icon-btn" title="New project session" aria-label="New project session">
             <span data-icon="plus"></span>
           </button>
-          <button type="button" id="editWorkspaceBtn" class="ghost-icon-btn" title="Session settings" aria-label="Session settings">
+          <button type="button" id="editWorkspaceBtn" data-owner-only="1" class="ghost-icon-btn" title="Session settings" aria-label="Session settings">
             <span data-icon="sliders"></span>
           </button>
         </div>
@@ -46,105 +46,94 @@
       </div>
 
       <nav class="view-nav" aria-label="Primary views">
-        <button type="button" class="view-tab active" data-view="chat">
+        <button type="button" class="view-tab active" data-view="chat" title="Rooms (Ctrl+1)">
           <span class="tab-icon" data-icon="chat"></span>
           <span class="view-tab-label">Rooms</span>
-          <span class="nav-shortcut" aria-hidden="true">1</span>
         </button>
-        <button type="button" id="threadsBtn" class="view-tab" aria-haspopup="dialog" aria-controls="threadsDialog">
+        <button type="button" id="threadsBtn" data-owner-only="1" class="view-tab" aria-haspopup="dialog" aria-controls="threadsDialog">
           <span class="tab-icon" data-icon="list"></span>
           <span class="view-tab-label">Threads</span>
         </button>
-        <button type="button" class="view-tab" data-view="board">
+        <button type="button" class="view-tab" data-view="board" title="Board (Ctrl+2)">
           <span class="tab-icon" data-icon="grid"></span>
           <span class="view-tab-label">Board</span>
-          <span id="boardBadge" class="nav-badge hidden"></span>
-          <span class="nav-shortcut" aria-hidden="true">2</span>
         </button>
-        <button type="button" class="view-tab" data-view="claims">
+        <button type="button" class="view-tab" data-view="claims" title="Scopes (Ctrl+3)">
           <span class="tab-icon" data-icon="lock"></span>
           <span class="view-tab-label">Scopes</span>
-          <span id="claimsBadge" class="nav-badge hidden"></span>
-          <span class="nav-shortcut" aria-hidden="true">3</span>
         </button>
-        <button type="button" class="view-tab" data-view="findings">
+        <button type="button" class="view-tab" data-view="findings" title="Ledger (Ctrl+4)">
           <span class="tab-icon" data-icon="book"></span>
           <span id="ledgerTabLabel" class="view-tab-label">Ledger</span>
-          <span class="nav-shortcut" aria-hidden="true">4</span>
         </button>
-        <button type="button" class="view-tab view-tab-radar" data-view="radar">
+        <button type="button" class="view-tab view-tab-radar" data-view="radar" title="Radar (Ctrl+5)">
           <span class="tab-icon" data-icon="radar"></span>
           <span class="view-tab-label">Radar</span>
-          <span class="nav-shortcut" aria-hidden="true">5</span>
         </button>
-        <button type="button" class="view-tab" data-view="automations" data-dev-only="1">
+        <button type="button" class="view-tab" data-view="automations" data-owner-only="1" data-dev-only="1" title="Routines (Ctrl+6)">
           <span class="tab-icon" data-icon="clock"></span>
           <span class="view-tab-label">Routines</span>
-          <span class="nav-shortcut" aria-hidden="true">6</span>
         </button>
       </nav>
 
       <div class="rail-section-head">
-        <span id="channelsHeading" class="rail-heading">Channels</span>
+        <span id="channelsHeading" class="rail-heading">Rooms</span>
         <div class="rail-head-actions">
-          <button type="button" id="markAllReadBtn" class="btn-ghost-xs hidden" title="Clear unread counts across all channels">Mark read</button>
-          <button type="button" id="tidyChannelsBtn" class="ghost-icon-btn" title="Tidy channels &amp; sub-threads" aria-label="Tidy channels">
-            <span data-icon="sparkles"></span>
-          </button>
-          <button type="button" id="newChannelBtn" class="ghost-icon-btn" title="New conversation" aria-label="New conversation">
+          <button type="button" id="markAllReadBtn" class="btn-ghost-xs hidden" title="Clear unread counts in every room">Mark read</button>
+          <button type="button" id="newChannelBtn" class="ghost-icon-btn" title="New room" aria-label="New room">
             <span data-icon="plus"></span>
           </button>
         </div>
       </div>
 
       <div id="newChannelForm" class="inline-popover hidden">
-        <div id="newChHeading" class="inline-popover-title">New conversation</div>
-        <input id="newChName" class="field-input" type="text" placeholder="conversation-name" maxlength="64" autocomplete="off" />
+        <div id="newChHeading" class="inline-popover-title">New room</div>
+        <input id="newChName" class="field-input" type="text" placeholder="room-name" maxlength="64" autocomplete="off" />
         <input id="newChTopic" class="field-input" type="text" placeholder="Optional topic…" maxlength="200" autocomplete="off" />
         <div class="new-ch-tier-row">
-          <select id="newChKind" class="field-select compact" aria-label="Channel type">
-            <option value="main">Main channel</option>
-            <option value="temp">Temp sub-thread</option>
+          <select id="newChKind" class="field-select compact" aria-label="Room type">
+            <option value="main">Main room</option>
+            <option value="temp">Sub-thread</option>
           </select>
-          <select id="newChParent" class="field-select compact hidden" aria-label="Parent channel"></select>
+          <select id="newChParent" class="field-select compact hidden" aria-label="Parent room"></select>
         </div>
-        <div id="newChAgents" class="new-ch-agents" aria-label="Managed agents that listen in the new channel"></div>
+        <div id="newChAgents" class="new-ch-agents" aria-label="Agents that listen in the new room"></div>
         <div class="inline-popover-actions">
           <button type="button" id="cancelChBtn" class="btn-secondary btn-xs">Cancel</button>
           <button type="button" id="saveChBtn" class="btn-primary btn-xs">Create</button>
         </div>
       </div>
 
-      <div id="channelList" class="channel-list" role="navigation" aria-label="Channels"></div>
+      <div id="channelList" class="channel-list" role="navigation" aria-label="Rooms"></div>
 
       <div class="sidebar-footer">
         <div id="bridgeFooterRow" class="bridge-row hidden">
           <span id="bridgeStat" class="mono-meta">bus: 0 in / 0 out</span>
           <button type="button" id="syncBtn" class="btn-secondary btn-xs" title="Scan configured file-bus inbox">Sync Bus</button>
         </div>
-        <button type="button" id="workflowsBtn" class="btn-secondary btn-sm full-width workflows-btn hidden" title="Browse plug-and-play multi-agent orchestration workflows (/workflows)">
+        <button type="button" id="workflowsBtn" data-owner-only="1" class="btn-secondary btn-sm full-width workflows-btn hidden" title="Start a team of agents from a template (/workflows)">
           <span data-icon="sparkles"></span>
           <span>Workflows</span>
         </button>
-        <button type="button" id="agentsBtn" class="btn-secondary btn-sm full-width agents-btn hidden" title="Run AI assistants inside Agent Hub">
+        <button type="button" id="agentsBtn" data-owner-only="1" class="btn-secondary btn-sm full-width agents-btn hidden" title="Run AI assistants inside Agent Hub">
           <span data-icon="bot"></span>
           <span id="agentsBtnLabel">Agents</span>
-          <span id="agentsBtnCount" class="nav-badge hidden"></span>
+          <span id="agentsBtnStatus" class="agents-btn-status hidden"></span>
         </button>
         <div id="uiModeSwitch" class="ui-mode-switch" role="group" aria-label="Workspace mode">
-          <button type="button" class="ui-mode-btn" data-ui-mode-btn="simple" aria-pressed="false" title="Simple view: Rooms, Notes, and Connected AIs">Simple</button>
-          <button type="button" class="ui-mode-btn" data-ui-mode-btn="full" aria-pressed="false" title="Full developer tools: Board, Scopes, Radar, Ledger, and MCP Inspector">Full</button>
+          <button type="button" class="ui-mode-btn" data-ui-mode-btn="simple" aria-pressed="false" title="Rooms, threads and notes">Simple</button>
+          <button type="button" class="ui-mode-btn" data-ui-mode-btn="full" aria-pressed="false" title="Adds Board, Scopes, Ledger, Radar, Routines and the developer tools">Full</button>
         </div>
         <div class="footer-actions">
-          <button type="button" id="connectAppsBtn" class="btn-secondary btn-sm flex-1">
+          <button type="button" id="connectAppsBtn" data-owner-only="1" class="btn-secondary btn-sm flex-1">
             <span data-icon="plug"></span>
             <span>Connect Apps</span>
           </button>
-          <button type="button" id="sidebarSettingsBtn" class="ghost-icon-btn" title="Settings (Ctrl+,)" aria-label="Open settings">
+          <button type="button" id="sidebarSettingsBtn" data-owner-only="1" class="ghost-icon-btn" title="Settings (Ctrl+,)" aria-label="Open settings">
             <span data-icon="settings"></span>
           </button>
-          <button type="button" id="cmdPaletteBtn" class="ghost-icon-btn" title="Command Palette (Ctrl+K)" aria-label="Open command palette">
-            <span class="kbd-mini">⌘K</span>
+          <button type="button" id="cmdPaletteBtn" class="ghost-icon-btn" title="Command palette (Ctrl+K)" aria-label="Open command palette">
+            <span class="kbd-mini" id="cmdPaletteKey">Ctrl+K</span>
           </button>
         </div>
       </div>
@@ -154,14 +143,14 @@
     <main class="workspace" aria-label="Main workspace">
       <header class="topbar">
         <div class="topbar-left">
-          <button type="button" id="mobileMenuBtn" class="ghost-icon-btn mobile-only" aria-label="Toggle channels navigation">
+          <button type="button" id="mobileMenuBtn" class="ghost-icon-btn mobile-only" aria-label="Show or hide the room list">
             <span data-icon="menu"></span>
           </button>
           <div class="topbar-titles">
             <div class="topbar-title-row">
               <h1 id="topTitle" class="topbar-title">#general</h1>
             </div>
-            <p id="topTopic" class="topbar-topic">Loading workspace…</p>
+            <p id="topTopic" class="topbar-topic">Loading…</p>
           </div>
         </div>
 
@@ -182,51 +171,46 @@
             <span id="updateAvailableText">Update ready · Reload</span>
           </button>
 
-          <button type="button" id="stopAllBtn" class="stop-all-pill hidden" title="Stop all running and queued agents immediately (Ctrl+Shift+X or /stop all)" aria-label="Stop all running agents">
+          <button type="button" id="stopAllBtn" class="stop-all-pill hidden" title="Stop every running and queued agent (Ctrl+Shift+X)" aria-label="Stop all running agents">
             <span data-icon="stop"></span>
             <span id="stopAllText">Stop all</span>
           </button>
 
-          <button type="button" id="spendPillBtn" class="topbar-stat-pill spend-pill hidden" title="Today's AI spend &amp; budget cap (click for breakdown)" aria-label="View today's AI spend and budget">
+          <button type="button" id="spendPillBtn" class="topbar-stat-pill spend-pill hidden" title="Spent today. Click for usage and limits." aria-label="Usage and spending limits">
             <span id="spendPillText">$0.00</span>
           </button>
 
-          <button type="button" id="ramPillBtn" class="topbar-stat-pill ram-pill hidden" title="RAM Guard — live host memory, agent sessions &amp; 1-click Free RAM (/ram)" aria-label="Open RAM Guard memory inspector">
+          <button type="button" id="ramPillBtn" class="topbar-stat-pill ram-pill hidden" title="Memory use on this computer (/ram)" aria-label="Open RAM Guard">
             <span id="ramPillText">RAM</span>
           </button>
 
-          <button type="button" id="needsYouBtn" class="needs-you-pill hidden" title="Needs You inbox: pending relays, approvals, paused agents, expiring leases, ready blind rounds &amp; unmerged worktrees" aria-label="Open Needs You inbox">
+          <button type="button" id="needsYouBtn" class="needs-you-pill hidden" title="What agents are waiting on you for, and finished work to review">
             <span data-icon="bell"></span>
             <span id="needsYouText">Needs you · 0</span>
           </button>
 
-          <button type="button" id="approvalsPill" class="approvals-pill hidden" title="Agents waiting for your approval (Ctrl+Shift+U)">
-            <span data-icon="shield"></span>
-            <span id="approvalsPillText"></span>
-          </button>
-
-          <button type="button" id="relayModeBtn" class="topbar-ghost-btn relay-mode-pill chat-only desktop-topbar-tool" aria-pressed="false" title="Toggle agent-to-agent relay gate: Auto forwards immediately, Review pauses for your approval">
+          <button type="button" id="relayModeBtn" class="topbar-ghost-btn relay-mode-pill chat-only desktop-topbar-tool" aria-pressed="false" title="Messages between agents. Auto sends them at once, Review holds each one until you approve it.">
             <span data-icon="shield"></span>
             <span id="relayModeLabel">Relay: Auto</span>
           </button>
 
-          <button type="button" id="diffToggleBtn" class="topbar-ghost-btn chat-only desktop-topbar-tool hidden" data-dev-only="1" title="Git Diff, inline review &amp; PR drawer (Ctrl+Shift+D)" aria-label="Toggle Git diff drawer">
+          <button type="button" id="diffToggleBtn" data-owner-only="1" class="topbar-ghost-btn chat-only desktop-topbar-tool hidden" data-dev-only="1" title="Git diff: review, comment, commit or open a PR (Ctrl+Shift+D)" aria-label="Git diff">
             <span data-icon="gitDiff"></span>
             <span class="hide-narrow">Diff</span>
             <span id="diffCountPill" class="mini-count hidden"></span>
           </button>
 
-          <button type="button" id="browserDrawerBtn" class="btn-secondary btn-xs desktop-topbar-tool browser-drawer-btn" data-dev-only="1" aria-pressed="false" aria-controls="browserDrawer" title="Open Browser Preview, Design Mode &amp; Screenshot Annotator" aria-label="Toggle Browser Preview and Design Mode">
+          <button type="button" id="browserDrawerBtn" data-owner-only="1" class="topbar-ghost-btn desktop-topbar-tool browser-drawer-btn" data-dev-only="1" aria-pressed="false" aria-controls="browserDrawer" title="Preview a page, inspect elements and annotate screenshots" aria-label="Browser">
             <span data-icon="eye"></span>
             <span>Browser</span>
             <span id="browserErrorBadge" class="mini-count browser-err-badge hidden"></span>
           </button>
 
-          <button type="button" id="terminalToggleBtn" class="ghost-icon-btn topbar-ghost-btn chat-only desktop-topbar-tool" data-dev-only="1" aria-pressed="false" title="Worktree Terminal drawer (Ctrl+J)" aria-label="Toggle worktree terminal drawer">
+          <button type="button" id="terminalToggleBtn" data-owner-only="1" class="ghost-icon-btn topbar-ghost-btn chat-only desktop-topbar-tool" data-dev-only="1" aria-pressed="false" title="Terminal (Ctrl+J)" aria-label="Terminal">
             <span data-icon="terminal"></span>
           </button>
 
-          <button type="button" id="splitViewBtn" class="ghost-icon-btn topbar-ghost-btn chat-only desktop-topbar-tool" data-dev-only="1" aria-pressed="false" title="2-Pane Split View (Ctrl+\)" aria-label="Toggle 2-pane split view">
+          <button type="button" id="splitViewBtn" class="ghost-icon-btn topbar-ghost-btn chat-only desktop-topbar-tool" data-dev-only="1" aria-pressed="false" title="Split view (Ctrl+\)" aria-label="Split view">
             <span data-icon="columns"></span>
           </button>
 
@@ -237,23 +221,25 @@
 
           <button type="button" id="chatFiltersToggle" class="topbar-ghost-btn chat-only desktop-topbar-tool" aria-expanded="false" aria-controls="chatFilterBar">Filters</button>
 
-          <button type="button" id="memoryBtn" class="topbar-ghost-btn desktop-topbar-tool" title="Memory notes and profiles agents can recall">Memory</button>
+          <button type="button" id="memoryBtn" class="topbar-ghost-btn desktop-topbar-tool" title="Notes and profiles your agents can look up">Memory</button>
 
-          <button type="button" id="inspectorToggleBtn" class="ghost-icon-btn topbar-ghost-btn desktop-topbar-tool" data-dev-only="1" title="MCP Protocol Trace Inspector (Ctrl+Shift+L)" aria-label="Open MCP protocol inspector">
+          <button type="button" id="inspectorToggleBtn" data-owner-only="1" class="ghost-icon-btn topbar-ghost-btn desktop-topbar-tool" data-dev-only="1" title="MCP inspector (Ctrl+Shift+L)" aria-label="MCP inspector">
             <span data-icon="activity"></span>
             <span id="inspectorCountPill" class="mini-count hidden"></span>
           </button>
 
-          <button type="button" id="soundToggleBtn" class="ghost-icon-btn topbar-ghost-btn desktop-topbar-tool" aria-pressed="false" title="Toggle audio cues (Ctrl+Alt+M)" aria-label="Toggle audio cues">
+          <button type="button" id="soundToggleBtn" class="ghost-icon-btn topbar-ghost-btn desktop-topbar-tool" aria-pressed="false" title="Sounds (Ctrl+Alt+M)" aria-label="Sounds">
             <span id="soundToggleIcon" data-icon="volumeOff"></span>
           </button>
 
-          <button type="button" id="exportReplayBtn" class="topbar-ghost-btn desktop-topbar-tool" data-dev-only="1" title="Export self-contained interactive HTML replay">
+          <button type="button" id="exportReplayBtn" class="topbar-ghost-btn desktop-topbar-tool" data-dev-only="1" title="Export this room as a replay (.html)">
             <span data-icon="play"></span>
             <span class="hide-narrow">Replay</span>
           </button>
+        </div>
 
-          <button type="button" id="rosterToggleBtn" class="ghost-icon-btn topbar-ghost-btn roster-toggle-all" title="Show or hide connected AIs panel" aria-label="Toggle connected AIs panel">
+        <div class="topbar-end">
+          <button type="button" id="rosterToggleBtn" class="ghost-icon-btn topbar-ghost-btn roster-toggle-all" title="Show or hide the people in this room" aria-label="Show or hide the people in this room">
             <span data-icon="users"></span>
             <span id="onlineCountPill" class="mini-count"></span>
           </button>
@@ -265,6 +251,14 @@
           </div>
         </div>
             <div id="mobileOverflowMenu" class="mobile-overflow-menu hidden" role="menu" aria-label="More workspace actions">
+              <button type="button" class="mobile-overflow-item" data-mobile-proxy="stopAllBtn" role="menuitem">
+                <span data-icon="stop"></span>
+                <span>Stop all agents</span>
+              </button>
+              <button type="button" class="mobile-overflow-item" data-mobile-proxy="rosterToggleBtn" role="menuitem">
+                <span data-icon="users"></span>
+                <span>People</span>
+              </button>
               <button type="button" id="mobileFiltersBtn" class="mobile-overflow-item chat-only" data-mobile-proxy="chatFiltersToggle" role="menuitem">
                 <span data-icon="sliders"></span>
                 <span>Filters</span>
@@ -277,15 +271,15 @@
                 <span data-icon="book"></span>
                 <span>Memory</span>
               </button>
-              <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="diffToggleBtn" role="menuitem">
+              <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="diffToggleBtn" data-owner-only="1" role="menuitem">
                 <span data-icon="gitDiff"></span>
                 <span>Git Diff</span>
               </button>
-              <button type="button" id="mobileBrowserBtn" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="browserDrawerBtn" role="menuitem">
+              <button type="button" id="mobileBrowserBtn" data-owner-only="1" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="browserDrawerBtn" role="menuitem">
                 <span data-icon="eye"></span>
                 <span>Browser</span>
               </button>
-              <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="terminalToggleBtn" role="menuitem">
+              <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="terminalToggleBtn" data-owner-only="1" role="menuitem">
                 <span data-icon="terminal"></span>
                 <span>Terminal</span>
               </button>
@@ -293,23 +287,23 @@
                 <span data-icon="columns"></span>
                 <span>Split view</span>
               </button>
-              <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="inspectorToggleBtn" role="menuitem">
+              <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="inspectorToggleBtn" data-owner-only="1" role="menuitem">
                 <span data-icon="activity"></span>
                 <span>MCP Inspector</span>
               </button>
               <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="soundToggleBtn" role="menuitem">
                 <span data-icon="volume"></span>
-                <span id="mobileSoundLabel">Audio cues</span>
+                <span id="mobileSoundLabel">Sounds</span>
               </button>
               <button type="button" class="mobile-overflow-item" data-dev-only="1" data-mobile-proxy="exportReplayBtn" role="menuitem">
                 <span data-icon="play"></span>
-                <span>Export Replay</span>
+                <span>Export replay</span>
               </button>
               <button type="button" id="mobilePopoutBtn" class="mobile-overflow-item chat-only" data-mobile-proxy="popoutChannelBtn" role="menuitem">
                 <span data-icon="externalLink"></span>
                 <span>Pop out room</span>
               </button>
-              <button type="button" id="changesBtn" class="mobile-overflow-item" role="menuitem">
+              <button type="button" id="changesBtn" data-owner-only="1" class="mobile-overflow-item" role="menuitem">
                 <span data-icon="gitDiff"></span>
                 <span>Git changes</span>
               </button>
@@ -317,7 +311,7 @@
                 <span data-icon="chat"></span>
                 <span>Give feedback</span>
               </button>
-              <button type="button" id="settingsBtn" class="mobile-overflow-item" role="menuitem" title="Settings (Ctrl+,)" aria-label="Open settings">
+              <button type="button" id="settingsBtn" data-owner-only="1" class="mobile-overflow-item" role="menuitem" title="Settings (Ctrl+,)" aria-label="Open settings">
                 <span data-icon="settings"></span>
                 <span>Settings</span>
               </button>
@@ -335,7 +329,7 @@
           <button type="button" class="pill-filter" data-kind="alert" data-dev-only="1">Alerts</button>
           <button type="button" class="pill-filter" data-kind="status" data-dev-only="1">Status</button>
           <button type="button" id="mentionsOnlyBtn" class="pill-filter pill-mentions" aria-pressed="false" title="Show only messages mentioning you">@Mentions</button>
-          <button type="button" id="pinnedToggleBtn" class="pill-filter chat-only" title="Toggle pinned messages only" aria-pressed="false">
+          <button type="button" id="pinnedToggleBtn" class="pill-filter chat-only" title="Show only pinned messages" aria-pressed="false">
             <span data-icon="pin"></span>
             <span id="pinnedBtnLabel">Pinned</span>
           </button>
@@ -345,18 +339,15 @@
         </div>
       </div>
 
-      <!-- ATTENTION INBOX STRIP -->
-      <div id="attentionStrip" class="attention-strip-slot hidden"></div>
-
       <!-- INSTANT FIND-IN-THREAD BAR (v4.0.0) -->
-      <div id="findInThreadBar" class="find-thread-bar" role="search" aria-label="Find in current room" hidden>
+      <div id="findInThreadBar" class="find-thread-bar" role="search" aria-label="Find in this room" hidden>
         <span class="find-thread-icon" data-icon="search" aria-hidden="true"></span>
-        <input id="findInThreadInput" class="field-input compact find-thread-input" type="search" placeholder="Find in channel..." aria-label="Find in channel" autocomplete="off" />
+        <input id="findInThreadInput" class="field-input compact find-thread-input" type="search" placeholder="Find in this room…" aria-label="Find in this room" autocomplete="off" />
         <span id="findInThreadCount" class="find-thread-count mono-meta" aria-live="polite">0 / 0</span>
         <div class="find-thread-actions">
           <button type="button" id="findInThreadPrevBtn" class="btn-secondary btn-xs" title="Previous match (Shift+Enter)" aria-label="Previous match">Prev</button>
           <button type="button" id="findInThreadNextBtn" class="btn-secondary btn-xs" title="Next match (Enter)" aria-label="Next match">Next</button>
-          <button type="button" id="findInThreadCloseBtn" class="ghost-icon-btn find-thread-close-btn" title="Close find bar (Esc)" aria-label="Close find bar">
+          <button type="button" id="findInThreadCloseBtn" class="ghost-icon-btn find-thread-close-btn" title="Close (Esc)" aria-label="Close find">
             <span data-icon="close"></span>
           </button>
         </div>
@@ -382,14 +373,14 @@
             <button type="button" id="loadOlderBtn" class="btn-secondary btn-xs">Load older messages</button>
           </div>
           <div id="messageList" class="message-list" role="log" aria-live="polite"></div>
-          <div id="playbookStrip" class="playbook-strip hidden" aria-label="Quick multi-agent playbooks"></div>
+          <div id="playbookStrip" class="playbook-strip hidden" aria-label="Starter prompts"></div>
           <div id="liveRuns" class="live-runs" aria-label="Agents working now"></div>
         </section>
 
         <section id="splitPane" class="split-pane hidden" data-dev-only="1" aria-label="Secondary split pane">
           <div class="split-pane-head">
             <div class="segmented-toggle" role="group" aria-label="Split pane content">
-              <button type="button" class="segmented-btn" data-split-tab="room" aria-pressed="false">Room B</button>
+              <button type="button" class="segmented-btn" data-split-tab="room" aria-pressed="false">Second room</button>
               <button type="button" class="segmented-btn" data-split-tab="diff" aria-pressed="false">Diff</button>
               <button type="button" class="segmented-btn" data-split-tab="terminal" aria-pressed="false">Terminal</button>
             </div>
@@ -404,7 +395,7 @@
       </div>
 
       <!-- ROUTINES / AUTOMATIONS / SKILLS VIEW (v3.0) -->
-      <section id="viewAutomations" class="pane hidden" data-dev-only="1" aria-label="Routines, cron inbox and skills"></section>
+      <section id="viewAutomations" class="pane hidden" data-dev-only="1" aria-label="Routines, runs and skills"></section>
 
       <button type="button" id="jumpBottomBtn" class="jump-bottom-pill hidden">
         <span data-icon="arrowDown"></span>
@@ -412,13 +403,13 @@
       </button>
 
       <!-- COMMAND BOARD VIEW (UI-2) -->
-      <section id="viewBoard" class="pane hidden" aria-label="Command board"></section>
+      <section id="viewBoard" class="pane hidden" aria-label="Board"></section>
 
       <!-- SWARM RADAR LIVE GRAPH VIEW (v2.0) -->
-      <section id="viewRadar" class="pane hidden" aria-label="Swarm Radar live graph"></section>
+      <section id="viewRadar" class="pane hidden" aria-label="Radar"></section>
 
       <!-- WORK SCOPES / CLAIMS VIEW -->
-      <section id="viewClaims" class="pane hidden" aria-label="Work scope claims">
+      <section id="viewClaims" class="pane hidden" aria-label="Scopes">
         <div class="pane-toolbar">
           <div id="claimsFilterControls" class="toolbar-group">
             <select id="claimStatusFilter" class="field-select" aria-label="Filter claim status">
@@ -442,7 +433,7 @@
                 <span data-icon="kanban"></span>
                 <span>Kanban</span>
               </button>
-              <button type="button" id="claimViewWorktreesBtn" class="segmented-btn" aria-pressed="false" title="Git worktrees isolation and merge view">
+              <button type="button" id="claimViewWorktreesBtn" data-owner-only="1" class="segmented-btn" aria-pressed="false" title="Git worktrees: review and merge">
                 <span data-icon="gitBranch"></span>
                 <span>Worktrees</span>
               </button>
@@ -466,17 +457,17 @@
         <form id="newWorktreeForm" class="create-panel hidden" autocomplete="off">
           <div class="form-grid">
             <label class="field-label">
-              <span>Agent Handle</span>
-              <input id="wtAgentInput" class="field-input mono-input" type="text" list="wtAgentList" required maxlength="48" placeholder="e.g. claude, codex" />
+              <span>Agent</span>
+              <input id="wtAgentInput" class="field-input mono-input" type="text" list="wtAgentList" required maxlength="48" placeholder="e.g. claude" />
               <datalist id="wtAgentList"></datalist>
             </label>
             <label class="field-label">
-              <span>Worktree Slug</span>
-              <input id="wtSlugInput" class="field-input mono-input" type="text" required maxlength="48" placeholder="e.g. auth-fix, feat-vault" />
+              <span>Name</span>
+              <input id="wtSlugInput" class="field-input mono-input" type="text" required maxlength="48" placeholder="e.g. auth-fix" />
             </label>
             <label class="field-label">
-              <span>Base Branch (optional)</span>
-              <input id="wtBaseBranchInput" class="field-input mono-input" type="text" maxlength="64" placeholder="Default (current HEAD)" />
+              <span>Base branch (optional)</span>
+              <input id="wtBaseBranchInput" class="field-input mono-input" type="text" maxlength="64" placeholder="Current branch" />
             </label>
           </div>
           <p class="field-hint mono-meta">Creates an isolated worktree under <code>.agent-hub-worktrees/&lt;agent&gt;-&lt;slug&gt;</code> on branch <code>agent/&lt;agent&gt;/&lt;slug&gt;</code> without disturbing your main working tree.</p>
@@ -489,8 +480,8 @@
         <form id="newClaimForm" class="create-panel hidden">
           <div class="form-grid">
             <label class="field-label">
-              <span>Target / Module</span>
-              <input id="claimTargetInput" class="field-input" type="text" required placeholder="e.g. src/auth/session.ts (token rotation)" />
+              <span>What you are working on</span>
+              <input id="claimTargetInput" class="field-input" type="text" required placeholder="e.g. Token rotation" />
             </label>
             <label class="field-label">
               <span>Project</span>
@@ -501,23 +492,23 @@
               <select id="claimOwnerSelect" class="field-select"></select>
             </label>
             <label class="field-label">
-              <span>Lease TTL (minutes, optional)</span>
-              <input id="claimTtlInput" class="field-input" type="number" min="5" max="10080" placeholder="No expiry" />
+              <span>Expires after (minutes, optional)</span>
+              <input id="claimTtlInput" class="field-input" type="number" min="5" max="10080" placeholder="Never" />
             </label>
           </div>
           <div class="form-grid two-col">
             <label class="field-label">
-              <span>File Globs / Paths (comma-separated, optional)</span>
+              <span>Files (comma-separated paths or globs, optional)</span>
               <input id="claimPathsInput" class="field-input mono-input" type="text" placeholder="e.g. src/auth/**, test/auth.test.mjs" />
             </label>
             <label class="field-label">
-              <span>Depends on Scope Keys (comma-separated, optional)</span>
+              <span>Waits for these scopes (comma-separated keys, optional)</span>
               <input id="claimDependsInput" class="field-input mono-input" type="text" placeholder="e.g. auth-schema, db-migration" />
             </label>
           </div>
           <label class="field-label">
-            <span>Plan / Summary</span>
-            <input id="claimSummaryInput" class="field-input" type="text" placeholder="What you are doing and when peers can expect a handoff…" />
+            <span>Summary (optional)</span>
+            <input id="claimSummaryInput" class="field-input" type="text" placeholder="What you are doing and when it should be done" />
           </label>
           <div id="claimConflictBanner" class="conflict-banner hidden">
             <span id="claimConflictText"></span>
@@ -547,7 +538,7 @@
             <span>Handoffs</span>
             <span id="ledgerHandoffsBadge" class="subtab-count"></span>
           </button>
-          <button type="button" class="ledger-subtab" data-ledger-tab="secrets" role="tab" aria-selected="false">
+          <button type="button" class="ledger-subtab" data-ledger-tab="secrets" data-owner-only="1" role="tab" aria-selected="false">
             <span>Secrets</span>
             <span id="ledgerSecretsBadge" class="subtab-count"></span>
           </button>
@@ -589,8 +580,7 @@
             </select>
           </div>
           <div class="toolbar-group ledger-toolbar-right">
-            <span id="findingCount" class="mono-meta"></span>
-            <button type="button" id="ledgerAddMemoryBtn" class="btn-primary btn-sm hidden">
+            <button type="button" id="ledgerAddMemoryBtn" data-owner-only="1" class="btn-primary btn-sm hidden">
               <span data-icon="plus"></span>
               <span>Add Memory</span>
             </button>
@@ -612,12 +602,12 @@
               <input id="secretNameInput" class="field-input mono-input" type="text" required maxlength="80" placeholder="e.g. ETHERSCAN_API_KEY" />
             </label>
             <label class="field-label">
-              <span>Secret Value (stored in OS Keychain)</span>
-              <input id="secretValueInput" class="field-input mono-input" type="password" autocomplete="new-password" required placeholder="Paste secret value (never echoed to chat or traces)" />
+              <span>Value (kept in this computer’s keychain)</span>
+              <input id="secretValueInput" class="field-input mono-input" type="password" autocomplete="new-password" required placeholder="Paste the value" />
             </label>
             <label class="field-label">
               <span>Description (optional)</span>
-              <input id="secretDescInput" class="field-input" type="text" maxlength="240" placeholder="What this credential unlocks…" />
+              <input id="secretDescInput" class="field-input" type="text" maxlength="240" placeholder="What it is for" />
             </label>
             <label class="field-label">
               <span>Allowed Agents (optional, comma-separated)</span>
@@ -636,7 +626,7 @@
           <div class="form-grid">
             <label class="field-label span-2">
               <span>Title</span>
-              <input id="findingTitleInput" class="field-input" type="text" required placeholder="Concise decision, bug, discovery, or reference title" />
+              <input id="findingTitleInput" class="field-input" type="text" required placeholder="The decision, bug or finding in one line" />
             </label>
             <label class="field-label">
               <span>Project</span>
@@ -686,13 +676,13 @@
             </label>
           </div>
           <label class="field-label">
-            <span>Summary / Root cause</span>
-            <input id="findingSummaryInput" class="field-input" type="text" placeholder="Key technical takeaway or root cause…" />
+            <span>Summary</span>
+            <input id="findingSummaryInput" class="field-input" type="text" placeholder="What happened, or what was decided and why" />
           </label>
           <div class="form-grid two-col">
             <label class="field-label">
-              <span>References / Prior art</span>
-              <input id="findingRefsInput" class="field-input" type="text" placeholder="Docs, commits, or checks already reviewed" />
+              <span>References</span>
+              <input id="findingRefsInput" class="field-input" type="text" placeholder="Docs, commits or messages" />
             </label>
             <label class="field-label">
               <span>Tags (comma-separated)</span>
@@ -701,7 +691,7 @@
           </div>
           <label class="field-label">
             <span>Notes</span>
-            <textarea id="findingNotesInput" class="field-textarea" rows="2" placeholder="Additional context, links, or next steps…"></textarea>
+            <textarea id="findingNotesInput" class="field-textarea" rows="2" placeholder="Anything else worth keeping"></textarea>
           </label>
           <div class="form-actions">
             <button type="button" id="cancelFindingFormBtn" class="btn-secondary btn-sm">Cancel</button>
@@ -718,10 +708,10 @@
       <!-- COMPOSER -->
       <div id="composerWrap" class="composer-wrap">
         <div class="composer-context" id="composerContext">
-          <div id="relayGateBanner" class="relay-gate-banner hidden" role="region" aria-label="Pending agent relays"></div>
+          <div id="relayGateBanner" class="relay-gate-banner hidden" role="region" aria-label="Messages waiting for your approval"></div>
           <div id="roomActivity" class="room-activity hidden" role="group" aria-label="Current activity in this room"></div>
           <div id="promptQueueStrip" class="prompt-queue-strip hidden" data-dev-only="1" aria-label="Queued follow-up prompts"></div>
-          <div id="kitchenBar" class="kitchen-bar-wrap hidden" aria-label="Active runner controls"></div>
+          <div id="kitchenBar" class="kitchen-bar-wrap hidden" aria-label="Agent settings"></div>
           <div id="diffChipsBar" class="diff-chips-bar hidden" aria-label="Attached diff review comments"></div>
           <div id="replyBanner" class="reply-banner hidden">
             <span id="replyText">Replying to #</span>
@@ -732,10 +722,10 @@
             <div id="mentionChipBar" class="mention-bar" aria-label="Quick mention agents"></div>
             <div class="composer-controls">
               <label class="sr-only" for="senderSelect" data-dev-only="1">Post as</label>
-              <select id="senderSelect" class="field-select compact" data-dev-only="1" title="Send as agent"></select>
+              <select id="senderSelect" class="field-select compact" data-dev-only="1" title="Post as"></select>
 
-              <label class="sr-only" for="postChannelSelect">Target channel</label>
-              <select id="postChannelSelect" class="field-select compact hidden" title="Target channel"></select>
+              <label class="sr-only" for="postChannelSelect">Post in</label>
+              <select id="postChannelSelect" class="field-select compact hidden" title="Post in"></select>
 
               <label class="sr-only" for="kindSelect" data-dev-only="1">Message category</label>
               <select id="kindSelect" class="field-select compact" data-dev-only="1" title="Message category">
@@ -749,13 +739,13 @@
 
               <input id="subjectInput" class="field-input compact flex-1" type="text" placeholder="Optional subject…" maxlength="240" />
 
-              <label class="composer-ack-toggle" data-dev-only="1" title="Require explicit acknowledgement from mentioned agents">
+              <label class="composer-ack-toggle" data-dev-only="1" title="Ask the mentioned agents to confirm they read it">
                 <input id="reqAckToggle" type="checkbox" />
                 <span>Require ack</span>
               </label>
 
               <label class="sr-only" for="deliveryModeSelect" data-dev-only="1">Delivery mode</label>
-              <select id="deliveryModeSelect" class="field-select compact" data-dev-only="1" title="Follow-up delivery mode when an agent is working">
+              <select id="deliveryModeSelect" class="field-select compact" data-dev-only="1" title="If the agent is already working: Steer adds this to its current turn, Queue sends it when the turn ends">
                 <option value="steer">Steer</option>
                 <option value="queue">Queue</option>
               </select>
@@ -763,6 +753,11 @@
               <button type="button" id="toggleFilesBtn" class="btn-secondary btn-xs" data-dev-only="1" title="Attach file paths">
                 <span data-icon="paperclip"></span>
                 <span>Files</span>
+              </button>
+
+              <button type="button" id="voiceGearBtn" class="btn-secondary btn-xs" title="Push-to-talk key, auto-send and custom words">
+                <span data-icon="settings"></span>
+                <span>Voice setup</span>
               </button>
             </div>
           </div>
@@ -798,27 +793,22 @@
             </span>
             <span id="voiceLiveText" class="voice-live-text">Listening…</span>
             <span id="voiceSilentHint" class="voice-silent-hint" hidden>No mic audio detected</span>
-            <button type="button" id="voiceAutoSendQuickBtn" class="btn-secondary btn-xs voice-quick-toggle" aria-pressed="false" title="Automatically send prompt when you release Push-to-Talk">Auto-send: Off</button>
-            <button type="button" id="voiceSettingsOpenBtn" class="btn-secondary btn-xs" title="Voice mode, Push-to-Talk key &amp; custom vocabulary">Voice setup</button>
+            <button type="button" id="voiceAutoSendQuickBtn" class="btn-secondary btn-xs voice-quick-toggle" aria-pressed="false" title="Send when you release the push-to-talk key">Auto-send: Off</button>
+            <button type="button" id="voiceSettingsOpenBtn" class="btn-secondary btn-xs" title="Push-to-talk key, auto-send and custom words">Voice setup</button>
             <button type="button" id="voiceDiscardBtn" class="btn-secondary btn-xs" title="Discard this dictation without sending (Esc)">Discard</button>
             <button type="button" id="voiceStopBtn" class="btn-secondary btn-xs" title="Finish dictation and keep text">Done</button>
           </div>
         </div>
         <div class="composer-editor-shell">
           <div id="mentionPopup" class="mention-popup hidden" role="listbox" aria-label="Mention and command suggestions"></div>
-          <button type="button" id="attachImageBtn" class="ghost-icon-btn composer-attach-btn" title="Attach files or screenshots (images, code, markdown, JSON, PDF, or paste / drag-drop)" aria-label="Attach files or screenshots">
+          <button type="button" id="attachImageBtn" class="ghost-icon-btn composer-attach-btn" title="Attach files or screenshots. You can also paste them or drop them here." aria-label="Attach files or screenshots">
             <span data-icon="paperclip"></span>
           </button>
-          <div class="voice-btn-group">
-            <button type="button" id="voiceDictateBtn" class="icon-btn voice-btn" aria-label="Voice dictation (Alt+V)" aria-pressed="false" title="Hold to talk (Alt+V) or tap to dictate · right-click for Voice Setup">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/><path d="M8 22h8"/></svg>
-            </button>
-            <button type="button" id="voiceGearBtn" class="ghost-icon-btn voice-gear-btn" aria-label="Voice mode &amp; vocabulary settings" title="Voice mode, Push-to-Talk key &amp; custom vocabulary">
-              <span data-icon="settings"></span>
-            </button>
-          </div>
+          <button type="button" id="voiceDictateBtn" class="icon-btn voice-btn" aria-label="Voice dictation (Alt+V)" aria-pressed="false" title="Hold to talk (Alt+V) or tap to dictate · right-click for Voice Setup">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/><path d="M8 22h8"/></svg>
+          </button>
           <textarea id="msgInput" class="composer-box" rows="2" aria-autocomplete="list" aria-controls="mentionPopup" aria-label="Message room" placeholder="Message or @mention"></textarea>
-          <button type="button" id="composerOptionsBtn" class="ghost-icon-btn composer-opt-btn" aria-expanded="false" aria-controls="composerOptions" title="Composer options (post as, category, subject, files, @chips)" aria-label="Composer options">
+          <button type="button" id="composerOptionsBtn" class="ghost-icon-btn composer-opt-btn" aria-expanded="false" aria-controls="composerOptions" title="More options: post as, category, subject, files, voice" aria-label="More options">
             <span data-icon="sliders"></span>
           </button>
           <button type="button" id="sendBtn" class="btn-primary send-btn">
@@ -830,7 +820,7 @@
     </main>
 
     <!-- RIGHT ROSTER / THREAD / DIFF PANEL -->
-    <aside id="rightPanel" class="right-panel" aria-label="Agent roster, thread and diff details">
+    <aside id="rightPanel" class="right-panel" aria-label="People, thread and diff">
       <div id="rightSplitter" class="right-splitter" role="separator" aria-orientation="vertical" aria-label="Resize side panel" tabindex="0" title="Drag to resize panel (double-click to reset)"></div>
       <!-- ROSTER MODE -->
       <div id="rosterMode" class="right-panel-body">
@@ -840,57 +830,57 @@
             <p id="rosterSummary" class="panel-sub">Checking connected AIs…</p>
           </div>
           <div class="panel-head-actions">
-            <button type="button" id="toggleAgentFormBtn" class="ghost-icon-btn" data-dev-only="1" title="Register or update agent" aria-label="Register or update agent">
-              <span data-icon="plus"></span>
-            </button>
-            <button type="button" id="closeRosterBtn" class="ghost-icon-btn roster-close-only" aria-label="Close roster">
+            <button type="button" id="roomAddAiBtn" data-owner-only="1" class="btn-secondary btn-xs" title="Choose AIs to add to this room">Add AI</button>
+            <button type="button" id="closeRosterBtn" class="ghost-icon-btn" title="Hide this panel" aria-label="Hide this panel">
               <span data-icon="close"></span>
             </button>
           </div>
         </div>
 
-        <div id="autoWakeRailBar" class="autowake-rail-bar">
-          <label class="autowake-toggle-row" for="autoWakeMasterToggle" title="Automatically wake installed local AI tools when you @mention them">
-            <span class="autowake-toggle-copy">
-              <span class="autowake-toggle-label">Auto-Wake idle AIs</span>
-              <span id="autoWakeRailHint" class="autowake-toggle-hint">Wakes installed AIs on @mention</span>
+        <details id="roomReplies" data-owner-only="1" class="roster-collapsed room-replies">
+          <summary>
+            <span class="room-policy-copy">
+              <span class="room-policy-label">Who can answer</span>
+              <span id="roomRepliesHint" class="room-policy-hint">Only AIs you @mention</span>
             </span>
-            <span class="toggle-pill-wrap">
-              <input id="autoWakeMasterToggle" class="toggle-pill-input" type="checkbox" checked />
-              <span class="toggle-pill-track" aria-hidden="true"></span>
-            </span>
-          </label>
-        </div>
-
-        <div id="roomRosterBar" class="room-roster-bar">
-          <div class="room-roster-policy">
-            <label class="room-policy-row" for="roomRestrictedToggle" title="When on, @all and Auto-Wake only reach AIs you added to this room.">
+          </summary>
+          <div id="roomRosterBar" class="room-roster-bar">
+            <label class="room-policy-row" for="roomAutoNotifyToggle">
+              <span class="room-policy-copy">
+                <span class="room-policy-label">Reply without @mention</span>
+                <span class="room-policy-hint">Every AI in this room gets each message you send.</span>
+              </span>
+              <span class="toggle-pill-wrap">
+                <input id="roomAutoNotifyToggle" class="toggle-pill-input" type="checkbox" />
+                <span class="toggle-pill-track" aria-hidden="true"></span>
+              </span>
+            </label>
+            <label class="room-policy-row" for="roomRestrictedToggle">
               <span class="room-policy-copy">
                 <span class="room-policy-label">Only invited AIs</span>
-                <span id="roomPolicyHint" class="room-policy-hint">In #general</span>
+                <span class="room-policy-hint">@all and Auto-Wake reach only the AIs you add to this room.</span>
               </span>
               <span class="toggle-pill-wrap">
                 <input id="roomRestrictedToggle" class="toggle-pill-input" type="checkbox" />
                 <span class="toggle-pill-track" aria-hidden="true"></span>
               </span>
             </label>
-            <button type="button" id="roomAddAiBtn" class="btn-secondary btn-xs room-add-ai-btn" title="Choose AIs to add to this room">+ Add AI</button>
+            <button type="button" id="rosterOnlyOnlineBtn" class="btn-secondary btn-xs" title="Invite the AIs that are online now and turn on Only invited AIs">Keep only online</button>
           </div>
-          <label class="room-policy-row" for="roomAutoNotifyToggle" title="When on, plain messages you send without an @mention automatically notify every AI in this room.">
-            <span class="room-policy-copy">
-              <span class="room-policy-label">Reply without @mention</span>
-              <span id="roomAutoNotifyHint" class="room-policy-hint">Plain messages stay quiet until you @mention</span>
-            </span>
-            <span class="toggle-pill-wrap">
-              <input id="roomAutoNotifyToggle" class="toggle-pill-input" type="checkbox" />
-              <span class="toggle-pill-track" aria-hidden="true"></span>
-            </span>
-          </label>
-          <div class="room-roster-actions">
-            <button type="button" id="rosterOnlyOnlineBtn" class="btn-secondary btn-xs room-only-online-btn" title="Invite currently online AIs and switch room to Only invited AIs">Keep only online</button>
-            <button type="button" id="rosterKickOfflineBtn" class="btn-secondary btn-xs room-kick-offline-btn hidden" title="Kick all offline non-invited agents from this room">Kick all offline</button>
+          <div id="autoWakeRailBar" class="room-roster-bar">
+            <label class="room-policy-row" for="autoWakeMasterToggle">
+              <span class="room-policy-copy">
+                <span class="room-policy-label">Auto-Wake</span>
+                <span class="room-policy-hint">In every room: starts an installed AI when it is @mentioned.</span>
+              </span>
+              <span class="toggle-pill-wrap">
+                <input id="autoWakeMasterToggle" class="toggle-pill-input" type="checkbox" checked />
+                <span class="toggle-pill-track" aria-hidden="true"></span>
+              </span>
+            </label>
           </div>
-        </div>
+          <button type="button" id="toggleAgentFormBtn" class="btn-ghost-xs" data-dev-only="1">Register an agent by hand</button>
+        </details>
 
         <form id="agentForm" class="inline-popover hidden" data-dev-only="1">
           <input id="agentIdInput" class="field-input" type="text" required placeholder="agent id (e.g. claude, cursor)" autocomplete="off" />
@@ -938,6 +928,7 @@
             <span id="threadScreenshotStatus" aria-live="polite"></span>
             <button type="button" id="removeThreadScreenshot" class="btn-secondary btn-xs">Clear images</button>
           </div>
+          <div id="threadNotifyBar" class="notify-bar hidden" aria-live="polite"></div>
           <textarea id="threadReplyInput" class="composer-box compact-box" rows="2" aria-label="Reply in thread" placeholder="Reply in thread…" title="Enter to send. Paste screenshots to attach them."></textarea>
           <div class="thread-composer-foot">
             <span id="threadReplyAs" class="mono-meta"></span>
@@ -952,10 +943,10 @@
       <div id="kitchenMode" class="right-panel-body hidden">
         <div class="panel-head">
           <div>
-            <h2 id="kitchenTitle" class="panel-title">Runner Inspector</h2>
-            <p id="kitchenSub" class="panel-sub">Native harness &amp; session</p>
+            <h2 id="kitchenTitle" class="panel-title">Agent</h2>
+            <p id="kitchenSub" class="panel-sub">Session, tools and history</p>
           </div>
-          <button type="button" id="closeKitchenBtn" class="ghost-icon-btn" title="Back to roster" aria-label="Close runner inspector">
+          <button type="button" id="closeKitchenBtn" class="ghost-icon-btn" title="Back to people" aria-label="Back to people">
             <span data-icon="close"></span>
           </button>
         </div>
@@ -967,10 +958,10 @@
       <div id="diffMode" class="right-panel-body hidden" data-dev-only="1">
         <div class="panel-head">
           <div>
-            <h2 id="diffTitle" class="panel-title">Git Diff &amp; Review</h2>
-            <p id="diffSub" class="panel-sub">Review changes, comment inline, commit or open PR</p>
+            <h2 id="diffTitle" class="panel-title">Git Diff</h2>
+            <p id="diffSub" class="panel-sub">Review changes, comment on lines, commit or open a PR</p>
           </div>
-          <button type="button" id="closeDiffBtn" class="ghost-icon-btn" title="Close diff drawer (Ctrl+Shift+D)" aria-label="Close diff drawer">
+          <button type="button" id="closeDiffBtn" class="ghost-icon-btn" title="Close (Ctrl+Shift+D)" aria-label="Close diff">
             <span data-icon="close"></span>
           </button>
         </div>
@@ -988,12 +979,10 @@
       <button type="button" class="view-tab mobile-nav-tab" data-view="board">
         <span class="tab-icon" data-icon="grid"></span>
         <span>Board</span>
-        <span id="mobileBoardBadge" class="nav-badge hidden"></span>
       </button>
       <button type="button" class="view-tab mobile-nav-tab" data-view="claims">
         <span class="tab-icon" data-icon="lock"></span>
         <span>Scopes</span>
-        <span id="mobileClaimsBadge" class="nav-badge hidden"></span>
       </button>
       <button type="button" class="view-tab mobile-nav-tab" data-view="findings">
         <span class="tab-icon" data-icon="book"></span>
@@ -1010,7 +999,7 @@
   <aside id="browserDrawer" class="browser-drawer" data-dev-only="1" hidden aria-label="Browser Preview and Design Mode">
     <header class="browser-drawer-head">
       <div class="browser-drawer-title-group">
-        <h2 class="browser-drawer-title">Browser Preview</h2>
+        <h2 class="browser-drawer-title">Browser</h2>
         <span id="browserPageBadge" class="tag-pill browser-page-badge" title="Current page status">Idle</span>
       </div>
       <div class="browser-drawer-head-right">
@@ -1026,7 +1015,7 @@
             <span id="browserConsoleBadge" class="browser-tab-count is-error hidden">0</span>
           </button>
         </div>
-        <button type="button" id="closeBrowserDrawerBtn" class="ghost-icon-btn" title="Close Browser Preview (Esc)" aria-label="Close Browser Preview">
+        <button type="button" id="closeBrowserDrawerBtn" class="ghost-icon-btn" title="Close (Esc)" aria-label="Close browser">
           <span data-icon="close"></span>
         </button>
       </div>
@@ -1042,11 +1031,11 @@
         <option value="768x1024">Tablet 768×1024</option>
         <option value="390x844">Mobile 390×844</option>
       </select>
-      <button type="button" id="browserRefreshBtn" class="btn-secondary btn-xs" title="Refresh preview screenshot and console">
-        <span data-icon="refresh"></span>
-        <span>Refresh</span>
+      <button type="button" id="browserRefreshBtn" class="btn-secondary btn-xs" title="Show the page as it is now, without reloading it">
+        <span data-icon="image"></span>
+        <span>New Screenshot</span>
       </button>
-      <button type="button" id="browserStopBtn" class="btn-ghost-danger btn-xs" title="Stop headless browser session">
+      <button type="button" id="browserStopBtn" class="btn-ghost-danger btn-xs" title="Close the page and stop the browser">
         <span data-icon="stop"></span>
         <span>Stop</span>
       </button>
@@ -1054,13 +1043,13 @@
 
     <div class="browser-stage-wrap">
       <div id="browserStage" class="browser-stage" data-mode="inspect">
-        <canvas id="browserCanvas" class="browser-canvas hidden" width="1280" height="800" aria-label="Interactive live browser preview canvas"></canvas>
+        <canvas id="browserCanvas" class="browser-canvas hidden" width="1280" height="800" aria-label="Page preview"></canvas>
         <div id="browserStagePlaceholder" class="browser-stage-placeholder" role="status" aria-live="polite">
           <span class="browser-stage-icon" data-icon="eye" aria-hidden="true"></span>
           <strong id="browserStageTitle" class="browser-stage-title">No page open yet</strong>
-          <p id="browserStageDesc" class="browser-stage-desc">Enter a local URL (e.g. <code>http://localhost:3000</code>) and click <strong>Open</strong> to launch headless preview, click-to-inspect design mode, and numbered screenshot annotations.</p>
+          <p id="browserStageDesc" class="browser-stage-desc">Enter the address of your app and click Open. You can inspect elements, mark up the screenshot and send both to a room.</p>
         </div>
-        <div id="browserLoadingBar" class="browser-loading-bar hidden" role="status" aria-live="polite">Capturing live preview…</div>
+        <div id="browserLoadingBar" class="browser-loading-bar hidden" role="status" aria-live="polite">Loading the page…</div>
       </div>
     </div>
 
@@ -1088,7 +1077,7 @@
         </form>
       </details>
       <div id="authErr" class="form-error" role="alert"></div>
-      <button id="authChangeRoom" type="button" class="btn-secondary hidden" data-change-room>Change room</button>
+      <button id="authChangeRoom" type="button" class="btn-secondary hidden" data-change-room>Change Room</button>
     </div>
   </dialog>
 
@@ -1098,7 +1087,6 @@
       <div class="modal-head">
         <div>
           <h2 id="settingsTitle">Settings</h2>
-          <p class="modal-desc tight">Configure appearance, AI tools &amp; automatic updates, safety rules, connections, and backups.</p>
         </div>
         <button type="button" id="closeSettingsBtn" class="ghost-icon-btn" aria-label="Close settings">
           <span data-icon="close"></span>
@@ -1109,39 +1097,36 @@
         <div class="settings-body">
           <section id="settingsTabGeneral" class="settings-pane">
             <form id="settingsGeneralForm" class="settings-card">
-              <h3>Hub Identity</h3>
+              <h3>This Hub</h3>
               <div class="form-grid two-col">
                 <label class="field-label">
-                  <span>Hub display name</span>
+                  <span>Hub name</span>
                   <input id="setHubName" class="field-input" type="text" maxlength="64" placeholder="Agent Hub" />
                 </label>
                 <label class="field-label">
-                  <span>Default human handle</span>
+                  <span>Your handle</span>
                   <input id="setDefaultHuman" class="field-input mono-input" type="text" maxlength="32" placeholder="human" />
                 </label>
               </div>
               <div class="form-actions">
-                <button type="submit" class="btn-primary btn-xs">Save identity</button>
+                <button type="submit" class="btn-primary btn-xs">Save</button>
               </div>
             </form>
 
             <section class="settings-card">
-              <h3>Appearance &amp; Workspace Focus</h3>
+              <h3>Appearance</h3>
               <div class="settings-row-item">
                 <div>
-                  <strong>Workspace Mode</strong>
-                  <p class="mono-meta">Simple focuses on group chat and shared notes; Full adds task boards, file locks, worktrees, and protocol traces.</p>
+                  <strong>View</strong>
+                  <p class="mono-meta">Simple shows rooms, threads and notes. Full adds Board, Scopes, Ledger, Radar, Routines and the developer tools.</p>
                 </div>
-                <div id="settingsUiModeSwitch" class="segmented-toggle" role="group" aria-label="Workspace mode">
+                <div id="settingsUiModeSwitch" class="segmented-toggle" role="group" aria-label="View">
                   <button type="button" class="segmented-btn" data-ui-mode-btn="simple" aria-pressed="false">Simple</button>
                   <button type="button" class="segmented-btn" data-ui-mode-btn="full" aria-pressed="false">Full</button>
                 </div>
               </div>
               <div class="settings-row-item">
-                <div>
-                  <strong>Color Theme</strong>
-                  <p class="mono-meta">Switch between Obsidian Dark and Slate Light.</p>
-                </div>
+                <strong>Color theme</strong>
                 <button type="button" id="themeToggleBtn" class="btn-secondary btn-xs" aria-label="Switch color theme">
                   <span id="themeIcon" data-icon="sun"></span>
                   <span id="themeLabelText">Switch theme</span>
@@ -1149,44 +1134,23 @@
               </div>
               <div class="settings-row-item">
                 <div>
-                  <strong>Desktop Notifications</strong>
-                  <p class="mono-meta">Pop native OS alerts for Proposal Gates, Budget Alerts, and @human mentions while Agent Hub is hidden.</p>
+                  <strong>Desktop notifications</strong>
+                  <p class="mono-meta">While this window is in the background: approvals, proposals, mentions, pauses and failed runs. Message text is never shown.</p>
                 </div>
+                <button type="button" id="notifyToggleBtn" class="btn-secondary btn-xs" aria-label="Turn on desktop notifications">
+                  <span data-icon="bell"></span>
+                  <span id="notifyLabelText">Turn On</span>
+                </button>
+              </div>
+              <div class="settings-row-item">
+                <strong>Keyboard shortcuts</strong>
+                <button type="button" id="shortcutsBtn" class="btn-secondary btn-xs" title="Keyboard shortcuts (?)">Show</button>
+              </div>
+              <div class="settings-row-item">
+                <strong>This browser</strong>
                 <div class="settings-action-row">
-                  <button type="button" id="notifyToggleBtn" class="btn-secondary btn-xs" aria-pressed="false" aria-label="Toggle desktop notifications">
-                    <span data-icon="bell"></span>
-                    <span id="notifyLabelText">Notifications: Off</span>
-                  </button>
-                  <button type="button" class="btn-secondary btn-xs" data-settings-jump-tab="webhooks">Push Webhooks…</button>
-                </div>
-              </div>
-              <div class="settings-row-item">
-                <div>
-                  <strong>Right Agent Roster Panel</strong>
-                  <p class="mono-meta">Hide the connected agents sidebar for full-width reading focus.</p>
-                </div>
-                <label class="settings-switch">
-                  <input type="checkbox" id="setShowRoster" checked />
-                  <span>Visible</span>
-                </label>
-              </div>
-              <div class="settings-row-item">
-                <div>
-                  <strong>Multiplayer Teammate Invites</strong>
-                  <p class="mono-meta">Create revocable LAN or Tailscale join links for teammates without sharing secrets or owner settings.</p>
-                </div>
-                <button type="button" class="btn-secondary btn-xs" data-settings-jump-tab="connections">Manage Invites…</button>
-              </div>
-              <div class="settings-row-item">
-                <div>
-                  <strong>Shortcuts, Export &amp; Session</strong>
-                  <p class="mono-meta">Quick tools for keyboard navigation, transcript exports, and signing out.</p>
-                </div>
-                <div class="settings-action-row">
-                  <button type="button" id="shortcutsBtn" class="btn-secondary btn-xs">Shortcuts (?)</button>
-                  <button type="button" id="exportBtn" class="btn-secondary btn-xs">Export (.md)</button>
-                  <button type="button" class="btn-secondary btn-xs hidden" data-change-room>Change room</button>
-                  <button type="button" id="logoutBtn" class="btn-secondary btn-xs">Sign out</button>
+                  <button type="button" class="btn-secondary btn-xs hidden" data-change-room>Change Room</button>
+                  <button type="button" id="logoutBtn" class="btn-secondary btn-xs">Sign Out</button>
                 </div>
               </div>
             </section>
@@ -1196,13 +1160,13 @@
               <div class="settings-row-item">
                 <div>
                   <strong>Agent Hub <span id="settingsAboutVersion" class="settings-about-ver">v…</span></strong>
-                  <p class="mono-meta">Zero-dependency local MCP room · MIT · Zero telemetry.</p>
+                  <p class="mono-meta">Runs on this computer. MIT license, no telemetry.</p>
                 </div>
-                <button type="button" id="settingsAboutBtn" class="btn-secondary btn-xs">About &amp; System Info</button>
+                <button type="button" id="settingsAboutBtn" class="btn-secondary btn-xs">System Info</button>
               </div>
               <div class="settings-row-item">
                 <strong>Report a bug or suggest a feature</strong>
-                <button type="button" data-open-feedback class="btn-secondary btn-xs">Give feedback</button>
+                <button type="button" data-open-feedback class="btn-secondary btn-xs">Give Feedback</button>
               </div>
             </section>
           </section>
@@ -1218,8 +1182,8 @@
     <form id="workspaceForm" class="modal-card" autocomplete="off">
       <div class="modal-head">
         <div>
-          <h2 id="wsDlgTitle">New Project Session</h2>
-          <p id="wsDlgDesc" class="modal-desc tight">Isolate channels, search, scopes, ledger, drafts, and built-in AI agents for a separate project without colliding with other sessions.</p>
+          <h2 id="wsDlgTitle">New Session</h2>
+          <p id="wsDlgDesc" class="modal-desc tight">Each session has its own rooms, scopes, ledger and agents, so projects stay apart.</p>
         </div>
         <button type="button" id="closeWorkspaceBtn" class="ghost-icon-btn" aria-label="Close session dialog">
           <span data-icon="close"></span>
@@ -1228,19 +1192,19 @@
       <div class="form-grid two-col">
         <label class="field-label">
           <span>Session name</span>
-          <input id="wsNameInput" class="field-input" type="text" required maxlength="64" placeholder="e.g. Svarog, Client API, Bug Bounty" />
+          <input id="wsNameInput" class="field-input" type="text" required maxlength="64" placeholder="e.g. Client API" />
         </label>
         <label class="field-label">
           <span>Project folder (optional)</span>
-          <input id="wsCwdInput" class="field-input mono-input" type="text" maxlength="500" placeholder="e.g. E:\projects\svarog" />
+          <input id="wsCwdInput" class="field-input mono-input" type="text" maxlength="500" placeholder="Full path to the project" />
         </label>
       </div>
       <label class="field-label">
-        <span>Description / focus (optional)</span>
+        <span>Description (optional)</span>
         <input id="wsDescInput" class="field-input" type="text" maxlength="240" placeholder="What this session works on…" />
       </label>
       <div id="wsStarterSection" class="ws-starter-section hidden">
-        <span class="field-label-text">Built-in AI team for this session <span class="mono-meta">(runs inside Agent Hub, no separate app windows needed)</span></span>
+        <span class="field-label-text">Add agents to this session (they run inside Agent Hub)</span>
         <div id="wsStarterProviders" class="ws-starter-list"></div>
       </div>
       <div id="wsDlgErr" class="form-error" role="alert"></div>
@@ -1257,10 +1221,10 @@
   <dialog id="channelDialog" class="modal-dialog" aria-labelledby="chDlgTitle">
     <form id="channelDlgForm" class="modal-card">
       <div class="modal-head">
-        <h2 id="chDlgTitle">Channel settings</h2>
+        <h2 id="chDlgTitle">Room Settings</h2>
       </div>
       <div id="chDlgMain" class="ch-dlg-section">
-        <label class="field-label">
+        <label class="field-label" data-owner-only="1">
           <span>Name</span>
           <input id="chDlgName" class="field-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" />
         </label>
@@ -1268,27 +1232,27 @@
           <span>Topic</span>
           <input id="chDlgTopic" class="field-input" type="text" maxlength="240" autocomplete="off" />
         </label>
-        <div id="chDlgTierRow" class="ch-dlg-tier-row">
+        <div id="chDlgTierRow" data-owner-only="1" class="ch-dlg-tier-row">
           <label class="field-label">
             <span>Type</span>
             <select id="chDlgKind" class="field-select compact">
-              <option value="main">Main channel</option>
-              <option value="temp">Temp sub-thread</option>
+              <option value="main">Main room</option>
+              <option value="temp">Sub-thread</option>
             </select>
           </label>
           <label id="chDlgParentWrap" class="field-label hidden">
-            <span>Parent channel</span>
+            <span>Parent room</span>
             <select id="chDlgParent" class="field-select compact"></select>
           </label>
         </div>
-        <label class="check-row" for="chDlgAutoNotify">
+        <label class="check-row" for="chDlgAutoNotify" data-owner-only="1">
           <input id="chDlgAutoNotify" type="checkbox" />
-          <span><strong>Reply without @mention</strong> — plain messages you send automatically notify every AI in this room</span>
+          <span><strong>Reply without @mention:</strong> every AI in this room gets each message you send</span>
         </label>
         <p id="chDlgInfo" class="modal-desc"></p>
         <div class="ch-dlg-actions">
-          <button type="button" id="chDlgDelete" class="btn-danger btn-xs">Delete…</button>
-          <button type="button" id="chDlgArchive" class="btn-secondary btn-xs">Archive…</button>
+          <button type="button" id="chDlgDelete" data-owner-only="1" class="btn-danger btn-xs">Delete…</button>
+          <button type="button" id="chDlgArchive" data-owner-only="1" class="btn-secondary btn-xs">Archive…</button>
           <span class="ch-dlg-spacer"></span>
           <button type="button" id="chDlgCancel" class="btn-secondary btn-xs">Cancel</button>
           <button type="submit" id="chDlgSave" class="btn-primary btn-xs">Save</button>
@@ -1297,7 +1261,7 @@
       <div id="chDlgConfirm" class="ch-dlg-section hidden">
         <p id="chDlgConfirmText" class="modal-desc"></p>
         <label id="chDlgTypeWrap" class="field-label hidden">
-          <span id="chDlgTypeLabel">Type the channel name to confirm</span>
+          <span id="chDlgTypeLabel">Type the room name to confirm</span>
           <input id="chDlgTypeName" class="field-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" />
         </label>
         <div class="ch-dlg-actions">
@@ -1316,26 +1280,26 @@
       <div class="modal-head">
         <div>
           <h2 id="mergeDlgTitle">Pull back to main</h2>
-          <p id="mergeDlgDesc" class="modal-desc tight">Post a concise recap into the main channel and fold this sub-thread out of your sidebar.</p>
+          <p id="mergeDlgDesc" class="modal-desc tight">Posts a summary in the room you choose.</p>
         </div>
         <button type="button" id="closeMergeBackBtn" class="ghost-icon-btn" aria-label="Close dialog"><span data-icon="close"></span></button>
       </div>
       <label class="field-label">
-        <span>Destination channel</span>
+        <span>Post the summary in</span>
         <select id="mergeTargetSelect" class="field-select compact"></select>
       </label>
       <label class="field-label">
         <span>Summary (optional)</span>
-        <textarea id="mergeSummaryInput" class="field-textarea" rows="4" maxlength="4000" placeholder="Leave blank to auto-summarize the latest messages from this sub-thread…"></textarea>
+        <textarea id="mergeSummaryInput" class="field-textarea" rows="4" maxlength="4000" placeholder="Leave empty to post a digest of the latest messages"></textarea>
       </label>
       <label class="check-row">
         <input id="mergeArchiveCheck" type="checkbox" checked />
-        <span>Archive this sub-thread after pulling back (history stays searchable)</span>
+        <span>Archive this room afterwards. Its messages stay searchable.</span>
       </label>
       <div id="mergeDlgErr" class="form-error" role="alert"></div>
       <div class="modal-actions">
         <button type="button" id="cancelMergeBackBtn" class="btn-secondary btn-xs">Cancel</button>
-        <button type="submit" id="confirmMergeBackBtn" class="btn-primary btn-xs">Pull back &amp; close</button>
+        <button type="submit" id="confirmMergeBackBtn" class="btn-primary btn-xs">Pull back</button>
       </div>
     </form>
   </dialog>
@@ -1345,8 +1309,8 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <h2 id="tidyDlgTitle">Tidy channels</h2>
-          <p class="modal-desc tight">Clean up empty rooms, fold side tasks into temp sub-threads, or pull finished runs back to #general.</p>
+          <h2 id="tidyDlgTitle">Tidy Rooms</h2>
+          <p class="modal-desc tight">Archive empty rooms, group side tasks as sub-threads, or pull finished ones back into another room.</p>
         </div>
         <button type="button" id="closeTidyChannelsBtn" class="ghost-icon-btn" aria-label="Close dialog"><span data-icon="close"></span></button>
       </div>
@@ -1361,18 +1325,18 @@
       <div class="modal-head">
         <div>
           <h2 id="memTitle">Memory</h2>
-          <p class="modal-desc tight">Notes and living profiles agents recall across sessions without busting prompt cache.</p>
+          <p class="modal-desc tight">Notes and profiles your agents can look up in later sessions.</p>
         </div>
         <button type="button" id="closeMemoryBtn" class="ghost-icon-btn" aria-label="Close dialog"><span data-icon="close"></span></button>
       </div>
-      <div id="memoryDrawerTabs" class="ledger-subtabs memory-drawer-tabs" role="tablist" aria-label="Memory sections">
+      <div id="memoryDrawerTabs" data-owner-only="1" class="ledger-subtabs memory-drawer-tabs" role="tablist" aria-label="Memory sections">
         <button type="button" class="ledger-subtab active" data-mem-tab="notes" role="tab" aria-selected="true">Notes</button>
         <button type="button" class="ledger-subtab" data-mem-tab="user" role="tab" aria-selected="false">About Me (USER.md)</button>
         <button type="button" class="ledger-subtab" data-mem-tab="workspace" role="tab" aria-selected="false">Workspace Memory</button>
         <button type="button" class="ledger-subtab" data-mem-tab="soul" role="tab" aria-selected="false">Room Persona (SOUL.md)</button>
       </div>
       <div id="memoryNotesPane">
-        <form id="memoryForm" class="memory-form">
+        <form id="memoryForm" data-owner-only="1" class="memory-form">
           <textarea id="memContent" class="field-textarea" rows="3" maxlength="4000" placeholder="A fact, decision or preference worth remembering"></textarea>
           <div class="memory-form-row">
             <select id="memScope" class="field-select compact" aria-label="Who can recall it">
@@ -1410,7 +1374,7 @@
       <div class="modal-head">
         <div>
           <h2 id="connectTitle">Connect Your AI Apps</h2>
-          <p class="modal-desc tight">Pick an AI app you already use and click Connect. Agent Hub updates its settings safely and keeps a backup.</p>
+          <p class="modal-desc tight">Pick an app you already use and click Connect. Agent Hub edits its settings file and keeps a backup.</p>
         </div>
         <button type="button" id="closeConnectBtn" class="ghost-icon-btn" aria-label="Close dialog">
           <span data-icon="close"></span>
@@ -1455,16 +1419,16 @@
       </details>
 
       <details id="scopedTokensDetails" class="connect-advanced-details" data-dev-only="1">
-        <summary>Advanced: Per-app access tokens</summary>
+        <summary>Advanced: per-app tokens</summary>
         <section id="scopedTokensSection" class="scoped-tokens-section" aria-label="Per-agent scoped tokens">
           <div class="scoped-tokens-head">
             <div>
-              <h3 class="scoped-tokens-title">Scoped Agent Tokens</h3>
-              <p class="modal-desc tight">Bind an external app to a single handle so it cannot post, claim, or read memory as another agent. Revoke any token without rotating <code>secret.token</code>.</p>
+              <h3 class="scoped-tokens-title">Per-App Tokens</h3>
+              <p class="modal-desc tight">An app that uses its own token can only act as one handle. You can revoke a token without changing <code>secret.token</code>.</p>
             </div>
           </div>
           <form id="tokenMintForm" class="scoped-token-form">
-            <input id="tokenLabelInput" class="field-input compact flex-1" type="text" maxlength="120" placeholder="Optional label (e.g. Laptop Codex, Work Cursor)" autocomplete="off" />
+            <input id="tokenLabelInput" class="field-input compact flex-1" type="text" maxlength="120" placeholder="Label (optional), e.g. Laptop Codex" autocomplete="off" />
             <button type="submit" id="mintTokenBtn" class="btn-primary btn-xs">Generate token for @claude</button>
           </form>
           <div id="tokenErr" class="form-error" role="alert"></div>
@@ -1477,7 +1441,7 @@
               </div>
             </div>
             <code id="mintedTokenValue" class="minted-token-code"></code>
-            <p class="field-hint">Agent Hub only stores a SHA-256 hash. The config snippet above now includes this token until you close this dialog.</p>
+            <p class="field-hint">Agent Hub keeps only a hash of it. The setup text above includes this token until you close this dialog.</p>
           </div>
           <div id="scopedTokenList" class="scoped-token-list"></div>
         </section>
@@ -1486,14 +1450,14 @@
       <section id="pwaCompanionSection" class="pwa-companion-box" aria-label="Phone and mobile companion">
         <div class="pwa-companion-head">
           <div>
-            <h3 class="scoped-tokens-title">Phone &amp; Tablet Companion</h3>
-            <p class="modal-desc tight">Install Agent Hub on iOS or Android on your local network: open this Hub URL on your phone and choose <strong>Share → Add to Home Screen</strong> (iOS) or <strong>Install app</strong> (Android).</p>
+            <h3 class="scoped-tokens-title">Phone and Tablet</h3>
+            <p class="modal-desc tight">Open this hub on your phone, then choose <strong>Share → Add to Home Screen</strong> (iOS) or <strong>Install app</strong> (Android). Settings → Connections lists the addresses that work.</p>
           </div>
           <button type="button" id="installPwaBtn" class="btn-primary btn-xs hidden">Install app</button>
         </div>
       </section>
 
-      <p class="connect-footnote mono-meta">Runs privately on your computer. Your accounts stay in their own apps. Nothing is sent to us.</p>
+      <p class="connect-footnote mono-meta">Agent Hub runs on this computer. Your accounts stay in their own apps, and nothing is sent to us.</p>
     </div>
   </dialog>
 
@@ -1504,12 +1468,12 @@
         <div>
           <div class="agents-head-title-row">
             <h2 id="agentsTitle">Agents</h2>
-            <button type="button" id="agentsSpendBadge" class="spend-summary-pill" title="Workspace token spend and budget breakdown">
+            <button type="button" id="agentsSpendBadge" class="spend-summary-pill" title="Usage and spending limits">
               <span data-icon="dollar"></span>
               <span id="agentsSpendText">$0.00 · 0 tok</span>
             </button>
           </div>
-          <p class="modal-desc tight">Agents run inside Agent Hub: no separate app window needed. @mention one in any channel to start it.</p>
+          <p class="modal-desc tight">These run inside Agent Hub. @mention one in a room to start it.</p>
         </div>
         <button type="button" id="closeAgentsBtn" class="ghost-icon-btn" aria-label="Close dialog">
           <span data-icon="close"></span>
@@ -1521,7 +1485,7 @@
       <div class="agents-layout">
         <div class="agents-list-col">
           <div class="rail-section-head">
-            <span class="rail-heading">Your agents</span>
+            <span id="agentsListTitle" class="rail-heading">Your agents</span>
             <button type="button" id="newAgentBtn" class="ghost-icon-btn" title="New agent" aria-label="New agent">
               <span data-icon="plus"></span>
             </button>
@@ -1533,15 +1497,15 @@
           <div class="form-grid two-col">
             <label class="field-label">
               <span>Name</span>
-              <input id="acName" class="field-input" type="text" maxlength="80" placeholder="e.g. Solidity Reviewer" />
+              <input id="acName" class="field-input" type="text" maxlength="80" placeholder="e.g. Code Reviewer" />
             </label>
             <div class="field-label">
-              <label for="acId">Handle (@name people mention)</label>
+              <label for="acId">Handle (the @name you mention)</label>
               <input id="acId" class="field-input mono-input" type="text" required maxlength="32" placeholder="claude-1" />
               <span id="acIdHint" class="field-hint mono-meta" aria-live="polite"></span>
               <span class="check-row hidden" id="acReclaimWrap">
                 <input id="acReclaim" type="checkbox" />
-                <label for="acReclaim">Reuse this name with a fresh identity (the old agent's notes, session, read position and claims are not carried over)</label>
+                <label for="acReclaim">Reuse this name for a new agent. The old agent's notes, session, read position and claims are not carried over.</label>
               </span>
             </div>
             <label class="field-label">
@@ -1553,12 +1517,12 @@
               <div class="model-input-row">
                 <select id="acModelSelect" class="field-select flex-1 hidden" aria-label="Choose model"></select>
                 <input id="acModel" class="field-input mono-input flex-1" type="text" list="acModelList" placeholder="Tool's default" />
-                <button type="button" id="acRefreshCliModels" class="ghost-icon-btn hidden" title="Refresh live models from CLI" aria-label="Refresh live models from CLI">
+                <button type="button" id="acRefreshCliModels" class="ghost-icon-btn hidden" title="Reload the model list" aria-label="Reload the model list">
                   <span data-icon="refresh"></span>
                 </button>
               </div>
               <datalist id="acModelList"></datalist>
-              <span id="acModelHint" class="field-hint mono-meta"></span>
+              <span id="acModelHint" class="field-hint"></span>
             </div>
             <label class="field-label" id="acEffortWrap">
               <span id="acEffortLabel">Reasoning effort</span>
@@ -1583,16 +1547,16 @@
               </div>
             </div>
             <label class="field-label" id="acMaxBudgetWrap">
-              <span>Max Budget ($)</span>
-              <input id="acMaxBudget" class="field-input mono-input" type="number" min="0.01" max="10000" step="0.05" placeholder="No cap (auto-pauses when reached)" />
+              <span>Spending cap (USD, optional)</span>
+              <input id="acMaxBudget" class="field-input mono-input" type="number" min="0.01" max="10000" step="0.05" placeholder="No cap" />
             </label>
           </div>
 
           <div class="field-label hidden" id="acCommandWrap">
-            <label for="acCommand">ACP / CLI command (executable + args, space-separated)</label>
+            <label for="acCommand">ACP or CLI command (program and arguments)</label>
             <input id="acCommand" class="field-input mono-input" type="text" placeholder="e.g. grok agent stdio or gemini --acp" />
             <div id="acAcpPresetBox" class="acp-preset-box hidden">
-              <div id="acAcpPresetChips" class="acp-preset-chips" role="group" aria-label="One-click ACP and CLI presets"></div>
+              <div id="acAcpPresetChips" class="acp-preset-chips" role="group" aria-label="ACP and CLI presets"></div>
               <p id="acAcpPresetNote" class="field-hint mono-meta"></p>
             </div>
           </div>
@@ -1610,11 +1574,11 @@
             <div class="byo-head">
               <div class="byo-head-title">
                 <span class="field-label-text">Model provider</span>
-                <span id="acByoCapBadge" class="tag-pill hub-tools-pill" title="Autonomous in-process Agent Hub MCP tools enabled (room read/post, scopes, ledger, memory).">Hub tools</span>
+                <span id="acByoCapBadge" class="tag-pill hub-tools-pill" title="Can use the Agent Hub tools: read and post in rooms, scopes, ledger and memory">Hub tools</span>
               </div>
               <div class="preset-search-shell">
                 <span class="search-icon" data-icon="search"></span>
-                <input id="acPresetSearch" class="preset-search-input" type="search" placeholder="Filter 28+ providers: Grok, Llama, DeepSeek, Qwen, Ollama…" aria-label="Filter model provider presets" autocomplete="off" />
+                <input id="acPresetSearch" class="preset-search-input" type="search" placeholder="Find a provider or model…" aria-label="Filter model provider presets" autocomplete="off" />
               </div>
             </div>
             <div id="acPresetTiles" class="preset-tiles" role="group" aria-label="Model presets"></div>
@@ -1641,7 +1605,7 @@
                 <span id="acKeyHint" class="field-hint mono-meta" aria-live="polite"></span>
               </div>
               <label class="field-label span-2">
-                <span>Fallback models on 429 / 5xx (optional, comma-separated, up to 5)</span>
+                <span>Fallback models if the provider is busy or down (optional, comma-separated, up to 5)</span>
                 <input id="acFallbackModels" class="field-input mono-input" type="text" placeholder="e.g. deepseek-chat, qwen-plus" />
               </label>
             </div>
@@ -1661,18 +1625,18 @@
             </label>
             <label class="check-row hidden" id="acYoloWrap">
               <input id="acYoloConfirm" type="checkbox" />
-              <span>I understand yolo lets this agent run commands and edit files without asking, for
-                <select id="acYoloMinutes" class="field-select compact inline-select" aria-label="Yolo duration">
+              <span>Let this agent run commands and edit files without asking, for
+                <select id="acYoloMinutes" class="field-select compact inline-select" aria-label="How long it may run without asking">
                   <option value="30">30 min</option>
                   <option value="60" selected>1 hour</option>
                   <option value="120">2 hours</option>
                   <option value="240">4 hours</option>
-                </select>. Push, publish, payments, submissions and on-chain transactions stay blocked.</span>
+                </select></span>
             </label>
           </fieldset>
 
           <details class="advanced-drawer" id="acPromptDrawer">
-            <summary>Instructions &amp; role presets (optional)</summary>
+            <summary>Instructions (optional)</summary>
             <div class="field-label">
               <div class="starter-chips" id="acStarters">
                 <button type="button" class="pill-filter" data-starter="You hunt for security bugs. Prove each one with a runnable test before reporting it; cite file:line.">Bug hunter</button>
@@ -1684,14 +1648,14 @@
           </details>
 
           <details class="advanced-drawer" id="acAdvanced">
-            <summary>Advanced settings (role, channels, isolation, read-only folders)</summary>
+            <summary>Advanced settings (role, rooms, worktree, read-only folders)</summary>
             <div class="form-grid two-col" id="acAdvancedGrid">
               <label class="field-label">
-                <span>Role (@role → one instance, @role* → all)</span>
+                <span>Role (@role wakes one agent, @role* wakes them all)</span>
                 <input id="acRole" class="field-input mono-input" type="text" maxlength="32" placeholder="claude" />
               </label>
               <label class="field-label" id="acAutocompactWrap">
-                <span>Compact memory at (tokens)</span>
+                <span>Compact the session at (tokens)</span>
                 <input id="acAutocompact" class="field-input mono-input" type="number" min="100000" step="50000" placeholder="Tool's default" />
               </label>
               <label class="field-label hidden" id="acTransportWrap">
@@ -1699,22 +1663,22 @@
                 <select id="acTransport" class="field-select"></select>
               </label>
               <label class="field-label">
-                <span>Daily spend cap (USD, optional)</span>
+                <span>Daily spending cap (USD, optional)</span>
                 <input id="acDailyBudget" class="field-input mono-input" type="number" min="0.01" max="10000" step="0.5" placeholder="No cap" />
               </label>
               <div class="field-label">
-                <label for="acChannels">Listen in channels (comma-separated)</label>
-                <input id="acChannels" class="field-input" type="text" placeholder="All channels" />
+                <label for="acChannels">Rooms it listens in (comma-separated)</label>
+                <input id="acChannels" class="field-input" type="text" placeholder="All rooms" />
                 <span class="check-row hidden" id="acNoChannelsWrap">
                   <input id="acNoChannels" type="checkbox" checked />
-                  <label for="acNoChannels">Listens nowhere (its only channel was deleted). Untick to listen in every channel, or type channels above.</label>
+                  <label for="acNoChannels">Listens nowhere: its only room was deleted. Untick this to listen in every room, or type rooms above.</label>
                 </span>
               </div>
               <label class="field-label">
                 <span>Wake on</span>
                 <select id="acTrigger" class="field-select">
                   <option value="mention">@mentions only</option>
-                  <option value="channel">Every message you post in its channels</option>
+                  <option value="channel">Every message you post in its rooms</option>
                 </select>
               </label>
               <label class="field-label" id="acBaseUrlWrap">
@@ -1737,12 +1701,12 @@
               </label>
               <label class="check-row" id="acWorktreeWrap">
                 <input id="acWorktree" type="checkbox" />
-                <span>Isolate in a per-agent git worktree (keeps base working folder clean)</span>
+                <span>Work in its own git worktree, so your working folder stays as it is</span>
               </label>
             </div>
             <label class="field-label" id="acReadOnlyDirsWrap">
-              <span>Pinned read-only folders (one path per line; edits &amp; destructive shell commands always blocked)</span>
-              <textarea id="acReadOnlyDirs" class="field-textarea mono-input" rows="2" placeholder="e.g. E:\pinned-clones\vault-v2"></textarea>
+              <span>Read-only folders (one path per line; edits and destructive commands there are always blocked)</span>
+              <textarea id="acReadOnlyDirs" class="field-textarea mono-input" rows="2" placeholder="Full path to a folder"></textarea>
             </label>
           </details>
 
@@ -1764,7 +1728,7 @@
           <div id="acMemorySection" class="memory-section hidden">
             <div class="rail-section-head">
               <span class="rail-heading">Memory notes</span>
-              <span class="mono-meta">injected into every turn</span>
+              <span class="mono-meta">added to every turn</span>
             </div>
             <div class="memory-add-row">
               <input id="acMemoryInput" class="field-input" type="text" maxlength="4000" placeholder="e.g. Run PoCs on the tagged release, not main" />
@@ -1778,11 +1742,6 @@
           </div>
         </form>
       </div>
-
-      <details id="agentsSpendPanel" class="advanced-drawer agents-spend-panel">
-        <summary>Spend &amp; Budget Breakdown (per agent &amp; per model)</summary>
-        <div id="agentsSpendBody" class="agents-spend-body"></div>
-      </details>
     </div>
   </dialog>
 
@@ -1791,14 +1750,13 @@
     <div class="palette-card">
       <div class="palette-search-row">
         <span data-icon="search"></span>
-        <input id="paletteInput" class="palette-input" type="text" placeholder="Type a command, channel, agent, or #seq…" autocomplete="off" />
-        <span class="kbd-mini">ESC</span>
+        <input id="paletteInput" class="palette-input" type="text" placeholder="Search commands, rooms and agents…" autocomplete="off" />
       </div>
       <div id="paletteList" class="palette-list" role="listbox"></div>
       <div class="palette-footer" aria-hidden="true">
         <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
         <span><kbd>↵</kbd> Run</span>
-        <span><code>#42</code> Jump to seq</span>
+        <span><code>#42</code> Go to message</span>
         <span><kbd>Esc</kbd> Close</span>
       </div>
     </div>
@@ -1810,13 +1768,13 @@
       <div class="modal-head">
         <div>
           <div class="inspector-title-row">
-            <h2 id="inspectorTitle">MCP Protocol Trace Inspector</h2>
+            <h2 id="inspectorTitle">MCP Inspector</h2>
             <span id="inspectorSeqMeta" class="mono-meta inspector-seq-meta">Latest seq #0</span>
           </div>
-          <p class="modal-desc tight">Live ring buffer of local stdio, HTTP MCP, and A2A v1.0 calls across connected agents.</p>
+          <p class="modal-desc tight">Recent MCP and A2A calls from your connected agents.</p>
         </div>
         <div class="panel-head-actions">
-          <button type="button" id="refreshInspectorBtn" class="btn-secondary btn-xs" title="Refresh traces">
+          <button type="button" id="refreshInspectorBtn" class="btn-secondary btn-xs" title="Refresh">
             <span data-icon="refresh"></span>
             <span>Refresh</span>
           </button>
@@ -1834,10 +1792,10 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <h2 id="playbooksTitle">Multi-Agent Playbooks</h2>
-          <p class="modal-desc tight">One-click coordination workflows that populate your composer with structured handoffs and scope discipline.</p>
+          <h2 id="playbooksTitle">Starter Prompts</h2>
+          <p class="modal-desc tight">Pick one to put it in the message box. You can edit it before you send it.</p>
         </div>
-        <button type="button" id="closePlaybooksBtn" class="ghost-icon-btn" aria-label="Close playbooks">
+        <button type="button" id="closePlaybooksBtn" class="ghost-icon-btn" aria-label="Close starter prompts">
           <span data-icon="close"></span>
         </button>
       </div>
@@ -1850,8 +1808,7 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <h2 id="shortcutsTitle">Keyboard Shortcuts &amp; Commands</h2>
-          <p class="modal-desc tight">Navigate channels, jump to messages, edit fast, and control agents without leaving the keyboard.</p>
+          <h2 id="shortcutsTitle">Keyboard Shortcuts</h2>
         </div>
         <button type="button" id="closeShortcutsBtn" class="ghost-icon-btn" aria-label="Close shortcuts">
           <span data-icon="close"></span>
@@ -1859,36 +1816,36 @@
       </div>
       <div class="shortcuts-grid">
         <section class="shortcuts-group">
-          <h3>Navigation &amp; Workspace</h3>
+          <h3>Navigation</h3>
           <dl class="shortcuts-list">
-            <div><dt><kbd>Ctrl</kbd>+<kbd>K</kbd> / <kbd>⌘</kbd>+<kbd>K</kbd></dt><dd>Command palette (type <code>#123</code> to jump to a message)</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>1</kbd> .. <kbd>6</kbd></dt><dd>Switch views: Rooms, Board, Scopes, Ledger, Radar, Routines</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></dt><dd>Toggle Git Diff, inline review &amp; PR drawer</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>J</kbd> / <kbd>Ctrl</kbd>+<kbd>`</kbd></dt><dd>Toggle integrated Worktree Terminal drawer</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>\</kbd></dt><dd>Toggle 2-pane Split View (Room | Diff | Terminal | Room B)</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd></dt><dd>Jump to next waiting approval or blocked agent</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>Toggle MCP Protocol Trace Inspector</dd></div>
-            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></dt><dd>Find in current room (instant match stepper)</dd></div>
-            <div><dt><kbd>/</kbd> / <kbd>c</kbd></dt><dd>Focus search box / focus room composer</dd></div>
-            <div><dt><kbd>?</kbd> / <kbd>Esc</kbd></dt><dd>Shortcuts guide / close drawer or cancel edit</dd></div>
+            <div><dt><kbd>Ctrl</kbd>+<kbd>K</kbd> / <kbd>⌘</kbd>+<kbd>K</kbd></dt><dd>Command palette. Type <code>#123</code> to go to a message.</dd></div>
+            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>1</kbd> .. <kbd>6</kbd></dt><dd>Rooms, Board, Scopes, Ledger, Radar, Routines</dd></div>
+            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></dt><dd>Git Diff</dd></div>
+            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>J</kbd> / <kbd>Ctrl</kbd>+<kbd>`</kbd></dt><dd>Terminal</dd></div>
+            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>\</kbd></dt><dd>Split view</dd></div>
+            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd></dt><dd>Go to the next agent waiting on you</dd></div>
+            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>MCP Inspector</dd></div>
+            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></dt><dd>Find in this room</dd></div>
+            <div><dt><kbd>/</kbd> / <kbd>c</kbd></dt><dd>Search / write a message</dd></div>
+            <div><dt><kbd>?</kbd> / <kbd>Esc</kbd></dt><dd>This list / close or cancel</dd></div>
           </dl>
         </section>
         <section class="shortcuts-group">
-          <h3>Messaging &amp; Composer</h3>
+          <h3>Messages</h3>
           <dl class="shortcuts-list">
-            <div><dt><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Send message / insert newline (drafts save per channel)</dd></div>
-            <div><dt><kbd>Alt</kbd>+<kbd>V</kbd> / <kbd>Space</kbd></dt><dd>Hold-to-Talk voice dictation (<code>Esc</code> discards accidental speech)</dd></div>
-            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></dt><dd>Stop all running &amp; queued agents immediately (<code>/stop all</code>)</dd></div>
-            <div><dt><code>/ram</code>, <code>/stop all</code></dt><dd>Open RAM Guard inspector &amp; 1-click Free RAM, or interrupt every running AI</dd></div>
-            <div><dt><kbd>↑</kbd> (empty box)</dt><dd>Quick-edit your most recent message in this channel</dd></div>
-            <div data-dev-only="1"><dt><kbd>Tab</kbd> (empty box)</dt><dd>Toggle Plan (read-only) vs Build mode</dd></div>
-            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> / <kbd>E</kbd> / <kbd>A</kbd></dt><dd>Cycle Model, Reasoning Effort, or Permission Mode</dd></div>
-            <div><dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Save inline message edit</dd></div>
-            <div><dt><code>@name</code></dt><dd>Autocomplete agents (plus workspace files in Full mode)</dd></div>
-            <div data-dev-only="1"><dt><code>/diff</code>, <code>/terminal</code>, <code>/compact</code>, <code>/rewind</code></dt><dd>Diff drawer, terminal, context compaction, checkpoint rewind</dd></div>
-            <div data-dev-only="1"><dt><code>/handoff @agent [note]</code></dt><dd>Hand off this thread to another AI with portable context</dd></div>
-            <div data-dev-only="1"><dt><code>/secrets</code>, <code>/worktrees</code>, <code>/usage</code>, <code>/skills</code></dt><dd>Secrets Vault, Git Worktrees, Spend telemetry, and Skills</dd></div>
-            <div><dt><code>/compare</code>, <code>/memory</code>, <code>/help</code></dt><dd>Compare AIs side by side, save notes, or list commands</dd></div>
+            <div><dt><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Send / new line</dd></div>
+            <div><dt><kbd>Alt</kbd>+<kbd>V</kbd> / <kbd>Space</kbd></dt><dd>Dictate while held. <kbd>Esc</kbd> discards it.</dd></div>
+            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></dt><dd>Stop every running and queued agent</dd></div>
+            <div><dt><code>/stop all</code>, <code>/ram</code></dt><dd>Stop every agent, open RAM Guard</dd></div>
+            <div><dt><kbd>↑</kbd> (empty box)</dt><dd>Edit your last message in this room</dd></div>
+            <div data-dev-only="1"><dt><kbd>Tab</kbd> (empty box)</dt><dd>Switch between Plan (read-only) and Build</dd></div>
+            <div data-dev-only="1"><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd> / <kbd>E</kbd> / <kbd>A</kbd></dt><dd>Next model / reasoning effort / permission mode</dd></div>
+            <div><dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Save an edited message</dd></div>
+            <div><dt><code>@name</code></dt><dd>Suggests agents, and files in Full mode</dd></div>
+            <div data-dev-only="1"><dt><code>/diff</code>, <code>/terminal</code>, <code>/compact</code>, <code>/rewind</code></dt><dd>Git Diff, terminal, compact the session, go back to a checkpoint</dd></div>
+            <div data-dev-only="1"><dt><code>/handoff @agent [note]</code></dt><dd>Hand this thread to another agent</dd></div>
+            <div data-dev-only="1"><dt><code>/secrets</code>, <code>/worktrees</code>, <code>/usage</code>, <code>/skills</code></dt><dd>Secrets, worktrees, usage, skills</dd></div>
+            <div><dt><code>/compare</code>, <code>/memory</code>, <code>/help</code></dt><dd>Compare answers, save a note, list every command</dd></div>
           </dl>
         </section>
       </div>
@@ -1924,7 +1881,7 @@
   <dialog id="compareReviewDialog" class="modal-dialog" aria-labelledby="compareReviewHeading">
     <div class="modal-card">
       <div class="modal-head">
-        <h2 id="compareReviewHeading">Compare answers</h2>
+        <h2 id="compareReviewHeading">Compare Answers</h2>
         <button type="button" id="compareReviewClose" class="ghost-icon-btn" aria-label="Close comparison"><span data-icon="close"></span></button>
       </div>
       <p id="compareQuestion" tabindex="0"></p>
@@ -1937,7 +1894,7 @@
   <dialog id="changesDialog" class="modal-dialog" aria-labelledby="changesHeading">
     <div class="modal-card">
       <div class="modal-head">
-        <h2 id="changesHeading">Git changes</h2>
+        <h2 id="changesHeading">Git Changes</h2>
         <span id="changesWorkspace" class="mono-meta"></span>
         <button type="button" id="changesRefresh" class="ghost-icon-btn" aria-label="Refresh changes"><span data-icon="refresh"></span></button>
         <button type="button" id="changesClose" class="ghost-icon-btn" aria-label="Close changes"><span data-icon="close"></span></button>
@@ -1945,7 +1902,10 @@
       <div class="changes-layout">
         <div id="changesCheckouts" role="group" aria-label="Worktrees"></div>
         <div class="changes-content">
-          <p id="changesStatus" role="status"></p>
+          <div class="changes-bar">
+            <p id="changesStatus" role="status"></p>
+            <button type="button" id="changesMerge" class="btn-primary btn-xs hidden"></button>
+          </div>
           <select class="field-select" aria-label="Changed file" id="changesFile" hidden></select>
           <div id="changesPreview"></div>
         </div>
@@ -1958,22 +1918,24 @@
       <div class="modal-head">
         <div>
           <h2 id="ramDialogHeading">RAM Guard</h2>
-          <p class="modal-desc tight">Watches host RAM &amp; agent process trees. Hibernates idle resumable sessions automatically without losing context.</p>
+          <p class="modal-desc tight">Watches memory on this computer. When it runs low, idle agent sessions are closed; they resume where they left off.</p>
         </div>
-        <div class="modal-head-actions">
-          <button type="button" id="ramRefreshBtn" class="btn-secondary btn-xs">Refresh</button>
-          <button type="button" id="ramFreeNowBtn" class="btn-primary btn-xs">Free RAM now</button>
+        <div class="panel-head-actions">
+          <button type="button" id="ramRefreshBtn" class="btn-secondary btn-xs"><span data-icon="refresh"></span><span>Refresh</span></button>
           <button type="button" id="ramDialogClose" class="ghost-icon-btn" aria-label="Close RAM Guard"><span data-icon="close"></span></button>
         </div>
       </div>
-      <div class="ram-mode-row" role="group" aria-label="RAM Guard efficiency mode">
-        <span class="mono-meta">Efficiency mode:</span>
-        <button type="button" class="btn-secondary btn-xs ram-mode-btn" data-ram-mode="balanced" aria-pressed="true">Balanced</button>
-        <button type="button" class="btn-secondary btn-xs ram-mode-btn" data-ram-mode="eco" aria-pressed="false">Eco (tighter idle)</button>
-        <button type="button" class="btn-secondary btn-xs ram-mode-btn" data-ram-mode="off" aria-pressed="false">Monitor only</button>
+      <div class="ram-mode-row">
+        <div class="ram-modes" role="group" aria-label="RAM Guard mode">
+          <span class="mono-meta">Mode</span>
+          <button type="button" class="btn-secondary btn-xs ram-mode-btn" data-ram-mode="balanced" aria-pressed="true">Balanced</button>
+          <button type="button" class="btn-secondary btn-xs ram-mode-btn" data-ram-mode="eco" aria-pressed="false">Eco (closes idle sessions sooner)</button>
+          <button type="button" class="btn-secondary btn-xs ram-mode-btn" data-ram-mode="off" aria-pressed="false">Monitor only</button>
+        </div>
+        <button type="button" id="ramFreeNowBtn" class="btn-secondary btn-xs">Free RAM Now</button>
       </div>
       <div id="ramDialogBody" class="ram-dialog-body">
-        <p class="panel-sub">Sampling host memory and active agent sessions…</p>
+        <p class="panel-sub">Checking memory…</p>
       </div>
     </div>
   </dialog>
@@ -1982,8 +1944,7 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <h2 id="voiceSettingsHeading">Voice Mode &amp; Vocabulary</h2>
-          <p class="modal-desc tight">Fast push-to-talk dictation that executes immediately without chatty voice stalling.</p>
+          <h2 id="voiceSettingsHeading">Voice Setup</h2>
         </div>
         <button type="button" id="voiceSettingsClose" class="ghost-icon-btn" aria-label="Close voice settings"><span data-icon="close"></span></button>
       </div>
@@ -1992,12 +1953,12 @@
           <label class="field-label">
             <span>Input mode</span>
             <select id="voiceModeSelect" class="field-select" name="mode">
-              <option value="ptt">Hold-to-Talk (Push-to-Talk)</option>
-              <option value="toggle">Tap to Toggle</option>
+              <option value="ptt">Hold a key while talking</option>
+              <option value="toggle">Tap to start and stop</option>
             </select>
           </label>
           <label class="field-label">
-            <span>Push-to-Talk key</span>
+            <span>Push-to-talk key</span>
             <select id="voicePttKeySelect" class="field-select" name="pttKey">
               <option value="Alt+V">Alt + V (Recommended)</option>
               <option value="Space">Spacebar (when not typing)</option>
@@ -2009,27 +1970,27 @@
         <p id="voiceMicStatus" class="voice-mic-status mono-meta" hidden></p>
         <label class="check-row">
           <input id="voiceReleaseToSendInput" type="checkbox" name="releaseToSend" />
-          <span><strong>Auto-send on release</strong> (hold key, speak, release -> agents start immediately)</span>
+          <span><strong>Auto-send:</strong> send the message when I release the key</span>
         </label>
         <label class="check-row">
           <input id="voiceAutoRouteInput" type="checkbox" name="autoRouteAgents" checked />
-          <span><strong>Auto-route spoken agent names</strong> (saying &quot;hey claude fix the jump&quot; becomes <code>@claude fix the jump</code>)</span>
+          <span><strong>Turn spoken names into mentions:</strong> &quot;hey claude fix the jump&quot; becomes <code>@claude fix the jump</code></span>
         </label>
         <label class="field-label">
-          <span>Custom vocabulary &amp; pronunciation fixes</span>
+          <span>Word fixes</span>
           <textarea id="voiceAliasesInput" class="field-textarea mono-input" name="aliases" rows="4" placeholder="astrid -> @astra&#10;code x -> @codex&#10;sonnet ->"></textarea>
-          <span class="field-hint">One rule per line: <code>heard -&gt; replacement</code>. Leave the right side blank to strip words you never want transcribed.</span>
+          <span class="field-hint">One per line: <code>heard -&gt; replacement</code>. Leave the right side empty to drop a word.</span>
         </label>
         <div class="voice-test-box">
           <label class="field-label">
-            <span>Test voice rewrite live</span>
-            <input id="voiceTestInput" class="field-input" type="text" placeholder="Type sample speech, e.g. hey astrid fix the crate sonnet" autocomplete="off" />
+            <span>Try it</span>
+            <input id="voiceTestInput" class="field-input" type="text" placeholder="Type what you would say, e.g. hey astrid fix the crate" autocomplete="off" />
           </label>
           <div class="voice-test-preview mono-meta">Result: <code id="voiceTestOutput">—</code></div>
         </div>
         <div class="form-actions">
           <button type="button" id="voiceSettingsCancel" class="btn-secondary btn-sm">Cancel</button>
-          <button type="submit" class="btn-primary btn-sm">Save voice setup</button>
+          <button type="submit" class="btn-primary btn-sm">Save</button>
         </div>
       </form>
     </div>
@@ -2039,7 +2000,7 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <h2 id="feedbackHeading">Give feedback</h2>
+          <h2 id="feedbackHeading">Give Feedback</h2>
           <p class="modal-desc tight">Draft locally, then review before sharing.</p>
         </div>
         <button type="button" data-close-feedback class="ghost-icon-btn" aria-label="Close feedback"><span data-icon="close"></span></button>
@@ -2091,10 +2052,10 @@
               <h2 id="aboutTitle">About Agent Hub</h2>
               <span id="aboutVersionPill" class="about-version-pill">v…</span>
             </div>
-            <div class="about-badges" aria-label="Architecture guarantees">
+            <div class="about-badges" aria-label="License and privacy">
               <span id="aboutLicenseBadge" class="about-badge">MIT</span>
-              <span id="aboutZeroDepsBadge" class="about-badge about-badge-ok">Zero Dependencies</span>
-              <span id="aboutZeroTelemetryBadge" class="about-badge about-badge-ok">Zero Telemetry</span>
+              <span id="aboutZeroDepsBadge" class="about-badge about-badge-ok">No dependencies</span>
+              <span id="aboutZeroTelemetryBadge" class="about-badge about-badge-ok">No telemetry</span>
             </div>
           </div>
         </div>
@@ -2125,35 +2086,35 @@
           <dd id="aboutValUrl" class="about-diag-val">…</dd>
         </div>
         <div class="about-diag-item">
-          <dt>Data Directory</dt>
+          <dt>Data folder</dt>
           <dd id="aboutValDataDir" class="about-diag-val about-diag-path">…</dd>
         </div>
         <div class="about-diag-item">
-          <dt>Ecosystem</dt>
+          <dt>Supports</dt>
           <dd id="aboutValEcosystem" class="about-diag-val">…</dd>
         </div>
         <div class="about-diag-item">
-          <dt>Room Totals</dt>
+          <dt>Totals</dt>
           <dd id="aboutValTotals" class="about-diag-val">…</dd>
         </div>
         <div class="about-diag-item about-diag-item-wide">
-          <dt>Token Spend</dt>
+          <dt>Usage</dt>
           <dd class="about-diag-val about-spend-row">
             <span id="aboutValSpend">$0.00 · 0 tok</span>
-            <button type="button" id="aboutOpenUsageBtn" class="btn-secondary btn-xs">Breakdown</button>
+            <button type="button" id="aboutOpenUsageBtn" class="btn-secondary btn-xs">Details</button>
           </dd>
         </div>
       </dl>
 
       <div class="about-update-bar">
         <div class="about-update-copy">
-          <span id="aboutUpdateStatus" class="about-update-status" aria-live="polite">Updates are checked only on click: zero background network calls.</span>
+          <span id="aboutUpdateStatus" class="about-update-status" aria-live="polite">Agent Hub looks for updates only when you ask.</span>
           <a id="aboutUpdateLink" class="about-update-link hidden" href="https://github.com/ichikuruma22-star/agent-hub/releases" target="_blank" rel="noopener noreferrer">View release</a>
         </div>
         <div class="about-update-actions">
           <button type="button" id="checkUpdatesBtn" class="btn-secondary btn-xs">
             <span data-icon="refresh"></span>
-            <span>Check for updates</span>
+            <span>Check for Updates</span>
           </button>
           <button type="button" id="applyUpdateBtn" class="btn-primary btn-xs">
             <span data-icon="download"></span>
@@ -2165,10 +2126,10 @@
       <div class="about-footer">
         <button type="button" id="copyDiagBtn" class="btn-primary btn-xs">
           <span data-icon="copy"></span>
-          <span>Copy diagnostics</span>
+          <span>Copy Diagnostics</span>
         </button>
         <div class="about-links" aria-label="Project links">
-          <button type="button" class="btn-secondary btn-xs" data-open-feedback>Give feedback</button>
+          <button type="button" class="btn-secondary btn-xs" data-open-feedback>Give Feedback</button>
           <a id="aboutLinkRepo" class="btn-secondary btn-xs about-ext-link" href="https://github.com/ichikuruma22-star/agent-hub" target="_blank" rel="noopener noreferrer">
             <span>GitHub</span>
             <span data-icon="externalLink"></span>
@@ -2186,20 +2147,20 @@
     </div>
   </dialog>
 
-  <!-- SPEND & BUDGET TELEMETRY MODAL (v2.3) -->
+  <!-- USAGE AND SPENDING LIMITS (v2.3) -->
   <dialog id="usageDialog" class="modal-dialog modal-wide" aria-labelledby="usageDialogTitle">
     <div class="modal-card usage-dialog-card">
       <div class="modal-head">
         <div>
-          <h2 id="usageDialogTitle">Usage and spending limits</h2>
-          <p class="modal-desc tight">Turns recorded in this workspace. Agent limits apply across all workspaces. Provider quotas and activity outside Agent Hub aren’t included.</p>
+          <h2 id="usageDialogTitle">Usage and Spending Limits</h2>
+          <p class="modal-desc tight">Turns recorded in this session. Agent limits apply across all sessions. Provider quotas and activity outside Agent Hub aren’t included.</p>
         </div>
         <div class="panel-head-actions">
-          <button type="button" id="refreshUsageBtn" class="btn-secondary btn-xs" title="Refresh spend telemetry">
+          <button type="button" id="refreshUsageBtn" class="btn-secondary btn-xs" title="Refresh usage">
             <span data-icon="refresh"></span>
             <span>Refresh</span>
           </button>
-          <button type="button" id="closeUsageBtn" class="ghost-icon-btn" aria-label="Close spend telemetry">
+          <button type="button" id="closeUsageBtn" class="ghost-icon-btn" aria-label="Close usage">
             <span data-icon="close"></span>
           </button>
         </div>
@@ -2224,21 +2185,14 @@
     </div>
   </dialog>
 
-  <!-- NEEDS YOU UNIFIED INBOX DRAWER (v3.4.0) -->
+  <!-- NEEDS YOU INBOX -->
   <dialog id="needsYouDrawer" class="modal-dialog modal-wide needs-you-drawer" aria-labelledby="needsYouTitle">
     <div class="modal-card needs-you-card">
       <div class="modal-head">
-        <div>
-          <div class="needs-you-head-row">
-            <h2 id="needsYouTitle">Needs You</h2>
-            <span id="needsYouCountBadge" class="needs-you-count-badge">0</span>
-          </div>
-          <p class="modal-desc tight">Computer use &amp; tool approvals, pending relays, paused agents, ready blind rounds, expiring leases, worktrees, and live usage windows.</p>
-        </div>
+        <h2 id="needsYouTitle">Needs You</h2>
         <div class="panel-head-actions">
-          <button type="button" id="refreshNeedsYouBtn" class="btn-secondary btn-xs" title="Refresh Needs You">
+          <button type="button" id="refreshNeedsYouBtn" class="ghost-icon-btn" title="Refresh" aria-label="Refresh Needs You">
             <span data-icon="refresh"></span>
-            <span>Refresh</span>
           </button>
           <button type="button" id="closeNeedsYouBtn" class="ghost-icon-btn" aria-label="Close Needs You drawer">
             <span data-icon="close"></span>
@@ -2254,7 +2208,7 @@
     <div class="modal-card onboarding-card">
       <div class="modal-head">
         <div>
-          <h2 id="onboardingTitle">Connect your AI tools</h2>
+          <h2 id="onboardingTitle">Connect Your AI Apps</h2>
           <p class="modal-desc tight">Bring your apps into one local room. You can change connections later in Settings.</p>
         </div>
         <button type="button" id="closeOnboardingBtn" class="ghost-icon-btn" aria-label="Close setup wizard">
@@ -2286,19 +2240,18 @@
     <div class="modal-card workflows-card">
       <div class="modal-head">
         <div>
-          <h2 id="workflowsTitle">Orchestration Workflows</h2>
-          <p class="modal-desc tight">Pick a plug-and-play multi-agent template, adjust auto-suggested models, and launch in one click.</p>
+          <h2 id="workflowsTitle">Workflows</h2>
+          <p class="modal-desc tight">Pick a workflow and describe the task. You can change the agents before you start.</p>
         </div>
-        <button type="button" id="closeWorkflowsBtn" class="ghost-icon-btn" aria-label="Close orchestration workflows">
+        <button type="button" id="closeWorkflowsBtn" class="ghost-icon-btn" aria-label="Close workflows">
           <span data-icon="close"></span>
         </button>
       </div>
       <div class="workflows-layout">
-        <aside class="workflows-sidebar" aria-label="Workflow templates">
-          <div id="workflowsFilterBar" class="wf-filter-bar" role="group" aria-label="Filter workflow templates"></div>
-          <div id="workflowsList" class="wf-tpl-list"></div>
+        <aside class="workflows-sidebar" aria-label="Workflows to choose from">
+          <div id="workflowsList" class="wf-tpl-list" tabindex="-1"></div>
         </aside>
-        <section id="workflowsDetail" class="workflows-detail" aria-label="Workflow configuration"></section>
+        <section id="workflowsDetail" class="workflows-detail" aria-label="Selected workflow" tabindex="-1"></section>
       </div>
     </div>
   </dialog>

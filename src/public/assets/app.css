@@ -48,6 +48,7 @@
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --rail-w: 248px;
   --right-w: 296px;
+  --browser-w: clamp(440px, calc(100vw - var(--rail-w) - 420px), 700px);
   --topbar-h: 56px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: dark;
@@ -167,6 +168,8 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
+/* Monospace is for ids, counts and times. A paragraph is a sentence. */
+p.mono-meta { font-family: inherit; }
 svg.icon {
   width: 15px;
   height: 15px;
@@ -180,16 +183,16 @@ svg.icon {
 .mention-detail, .agent-display, .palette-item-label, .run-act-sum, .managed-row-main .mono-meta,
 .board-pin-chip, #changesWorkspace, #threadsWorkspace, .thread-open strong, .thread-snippet,
 .thread-stats, .thread-room, .settings-path, .agent-foot-id, .connect-app-name,
-.attention-item-text, .radar-popover-name, .radar-mobile-name, .radar-mobile-meta,
+.radar-popover-name, .radar-mobile-name, .radar-mobile-meta,
 .swimlane-preview, .kanban-card-time, .diff-chip-comment, .ws-git-branch, .channel-wt-tag,
 .queue-item-text, .turn-tool-target, .diff-file-name, .diff-active-file-label, .term-cwd,
-.room-policy-label, .room-policy-hint, .mcp-health-name, .teammate-pill, .browser-page-badge,
+.mcp-health-name, .teammate-pill, .browser-page-badge,
 .voice-live-text, .project-script-chip, .visual-reply-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.agent-focus, .board-tile-focus, .board-card-title, .onboarding-starter-preview {
+.board-tile-focus, .board-card-title, .onboarding-starter-preview {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -201,32 +204,31 @@ svg.icon {
   background: var(--green-soft);
   color: var(--green);
 }
-.scope-mode-exclusive, .trace-latency-mid, .roster-kick-btn:hover:not(:disabled), .gh-pr-review,
-.invite-status-expired, .ny-computer-action-pill {
+.scope-mode-exclusive, .trace-latency-mid, .gh-pr-review,
+.invite-status-expired {
   border-color: var(--amber-border);
   background: var(--amber-soft);
   color: var(--amber);
 }
 .btn-ghost-danger:hover, .yolo-pill, .kitchen-select-danger, .board-disk-alert.is-critical,
-.agent-card .agent-remove-btn.is-armed, .trace-latency-slow, .trace-status-err,
-.roster-delete-btn:hover:not(:disabled), .gh-pr-changes, .browser-pill-err {
+.trace-latency-slow, .trace-status-err,
+.gh-pr-changes {
   border-color: var(--red-border);
   background: var(--red-soft);
   color: var(--red);
 }
-.scope-mode-shared, .trace-transport-http, .ny-tool-pill {
+.scope-mode-shared, .trace-transport-http {
   border-color: var(--blue-border);
   background: var(--blue-soft);
   color: var(--blue);
 }
-.about-version-pill, .needs-you-pill, .needs-you-count-badge, .ny-section-count,
+.about-version-pill, .needs-you-pill,
 .browser-stage-icon, .browser-loading-bar {
   border: 1px solid var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent-text);
 }
-.approvals-pill, .notify-problem, .kitchen-alert, .board-disk-alert, .radar-mobile-lock-badge,
-.roster-auth-paused-pill, .relay-gate-badge {
+.notify-problem, .kitchen-alert, .board-disk-alert, .radar-mobile-lock-badge {
   border: 1px solid var(--amber-border);
   background: var(--amber-soft);
   color: var(--amber);
@@ -248,25 +250,24 @@ svg.icon {
 }
 .ws-starter-section, .entry-row, .thread-item, .kitchen-specs, .compare-col, .pwa-companion-box,
 .settings-card, .settings-tool-card, .board-agent-tile, .kanban-card, .playbook-card,
-.about-diag-item, .spend-table-wrap, .ny-item, .gh-item-card, .onboarding-step {
+.about-diag-item, .spend-table-wrap, .gh-item-card, .onboarding-step {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
 }
 .mention-chip, .palette-footer kbd, .approval-plan, .kitchen-list-item, .diff-file-pill,
 .term-tool-tag, .usage-kpi, .usage-agent-row, .compare-toolbar, .scoped-token-row, .board-job-row,
-.kitchen-detect-chip, .board-card, .provider-pill, .connect-app-chip, .attention-item,
-.radar-inline-code, .mcp-metric, .kitchen-mcp-pill, .compare-sealed-card, .browser-console-level,
-.usage-window-tile, .usage-window-agent-row {
+.kitchen-detect-chip, .board-card, .provider-pill, .connect-app-chip,
+.radar-inline-code, .kitchen-mcp-pill, .compare-sealed-card, .browser-console-level {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
 }
 .search-input, .tag-pill, .reply-quote, .msg-body code, .file-chip, .reaction-pill, .notify-bar,
-.preset-region, .kitchen-pill, .usage-day-pill, .settings-stat, .terms-disclosure,
+.preset-region, .kitchen-pill, .settings-stat, .terms-disclosure,
 .connect-setup-bar, .radar-popover-stat, .radar-popover-lease-row, .radar-popover-preview,
 .radar-mobile-arrow, .settings-about-ver, .about-badge, .secret-value-bar, .channel-wt-tag,
-.mcp-health-item, .lease-ttl-pill, .ny-item-summary, .ny-lease-chip, .gh-branch-pill,
+.mcp-health-item, .lease-ttl-pill, .gh-branch-pill,
 .compare-telemetry-pill, .remote-url-row, .remote-cmd-row, .browser-html-preview,
 .browser-console-row {
   border: 1px solid var(--border);
@@ -285,14 +286,14 @@ svg.icon {
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
 }
-.ws-git-pill, .kitchen-ctx-pill, .msg-wake-chip, .roster-origin-tag, .roster-status-tag,
+.ws-git-pill, .kitchen-ctx-pill, .msg-wake-chip,
 .browser-style-pill, .browser-ann-item, .onboarding-lock-check, .onboarding-result-box,
 .project-scripts-bar {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
 }
-.board-col, .board-pins, .board-usage, .board-disclosure, .board-jobs-compact, .kanban-col {
+.board-col, .board-pins, .board-disclosure, .board-jobs-compact, .kanban-col {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-rail);
@@ -318,11 +319,10 @@ svg.icon {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
 }
-.pill-filter, .screenshot-draft img, .message-screenshot img, .roster-meta-flag,
-.palette-footer code, .kitchen-session-dot, .minted-token-code, .board-job-form, .job-logs-box,
-.channel-muted-tag, .mode-option, .settings-perm-wrap, .trace-latency-pill, .turn-act-btn,
-.diff-ci-pill, .diff-file-act, .roster-kick-btn, .connect-hooks-head code,
-.browser-stage-desc code {
+.pill-filter, .screenshot-draft img, .message-screenshot img,
+.palette-footer code, .minted-token-code, .board-job-form, .job-logs-box,
+.channel-muted-tag, .mode-option, .settings-perm-wrap, .trace-latency-pill,
+.diff-ci-pill, .diff-file-act, .connect-hooks-head code {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
@@ -330,14 +330,14 @@ svg.icon {
 .proposal-card-head, .radar-swimlane-head, .playbook-card-head, .playbook-card-foot,
 .connect-preview-head, .term-drawer-head, .routine-top, .routine-footer, .review-heading,
 .connect-hooks-head, .connect-chatgpt-head, .browser-send-actions, .browser-annotate-toolbar,
-.browser-console-head, .usage-windows-head, .visual-reply-head {
+.browser-console-head, .visual-reply-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
 }
-.board-card-foot, .usage-agent-head, .compare-col-head, .agent-room-actions, .roster-offline-bar,
+.board-card-foot, .usage-agent-head, .compare-col-head, .roster-offline-bar,
 .kanban-lease-row, .kanban-wt-row, .queue-strip-head {
   display: flex;
   align-items: center;
@@ -349,24 +349,24 @@ svg.icon {
 .settings-rules-list li, .connect-empty-state, .connect-byo-cta, .about-update-bar, .about-footer,
 .secret-value-bar, .about-spend-row, .spend-budget-head, .snapshot-row, .connect-action-bar,
 .blind-round-bar, .blind-feed-bar, .msg-blind-sealed-card, .relay-gate-head, .relay-gate-actions,
-.ny-item-top, .invite-link-head, .remote-block-head, .remote-url-row, .remote-cmd-row,
-.remote-audit-row, .browser-drawer-head, .usage-window-agent-head, .computer-use-audit-bar {
+.invite-link-head, .remote-block-head, .remote-url-row, .remote-cmd-row,
+.remote-audit-row, .browser-drawer-head, .computer-use-audit-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.brand-bar, .channel-btn, .topbar, .panel-head, .agent-top, .agent-foot, .recovery-head,
-.kitchen-diff-head-row, .detected-clients-head, .kitchen-term-head, .attention-popover-head,
+.brand-bar, .channel-btn, .topbar, .panel-head, .recovery-head,
+.kitchen-diff-head-row, .detected-clients-head, .kitchen-term-head,
 .radar-mobile-hub-bar, .radar-mobile-card-head, .diff-comment-popover-head, .playbook-strip-head,
-.diff-viewer-head, .room-roster-policy, .room-policy-row, .ny-section-head, .diff-gh-section-head {
+.diff-viewer-head, .room-policy-row, .diff-gh-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 .board-col-head, .bridge-row, .connect-app-chip, .radar-popover-lease-target, .kanban-col-head,
-.kanban-card-foot, .roster-not-in-meta, .channel-group-summary {
+.kanban-card-foot, .channel-group-summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -375,7 +375,7 @@ svg.icon {
 .rail-section-head, .filter-strip, .code-block-head, .reply-banner, .mention-option,
 .conflict-banner, .thread-composer-foot, .code-panel-head, .palette-item, .answer-option > div,
 .scoped-token-row, .roster-collapsed > summary, .settings-row-item, .board-disclosure-head,
-.reconnect-banner, .autowake-toggle-row, .invite-row {
+.reconnect-banner, .invite-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -392,7 +392,7 @@ svg.icon {
   flex-wrap: wrap;
   gap: 8px;
 }
-.folder-shortcuts, .msg-head, .composer-controls, .agent-origins,
+.folder-shortcuts, .msg-head, .composer-controls,
 .screenshot-draft > span:first-child, .screenshot-gallery, .entry-badges, .entry-actions,
 .approval-actions, .composer-options .composer-controls, .notify-bar, .recovery-banner li,
 .ch-dlg-actions, .key-row, .kitchen-run-top, .board-toolbar-actions, .board-tile-actions,
@@ -401,10 +401,10 @@ svg.icon {
 .proposal-actions, .radar-popover-stats, .radar-popover-actions, .radar-locks-list,
 .diff-chips-bar, .about-badges, .about-links, .mission-mode-foot, .connect-action-btns,
 .diff-branch-row, .diff-scope-row, .diff-checkpoint-row, .diff-commit-row, .diff-pr-actions,
-.term-drawer-actions, .msg-wake-strip, .room-roster-actions, .failed-run-actions,
-.relay-gate-route, .ny-item-title-group, .ny-item-actions, .gh-item-actions, .invite-row-ident,
-.browser-toolbar, .browser-target-row, .browser-console-counts, .usage-window-agent-ident,
-.usage-window-alert, .computer-use-audit-meta, .project-scripts-list {
+.term-drawer-actions, .msg-wake-strip, .failed-run-actions,
+.relay-gate-route, .gh-item-actions, .invite-row-ident,
+.browser-toolbar, .browser-target-row,
+.computer-use-audit-meta, .project-scripts-list {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -420,8 +420,8 @@ svg.icon {
   gap: 5px;
 }
 .entry-meta-items, .palette-footer, .board-card-btns, .board-job-form-foot, .settings-model-chips,
-.connect-toolbar, .radar-legend, .kanban-card-badges, .kanban-card-meta, .playbook-tags,
-.agents-head-title-row, .window-identity-fields, .window-setup-footer, .turn-actions-bar,
+.connect-toolbar, .kanban-card-badges, .kanban-card-meta,
+.agents-head-title-row, .window-identity-fields, .window-setup-footer,
 .connect-hooks-controls, .blind-round-main, .diff-gh-agent-bar, .remote-url-main,
 .remote-cmd-main, .browser-target-chips, .browser-type-actions, .computer-use-controls,
 .project-scripts-bar {
@@ -429,9 +429,9 @@ svg.icon {
   align-items: center;
   flex-wrap: wrap;
 }
-.brand-mark, .view-tab, .topbar-left, .topbar-title-row, .screenshot-dialog-bar, .agent-id-row,
-.preset-empty, .scoped-token-meta, .board-jobs-head-right, .attention-bar-row, .radar-empty-cta,
-.radar-popover-ident, .kanban-empty, .split-pane-head, .needs-you-head-row, .ny-all-clear,
+.brand-mark, .view-tab, .topbar-left, .topbar-title-row, .screenshot-dialog-bar,
+.preset-empty, .scoped-token-meta, .board-jobs-head-right, .radar-empty-cta,
+.radar-popover-ident, .kanban-empty, .split-pane-head, .ny-all-clear,
 .browser-drawer-title-group, .browser-stage, .browser-stage-placeholder, .voice-live-pill,
 .find-thread-bar {
   display: flex;
@@ -440,7 +440,7 @@ svg.icon {
 }
 .footer-actions, .room-participants, .participant-list, .room-activity, .participant-chip,
 .activity-chip, .preset-group legend, .kitchen-sec-title, .kitchen-live-head, .board-disk-head,
-.model-input-row, .settings-tool-actions, .agent-card .agent-foot, .diff-comment-popover-row,
+.model-input-row, .settings-tool-actions, .diff-comment-popover-row,
 .ws-git-pill, .queue-strip-row, .queue-edit-form, .turn-thinking > summary, .turn-tools > summary,
 .run-output-disclosure > summary, .turn-tool-summary, .diff-file-toolbar, .diff-file-btn,
 .term-drawer-title, .term-preset-row, .term-drawer-form, .compare-col-foot,
@@ -449,7 +449,7 @@ svg.icon {
   align-items: center;
   gap: 6px;
 }
-.channel-meta, .panel-head-actions, .kitchen-detect-list, .agent-foot-info, .attention-items {
+.channel-meta, .panel-head-actions, .kitchen-detect-list {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -461,7 +461,7 @@ svg.icon {
 }
 .channel-name-wrap, .topbar-right, .search-shell, .date-divider, .msg-avatar-col, .msg-actions,
 .palette-search-row, .mobile-overflow-item, .channel-row, .preset-search-shell, .kitchen-hero,
-.usage-day-pill, .thread-finder, .thread-filters, .thread-meta, .thread-library-foot,
+.thread-finder, .thread-filters, .thread-meta, .thread-library-foot,
 .unread-divider, .settings-nav-btn, .board-jobs-compact, .connect-search-shell,
 .kanban-collapsed-rail, .mission-action-row, .about-hero, .window-connection, .mcp-health-item,
 .compare-sealed-card, .visual-reply-title-group {
@@ -474,10 +474,10 @@ svg.icon {
   flex-direction: column;
   gap: 12px;
 }
-.thread-messages, .connect-controls, .ch-dlg-section, .byo-box, .preset-tiles, .board-usage,
+.thread-messages, .connect-controls, .ch-dlg-section, .byo-box, .preset-tiles,
 .settings-card, .radar-swimlane, .playbook-strip, .playbooks-modal-body, .mission-playbooks-wrap,
-.connect-advanced-body, .qa-interactive-list, .memory-profile-form, .ny-sections,
-.invite-create-form, .browser-inspector-pane, .onboarding-step, .usage-windows-summary {
+.connect-advanced-body, .qa-interactive-list, .memory-profile-form,
+.invite-create-form, .browser-inspector-pane, .onboarding-step {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -485,9 +485,9 @@ svg.icon {
 .ws-starter-section, .sidebar-footer, .entry-list, .toast-region, .live-runs, .approval-fieldset,
 .memory-section, .acp-preset-box, .acp-preset-chips, .memory-form, .board-col, .board-col-body,
 .scoped-tokens-section, .board-job-form, .board-jobs-list, .settings-tool-card, .roster-empty-cta,
-.connect-detail-card, .attention-popover, .proposal-card, .radar-popover-body, .kanban-col,
+.connect-detail-card, .proposal-card, .radar-popover-body, .kanban-col,
 .kanban-col-body, .playbook-card, .spend-section, .playbook-section, .diff-drawer-top,
-.diff-drawer-footer, .connect-hooks-box, .compare-deck, .relay-gate-stack, .ny-section-list,
+.diff-drawer-footer, .connect-hooks-box, .compare-deck, .relay-gate-stack,
 .diff-gh-list, .invite-link-box, .invite-list, .connect-chatgpt-box, .remote-access-block,
 .browser-type-form {
   display: flex;
@@ -499,8 +499,8 @@ svg.icon {
 .compare-col, .minted-token-box, .scoped-token-list, .settings-log-list, .settings-rules-list,
 .settings-path-list, .board-agent-tile, .swimlane-list, .kanban-card, .diff-comment-popover,
 .about-hero-copy, .snapshot-list, .prompt-queue-strip, .turn-timeline-block, .turn-tool-io,
-.qa-question-item, .diff-pr-form, .ny-item, .connect-chatgpt-cmds, .remote-url-list,
-.remote-cmd-list, .browser-unavailable-box, .browser-ann-list, .onboarding-starter-card {
+.qa-question-item, .diff-pr-form, .connect-chatgpt-cmds, .remote-url-list,
+.remote-cmd-list, .browser-ann-list, .onboarding-starter-card {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -509,13 +509,13 @@ svg.icon {
 .run-activity-wrap, .terms-box, .kitchen-hero-meta, .usage-agent-row, .board-job-main,
 .settings-nav, .terms-disclosure-body, .connect-paths-grid, .radar-popover-lease-row,
 .about-diag-item, .spend-budget-cell, .queue-strip-list, .turn-tools-list, .turn-tool-card,
-.memory-profile-budget, .mcp-health-list, .ny-paused-leases, .browser-ann-main,
+.memory-profile-budget, .mcp-health-list, .browser-ann-main,
 .browser-console-list, .onboarding-result-box {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.view-nav, .mobile-overflow-menu, .usage-kpi, .settings-stat, .mcp-metric, .mission-action-copy,
+.view-nav, .mobile-overflow-menu, .usage-kpi, .settings-stat, .mission-action-copy,
 .msg-blind-sealed-copy, .browser-console-body, .onboarding-lock-copy {
   display: flex;
   flex-direction: column;
@@ -524,24 +524,23 @@ svg.icon {
 .sidebar, .inline-popover, .workspace, .right-panel, .right-panel-body, .roster-list,
 .thread-composer, .modal-card, .run-activity, .managed-row-main, .acp-preset-group,
 .memory-group ul, .kitchen-specs, .kitchen-item-main, .board-tile-id, .kitchen-diff-head,
-.shortcuts-list, .settings-card-shell, .board-card, .agent-config-form, .attention-strip,
+.shortcuts-list, .settings-card-shell, .board-card, .agent-config-form,
 .proposal-decision-meta, .radar-shell, .radar-canvas-card, .radar-popover,
 .radar-popover-title-group, .radar-popover-leases, .radar-mobile-card, .radar-mobile-ident,
 .inspector-card-shell, .inspector-body, .mission-card-head, .mission-action-list,
 .spend-breakdown, .playbook-sections, .connect-preview-box, .split-pane, .split-pane-body,
 .diff-mode-body, .diff-drawer-shell, .diff-drawer-body, .diff-file-pane, .diff-viewer-pane,
-.terminal-drawer, .term-drawer-inner, .autowake-toggle-copy, .room-roster-bar, .room-policy-copy,
+.terminal-drawer, .term-drawer-inner, .room-roster-bar, .room-policy-copy,
 .relay-gate-card, .diff-gh-section, .gh-item-card, .invite-row-main, .remote-audit-copy,
 .browser-drawer, .browser-inspect-pane, .browser-annotate-pane, .browser-interact-pane,
 .browser-console-pane, .browser-send-footer, .browser-console-section, .onboarding-card,
-.usage-window-alerts, .usage-window-tile, .usage-window-agents, .usage-window-agent-row,
 .visual-modal-card, .channel-group-list {
   display: flex;
   flex-direction: column;
 }
 .msg-files, .starter-chips, .new-ch-agents, .preset-group-grid, .acp-preset-row,
 .kitchen-hero-name, .kitchen-inspector-actions, .detected-clients-pills, .connect-cat-pills,
-.attention-popover-list, .kanban-card-head, .qa-options-row, .mcp-health-actions,
+.kanban-card-head, .qa-options-row, .mcp-health-actions,
 .gh-item-title-row, .starter-choices {
   display: flex;
   flex-wrap: wrap;
@@ -553,29 +552,29 @@ svg.icon {
   gap: 8px;
 }
 .entry-head, .memory-filters, .check-grid, .kitchen-options > div, .kitchen-diff-files,
-.settings-inline-controls, .radar-header, .radar-popover-lease-paths, .inspector-title-row,
-.turn-diff-chips, .memory-profile-head, .roster-not-in-copy, .ny-lease-chips, .gh-item-head,
+.settings-inline-controls, .radar-popover-lease-paths, .inspector-title-row,
+.turn-diff-chips, .memory-profile-head, .gh-item-head,
 .browser-inspect-head {
   display: flex;
   flex-wrap: wrap;
 }
 .btn-primary, .btn-secondary, .btn-danger, .btn-ghost-danger, .ghost-icon-btn, .topbar-ghost-btn,
 .channel-more, .md-check, .secret-key-icon, .compare-sealed-icon, .msg-blind-sealed-icon,
-.needs-you-count-badge, .ny-clear-icon, .browser-tab-count, .browser-stage-icon, .browser-ann-num,
+.ny-clear-icon, .browser-tab-count, .browser-stage-icon, .browser-ann-num,
 .onboarding-connect-btn, .voice-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
-.ws-starter-chip, .reply-quote, .jump-bottom-pill, .palette-item-right, .approvals-pill,
+.ws-starter-chip, .reply-quote, .jump-bottom-pill, .palette-item-right,
 .update-pill, .notify-problem, .diff-file-pill, .detected-clients-title, .compare-col-agent,
-.settings-switch, .settings-restricted-actions, .provider-pill, .attention-head, .attention-item,
+.settings-switch, .settings-restricted-actions, .provider-pill,
 .radar-lock-item, .radar-swimlane-head h3, .kanban-col-title, .playbook-strip-head h3,
-.ledger-subtab, .wt-branch-pill, .connect-status-inline, .roster-cli-mention, .msg-wake-chip,
-.connect-hooks-check, .blind-round-title, .blind-round-actions, .relay-gate-btns,
+.ledger-subtab, .wt-branch-pill, .msg-wake-chip,
+.connect-hooks-check, .blind-round-title, .blind-round-actions,
 .diff-gh-agent-field, .invite-link-actions, .invite-row-actions, .remote-chatgpt-toggle,
-.remote-audit-btn, .browser-unavailable-head, .browser-annotate-btns, .onboarding-client-pill,
-.usage-windows-title, .computer-toggle-btn, .computer-read-check, .diff-repo-switcher,
+.remote-audit-btn, .browser-annotate-btns, .onboarding-client-pill,
+.computer-toggle-btn, .computer-read-check, .diff-repo-switcher,
 .queue-strip-head-actions {
   display: inline-flex;
   align-items: center;
@@ -583,55 +582,55 @@ svg.icon {
 }
 .conn-indicator, .file-chip, .presence-pill, .memory-filters label, .preset-tile,
 .acp-preset-chip, .kitchen-label, .board-pin-chip, .segmented-btn, .composer-ack-toggle,
-.connect-cat-pill, .attention-bar-actions, .proposal-status-label, .radar-legend-item,
+.connect-cat-pill, .proposal-status-label,
 .swimlane-row-left, .diff-chip, .spend-summary-pill, .connect-app-right, .connect-connected-pill,
-.diff-branch-chip, .cli-autowake-check, .connect-hooks-pill, .agent-room-tags,
+.diff-branch-chip, .connect-hooks-pill,
 .roster-offline-title, .kitchen-mcp-pill, .roster-offline-bar-btns, .blind-target-chips,
 .blind-independent-badge, .notify-blind-pill, .notify-blind-toggle, .lease-ttl-pill,
-.needs-you-pill, .ny-lease-chip, .ny-wt-badges, .teammate-pill, .scope-wt-pill,
-.kanban-lease-actions, .browser-style-pill, .browser-check-inline, .project-script-chip,
+.needs-you-pill, .teammate-pill, .scope-wt-pill,
+.browser-style-pill, .browser-check-inline, .project-script-chip,
 .find-thread-actions, .channel-group-title {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 .tag-pill, .reaction-pill, .thread-pill, .run-main .msg-head .btn-secondary, .new-ch-agents label,
-.kitchen-session-dot, .kitchen-copy-val, .rail-head-actions, .agent-foot-badges,
-.kitchen-detect-chip, .attention-read-btn, .swimlane-targets, .kanban-col-head-right,
-.ws-git-dirty, .kitchen-ctx-pill, .turn-act-btn, .diff-ci-pill, .notify-reach-main,
-.agent-room-btns, .roster-auth-paused-pill, .blind-target-chip, .blind-sealed-pill,
-.relay-gate-badge, .gh-branch-pill, .compare-telemetry-pill, .computer-hash-badge,
+.kitchen-copy-val, .rail-head-actions,
+.kitchen-detect-chip, .swimlane-targets, .kanban-col-head-right,
+.ws-git-dirty, .kitchen-ctx-pill, .diff-ci-pill, .notify-reach-main,
+.blind-target-chip, .blind-sealed-pill,
+.gh-branch-pill, .compare-telemetry-pill, .computer-hash-badge,
 .project-script-preview-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 .msg-act-btn, .palette-item-left, .palette-item-icon, .toast-icon, .byo-head-title,
-.thread-actions, .roster-toggle-all, .agent-foot-actions, .segmented-toggle, .attention-icon,
-.kanban-card-actions, .trace-agent-pill, .about-ext-link, .webhook-token-label,
+.thread-actions, .roster-toggle-all, .segmented-toggle,
+.trace-agent-pill, .about-ext-link, .webhook-token-label,
 .snapshot-download-link, .channel-wt-tag, .kitchen-bar-simple, .queue-item-actions,
 .file-attach-chip, .diff-scope-tabs, .routine-state, .routine-trigger, .toggle-pill-wrap,
-.msg-wake-now-btn, .roster-origin-tag, .roster-status-tag, .notify-empty-room, .blind-reveal-btn,
+.msg-wake-now-btn, .notify-empty-room, .blind-reveal-btn,
 .blind-reveal-inline-btn, .blind-crosscheck-btn, .lease-renew-btn, .relay-mode-pill,
-.ny-section-title, .compare-pick-winner-btn, .scope-run-wt-btn, .scope-wt-diff-btn,
-.browser-send-btn, .computer-audit-btn, .ny-killswitch-btn, .project-config-init-btn,
+.compare-pick-winner-btn, .scope-wt-diff-btn,
+.browser-send-btn, .computer-audit-btn, .project-config-init-btn,
 .visual-reply-expand-btn, .find-thread-icon, .popout-channel-btn, .queue-send-all-btn,
 .channel-pin-mark {
   display: inline-flex;
   align-items: center;
 }
 .brand-mark, .workspace-select, .channel-row .channel-btn { flex: 1; min-width: 0; }
-.roster-group, .kitchen-sec-title, .board-pins-label, .radar-strip-label, .usage-window-label,
+.roster-group, .kitchen-sec-title, .board-pins-label, .radar-strip-label,
 .project-scripts-label {
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
-.nav-shortcut, .nav-badge, .channel-count, .channel-unread, .mini-count, .seq-link, .rail-time,
-.mobile-seq-meta, .reaction-pill, .attention-count-pill, .mcp-metric-value, .trace-latency-pill,
+.channel-unread, .mini-count, .seq-link, .rail-time,
+.mobile-seq-meta, .reaction-pill, .trace-latency-pill,
 .subtab-count, .wt-ahead-behind, .spend-summary-pill, .lease-ttl-pill, .needs-you-pill,
-.needs-you-count-badge, .ny-section-count, .compare-telemetry-pill, .usage-window-val,
+.compare-telemetry-pill,
 .find-thread-count {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -639,32 +638,32 @@ svg.icon {
 .conn-indicator, .brand-ver-btn, .kbd-mini, .date-divider, .agent-badge, .tag-pill,
 .code-block-head, .file-chip, .msg-act-btn, .mention-chip, .entry-meta-items, .presence-pill,
 .palette-item-meta, .palette-kbd, .palette-footer kbd, .diff-file-pill, .kitchen-diff-code,
-.kitchen-term-code, .usage-day-date, .scoped-token-prefix, .board-job-cmd, .job-logs-pre,
-.channel-muted-tag, .unread-divider, .shortcuts-list kbd, .connect-cat-count, .connect-app-fmt,
-.attention-kind, .proposal-status-label, .radar-legend, .radar-lock-text, .radar-inline-code,
+.kitchen-term-code, .scoped-token-prefix, .board-job-cmd, .job-logs-pre,
+.channel-muted-tag, .unread-divider, .shortcuts-list kbd, .connect-cat-count,
+.proposal-status-label, .radar-lock-text, .radar-inline-code,
 .radar-popover-avatar, .radar-popover-handle, .radar-popover-stat, .scope-path-chip,
 .diff-chips-head, .about-badge, .connect-step-num, .ws-git-dirty, .kitchen-ctx-pill,
-.turn-tool-target, .diff-ci-pill, .term-preset-chip, .roster-auth-paused-pill,
-.participant-offline-badge, .kitchen-mcp-pill, .blind-sealed-pill, .relay-gate-badge,
-.ny-tool-pill, .ny-pause-badge, .ny-ahead-pill, .gh-branch-pill, .gh-ci-fail-badge,
+.turn-tool-target, .diff-ci-pill, .term-preset-chip,
+.participant-offline-badge, .kitchen-mcp-pill, .blind-sealed-pill,
+.gh-branch-pill, .gh-ci-fail-badge,
 .scope-wt-pill, .browser-tab-count, .browser-html-preview, .browser-target-chip, .browser-ann-num,
-.browser-console-level, .ny-computer-action-pill, .diff-repo-dirty-badge, .diff-repo-count-badge,
+.browser-console-level, .diff-repo-dirty-badge, .diff-repo-count-badge,
 .visual-reply-kind {
   font-family: var(--font-mono);
   font-size: 11px;
 }
-.kitchen-select, .kitchen-spec-val, .kitchen-tool-list li, .usage-day-val, .shortcuts-list dt,
+.kitchen-select, .kitchen-spec-val, .kitchen-tool-list li, .shortcuts-list dt,
 .connect-setup-cmd, .connect-path-val, .ack-summary, .radar-node-label, .radar-mobile-lock-badge,
 .radar-mobile-arrow, .radar-lock-item, .swimlane-agent-btn, .swimlane-arrow, .trace-agent-pill,
 .diff-comment-ref, .diff-chip-ref, .settings-about-ver, .about-version-pill, .ws-git-branch,
 .diff-file-name, .diff-drawer-code, .diff-split-table, .auto-run-output, .failed-run-error,
 .mcp-health-name, .blind-target-chip, .blind-independent-badge, .notify-blind-pill,
-.notify-blind-toggle, .ny-item-summary, .teammate-pill, .browser-loading-bar,
+.notify-blind-toggle, .teammate-pill, .browser-loading-bar,
 .browser-selector-pill, .browser-console-text, .project-script-chip {
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
-.channel-prefix, .msg-body code, .code-block-wrap pre, .seq-ref-btn, .entry-ext-id, .agent-foot,
+.channel-prefix, .msg-body code, .code-block-wrap pre, .seq-ref-btn, .entry-ext-id,
 .snippet-pre, .approval-sum, .minted-token-code, .mention-tag, .radar-node-glyph,
 .radar-mobile-avatar, .radar-mobile-meta, .trace-method, .about-diag-val, .term-drawer-output,
 .relay-gate-agents, .gh-item-num, .invite-link-code, .remote-url-code, .remote-cmd-code,
@@ -683,33 +682,31 @@ svg.icon {
 .mention-state, .roster-handle .agent-display, .approval-card.resolved, .approval-reason,
 .approval-hint, .approval-fieldset legend, .inline-edit-hint,
 .msg-edited-detail[open] .msg-edited-body, .new-ch-agents, .kitchen-msg-preview, .board-card-sub,
-.thread-meta, .thread-stats, .thread-library-foot, .roster-empty-copy, .agent-focus,
-.board-tile-focus, .mode-desc, .connect-cat-pill, .connect-byo-cta, .attention-title,
-.radar-subtitle, .playbook-desc, .playbook-section-title, .connect-steps, .connect-action-note,
+.thread-meta, .thread-stats, .thread-library-foot, .roster-empty-copy,
+.board-tile-focus, .mode-desc, .connect-cat-pill, .connect-byo-cta,
+.playbook-desc, .playbook-section-title, .connect-steps, .connect-action-note,
 .connect-preview-box, .window-identity-fields, .window-setup-footer, .window-connection,
 .ws-git-pill, .kitchen-bar-simple, .diff-file-act, .routine-destination, .msg-wake-chip,
-.connect-hooks-check, .roster-room-empty, .ny-item-desc, .browser-stage-desc,
-.browser-check-inline, .onboarding-client-status, .starter-agent, .notify-blind-hint,
-.usage-scope-note {
+.connect-hooks-check, .roster-room-empty, .browser-stage-desc,
+.browser-check-inline, .onboarding-client-status, .starter-agent, .notify-blind-hint {
   color: var(--text-secondary);
   font-size: 12px;
 }
 .pill-filter, .reply-quote, .preset-group legend, .acp-preset-group-label, .kitchen-detect-chip,
 .board-disclosure-title, .segmented-btn, .composer-ack-toggle, .kanban-col-title, .ui-mode-btn,
-.kitchen-plan-pill, .diff-scope-tab, .cli-autowake-check, .connect-hooks-feedback,
+.kitchen-plan-pill, .diff-scope-tab, .connect-hooks-feedback,
 .failed-run-hint, .blind-round-meta, .compare-sealed-sub, .relay-gate-hint, .invite-row-meta,
 .soul-char-count, .remote-cmd-label, .browser-target-label, .browser-sub-heading,
-.onboarding-lock-hint, .usage-window-agent-cost, .find-thread-count {
+.onboarding-lock-hint, .find-thread-count {
   color: var(--text-secondary);
   font-size: 11.5px;
 }
-.nav-shortcut, .rail-heading, .channel-count, .seq-link, .rail-time, .mobile-seq-meta,
+.rail-heading, .seq-link, .rail-time, .mobile-seq-meta,
 .msg-edited, .tag-kind-decision, .tag-kind-status, .tag-kind-bus-import, .palette-group-label,
 .notify-kind, .notify-via, .term-tool-tag, .btn-ghost-xs, .roster-collapsed > summary::after,
-.settings-perm-table th, .connect-setup-label, .mcp-metric-label, .mcp-trace-table th,
-.diff-lineno, .subtab-count, .spend-table th, .connect-preview-key, .turn-act-btn,
-.autowake-toggle-hint, .room-policy-hint, .roster-offline-hint, .roster-status-tag,
-.roster-kick-btn, .roster-delete-btn, .browser-ann-meta {
+.settings-perm-table th, .connect-setup-label, .mcp-trace-table th,
+.diff-lineno, .subtab-count, .spend-table th, .connect-preview-key,
+.room-policy-hint, .roster-offline-hint {
   color: var(--text-muted);
   font-size: 11px;
 }
@@ -726,7 +723,7 @@ svg.icon {
 .topbar-ghost-btn.active-toggle, .topbar-ghost-btn[aria-pressed="true"],
 .topbar-ghost-btn[aria-expanded="true"], .pill-filter:hover, .participant-chip, .activity-chip,
 .draft-thumbnail::after, .ghost-icon-btn.active-toggle, .bridge-row .btn-xs:hover,
-.room-only-online-btn, .notify-inline-add-btn, .ny-section-head {
+.notify-inline-add-btn {
   background: var(--bg-surface);
   color: var(--text-primary);
 }
@@ -740,7 +737,7 @@ svg.icon {
 .brand-ver-btn, .search-clear, .seq-link, .seq-ref-btn, .thread-pill, .msg-act-btn,
 .mention-option, .palette-item, .toast-close, .mobile-overflow-item, .kanban-collapsed-rail,
 .diff-chip-ref, .diff-chip-remove, .mission-action-row, .mission-mode-link,
-.kitchen-simple-change, .run-meta-diff-link, .diff-file-btn, .roster-cli-mention,
+.kitchen-simple-change, .run-meta-diff-link, .diff-file-btn,
 .notify-manage-link {
   background: transparent;
   border: none;
@@ -755,7 +752,7 @@ svg.icon {
 }
 .conn-dot, .status-dot,
 .avatar-ring:is(.state-listening, .state-working, .state-awaiting_approval)::after, .p-dot,
-.acp-preset-dot, .term-live-dot, .compare-dot, .channel-draft-dot, .provider-pill-dot, .att-dot,
+.acp-preset-dot, .term-live-dot, .compare-dot, .channel-draft-dot, .provider-pill-dot,
 .col-dot, .connect-app-dot, .ws-git-dot {
   width: 6px;
   height: 6px;
@@ -773,7 +770,7 @@ svg.icon {
 }
 .folder-shortcuts select, .wt-branch-pill, .wt-diff-panel, .compare-deck, .blind-round-bar,
 .blind-feed-bar, .blind-target-chips, .msg-blind-sealed-card, .relay-gate-banner,
-.relay-gate-stack, .relay-gate-card, .relay-edit-input, .ny-item, .diff-gh-pane, .gh-item-card,
+.relay-gate-stack, .relay-gate-card, .relay-edit-input, .diff-gh-pane, .gh-item-card,
 .invite-link-box, .scope-wt-pill, .connect-chatgpt-box, .remote-url-row, .remote-cmd-row,
 .browser-stage, .browser-inspect-pane, .browser-annotate-pane, .browser-interact-pane,
 .browser-console-pane, .onboarding-client-pill, .voice-live-pill, .field-select-xs,
@@ -785,10 +782,9 @@ svg.icon {
 .kitchen-spec-val, .kitchen-term-code, #changesCheckouts button, .board-card-title,
 .connect-setup-cmd, .connect-path-val, .scope-path-chip, .kanban-card-title, .about-diag-val,
 .secret-name-code, .secret-reveal-val, .review-preview, .failed-run-error, .relay-gate-agents,
-.ny-item-summary, .ny-lease-chip, .gh-item-title, .invite-link-code, .remote-url-code,
-.remote-cmd-code, .browser-unavailable-copy, .browser-selector-pill, .browser-console-text,
-.onboarding-client-name, .usage-window-alert-msg, .usage-window-val, .usage-window-agent-ident,
-.usage-window-alert {
+.gh-item-title, .invite-link-code, .remote-url-code,
+.remote-cmd-code, .browser-selector-pill, .browser-console-text,
+.onboarding-client-name {
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
@@ -801,31 +797,30 @@ svg.icon {
 }
 .inline-popover, .btn-secondary, .participant-chip, .activity-chip, .channel-context-menu,
 .composer-attach-btn, .composer-box, .mention-popup, .toast, .mobile-overflow-menu, .byo-box,
-.acp-preset-box, .thread-finder, .answer-option, .attention-popover, .review-preview,
-.blind-round-bar, .blind-feed-bar, .ny-section, .onboarding-starter-card, .voice-btn,
-.usage-windows-summary, .visual-reply-card, .visual-modal-body {
+.acp-preset-box, .thread-finder, .answer-option, .review-preview,
+.blind-round-bar, .blind-feed-bar, .onboarding-starter-card, .voice-btn,
+.visual-reply-card, .visual-modal-body {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
 }
 .ws-starter-chip, .mention-option, .toast, .settings-switch, .connect-search-input,
-.wt-branch-pill, .reconnect-banner, .queue-item-text, .qa-question-text, .autowake-toggle-label,
-.blind-round-title, .compare-sealed-title, .ny-item-title-group, .ny-agent-handle,
+.wt-branch-pill, .reconnect-banner, .queue-item-text, .qa-question-text,
+.blind-round-title, .compare-sealed-title,
 .invite-link-head, .invite-handle, .remote-block-title, .onboarding-starter-label,
-.usage-windows-title, .visual-reply-title {
+.visual-reply-title {
   color: var(--text-primary);
   font-size: 12.5px;
 }
 .btn-ghost-danger, .ghost-icon-btn, .topbar-ghost-btn, .pill-filter, .channel-context-menu button,
 .draft-thumbnail, .roster-handle, .managed-row, .channel-more, .kitchen-copy-val,
 .usage-agent-name, #changesCheckouts button, .btn-ghost-xs, .segmented-btn, .ui-mode-btn,
-.turn-act-btn, .diff-scope-tab, .diff-file-act, .roster-kick-btn, .roster-delete-btn {
+.diff-scope-tab, .diff-file-act {
   background: transparent;
   cursor: pointer;
 }
-.kitchen-diff-stats, .connect-setup-label, .connect-path-os, .attention-title, .about-update-link,
-.spend-summary-pill, .connect-preview-key, .room-only-online-btn, .room-kick-offline-btn,
-.roster-kick-offline-btn, .room-add-ai-btn, .roster-origin-tag, .roster-auth-paused-pill,
-.roster-add-btn, .lease-ttl-pill, .needs-you-pill, .compare-telemetry-pill, .remote-cmd-label,
+.kitchen-diff-stats, .connect-setup-label, .connect-path-os, .about-update-link,
+.spend-summary-pill, .connect-preview-key,
+.lease-ttl-pill, .needs-you-pill, .compare-telemetry-pill, .remote-cmd-label,
 .browser-target-label, .project-script-preview-btn, .find-thread-count {
   font-weight: 600;
   white-space: nowrap;
@@ -836,20 +831,20 @@ svg.icon {
   cursor: pointer;
   font-size: 12px;
 }
-.room-kick-offline-btn, .roster-kick-offline-btn, .diff-repo-dirty-badge {
+.diff-repo-dirty-badge {
   background: var(--amber-soft);
   border-color: var(--amber-border);
 }
-.jump-bottom-pill, .mention-tag, .segmented-btn, .attention-count-pill, .swimlane-agent-btn,
+.jump-bottom-pill, .mention-tag, .segmented-btn, .swimlane-agent-btn,
 .trace-agent-pill, .ledger-subtab, .about-version-pill, .ui-mode-btn, .turn-tool-badge,
-.blind-independent-badge, .blind-sealed-pill, .relay-gate-badge, .teammate-pill, .scope-wt-pill,
+.blind-independent-badge, .blind-sealed-pill, .teammate-pill, .scope-wt-pill,
 .browser-loading-bar, .onboarding-progress {
   border-radius: var(--radius-sm);
   font-weight: 600;
 }
 .memory-filters, .preset-group, .memory-list, .kitchen-tool-list, .kitchen-list,
 .settings-log-list, .settings-rules-list, .settings-path-list, .mcp-health-list, .invite-list,
-.remote-url-list, .remote-cmd-list, .browser-ann-list, .browser-console-list, .usage-window-alerts {
+.remote-url-list, .remote-cmd-list, .browser-ann-list, .browser-console-list {
   margin: 0;
   padding: 0;
 }
@@ -862,18 +857,18 @@ svg.icon {
 }
 .brand-bar, .workspace-bar, .topbar, .filter-strip, .panel-head, .split-pane-head,
 .diff-drawer-top, .diff-file-pane, .diff-viewer-head, .term-drawer-head, .term-preset-row,
-.autowake-rail-bar, .room-roster-bar, .browser-drawer-head, .browser-toolbar,
+.room-roster-bar, .browser-drawer-head, .browser-toolbar,
 .term-project-scripts-slot {
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
-.playbook-launch-btn, .msg-wake-now-btn, .room-add-ai-btn, .roster-add-btn {
+.playbook-launch-btn, .msg-wake-now-btn {
   border-color: var(--accent-border);
   color: var(--accent-text);
 }
-.room-counts, .palette-footer code, .notify-reach-state, .roster-origin-tag, .lease-ttl-pill,
+.room-counts, .palette-footer code, .notify-reach-state, .lease-ttl-pill,
 .gh-pr-draft, .compare-telemetry-pill, .invite-status-revoked, .browser-page-badge,
-.browser-console-method, .browser-console-meta, .usage-window-meta, .usage-window-agent-sub,
+.browser-console-method, .browser-console-meta,
 .channel-group-count, .channel-group-summary::after, .channel-group-divider {
   color: var(--text-secondary);
   font-size: 11px;
@@ -886,26 +881,25 @@ svg.icon {
 }
 .auth-manual form, .run-act, .managed-row, .memory-item, .usage-kpis, .usage-agents,
 #compareActions, .compare-grid, .board-job-grid, .settings-stat-grid, .connect-path-item,
-.mcp-inspector-summary, .routine-item, .browser-type-fields, .onboarding-starter-grid,
-.usage-window-tiles {
+.routine-item, .browser-type-fields, .onboarding-starter-grid {
   display: grid;
   gap: 8px;
 }
-.nav-badge, .mention-option:hover, .mention-option.selected, .palette-match, .mention-tag {
+.mention-option:hover, .mention-option.selected, .palette-match, .mention-tag {
   background: var(--accent-soft);
   color: var(--accent-text);
 }
 .msg-body h2, .msg-body h3, .msg-body h4, .msg-display, .settings-stat-val, .radar-popover-name,
-.radar-mobile-hub-title, .radar-mobile-name, .mcp-metric-value, .playbook-title, .mission-title,
+.radar-mobile-hub-title, .radar-mobile-name, .playbook-title, .mission-title,
 .browser-drawer-title, .browser-stage-title, .onboarding-step-title {
   color: var(--text-primary);
   font-weight: 700;
 }
-.sev-critical, .roster-meta-flag.is-danger, .kitchen-alert-danger {
+.sev-critical, .kitchen-alert-danger {
   border-color: var(--red-border);
   color: var(--red);
 }
-.update-pill, .diff-line.add, .diff-st-a, .room-only-online-btn:hover:not(:disabled),
+.update-pill, .diff-line.add, .diff-st-a,
 .ny-clear-icon {
   background: var(--green-soft);
   color: var(--green);
@@ -928,8 +922,7 @@ svg.icon {
 }
 .scoped-token-agent, .connect-steps code, .connect-action-note code, .connect-preview-line code,
 .connect-hooks-desc code, .connect-hooks-check code, .connect-hooks-feedback code,
-.connect-hooks-head code, .connect-chatgpt-desc code, .remote-hint-text code,
-.browser-stage-desc code, .browser-style-pill code {
+.connect-hooks-head code, .connect-chatgpt-desc code, .remote-hint-text code, .browser-style-pill code {
   color: var(--text-primary);
   font-family: var(--font-mono);
 }
@@ -954,7 +947,7 @@ svg.icon {
 }
 .roster-collapsed > summary, .board-disclosure-head, .board-col-more > summary,
 .connect-advanced-details > summary, .turn-thinking > summary, .turn-tools > summary,
-.run-output-disclosure > summary, .autowake-toggle-row, .cli-autowake-check, .room-policy-row {
+.run-output-disclosure > summary, .room-policy-row {
   cursor: pointer;
   user-select: none;
 }
@@ -969,16 +962,16 @@ svg.icon {
   overflow: auto;
   white-space: pre-wrap;
 }
-.preset-region, .memory-group h3, .attention-kind, .settings-about-ver, .browser-style-key {
+.preset-region, .memory-group h3, .settings-about-ver, .browser-style-key {
   color: var(--text-secondary);
   font-weight: 600;
 }
-.board-section-head h3, .shortcuts-group h3, .provider-strip-label, .mcp-metric-label,
+.board-section-head h3, .shortcuts-group h3, .provider-strip-label,
 .playbook-strip-head h3, .about-diag-item dt, .mention-group-label {
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
-.thread-finder input, .thread-open, .connect-app-chip, .attention-item, .roster-cli-mention,
+.thread-finder input, .thread-open, .connect-app-chip,
 .mcp-health-name, .onboarding-starter-card, .voice-live-text, .find-thread-input {
   color: var(--text-primary);
   min-width: 0;
@@ -989,12 +982,12 @@ svg.icon {
   font-weight: 600;
 }
 .view-tab, .channel-btn, .managed-row, .channel-more, .btn-ghost-xs, .settings-nav-btn,
-.diff-scope-tab, .roster-delete-btn {
+.diff-scope-tab {
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
 }
-.channel-unread, .btn-primary, .jump-bottom-pill, .attention-count-pill,
-.roster-add-btn:hover:not(:disabled), .browser-tab-count, .browser-ann-num {
+.channel-unread, .btn-primary, .jump-bottom-pill,
+.browser-tab-count, .browser-ann-num {
   background: var(--accent-btn);
   color: var(--accent-btn-fg);
 }
@@ -1003,7 +996,7 @@ svg.icon {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
 }
-.tag-kind-alert, .handoff-source-link, .agent-card .agent-remove-btn.is-armed, .tag-kind-proposal,
+.tag-kind-alert, .handoff-source-link, .tag-kind-proposal,
 .about-diag-item dt, .gh-pr-approved, .gh-pr-changes, .gh-pr-review, .invite-status-active,
 .invite-status-expired {
   font-size: 11px;
@@ -1023,13 +1016,13 @@ svg.icon {
   color: var(--text-muted);
   flex-shrink: 0;
 }
-.channel-unread, .palette-match, .diff-st-badge, .needs-you-count-badge, .ny-section-count,
+.channel-unread, .palette-match, .diff-st-badge,
 .browser-err-badge, .browser-tab-count {
   border-radius: var(--radius-sm);
   font-weight: 700;
 }
 .btn-primary, .btn-secondary, .advanced-drawer > summary, .terms-disclosure > summary,
-.kitchen-plan-pill, .ny-section-head, .project-script-chip {
+.kitchen-plan-pill, .project-script-chip {
   cursor: pointer;
   font-weight: 600;
 }
@@ -1042,8 +1035,7 @@ svg.icon {
   padding: 0 2px;
   text-transform: lowercase;
 }
-.channel-context-menu, .mention-popup, .modal-card, .palette-card, .toast, .mobile-overflow-menu,
-.attention-popover {
+.channel-context-menu, .mention-popup, .modal-card, .palette-card, .toast, .mobile-overflow-menu {
   background: var(--bg-elevated);
   box-shadow: var(--shadow-lg);
 }
@@ -1051,7 +1043,7 @@ svg.icon {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
-.diff-chip, .blind-target-chip, .lease-ttl-pill, .ny-lease-chip, .gh-branch-pill,
+.diff-chip, .blind-target-chip, .lease-ttl-pill, .gh-branch-pill,
 .browser-selector-pill, .browser-style-pill {
   max-width: 100%;
   padding: 2px 7px;
@@ -1090,7 +1082,7 @@ svg.icon {
   color: var(--accent-text);
   font-weight: 600;
 }
-.ui-mode-btn, .mission-mode-link, .run-meta-diff-link, .roster-kick-btn, .roster-delete-btn,
+.ui-mode-btn, .mission-mode-link, .run-meta-diff-link,
 .notify-manage-link {
   appearance: none;
   font-family: var(--font-sans);
@@ -1105,11 +1097,11 @@ svg.icon {
   color: var(--text-muted);
   font-size: 11.5px;
 }
-.topbar-right, .kitchen-item-main, .invite-row-main, .remote-audit-copy, .usage-window-tile {
+.topbar-right, .kitchen-item-main, .invite-row-main, .remote-audit-copy {
   gap: 3px;
   min-width: 0;
 }
-.search-icon, .msg-actions, .preset-search-shell .search-icon, .agent-foot-actions,
+.search-icon, .msg-actions, .preset-search-shell .search-icon,
 .connect-search-shell .search-icon {
   pointer-events: none;
   position: absolute;
@@ -1150,7 +1142,7 @@ svg.icon {
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
 }
-.agent-foot-info, .attention-items, .ny-section, .onboarding-card, .visual-modal-card {
+.onboarding-card, .visual-modal-card {
   min-width: 0;
   overflow: hidden;
 }
@@ -1162,7 +1154,7 @@ svg.icon {
   flex-shrink: 0;
   font-weight: 700;
 }
-.detect-connected-tag, .connect-connected-pill, .connect-hooks-pill { color: var(--green); font-weight: 600; }
+.connect-connected-pill, .connect-hooks-pill { color: var(--green); font-weight: 600; }
 .inline-popover-title, .msg-subject, .connect-step-num { color: var(--text-primary); font-weight: 650; }
 .view-tab, .md-table, .spend-table, .relay-edit-input { font-size: 12.5px; width: 100%; }
 .btn-primary, .btn-ghost-danger, .topbar-ghost-btn, #changesCheckouts button {
@@ -1177,7 +1169,7 @@ svg.icon {
   content: '';
   flex: 1;
 }
-.msg-row, .attention-strip, .diff-drawer-shell { border: none; border-radius: 0; }
+.msg-row, .diff-drawer-shell { border: none; border-radius: 0; }
 .agent-badge, .radar-popover-avatar, .radar-mobile-avatar, .mission-action-icon {
   display: grid;
   place-items: center;
@@ -1201,11 +1193,11 @@ svg.icon {
   border-top: 1px solid var(--border);
   padding-top: 6px;
 }
-.approvals-pill, .update-pill, .channel-archived > summary, .connect-cat-pill {
+.update-pill, .channel-archived > summary, .connect-cat-pill {
   cursor: pointer;
   padding: 4px 10px;
 }
-.approval-card, .recovery-banner, .browser-unavailable-box, .usage-window-alert {
+.approval-card, .recovery-banner {
   background: var(--amber-soft);
   border: 1px solid var(--amber-border);
 }
@@ -1267,18 +1259,18 @@ svg.icon {
   font-weight: 500;
   line-height: 1;
 }
-.conn-dot, .att-dot, .onboarding-client-dot { background: var(--text-muted); flex-shrink: 0; }
+.conn-dot, .onboarding-client-dot { background: var(--text-muted); flex-shrink: 0; }
 .conn-indicator.conn-live .conn-dot, .status-dot-green, .presence-listening .p-dot { background: var(--green); }
-.conn-indicator.conn-live .conn-label, .nav-badge:not(.hidden) + .nav-shortcut, .mobile-only,
-.roster-close-only, .mobile-seq-meta, #rosterMode.is-filtered .room-roster-actions,
+.conn-indicator.conn-live .conn-label, .mobile-only,
+.mobile-seq-meta,
 #authErr:empty, .live-runs:empty, .run-approvals:empty, .notify-bar .notify-count,
 .new-ch-agents:empty, .terms-box:empty, #changesCheckouts:empty, #changesFile[hidden],
 #threadSaveBtn[hidden], #threadsMore[hidden], #compareActions:empty, .mobile-bottom-nav,
-.agent-card.is-offline .agent-focus, .connect-detail-slot:empty, .radar-mobile-cards,
+.connect-detail-slot:empty, .radar-mobile-cards,
 [data-ui-mode="simple"] .view-tab[data-view="board"],
 [data-ui-mode="simple"] .view-tab[data-view="claims"],
 [data-ui-mode="simple"] .view-tab[data-view="radar"],
-[data-ui-mode="simple"] .view-tab[data-view="automations"], [data-ui-mode="simple"] .nav-shortcut,
+[data-ui-mode="simple"] .view-tab[data-view="automations"],
 [data-ui-mode="simple"] #workspaceBar.single-workspace, [data-ui-mode="simple"] #cmdPaletteBtn,
 [data-ui-mode="simple"] #inspectorToggleBtn, [data-ui-mode="simple"] #exportReplayBtn,
 [data-ui-mode="simple"] #soundToggleBtn {
@@ -1334,18 +1326,6 @@ svg.icon {
 }
 .view-nav .view-tab { height: 32px; }
 .view-tab.active { border-color: var(--border); font-weight: 650; }
-.nav-shortcut {
-  margin-left: auto;
-  opacity: 0;
-  transition: opacity 120ms var(--ease);
-}
-.view-tab:hover .nav-shortcut, .view-tab:focus-visible .nav-shortcut { opacity: 0.85; }
-.nav-badge {
-  font-size: 11px;
-  padding: 0 5px;
-  border-radius: var(--radius-sm);
-  margin-left: auto;
-}
 .rail-section-head { padding: 12px 14px 6px; }
 .rail-heading {
   font-weight: 650;
@@ -1372,8 +1352,7 @@ svg.icon {
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
 .channel-btn.active, .entry-detail-label, .run-act-name { color: var(--text-primary); font-weight: 600; }
-.channel-name-wrap, .connect-steps li, .ny-section-title, .diff-gh-section, .browser-send-footer,
-.usage-window-agents {
+.channel-name-wrap, .connect-steps li, .diff-gh-section, .browser-send-footer {
   gap: 7px;
   min-width: 0;
 }
@@ -1383,7 +1362,7 @@ svg.icon {
   color: var(--accent-text);
 }
 .channel-meta, .status-dot { flex-shrink: 0; }
-.channel-unread, .attention-count-pill { font-size: 11px; padding: 1px 6px; }
+.channel-unread { font-size: 11px; padding: 1px 6px; }
 .sidebar-footer { padding: 10px 10px 12px; border-top: 1px solid var(--border); }
 #connectAppsBtn {
   padding-inline: 5px;
@@ -1469,6 +1448,9 @@ svg.icon {
   font-size: 12px;
   min-height: 16px;
 }
+.modal-card > .form-error:empty { display: none; }
+/* An empty list has its button in the middle of the page, so the toolbar does not repeat it. */
+.pane:has(.entry-list [data-empty-action]) .pane-toolbar .btn-primary { display: none; }
 
 /* --- Center Workspace, Topbar & Message Stream --- */
 .workspace {
@@ -1484,14 +1466,15 @@ svg.icon {
   background: var(--bg-rail);
   overflow: visible;
 }
-.topbar-left { min-width: 84px; flex: 1 1 110px; }
-.topbar-titles, .msg-content, .mention-who, .agent-id-row, .palette-item-label, .run-main,
+.topbar-left { min-width: 84px; max-width: 36%; flex: 0 1 auto; }
+.topbar-left > .mobile-only { flex-shrink: 0; }
+.topbar-titles, .msg-content, .mention-who, .palette-item-label, .run-main,
 .managed-row-main, .kitchen-hero-meta, .kitchen-diff-head-row, .scoped-token-main,
-.connect-app-name, .attention-item-text, .radar-popover-ident, .mcp-inspector,
+.connect-app-name, .radar-popover-ident, .mcp-inspector,
 .diff-comment-input, .about-hero-copy, .worktree-card, .worktree-card .entry-body,
 .usage-dialog-body, .spend-section, .detected-clients-meta, #viewAutomations .field-label,
-#viewAutomations .field-label > :is(input, select, textarea), .room-roster-policy,
-.relay-gate-route, .ny-sections, .ny-item-title-group, .ny-paused-leases, .diff-gh-list,
+#viewAutomations .field-label > :is(input, select, textarea),
+.relay-gate-route, .diff-gh-list,
 .gh-label-row, .gh-pr-meta-row, .compare-col-telemetry, .invite-create-form, .invite-row-ident,
 .connect-chatgpt-cmds, .browser-drawer-head-right, .browser-style-pills, .browser-note-input,
 .browser-target-row, .browser-annotate-toolbar, .browser-ann-item, .browser-ann-note-input,
@@ -1508,15 +1491,22 @@ svg.icon {
 }
 .topbar-topic { margin: 1px 0 0; }
 .topbar-right {
-  flex: 0 1 auto;
+  flex: 1 1 0;
+  justify-content: safe flex-end;
   overflow-x: auto;
   scrollbar-width: none;
 }
+.topbar-end {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .topbar-right::-webkit-scrollbar, .kitchen-detect-list::-webkit-scrollbar { display: none; }
 .topbar-right > *, .p-dot, .palette-item-right, #changesHeading, .thread-library-foot button,
-.scoped-token-meta, .board-job-actions, .agent-foot-badges, .attention-head, .attention-kind,
+.scoped-token-meta, .board-job-actions,
 .proposal-actions, .radar-mobile-status, .col-dot, .mission-action-cue, .connect-app-right,
-.reach-dot, .agent-room-btns, .mcp-status-dot, .invite-row-actions, .remote-cmd-label,
+.reach-dot, .mcp-status-dot, .invite-row-actions, .remote-cmd-label,
 .visual-reply-actions, .find-thread-count {
   flex-shrink: 0;
 }
@@ -1540,7 +1530,7 @@ svg.icon {
   padding: 2px 4px;
 }
 .search-clear:hover, .mention-handle > span, .approval-head, .detected-clients-title,
-.usage-day-val, .settings-kv dd, .board-col-more > summary:hover {
+.settings-kv dd, .board-col-more > summary:hover {
   color: var(--text-primary);
 }
 .mini-count, .swimlane-seq, .trace-status-ok, .trace-status-err, .connect-action-note code,
@@ -1561,6 +1551,8 @@ svg.icon {
 
 /* --- Scopes (Claims) & Shared Ledger Views --- */
 .feed-pane, .pane { flex: 1; padding: 16px 22px 24px; }
+/* Otherwise the browser shifts a chat that follows the newest post, which looks like the reader scrolling back. */
+.feed-pane.is-following { overflow-anchor: none; }
 .load-older-wrap {
   display: flex;
   justify-content: center;
@@ -1588,8 +1580,6 @@ svg.icon {
   padding-bottom: 10px;
   margin-top: 0;
 }
-.msg-row.kind-alert { border-left: 1px solid var(--red-border); }
-.msg-row.kind-proposal { border-left: 1px solid var(--accent-border); }
 .msg-row.highlight-flash, .diff-line.is-commentable:hover, .diff-line.is-commentable:focus-visible {
   background: var(--accent-soft);
 }
@@ -1606,11 +1596,8 @@ svg.icon {
 .msg-row.grouped .rail-time { opacity: 0; }
 .msg-row.grouped:hover .rail-time, .msg-row.grouped:focus-within .rail-time, .channel-more:hover,
 .channel-more:focus-visible, .thread-item:hover .thread-actions,
-.thread-item:focus-within .thread-actions, .agent-card:hover .agent-inspect-btn,
-.agent-card:hover .agent-mention-btn, .agent-card:hover .agent-config-btn,
-.agent-card:hover .agent-remove-btn, .agent-card:focus-within .agent-inspect-btn,
-.agent-card:focus-within .agent-mention-btn, .agent-card:focus-within .agent-config-btn,
-.agent-card:focus-within .agent-remove-btn, .radar-highlighted,
+.thread-item:focus-within .thread-actions,
+.radar-highlighted,
 .diff-line.is-commentable:hover .diff-comment-hint,
 .diff-line.is-commentable:focus-visible .diff-comment-hint {
   opacity: 1;
@@ -1713,7 +1700,7 @@ svg.icon {
 .msg-files, .channel-archived, .kitchen-excluded-bar, .wt-diff-panel, .failed-run-actions { margin-top: 8px; }
 .file-chip, .kitchen-pill, .diff-file-pill, .kitchen-mcp-pill, .blind-sealed-pill { padding: 2px 7px; }
 .msg-footer, .msg-wake-strip, .mcp-health-actions { margin-top: 7px; }
-.reaction-pill, .kitchen-spend-pill, .kanban-renew-btn, .kanban-run-wt-btn, .kanban-wt-diff-btn {
+.reaction-pill {
   font-size: 11px;
   padding: 2px 7px;
 }
@@ -1802,9 +1789,8 @@ svg.icon {
 .activity-chip .run-elapsed, .sev-low, .st-open, .st-draft, .mobile-overflow-item .icon,
 .kitchen-diff-stats, #changesPreview .diff-line.meta,
 .channel-row.is-muted .channel-btn.active .channel-muted-tag,
-.channel-row.is-muted .channel-btn.active .channel-count, .agent-card.is-offline .agent-display,
-.connect-path-os, .ack-item-pending, .radar-mobile-meta,
-.roster-cli-card.is-manual-cli .agent-display, .usage-window-label {
+.agent-card.is-offline .agent-display,
+.connect-path-os, .ack-item-pending, .radar-mobile-meta {
   color: var(--text-secondary);
 }
 .avatar-ring { flex: none; border-radius: var(--radius-md); }
@@ -1904,8 +1890,7 @@ svg.icon {
   justify-content: flex-end;
   margin-bottom: 8px;
 }
-.screenshot-dialog-bar form, .approval-reason, .approval-hint, #compareActions .form-actions,
-.radar-subtitle {
+.screenshot-dialog-bar form, .approval-reason, .approval-hint, #compareActions .form-actions {
   margin: 0;
 }
 .screenshot-dialog img {
@@ -1968,6 +1953,10 @@ svg.icon {
 }
 .mention-option.selected { box-shadow: inset 3px 0 var(--accent); }
 .mention-option .mono-meta { min-width: 0; max-width: 55%; }
+.mention-popup:has(.mention-slash) { width: min(520px, 100%); }
+.mention-slash { justify-content: flex-start; gap: 12px; }
+.mention-slash .mention-who { flex: 0 0 auto; min-width: 104px; }
+.mention-slash .mention-hint { min-width: 0; color: var(--text-secondary); font-size: 12.5px; line-height: 1.35; text-align: start; }
 .mention-option.mention-agent {
   grid-template-columns: 30px minmax(0, 1fr) auto;
   min-height: 52px;
@@ -2074,10 +2063,6 @@ svg.icon {
   padding-left: 28px;
   min-width: 0;
 }
-#rosterMode.is-filtered .agent-card.is-offline .agent-focus,
-.agent-card.is-offline:hover .agent-focus {
-  display: -webkit-box;
-}
 .roster-list {
   flex: 1;
   gap: 0;
@@ -2087,7 +2072,7 @@ svg.icon {
 .roster-handle {
   gap: 6px;
   min-width: 0;
-  padding: 6px 0;
+  padding: 2px 0;
   border: 0;
   text-align: left;
 }
@@ -2111,15 +2096,9 @@ svg.icon {
 .run-act-ok .run-act-dot, .provider-pill.provider-found .provider-pill-dot {
   background: var(--green);
 }
-.presence-idle .p-dot { background: var(--amber); }
-.presence-offline .p-dot, .provider-pill-dot { background: var(--text-muted); }
-.roster-meta-flag {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-muted);
-  padding: 0 4px;
-}
-.agent-foot { margin-top: 6px; color: var(--text-muted); }
+.presence-idle .p-dot, .presence-offline .p-dot, .provider-pill-dot { background: var(--text-muted); }
+.agent-foot { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 12px; line-height: 1.4; }
+.agent-foot .presence-pill { font-family: inherit; font-size: inherit; }
 .thread-messages { flex: 1; padding: 12px; }
 .thread-item, .board-agent-tile { padding: 10px 11px; }
 .thread-composer {
@@ -2147,7 +2126,8 @@ svg.icon {
 }
 .memory-drawer > .modal-card { min-height: 100%; border-radius: 0; }
 .memory-drawer .memory-list { flex: 1; max-height: none; }
-.memory-filters { gap: 4px; border: 0; }
+.memory-filters { gap: 4px; border: 0; margin-bottom: 8px; }
+#memSearch { width: 100%; margin-bottom: 10px; }
 .memory-filters label { padding: 4px 8px; }
 .memory-filters label:has(:checked), .kitchen-select:hover, .kitchen-select:focus-visible,
 .board-pin-chip:hover, .kitchen-term-box.is-live {
@@ -2163,12 +2143,12 @@ svg.icon {
   letter-spacing: -0.02em;
 }
 .modal-desc { font-size: 13px; line-height: 1.5; }
-.modal-desc.tight, .run-meta, .board-col-more, .agents-spend-panel, .roster-not-in-meta { margin-top: 4px; }
+.modal-desc.tight, .run-meta, .board-col-more { margin-top: 4px; }
 [data-change-room], .settings-action-row:has([data-change-room]:not(.hidden)) button,
 .kanban-col-body {
   min-height: 44px;
 }
-.auth-manual form, .advanced-drawer .check-grid, .board-disclosure-body, .agents-spend-body {
+.auth-manual form, .advanced-drawer .check-grid, .board-disclosure-body {
   margin-top: 10px;
 }
 .code-panel, .palette-card { overflow: hidden; }
@@ -2258,7 +2238,7 @@ svg.icon {
   border-radius: var(--radius-sm);
   margin: -2px -3px -2px 0;
 }
-.toast-close .icon, .approvals-pill .icon, .agent-config-btn .icon, .memory-item .icon {
+.toast-close .icon, .memory-item .icon {
   width: 13px;
   height: 13px;
 }
@@ -2286,11 +2266,9 @@ svg.icon {
   font-weight: 500;
 }
 .agents-btn { margin-bottom: 8px; justify-content: center; }
-.agents-btn .nav-badge { margin-left: auto; color: var(--accent-btn-fg); }
+.agents-btn-status { font-weight: 500; color: var(--text-secondary); }
 
 /* --- Managed Agents (Runners) & Notify Bar --- */
-.approvals-pill { border-radius: var(--radius-sm); font: 600 11.5px var(--font-mono); }
-.approvals-pill:hover { border-color: var(--amber); }
 .update-pill {
   border-radius: var(--radius-sm);
   border: 1px solid var(--green-border);
@@ -2348,6 +2326,10 @@ svg.icon {
 .approval-head .icon { color: var(--amber); }
 .approval-sum { padding: 1px 6px; overflow-wrap: anywhere; }
 .approval-tool { font-weight: 600; font-family: var(--font-mono); }
+.approval-deadline { margin-left: auto; white-space: nowrap; }
+.run-text:empty { display: none; }
+.managed-row-status { display: flex; flex-wrap: wrap; gap: 6px; }
+.managed-row-status:empty { display: none; }
 .approval-plan {
   max-height: 320px;
   overflow: auto;
@@ -2366,18 +2348,18 @@ svg.icon {
   padding: 8px;
 }
 .approval-actions .field-input { min-width: 160px; }
-.agent-config-btn { margin-left: auto; padding: 2px; }
 .modal-xwide { max-width: min(980px, 96vw); width: min(980px, 96vw); }
 .agents-layout { grid-template-columns: 250px minmax(0, 1fr); gap: 16px; }
 .managed-row {
-  grid-template-columns: 3px minmax(0, 1fr) auto;
-  align-items: center;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
   padding: 7px 8px;
   color: var(--text-primary);
   text-align: left;
 }
 .managed-row.active, .board-card-amber { background: var(--bg-surface); border-color: var(--border-strong); }
-.empty-state.compact, .board-usage, .settings-tool-card { padding: 12px; }
+.empty-state.compact, .settings-tool-card { padding: 12px; }
 .approval-fieldset { padding: 10px 12px 12px; margin: 0; }
 .approval-fieldset legend { font-weight: 600; padding: 0 4px; }
 .mode-option:has(input:checked) { border-color: var(--accent-border); background: var(--accent-soft); }
@@ -2386,9 +2368,9 @@ svg.icon {
   margin-top: 2px;
   accent-color: var(--accent);
 }
-.mode-title, .tag-hub-tools, .acp-preset-group-label, .scoped-token-agent, .mcp-metric-label,
-.qa-question-text, .routine-destination, .ny-pause-badge, .browser-pill-err,
-.onboarding-client-name, .ny-computer-action-pill {
+.mode-title, .tag-hub-tools, .acp-preset-group-label, .scoped-token-agent,
+.qa-question-text, .routine-destination,
+.onboarding-client-name {
   font-weight: 600;
 }
 .check-row { gap: 8px; font-size: 12.5px; }
@@ -2404,8 +2386,8 @@ svg.icon {
   padding: 5px 8px;
   font-size: 12.5px;
 }
-.memory-text, .kitchen-msg-preview, .snapshot-meta code, #viewAutomations, .ny-item-desc,
-.invite-row-meta, .browser-console-meta, .usage-window-meta, .usage-window-agent-sub {
+.memory-text, .kitchen-msg-preview, .snapshot-meta code, #viewAutomations,
+.invite-row-meta, .browser-console-meta {
   overflow-wrap: anywhere;
 }
 .field-hint { min-height: 14px; font-size: 12px; }
@@ -2415,7 +2397,7 @@ svg.icon {
 .msg-edited-detail > summary::-webkit-details-marker,
 .roster-collapsed > summary::-webkit-details-marker,
 .board-disclosure-head::-webkit-details-marker, .board-col-more > summary::-webkit-details-marker,
-.ny-section-head::-webkit-details-marker, .channel-group-summary::-webkit-details-marker {
+.channel-group-summary::-webkit-details-marker {
   display: none;
 }
 .msg-edited-detail > summary:focus-visible, .mission-mode-link:focus-visible {
@@ -2470,7 +2452,6 @@ svg.icon {
 .msg-display, .mention-who strong { margin-right: 4px; }
 .roster-group { margin: 10px 4px 4px; color: var(--text-muted); }
 .roster-group:first-child { margin-top: 0; }
-.agent-mention-btn { font: 700 12px var(--font-mono); padding: 0 6px; }
 .recovery-banner {
   margin: 8px 16px 0;
   padding: 8px 12px;
@@ -2624,7 +2605,7 @@ svg.icon {
   color: var(--text-muted);
   border-style: dashed;
 }
-.memory-note .memory-text, .kitchen-item-main, .board-pins-list, .agent-foot-info,
+.memory-note .memory-text, .kitchen-item-main, .board-pins-list,
 .mcp-health-name, .invite-row-main, .voice-live-text {
   flex: 1;
 }
@@ -2635,15 +2616,22 @@ svg.icon {
 
 /* --- Inline Kitchen Bar, Inspector & Command Board --- */
 .kitchen-bar {
-  gap: 6px 10px;
+  gap: 6px 5px;
+  justify-content: flex-start;
   padding: 5px 8px;
   border: 1px solid var(--agent-hue-border, var(--border-strong));
   font-size: 12px;
 }
+.kitchen-bar-wrap { container: agent-settings / inline-size; }
+.kitchen-bar-controls { display: contents; }
+.kitchen-bar-actions { margin-left: auto; }
 .kitchen-label {
   color: var(--text-primary);
   white-space: nowrap;
   flex-shrink: 0;
+}
+@container agent-settings (max-width: 460px) {
+  .kitchen-label { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .kitchen-options summary {
   color: var(--text-secondary);
@@ -2664,19 +2652,13 @@ svg.icon {
   max-width: 185px;
 }
 .kitchen-chef-select { font-weight: 600; color: var(--agent-hue, var(--text-primary)); }
-.kitchen-session-dot {
-  padding: 1px 6px;
-  font: 11px var(--font-mono);
-  color: var(--green);
-  background: transparent;
-}
 .kitchen-body {
   flex: 1;
   overflow-y: auto;
   padding: 12px;
 }
 .kitchen-hero, .thread-library-foot, .connect-toolbar, .agents-head-title-row, .about-spend-row,
-.snapshot-row, .autowake-toggle-row, .connect-hooks-controls {
+.snapshot-row, .connect-hooks-controls {
   gap: 10px;
 }
 .kitchen-hero-name { align-items: baseline; }
@@ -2728,7 +2710,7 @@ svg.icon {
   flex: 1;
   min-width: 0;
 }
-.agent-inspect-btn .icon, .board-toolbar-actions .icon, .board-agent-tile .icon,
+.board-toolbar-actions .icon, .board-agent-tile .icon,
 .board-card .icon, .board-pin-chip .icon {
   width: 13px;
   height: 13px;
@@ -2760,7 +2742,7 @@ svg.icon {
   gap: 12px;
   margin-bottom: 16px;
 }
-.board-col, .ny-section-list { padding: 10px; min-width: 0; }
+.board-col { padding: 10px; min-width: 0; }
 .board-col-head h4 {
   margin: 0;
   font-size: 12px;
@@ -2768,16 +2750,15 @@ svg.icon {
   color: var(--text-secondary);
 }
 .board-col-empty { margin: 4px 0; }
-.board-card-foot, .connect-advanced-details, .ny-item-actions, .gh-item-actions,
+.board-card-foot, .connect-advanced-details, .gh-item-actions,
 .channel-group-list {
   margin-top: 2px;
 }
 .board-card-btns, .settings-model-chips, .radar-popover-lease-paths, .kanban-card-badges,
-.kanban-card-meta, .playbook-tags {
+.kanban-card-meta {
   gap: 4px;
 }
-.board-ack-names, .board-card-head .mono-meta, .spend-table td:first-child, .spend-table code,
-.usage-window-agent-cost {
+.board-ack-names, .board-card-head .mono-meta, .spend-table td:first-child, .spend-table code {
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -2816,9 +2797,9 @@ svg.icon {
   overflow: auto;
   line-height: 1.45;
 }
-.diff-line.del, .agent-card .agent-remove-btn:hover { background: var(--red-soft); color: var(--red); }
+.diff-line.del { background: var(--red-soft); color: var(--red); }
 .diff-line.hunk { color: var(--accent); background: rgba(99, 102, 241, 0.08); }
-.diff-line.meta, .usage-day-date, .scoped-token-label, .scoped-token-prefix,
+.diff-line.meta, .scoped-token-label, .scoped-token-prefix,
 .channel-row.is-muted .channel-btn:not(.active):not(:hover) {
   color: var(--text-muted);
 }
@@ -2851,7 +2832,7 @@ svg.icon {
   margin-right: 6px;
   padding: 0 5px;
 }
-.usage-kpis, .mcp-inspector-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.usage-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .usage-kpi strong {
   font-size: 16px;
   font-family: var(--font-mono);
@@ -2878,17 +2859,6 @@ svg.icon {
 .usage-meter.is-warn::-moz-progress-bar { background: var(--amber); }
 .usage-meter.is-exceeded::-webkit-progress-value { background: var(--red); }
 .usage-meter.is-exceeded::-moz-progress-bar { background: var(--red); }
-.usage-days {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 6px;
-}
-.usage-day-pill {
-  flex-direction: column;
-  gap: 1px;
-  padding: 5px 4px;
-}
-.usage-day-pill.has-activity { background: var(--bg-surface); border-color: var(--accent-border); }
 .board-disk-alert {
   margin-bottom: 12px;
   padding: 10px 12px;
@@ -2926,7 +2896,10 @@ svg.icon {
   outline-offset: -3px;
 }
 #changesCheckouts [aria-pressed="true"] { border-color: var(--accent-text); color: var(--accent-text); }
+.changes-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#changesMerge { flex-shrink: 0; }
 #changesStatus {
+  margin: 0;
   font-size: 13px;
   overflow-wrap: anywhere;
   line-height: 1.5;
@@ -3008,7 +2981,7 @@ svg.icon {
 .thread-tools button, #threadSaveBtn { width: 34px; height: 34px; }
 .thread-tools [aria-pressed="true"], #threadSaveBtn[aria-pressed="true"],
 .answer-option.is-choice strong, .connect-cat-pill.active .connect-cat-count,
-.connect-app-chip.active .connect-app-fmt, .tag-kind-proposal {
+.tag-kind-proposal {
   color: var(--accent-text);
 }
 .thread-tools [aria-pressed="true"] svg, #threadSaveBtn[aria-pressed="true"] svg { fill: currentColor; }
@@ -3173,7 +3146,7 @@ svg.icon {
   transition: opacity 120ms var(--ease);
 }
 .thread-item .msg-head { gap: 4px 5px; margin-bottom: 5px; }
-.msg-act-btn.is-armed, .btn-danger.is-armed {
+.msg-act-btn.is-armed, .btn-danger.is-armed, .btn-ghost-danger.is-armed, .ghost-icon-btn.is-armed {
   background: var(--red-btn-hover);
   border-color: var(--red-btn-hover);
   color: #ffffff;
@@ -3227,7 +3200,8 @@ svg.icon {
   padding: 0 8px;
   width: auto;
 }
-.roster-collapsed > summary { list-style: none; padding: 6px 2px; }
+.roster-collapsed > summary { gap: 6px; list-style: none; padding: 6px 2px; }
+.roster-collapsed > summary > .mono-meta { margin-right: auto; }
 .roster-collapsed > summary::after { content: '▸'; }
 .roster-collapsed[open] > summary::after { content: '▾'; }
 .composer-opt-btn {
@@ -3289,6 +3263,7 @@ svg.icon {
   border-top: none;
 }
 .settings-row-item p, .onboarding-step-sub { margin: 2px 0 0; }
+.settings-row-item > button { flex-shrink: 0; white-space: nowrap; }
 .settings-inline-controls { align-items: flex-end; gap: 12px; }
 .settings-tool-grid { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .settings-kv {
@@ -3298,7 +3273,7 @@ svg.icon {
   gap: 6px 12px;
   font-size: 12.5px;
 }
-.settings-kv dt, .connect-search-input::placeholder, .connect-cat-count, .attention-icon,
+.settings-kv dt, .connect-search-input::placeholder, .connect-cat-count,
 .ack-summary, .radar-popover-handle, .swimlane-arrow, .about-diag-item dt, .ansi-black,
 .ansi-fg-black, .ansi-bright-black, .ansi-fg-bright-black, .notify-reach-sep {
   color: var(--text-muted);
@@ -3315,76 +3290,28 @@ svg.icon {
 .roster-empty-cta { padding: 12px 11px; border: 1px dashed var(--border-strong); }
 .roster-empty-copy, .about-diag-val { margin: 0; line-height: 1.4; }
 .agent-card {
-  position: relative;
-  padding: 8px 6px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 4px;
   border-bottom: 1px solid var(--border);
   border-radius: 0;
   transition: background 120ms var(--ease);
 }
-.agent-card:hover, .agent-card.is-offline:hover, .diff-file-item.active,
-.roster-cli-card.is-manual-cli:hover {
+.agent-main { flex: 1; min-width: 0; }
+.agent-main > .agent-display { display: block; }
+.agent-acts { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.roster-more, .row-more { width: 24px; height: 24px; border-color: transparent; }
+.agent-card:hover, .agent-card.is-offline:hover, .diff-file-item.active {
   background: var(--bg-surface);
 }
-.agent-id-row .avatar-ring {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-sm);
-}
-.agent-focus { margin-top: 4px; line-height: 1.38; }
-.agent-card.is-offline {
-  background: var(--bg-subtle);
-  border-bottom-color: var(--border);
-  padding: 7px 6px;
-}
-.agent-card.is-offline .avatar-ring, .mcp-health-item.is-off { opacity: 0.72; }
-.agent-card .agent-foot {
-  justify-content: flex-start;
-  position: relative;
-  margin-top: 4px;
-  flex-wrap: nowrap;
-  min-height: 20px;
-  font-size: 12px;
-}
-.agent-foot-id {
-  flex: 0 1 auto;
-  min-width: 76px;
-  color: var(--text-muted);
-}
-.agent-foot-time {
-  margin-left: auto;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.agent-card .agent-foot .tag-pill { padding: 0 5px; font-size: 10.5px; }
-.agent-foot-actions {
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  gap: 2px;
-  padding-left: 18px;
-  background: linear-gradient(to right, transparent, var(--bg-rail) 16px);
-  opacity: 0;
-  transition: opacity 120ms var(--ease);
-}
-.agent-card:hover .agent-foot-actions, .agent-card:focus-within .agent-foot-actions {
-  background: linear-gradient(to right, transparent, var(--bg-surface) 16px);
-  opacity: 1;
-  pointer-events: auto;
-}
-.agent-card .agent-inspect-btn, .agent-card .agent-mention-btn, .agent-card .agent-config-btn,
-.agent-card .agent-remove-btn {
-  opacity: 0.85;
-  transition: opacity 120ms var(--ease), color 120ms var(--ease), background 120ms var(--ease);
-}
-.agent-card .agent-remove-btn.is-armed {
-  opacity: 1;
-  width: auto;
-  padding: 0 7px;
-}
-.agent-card .agent-restore-btn { padding: 1px 7px; font-size: 11px; }
+.agent-card.is-offline { background: var(--bg-subtle); }
+.agent-card.is-offline .avatar-ring { opacity: 0.72; }
+.agent-foot-id { flex: 1; min-width: 0; }
+.agent-foot-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .settings-restricted-actions, .swimlane-row-left, .swimlane-targets,
 .pr-review-form .form-actions, #feedbackDialog .form-actions, .roster-offline-bar-btns,
-.blind-target-chips, .relay-gate-btns, .ny-wt-badges, .invite-link-actions {
+.blind-target-chips, .invite-link-actions {
   flex-wrap: wrap;
 }
 .kitchen-bar-empty {
@@ -3464,16 +3391,23 @@ svg.icon {
 .mode-option {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  align-content: start;
   gap: 2px 8px;
   padding: 6px 8px;
 }
 .mode-desc { line-height: 1.32; }
-.terms-disclosure.has-block, .mcp-metric.is-error, .run-card-failed, .usage-window-alert.is-over {
+.terms-disclosure.has-block, .run-card-failed {
   border-color: var(--red-border);
   background: var(--red-soft);
 }
 .terms-disclosure > summary { font-size: 12px; color: var(--text-secondary); }
 .settings-perm-wrap { overflow-x: auto; }
+.settings-perm-table { table-layout: fixed; min-width: 600px; }
+.settings-perm-table th:first-child { width: 16%; }
+.settings-perm-table th:nth-child(3), .settings-perm-table th:nth-child(4) { width: 23%; }
+.settings-perm-table th:last-child { width: 58px; }
+.settings-perm-table td { overflow-wrap: anywhere; }
 .settings-perm-table td {
   text-align: left;
   padding: 7px 9px;
@@ -3491,7 +3425,7 @@ svg.icon {
   background: var(--bg-inset);
 }
 .settings-perm-table tr:last-child td, .mcp-trace-table tr:last-child td,
-.mission-action-row:last-child, .ny-section:not([open]) .ny-section-head {
+.mission-action-row:last-child {
   border-bottom: none;
 }
 .segmented-toggle { padding: 2px; gap: 2px; }
@@ -3512,14 +3446,14 @@ svg.icon {
   background: var(--amber-soft);
   color: var(--amber);
 }
-.composer-ack-toggle input, .cli-autowake-check input, .connect-hooks-check input,
+.composer-ack-toggle input, .connect-hooks-check input,
 .browser-check-inline input {
   margin: 0;
   accent-color: var(--accent);
 }
 #connectDialog.modal-wide { max-width: min(860px, 94vw); }
 #connectDialog .modal-card { padding: 16px 20px; gap: 10px; }
-#connectDialog .modal-head h2, .mcp-metric-value { font-size: 17px; }
+#connectDialog .modal-head h2 { font-size: 17px; }
 #connectDialog .modal-desc, .mission-sub { font-size: 12.5px; line-height: 1.45; }
 #connectDialog .detected-clients-bar {
   padding: 7px 10px;
@@ -3576,7 +3510,7 @@ svg.icon {
   text-align: left;
   transition: border-color 120ms var(--ease), background 120ms var(--ease), color 120ms var(--ease);
 }
-.connect-app-chip:hover, .attention-item:hover, .swimlane-row:hover, .kanban-card:hover {
+.connect-app-chip:hover, .swimlane-row:hover, .kanban-card:hover {
   border-color: var(--border-strong);
   background: var(--bg-surface-hover);
 }
@@ -3591,7 +3525,7 @@ svg.icon {
   border-color: var(--border-strong);
   color: var(--text-secondary);
 }
-.connect-app-fmt, .find-thread-icon { flex-shrink: 0; color: var(--text-secondary); }
+.find-thread-icon { flex-shrink: 0; color: var(--text-secondary); }
 .connect-empty-state {
   grid-column: 1 / -1;
   padding: 10px 12px;
@@ -3657,76 +3591,20 @@ svg.icon {
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
-.attention-strip-slot {
-  padding: 0;
-  flex-shrink: 0;
-  position: relative;
-  z-index: 25;
-}
-.attention-strip {
-  position: relative;
-  min-height: 36px;
-  padding: 5px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-primary);
-}
-.attention-bar-row {
-  flex-wrap: nowrap;
-  min-height: 26px;
-  min-width: 0;
-}
-.attention-icon .icon { width: 14px; height: 14px; }
-.attention-items { flex-wrap: nowrap; flex: 1; }
-.attention-bar-actions, #threadHandoffBtn, .find-thread-actions { flex-shrink: 0; margin-left: auto; }
-.attention-read-btn {
-  white-space: nowrap;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-.attention-read-btn:hover, .proposal-title, .radar-popover-lease-target, .trace-method,
+#threadHandoffBtn, .find-thread-actions { flex-shrink: 0; margin-left: auto; }
+.proposal-title, .radar-popover-lease-target, .trace-method,
 .about-update-link:hover, .connect-advanced-details > summary:hover,
 .turn-thinking > summary:hover, .turn-tools > summary:hover,
-.run-output-disclosure > summary:hover, .turn-secondary summary:hover,
+.run-output-disclosure > summary:hover,
 .onboarding-prompts summary:hover, .ansi-white, .ansi-fg-white, .ansi-bright-white,
 .ansi-fg-bright-white {
   color: var(--text-primary);
 }
-.attention-read-btn .icon, .kitchen-ctx-pill svg.icon, .turn-act-btn svg.icon { width: 12px; height: 12px; }
-.attention-popover {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 18px;
-  right: 18px;
-  z-index: 40;
-  padding: 10px 12px;
-}
-.attention-popover-close { width: 24px; height: 24px; }
-.attention-popover-list { max-height: 240px; overflow-y: auto; }
-.attention-item {
-  max-width: 260px;
-  flex-shrink: 1;
-  padding: 2px 8px;
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
-  overflow: hidden;
-  transition: border-color 120ms var(--ease), background 120ms var(--ease);
-}
-.attention-popover-list .attention-item { max-width: 100%; flex-shrink: 0; }
-.attention-proposal .att-dot { background: var(--accent); }
-.attention-approval .att-dot, .proposal-status-label.proposal-status-pending .status-dot {
+.kitchen-ctx-pill svg.icon { width: 12px; height: 12px; }
+.proposal-status-label.proposal-status-pending .status-dot {
   background: var(--amber);
 }
-.attention-mention .att-dot, .radar-dot.node-working, .reach-dot-auto_wake { background: var(--accent); }
-.attention-ack .att-dot, .col-dot-done { background: var(--text-secondary); }
-.attention-blocked .att-dot { background: var(--red); }
-.attention-more {
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
+.col-dot-done { background: var(--text-secondary); }
 .tag-delivery-queue {
   color: var(--text-muted);
   padding: 0 2px;
@@ -3743,7 +3621,7 @@ svg.icon {
 .proposal-status-label.proposal-status-approved .status-dot { background: var(--green); }
 .proposal-status-label.proposal-status-changes_requested { color: var(--amber); }
 .proposal-status-label.proposal-status-changes_requested .status-dot { background: var(--amber); }
-.proposal-status-label.proposal-status-rejected, .mcp-metric.is-error .mcp-metric-value,
+.proposal-status-label.proposal-status-rejected,
 .diff-chip-remove:hover, .spend-limit-status.is-over, #windowSetupHint.is-error, .ansi-red,
 .ansi-fg-red, .ansi-bright-red, .ansi-fg-bright-red, .review-note.is-error {
   color: var(--red);
@@ -3756,7 +3634,7 @@ svg.icon {
   min-width: 0;
   background: var(--bg-inset);
 }
-.proposal-decision-meta, .mission-card-head, .app-shell.right-is-wide .topbar-right { gap: 3px; }
+.proposal-decision-meta, .mission-card-head { gap: 3px; }
 .ack-receipt-bar { margin-top: 6px; padding: 0; }
 .ack-action-btn, .scope-path-chip { padding: 1px 6px; }
 .radar-shell {
@@ -3764,16 +3642,11 @@ svg.icon {
   margin: 0 auto;
   gap: 14px;
 }
-.radar-header {
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 10px;
-}
-.radar-legend { gap: 10px; color: var(--text-secondary); }
-.radar-dot.node-listening { background: var(--blue); }
-.radar-dot.node-online, .col-dot-active, .reach-dot-listening, .reach-dot-push { background: var(--green); }
-.radar-dot.node-idle, .presence-budget_paused .p-dot, .ws-git-dot { background: var(--amber); }
-.radar-dot.node-offline, .col-dot-released, .reach-dot-manual { background: var(--text-muted); }
+/* Amber waits on you, green works or can be reached, grey is idle or offline. */
+.radar-dot { background: var(--amber); }
+.radar-dot:is(.node-working, .node-listening, .node-online), .col-dot-active, .reach-dot-listening, .reach-dot-push, .reach-dot-auto_wake { background: var(--green); }
+.presence-budget_paused .p-dot, .ws-git-dot { background: var(--amber); }
+.radar-dot:is(.node-idle, .node-offline), .col-dot-released, .reach-dot-manual { background: var(--text-muted); }
 .radar-canvas-card { background: var(--bg-surface); overflow: hidden; }
 .radar-svg {
   width: 100%;
@@ -3855,7 +3728,7 @@ svg.icon {
   opacity: 1;
 }
 .radar-marker-path.marker-handoff { fill: var(--amber); }
-.radar-marker-path.marker-proposal { fill: var(--iris); }
+.radar-marker-path.marker-proposal { fill: var(--accent); }
 .radar-marker-path.marker-alert { fill: var(--red); }
 .radar-node-halo {
   fill: transparent;
@@ -3874,15 +3747,14 @@ svg.icon {
   stroke-width: 3;
   fill: var(--bg-surface-hover);
 }
+.radar-node .radar-node-halo { stroke: var(--amber); fill: var(--amber-soft); }
+.radar-node.node-working .radar-node-halo { stroke: var(--green); fill: var(--green-soft); }
+.radar-node:is(.node-listening, .node-online, .node-idle, .node-offline) .radar-node-halo { stroke: transparent; fill: transparent; }
 .radar-node:focus-visible .radar-node-halo, .radar-node.is-selected .radar-node-halo {
   stroke: var(--accent);
   stroke-width: 2;
   fill: var(--accent-soft);
 }
-.radar-node.node-working .radar-node-halo { stroke: var(--accent); fill: var(--accent-soft); }
-.radar-node.node-listening .radar-node-halo { stroke: var(--blue); fill: var(--blue-soft); }
-.radar-node.node-online .radar-node-halo { stroke: var(--green-border); fill: var(--green-soft); }
-.radar-node.node-idle .radar-node-halo { stroke: var(--amber-border); fill: transparent; }
 .radar-node.node-offline .radar-node-core {
   stroke: var(--border-strong);
   stroke-dasharray: 3 3;
@@ -3897,13 +3769,10 @@ svg.icon {
 .radar-node-dot {
   stroke: var(--bg-inset);
   stroke-width: 2;
-  fill: var(--text-muted);
+  fill: var(--amber);
 }
-.radar-node.node-working .radar-node-dot { fill: var(--accent); }
-.radar-node.node-listening .radar-node-dot { fill: var(--blue); }
-.radar-node.node-online .radar-node-dot { fill: var(--green); }
-.radar-node.node-idle .radar-node-dot { fill: var(--amber); }
-.radar-node.node-offline .radar-node-dot { fill: var(--text-muted); }
+.radar-node:is(.node-working, .node-listening, .node-online) .radar-node-dot { fill: var(--green); }
+.radar-node:is(.node-idle, .node-offline) .radar-node-dot { fill: var(--text-muted); }
 .radar-node-label {
   fill: var(--text-primary);
   font-weight: 700;
@@ -3957,8 +3826,9 @@ svg.icon {
   color: var(--agent-hue, var(--text-primary));
   border: 1px solid var(--agent-hue-border, var(--border-strong));
 }
-.radar-popover-title-group, .autowake-toggle-copy, .room-policy-copy { min-width: 0; gap: 1px; }
+.radar-popover-title-group, .room-policy-copy { min-width: 0; gap: 1px; }
 .radar-popover-status { align-self: flex-start; margin-left: auto; }
+.radar-popover-status, .radar-mobile-status { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; font-size: 12px; color: var(--text-secondary); }
 .radar-popover-close {
   width: 24px;
   height: 24px;
@@ -3985,7 +3855,7 @@ svg.icon {
 .radar-mobile-name, .browser-stage-title { font-size: 13.5px; }
 .radar-mobile-lock-badge { padding: 2px 7px; border-radius: var(--radius-sm); }
 .radar-locks-strip { padding: 9px 12px; }
-.radar-strip-label, #windowHandle, .ny-agent-handle, .invite-handle { font-family: var(--font-mono); }
+.radar-strip-label, #windowHandle, .invite-handle { font-family: var(--font-mono); }
 .radar-lock-item {
   padding: 3px 8px;
   border-radius: var(--radius-sm);
@@ -4081,17 +3951,6 @@ svg.icon {
 .kanban-card-title { font-size: 12.5px; font-weight: 650; }
 .kanban-card-foot { flex-wrap: nowrap; min-width: 0; }
 .kanban-card-time { font-size: 11px; min-width: 0; }
-.kanban-card-actions {
-  flex-wrap: nowrap;
-  flex-shrink: 0;
-  gap: 3px;
-}
-.kanban-act-btn {
-  padding: 2px 6px;
-  font-size: 11px;
-  white-space: nowrap;
-}
-.kanban-del-btn { padding: 2px 6px; flex-shrink: 0; }
 .kanban-empty { padding: 14px 8px; font-size: 12px; }
 .inspector-card-shell {
   max-height: min(86vh, 820px);
@@ -4103,7 +3962,6 @@ svg.icon {
   min-height: 0;
   overflow-y: auto;
 }
-.mcp-metric, .ny-item { padding: 9px 11px; }
 .mcp-trace-table-wrap { overflow: auto; max-height: 52vh; }
 .mcp-trace-table td {
   text-align: left;
@@ -4211,7 +4069,7 @@ svg.icon {
   color: var(--text-secondary);
 }
 .playbook-strip-head .icon, .wt-branch-pill .icon,
-.notify-chip.notify-reach-auto_wake .notify-reach-state, .presence-auto_wake, .msg-act-wake,
+.notify-chip.notify-reach-auto_wake .notify-reach-state, .presence-auto_wake,
 .gh-item-num {
   color: var(--accent-text);
 }
@@ -4354,7 +4212,7 @@ svg.icon {
 }
 .wt-branch-pill { padding: 3px 9px; }
 .wt-branch-pill code { font-family: var(--font-mono); overflow-wrap: anywhere; }
-.wt-ahead-behind, .kitchen-plan-pill.is-plan, .roster-origin-tag.is-external {
+.wt-ahead-behind, .kitchen-plan-pill.is-plan {
   border-color: var(--blue-border);
   background: var(--blue-soft);
   color: var(--blue);
@@ -4457,18 +4315,14 @@ svg.icon {
 }
 .ui-mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 [data-ui-mode="simple"] [data-dev-only="1"], [data-ui-mode="simple"] .kitchen-bar-empty,
+[data-actor-role="teammate"] [data-owner-only="1"],
 [data-ui-mode="simple"] .msg-rail .seq-link, [data-ui-mode="simple"] .mobile-seq-num,
 [data-ui-mode="simple"] [data-ledger-tab="handoffs"],
-[data-ui-mode="simple"] [data-ledger-tab="secrets"], [data-ui-mode="simple"] .agent-inspect-btn,
-[data-ui-mode="simple"] .connect-app-fmt, [data-ui-mode="simple"] .connect-detail-fmt,
-.review-note:empty, #needsYouBtn:not(.hidden) ~ #approvalsPill,
+[data-ui-mode="simple"] [data-ledger-tab="secrets"],
+[data-ui-mode="simple"] .connect-detail-fmt,
+.review-note:empty,
 .topbar-right > :is(#popoutChannelBtn, #chatFiltersToggle, #memoryBtn, #splitViewBtn, #soundToggleBtn, #inspectorToggleBtn, #exportReplayBtn),
 [data-ui-mode="simple"] #relayModeBtn:not(.is-review),
-.app-shell.right-is-wide .topbar-right > :is(#browserDrawerBtn, #terminalToggleBtn),
-.app-shell.right-is-wide .topbar-topic, .app-shell.right-is-wide .search-shell,
-.app-shell.right-is-wide .hide-narrow, .app-shell.right-is-wide #splitViewBtn,
-.app-shell.right-is-wide #memoryBtn, .app-shell.right-is-wide #inspectorToggleBtn,
-.app-shell.right-is-wide #soundToggleBtn, .app-shell.right-is-wide #exportReplayBtn,
 [data-ui-mode="simple"] #browserDrawerBtn, [data-ui-mode="simple"] #browserDrawer {
   display: none;
 }
@@ -4479,8 +4333,6 @@ svg.icon {
   letter-spacing: 0.01em;
 }
 .inspector-title-row { align-items: baseline; gap: 10px; }
-.kitchen-detect-chip.is-configured { border-color: var(--green-border); background: var(--green-soft); }
-.detect-connected-tag { font-size: 10.5px; }
 .connect-steps {
   list-style: none;
   margin: 0;
@@ -4501,7 +4353,6 @@ svg.icon {
   margin-top: 1px;
 }
 .connect-action-bar { gap: 10px; padding: 4px 0; }
-.connect-status-inline { font-size: 13px; color: var(--green); }
 .connect-action-note {
   flex: 1 1 220px;
   min-width: 0;
@@ -4535,7 +4386,7 @@ svg.icon {
 .window-identity-fields input { min-width: 0; width: 100%; }
 .window-connection { gap: 7px; cursor: pointer; }
 .window-connection input, .connect-hooks-desc, .compare-sealed-sub, .invite-helper-text,
-.connect-chatgpt-desc, .browser-hint-text, .onboarding-empty-note, .usage-scope-note {
+.connect-chatgpt-desc, .browser-hint-text, .onboarding-empty-note {
   margin: 0;
 }
 #windowSetupHint {
@@ -4572,23 +4423,22 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   cursor: pointer;
   transition: border-color 120ms var(--ease), background 120ms var(--ease);
 }
-.ws-git-pill:hover, .turn-act-btn:hover {
+.ws-git-pill:hover {
   border-color: var(--border-strong);
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
 .attn-ring { border: 2px solid var(--text-muted); flex-shrink: 0; }
-.attn-ring.attn-approval { border-color: var(--blue); background: var(--blue-soft); }
-.attn-ring.attn-running { border-color: var(--amber); background: var(--amber-soft); }
-.attn-ring.attn-done { border-color: var(--green); background: var(--green-soft); }
+.attn-ring.attn-approval { border-color: var(--amber); background: var(--amber-soft); }
+.attn-ring.attn-running { border-color: var(--green); background: var(--green-soft); }
+.attn-ring.attn-done { border-color: var(--blue); background: var(--blue-soft); }
 .attn-ring.attn-error { border-color: var(--red); background: var(--red-soft); }
-.avatar-ring.state-awaiting_approval { outline: 1px solid var(--amber); box-shadow: 0 0 0 2px var(--blue); }
+.avatar-ring:is(.state-awaiting_approval, .state-budget_paused) { box-shadow: 0 0 0 2px var(--amber); }
 .avatar-ring.state-working {
   animation: room-working 2s ease-in-out infinite;
-  box-shadow: 0 0 0 2px var(--amber);
+  box-shadow: 0 0 0 2px var(--green);
 }
 .avatar-ring.state-done { box-shadow: 0 0 0 2px var(--green); }
-.avatar-ring.state-budget_paused { border-color: var(--amber); box-shadow: 0 0 0 2px var(--red); }
 .avatar-ring.state-error { box-shadow: 0 0 0 2px var(--red); }
 .channel-wt-tag {
   gap: 3px;
@@ -4722,17 +4572,12 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   word-break: break-word;
 }
 .run-meta-diff-link { font-size: 11.5px; padding: 0 4px; }
-.turn-secondary summary, .onboarding-prompts summary {
+.onboarding-prompts summary {
   width: fit-content;
   font-size: 12px;
   color: var(--text-secondary);
   cursor: pointer;
   padding: 6px 0;
-}
-.turn-actions-bar { gap: 4px; margin-top: 6px; }
-.turn-act-btn {
-  padding: 2px 7px;
-  transition: border-color 120ms var(--ease), color 120ms var(--ease), background 120ms var(--ease);
 }
 .qa-interactive-list {
   list-style: none;
@@ -4768,13 +4613,13 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   font-weight: 600;
   text-decoration: none;
 }
-.diff-ci-pill.ci-pass, .roster-status-tag.is-invited, .computer-status-badge.is-disabled,
+.diff-ci-pill.ci-pass, .computer-status-badge.is-disabled,
 .computer-hash-badge.is-verified {
   border-color: var(--green-border);
   background: var(--green-soft);
   color: var(--green);
 }
-.diff-ci-pill.ci-pending, .roster-status-tag.is-kicked {
+.diff-ci-pill.ci-pending {
   border-color: var(--amber-border);
   background: var(--amber-soft);
   color: var(--amber);
@@ -4865,7 +4710,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 .term-drawer-empty { display: block; padding: 8px 0; }
 .term-drawer-form { padding: 6px 12px; flex-shrink: 0; }
-.ansi-bold, .usage-windows-title { font-weight: 700; }
+.ansi-bold { font-weight: 700; }
 .ansi-dim { opacity: 0.65; }
 .ansi-strike { text-decoration: line-through; }
 .ansi-blue, .ansi-fg-blue, .ansi-bright-blue, .ansi-fg-bright-blue, .ansi-cyan, .ansi-fg-cyan,
@@ -4945,7 +4790,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 .pr-review-items strong, .notify-manage-link:hover, .computer-read-check { color: var(--text-primary); }
 .pr-review-form summary { cursor: pointer; font-size: 13px; }
-.pr-review-form .review-preview, .roster-cli-foot, .roster-add-section, .compare-deck { margin-top: 6px; }
+.pr-review-form .review-preview, .roster-add-section, .compare-deck { margin-top: 6px; }
 .handoff-options select { width: 100%; }
 .review-heading { font-size: 13px; overflow-wrap: anywhere; }
 .review-preview {
@@ -4969,7 +4814,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 #feedbackDialog .review-preview { max-height: 44vh; }
 #feedbackDialog .form-actions > :first-child { margin-right: auto; }
 .notify-chip.notify-reach-listening, .notify-chip.notify-reach-push,
-.room-only-online-btn:hover:not(:disabled), .compare-col-revealed {
+.compare-col-revealed {
   border-color: var(--green-border);
 }
 .notify-chip.notify-reach-auto_wake { border-color: var(--accent-border); }
@@ -4977,9 +4822,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 .notify-chip.notify-reach-manual .notify-reach-state, .presence-push, .presence-manual {
   color: var(--text-muted);
 }
-.autowake-rail-bar { padding: 8px 14px; background: var(--bg-subtle); }
-.autowake-toggle-label { font-weight: 600; line-height: 1.3; }
-.autowake-toggle-hint { line-height: 1.3; }
 .toggle-pill-wrap { position: relative; flex-shrink: 0; }
 .toggle-pill-input {
   position: absolute;
@@ -5017,22 +4859,8 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 .onboarding-client-pill.is-connected .onboarding-client-dot {
   background: var(--green);
 }
-.presence-auto_wake .p-dot { background: var(--accent); }
+.presence-auto_wake .p-dot { background: var(--green); }
 .presence-manual .p-dot { background: var(--text-muted); }
-.roster-cli-card { padding: 8px 6px; }
-.roster-cli-card.is-manual-cli, .ny-section { background: var(--bg-subtle); }
-.roster-cli-mention {
-  appearance: none;
-  padding: 0;
-  text-align: left;
-}
-.roster-cli-mention:hover .agent-display {
-  color: var(--accent-text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.cli-autowake-check { font-family: var(--font-sans); }
-.roster-wake-btn { padding: 2px 8px; font-size: 11px; }
 .roster-ready-cta { margin-top: 10px; padding: 6px 4px 2px; }
 .msg-wake-chip { flex-wrap: wrap; padding: 4px 9px; }
 .msg-wake-chip.is-grace, .msg-wake-chip.is-waking {
@@ -5056,9 +4884,8 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   border-color: var(--accent);
   color: var(--text-primary);
 }
-.msg-wake-now-btn .icon, .msg-act-wake .icon, .tag-blind-sealed .icon, .tag-blind-revealed .icon,
-.blind-target-chip .icon, .notify-blind-pill .icon, .lease-renew-btn .icon,
-.relay-gate-badge .icon {
+.msg-wake-now-btn .icon, .tag-blind-sealed .icon, .tag-blind-revealed .icon,
+.blind-target-chip .icon, .notify-blind-pill .icon, .lease-renew-btn .icon {
   width: 12px;
   height: 12px;
 }
@@ -5067,68 +4894,28 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 .msg-act-read-aloud {
   font-size: 11px;
 }
-.connect-hooks-active-btn { border-color: var(--green-border); color: var(--text-primary); }
 .connect-hooks-feedback.is-err { color: var(--red); }
 .connect-hooks-feedback code { font-size: 11px; overflow-wrap: anywhere; }
+.room-replies { flex-shrink: 0; border-bottom: 1px solid var(--border); }
+.room-replies > summary { padding: 8px 14px; }
+.room-replies > .btn-ghost-xs { margin: 6px 6px 8px; }
 .room-roster-bar {
   padding: 8px 14px;
   background: var(--bg-rail);
   align-items: stretch;
-  gap: 7px;
+  gap: 9px;
 }
-.room-only-online-btn {
-  padding: 3px 8px;
-  font-size: 11px;
-  border-color: var(--border-strong);
-}
-.room-kick-offline-btn, .roster-kick-offline-btn {
-  padding: 3px 8px;
-  font-size: 11px;
-  color: var(--amber);
-}
-.room-kick-offline-btn:hover:not(:disabled), .roster-kick-offline-btn:hover:not(:disabled) {
-  border-color: var(--amber);
-  background: var(--bg-surface);
-  color: var(--amber);
-}
-.room-only-online-btn:disabled, .room-kick-offline-btn:disabled,
-.roster-kick-offline-btn:disabled, .roster-kick-btn:disabled, .roster-delete-btn:disabled,
-.roster-add-btn:disabled, .voice-btn:disabled {
+.room-roster-bar > .btn-secondary { align-self: flex-start; }
+.room-roster-bar:last-of-type { border-bottom: 0; }
+.voice-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 .room-policy-label { color: var(--text-primary); line-height: 1.3; }
-.room-policy-hint { line-height: 1.25; }
-.room-add-ai-btn {
-  flex-shrink: 0;
-  padding: 3px 8px;
-  font-size: 11.5px;
-  background: var(--bg-surface);
-}
-.room-add-ai-btn:hover {
-  background: var(--accent-btn);
-  border-color: var(--accent-btn);
-  color: var(--accent-btn-fg);
-}
-.agent-room-actions { margin-top: 6px; min-height: 22px; }
-.agent-room-tags, .roster-offline-title, .kanban-lease-actions, .queue-strip-head-actions {
+.room-policy-hint { line-height: 1.35; }
+.roster-offline-title, .queue-strip-head-actions {
   flex-wrap: wrap;
   min-width: 0;
-}
-.roster-origin-tag {
-  padding: 1px 6px;
-  font-family: var(--font-sans);
-  line-height: 1.35;
-}
-.roster-origin-tag.is-managed {
-  color: var(--iris);
-  border-color: var(--iris-border);
-  background: var(--iris-soft);
-}
-.roster-auth-paused-pill {
-  padding: 1px 7px;
-  border-radius: var(--radius-sm);
-  line-height: 1.35;
 }
 .presence-auth_paused .p-dot, .presence-model_unavailable .p-dot, .reach-dot-auth_paused,
 .reach-dot-blocked, .mcp-status-dot.is-warn {
@@ -5165,40 +4952,11 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   border-color: var(--amber-border);
   background: var(--amber-soft);
 }
-.roster-status-tag {
-  padding: 1px 6px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.roster-kick-btn, .roster-delete-btn {
-  padding: 2px 7px;
-  font-weight: 500;
-  line-height: 1.35;
-  transition: color 120ms var(--ease), border-color 120ms var(--ease), background 120ms var(--ease);
-}
-.roster-delete-btn.is-armed {
-  color: var(--red);
-  border-color: var(--red-border);
-  background: var(--red-soft);
-  font-weight: 600;
-}
-.roster-add-btn {
-  padding: 2px 8px;
-  font-size: 11px;
-  background: var(--bg-surface);
-}
-.roster-add-btn:hover:not(:disabled) { border-color: var(--accent-btn); }
 .roster-room-empty {
   margin: 4px 4px 10px;
   padding: 10px 10px;
   border: 1px dashed var(--border-strong);
   line-height: 1.4;
-}
-.roster-not-in-card { padding: 7px 6px; }
-.roster-not-in-copy {
-  align-items: baseline;
-  gap: 5px;
-  min-width: 0;
 }
 .notify-chip.notify-blocked, .kitchen-mcp-pill.is-warn {
   border-color: var(--amber-border);
@@ -5219,6 +4977,8 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   text-underline-offset: 2px;
 }
 .notify-manage-link.is-cta { color: var(--accent-text); font-weight: 600; }
+.notify-ask { font: 600 12px var(--font-mono); color: var(--text-primary); cursor: pointer; }
+.notify-ask:hover { border-color: var(--accent-border); color: var(--accent-text); }
 .notify-empty-room {
   flex-wrap: wrap;
   gap: 3px;
@@ -5242,19 +5002,21 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   font-size: 12px;
 }
 .mcp-status-dot.is-failed { background: var(--red); }
-.mcp-status-dot.is-off { background: var(--text-muted); opacity: 0.6; }
 .mcp-health-note {
   margin: 6px 0 0;
   font-size: 11px;
   line-height: 1.4;
 }
+.mcp-off { margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
+.mcp-off > summary { cursor: pointer; }
+.mcp-off p { margin: 4px 0 0; }
 .msg-delivery-chip.is-delivered {
   border-color: var(--green-border);
   background: var(--green-soft);
   color: var(--text-secondary);
 }
-.msg-delivery-chip.is-warn, .msg-wake-chip.is-blocked, .ny-pause-badge.is-amber,
-.usage-status-chip.is-warn, .computer-status-badge.is-enabled, .computer-hash-badge.is-warn {
+.msg-delivery-chip.is-warn, .msg-wake-chip.is-blocked,
+.computer-status-badge.is-enabled, .computer-hash-badge.is-warn {
   border-color: var(--amber-border);
   background: var(--amber-soft);
   color: var(--amber);
@@ -5309,24 +5071,13 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 @media (hover: none) {
   .channel-more { opacity: 0.88; }
-  .agent-card .agent-foot { flex-wrap: wrap; row-gap: 4px; }
-  .agent-foot-actions {
-    position: static;
-    transform: none;
-    opacity: 1;
-    pointer-events: auto;
-    background: none;
-    padding-left: 0;
-    width: 100%;
-    justify-content: flex-end;
-  }
 }
 @media (min-width: 1121px) {
   .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
     grid-template-columns: var(--rail-w) minmax(0, 1fr);
   }
   .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) .right-panel,
-  .app-shell:not(.roster-collapsed) .room-participants:not(:has(.state-working, .state-awaiting_approval)) {
+  .app-shell:not(.roster-collapsed):has(#rosterMode:not(.hidden)) .room-participants {
     display: none;
   }
 }
@@ -5343,7 +5094,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 @media (max-width: 1120px) {
   .app-shell { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
-  .roster-close-only { display: inline-flex; }
   .right-panel {
     position: fixed;
     top: 0;
@@ -5367,18 +5117,17 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   .topbar-left {
     flex: 1 1 auto;
     min-width: 0;
+    max-width: none;
     gap: 6px;
   }
-  .topbar-topic, .desktop-topbar-tool, .search-shell, #pinnedToggleBtn span:last-child, .msg-rail,
-  .approvals-pill #approvalsPillText, .notify-chip .notify-kind, .notify-chip .notify-via,
-  .attention-title, .attention-read-btn span, .radar-svg, .diff-review-tip {
+  .topbar-topic, .desktop-topbar-tool, #stopAllBtn, #rosterToggleBtn, .search-shell, #pinnedToggleBtn span:last-child, .msg-rail,
+  .notify-chip .notify-kind, .notify-chip .notify-via,
+  .radar-svg, .diff-review-tip {
     display: none;
   }
   .topbar-right {
-    width: auto;
+    flex: 0 0 auto;
     gap: 4px;
-    flex-wrap: nowrap;
-    flex-shrink: 0;
   }
   .topbar.is-mobile-search-open .search-shell {
     display: flex;
@@ -5431,7 +5180,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   .span-2 { grid-column: auto; }
   .run-card { margin-left: 0; }
   .agents-layout, .kanban-grid, .kanban-grid.has-collapsed-released, .playbook-grid,
-  .mcp-inspector-summary, .diff-split-row, .app-shell.right-is-wide .compare-grid {
+  .diff-split-row, .app-shell.right-is-wide .compare-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .recovery-banner { margin: 8px 8px 0; }
@@ -5478,12 +5227,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
     font-size: 11px;
     border-radius: var(--radius-sm);
   }
-  .mobile-nav-tab .nav-badge {
-    position: absolute;
-    top: 3px;
-    right: 10px;
-    margin-left: 0;
-  }
   .approval-actions button { min-height: 40px; padding-inline: 12px; }
   .toast-region { inset: 56px 12px calc(64px + env(safe-area-inset-bottom)); align-items: stretch; }
   .toast { max-width: 100%; }
@@ -5497,8 +5240,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
     padding-bottom: 8px;
   }
   .settings-nav-btn { width: auto; white-space: nowrap; }
-  .attention-strip { padding: 5px 10px; }
-  .attention-bar-row { gap: 5px; }
   .radar-mobile-cards {
     display: flex;
     flex-direction: column;
@@ -5606,7 +5347,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 @media (max-width: 720px) {
   .usage-kpis { grid-template-columns: minmax(0, 1fr); }
-  .usage-days { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 700px) {
   #changesDialog .modal-card { padding: 14px; gap: 10px; }
@@ -5622,7 +5362,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   #changesPreview .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 @media (max-width: 640px) {
-  .attention-item { max-width: 180px; }
   .mission-action-cue { display: none; }
   #connectDialog.modal-wide { max-width: calc(100vw - 16px); }
   #connectDialog .modal-card { padding: 12px 12px; }
@@ -5839,19 +5578,8 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   background: var(--bg-inset);
   color: var(--text-secondary);
 }
-.lease-renew-btn, .scope-run-wt-btn, .scope-wt-diff-btn { gap: 4px; white-space: nowrap; }
+.lease-renew-btn, .scope-wt-diff-btn { gap: 4px; white-space: nowrap; }
 .kanban-lease-row { margin-top: 2px; min-width: 0; }
-.connect-hooks-pill.is-lease-guard {
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--green-border);
-  background: var(--green-soft);
-  color: var(--green);
-  max-width: 100%;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-}
-.connect-hooks-pill.is-lease-guard .icon { width: 12px; height: 12px; }
 
 /* === v3.4.0: Unified "Needs You" Inbox === */
 .needs-you-pill {
@@ -5865,6 +5593,11 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 .needs-you-pill:hover { border-color: var(--accent); }
 .needs-you-pill .icon { width: 13px; height: 13px; }
+.needs-you-pill.is-quiet {
+  border-color: var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+}
 .relay-mode-pill {
   gap: 4px;
   padding: 0 7px;
@@ -5873,9 +5606,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   font-weight: 600;
   white-space: nowrap;
 }
-.app-shell.right-is-wide .topbar { padding: 0 10px; gap: 6px; }
-.app-shell.right-is-wide .topbar-left { min-width: 0; flex: 0 1 auto; }
-.app-shell.right-is-wide .topbar-title { font-size: 15px; }
 .relay-mode-pill.is-review {
   background: var(--amber-soft);
   border-color: var(--amber-border);
@@ -5892,11 +5622,11 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   padding: 10px 12px;
   border: 1px solid var(--amber-border);
 }
-.relay-gate-head, .relay-gate-actions, .ny-item-top, .remote-block-head, .usage-window-agent-head {
+.relay-gate-head, .relay-gate-actions, .remote-block-head {
   gap: 6px 10px;
   min-width: 0;
 }
-.relay-gate-badge { padding: 2px 7px; line-height: 1.3; }
+.relay-gate-actions { justify-content: flex-end; }
 .relay-edit-input { line-height: 1.45; padding: 7px 9px; }
 .needs-you-drawer .needs-you-card {
   display: flex;
@@ -5904,48 +5634,57 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   max-height: 84vh;
   min-width: 0;
 }
-.needs-you-count-badge {
-  min-width: 22px;
-  padding: 1px 7px;
-  font-size: 11.5px;
-}
 .needs-you-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding-top: 6px;
 }
-.ny-section-head {
-  padding: 9px 12px;
-  list-style: none;
-  border-bottom: 1px solid var(--border);
-  font-size: 12.5px;
+.ny-group + .ny-group { margin-top: 18px; }
+.ny-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
 }
-.ny-section-title .icon {
-  width: 14px;
-  height: 14px;
-  color: var(--text-secondary);
+.ny-group-head h3 { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.ny-list {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
 }
-.ny-section-count {
-  font-size: 11px;
-  padding: 1px 7px;
-  flex-shrink: 0;
+.ny-list > * + * { border-top: 1px solid var(--border); }
+.ny-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 14px;
+  align-items: center;
+  padding: 10px 12px;
+  font-size: 13px;
 }
-.ny-pause-badge.is-red, .onboarding-result-box.is-error, .usage-status-chip.is-over {
+.ny-item-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.ny-item-title, .ny-item-desc, .ny-item-code { min-width: 0; overflow-wrap: anywhere; }
+.ny-item-desc { margin-top: 2px; color: var(--text-secondary); }
+.ny-item-code {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  font: 12px var(--font-mono);
+}
+.ny-item .btn-ghost-xs { margin: 4px 0 0 -7px; }
+.ny-item-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ny-list .relay-gate-card { border-width: 0; border-radius: 0; background: none; }
+.ny-list > * + .relay-gate-card { border-top: 1px solid var(--border); }
+.ny-in-use { margin: 12px 0; font-size: 12.5px; color: var(--text-secondary); }
+.onboarding-result-box.is-error {
   color: var(--red);
   background: var(--red-soft);
   border-color: var(--red-border);
 }
-.ny-item-summary { padding: 6px 8px; word-break: break-word; }
-.ny-lease-chips, .browser-console-section { gap: 5px; min-width: 0; }
-.ny-lease-chip { flex-wrap: wrap; font-size: 11.5px; }
-.ny-ahead-pill {
-  font-weight: 600;
-  color: var(--blue);
-  background: var(--blue-soft);
-  border-color: var(--blue-border);
-}
-.ny-item-actions .icon { width: 12px; height: 12px; }
+.browser-console-section { gap: 5px; min-width: 0; }
 .ny-all-clear { padding: 28px 16px; }
 .ny-clear-icon {
   width: 36px;
@@ -5961,7 +5700,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   padding: 8px 10px;
   min-width: 0;
 }
-.diff-gh-agent-field, .usage-window-agent-ident { font-size: 12px; min-width: 0; }
+.diff-gh-agent-field { font-size: 12px; min-width: 0; }
 .diff-gh-section-head { padding: 0 2px; }
 .diff-gh-section-head h3 {
   margin: 0;
@@ -6029,7 +5768,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   max-width: 220px;
   flex-shrink: 0;
 }
-.invite-form-grid, .usage-window-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: 0; }
+.invite-form-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); min-width: 0; }
 .invite-link-box {
   padding: 11px 12px;
   border-radius: var(--radius-md);
@@ -6037,7 +5776,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   background: var(--green-soft);
 }
 .invite-link-head { gap: 6px 10px; }
-.invite-link-actions .icon, .scope-run-wt-btn .icon, .scope-wt-diff-btn .icon,
+.invite-link-actions .icon, .scope-wt-diff-btn .icon,
 .remote-copy-btn .icon, .remote-chatgpt-toggle .icon {
   width: 12px;
   height: 12px;
@@ -6096,7 +5835,10 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   min-width: 0;
 }
 .remote-block-title { margin: 0; font-weight: 650; }
-.remote-origin-pill, .remote-url-badge, .usage-status-chip, .computer-hash-badge {
+.remote-ways-in { margin: 4px 0 0; padding-left: 18px; }
+.remote-ways-in li + li { margin-top: 4px; }
+.remote-ways-in strong { color: var(--text-primary); }
+.remote-origin-pill, .remote-url-badge, .computer-hash-badge {
   font-size: 11px;
   font-weight: 600;
 }
@@ -6124,12 +5866,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 .msg-wake-chip.is-external-protected { gap: 6px 8px; max-width: 100%; }
 
 /* === v3.7.0: Browser Preview, Design Mode & Screenshot Annotator === */
-.browser-drawer-btn {
-  height: 28px;
-  padding: 0 8px;
-  font-size: 11.5px;
-}
-.browser-drawer-btn .icon { width: 13px; height: 13px; }
 .browser-err-badge {
   padding: 0 5px;
   font-size: 11px;
@@ -6147,6 +5883,12 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   min-height: 0;
   border-left: 1px solid var(--border-strong);
   box-shadow: var(--shadow-lg);
+}
+@media (min-width: 1121px) {
+  /* The browser takes the place of the right panel, so the chat stays usable next to the page. */
+  .browser-drawer { width: var(--browser-w); box-shadow: none; }
+  .app-shell:has(~ #browserDrawer:not([hidden])) { --right-w: 0px; padding-right: var(--browser-w); }
+  .app-shell:has(~ #browserDrawer:not([hidden])) .right-panel { display: none; }
 }
 .browser-drawer-head { gap: 8px 10px; padding: 10px 14px; }
 .browser-drawer-title-group { min-width: 0; flex: 1 1 160px; }
@@ -6227,11 +5969,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 .browser-stage-icon .icon { width: 16px; height: 16px; }
 .browser-stage-desc { margin: 0; line-height: 1.5; }
-.browser-stage-desc code {
-  font-size: 11.5px;
-  background: var(--bg-inset);
-  padding: 1px 5px;
-}
 .browser-loading-bar { padding: 4px 10px; }
 .browser-inspector-pane {
   flex: 0 0 auto;
@@ -6242,14 +5979,10 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   padding: 12px 14px;
   min-width: 0;
 }
-.browser-unavailable-box { padding: 11px 12px; border-radius: var(--radius-md); }
-.browser-unavailable-head { font-size: 12.5px; color: var(--amber); }
-.browser-unavailable-head .icon, .find-thread-icon .icon { width: 14px; height: 14px; }
-.browser-unavailable-copy {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-}
+.browser-inspector-pane:empty { display: none; }
+.mcp-inspector-summary { margin: 0; }
+.mcp-inspector-summary .is-error { color: var(--red); }
+.find-thread-icon .icon { width: 14px; height: 14px; }
 .browser-inline-error {
   padding: 7px 10px;
   border-radius: var(--radius-sm);
@@ -6380,6 +6113,8 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   padding: 8px 10px;
   color: var(--text-primary);
 }
+.onboarding-lock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.onboarding-lock-row > button { flex-shrink: 0; }
 .onboarding-lock-check input {
   margin-top: 2px;
   accent-color: var(--accent);
@@ -6464,20 +6199,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   flex-shrink: 0;
   animation: voice-pulse 1.2s ease-in-out infinite;
 }
-.voice-btn-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-.voice-gear-btn {
-  width: 28px;
-  height: 44px;
-  padding: 0;
-  flex-shrink: 0;
-  opacity: 0.72;
-}
-.voice-gear-btn:hover { opacity: 1; }
 .voice-meter {
   display: inline-flex;
   align-items: flex-end;
@@ -6600,8 +6321,7 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
-.topbar-stat-pill.is-warn,
-.topbar-stat-pill.is-elevated {
+.topbar-stat-pill.is-warn {
   border-color: var(--amber-border);
   background: var(--amber-soft);
   color: var(--amber);
@@ -6615,13 +6335,13 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   font-weight: 600;
 }
 
-.ram-mode-row {
+.ram-mode-row, .ram-modes {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-bottom: 12px;
 }
+.ram-mode-row { justify-content: space-between; margin-bottom: 12px; }
 .ram-mode-btn.is-active {
   border-color: var(--accent-border);
   background: var(--accent-soft);
@@ -6784,36 +6504,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
   color: var(--amber);
   border-color: var(--amber-border);
 }
-.msg-act-handoff:hover {
-  color: var(--blue);
-  border-color: var(--blue-border);
-}
-.usage-windows-summary {
-  margin-top: 12px;
-  padding: 12px;
-  background: var(--bg-subtle);
-  min-width: 0;
-}
-.usage-windows-title .icon {
-  width: 14px;
-  height: 14px;
-  color: var(--green);
-}
-.usage-window-alerts { list-style: none; gap: 5px; }
-.usage-window-tile { padding: 9px 10px; }
-.usage-window-val { font-size: 13px; font-weight: 700; }
-.usage-window-agent-row {
-  gap: 5px;
-  padding: 8px 10px;
-  min-width: 0;
-}
-.usage-window-agent-row.is-warn { border-color: var(--amber-border); }
-.usage-window-agent-row.is-over { border-color: var(--red-border); }
-.usage-window-alert {
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-}
 .usage-meter-bar {
   width: 100%;
   height: 7px;
@@ -6834,9 +6524,6 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 .computer-read-check input { margin: 0; accent-color: var(--accent); }
 .computer-use-audit-bar { gap: 8px 10px; }
 .computer-pending-pill { color: var(--red); font-weight: 700; }
-.ny-section-computer { border-color: var(--red-border); }
-.ny-section-computer .ny-section-title .icon { color: var(--red); }
-.ny-killswitch-btn { margin-left: auto; gap: 4px; }
 
 /* === v3.9.0: Multi-Repo Switcher, Project Scripts, Visual Replies & Prompt Links === */
 .field-select-xs {
@@ -6977,8 +6664,9 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 
 /* === v4.0.0: Read Aloud, Find-in-Thread, Pop-Out Mode, Send-All Queue & Pinned Rooms === */
-.msg-card.is-speaking { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.msg-card.is-speaking { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-border); }
 .msg-card.is-speaking .msg-actions { opacity: 1; pointer-events: auto; }
+.msg-act-read-aloud:not(.is-active) { display: none; }
 .msg-act-read-aloud.is-active, .msg-act-read-aloud[aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -7004,13 +6692,8 @@ body.is-resizing-panel { user-select: none; cursor: col-resize; }
 }
 .find-thread-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 .find-thread-close-btn { padding: 4px 5px; }
-.msg-card.is-find-match { background: var(--blue-soft); box-shadow: inset 2px 0 0 var(--blue-border); }
-.msg-card.is-find-active {
-  background: var(--amber-soft);
-  box-shadow: inset 3px 0 0 var(--amber);
-  outline: 1px solid var(--amber-border);
-  outline-offset: -1px;
-}
+.msg-card.is-find-match { background: var(--blue-soft); }
+.msg-card.is-find-active { box-shadow: inset 0 0 0 1px var(--blue); }
 body.is-popout-mode .sidebar, body.is-popout-mode #leftSidebar,
 body.is-popout-mode #mobileMenuBtn, body.is-popout-mode .mobile-bottom-nav {
   display: none;
@@ -7207,12 +6890,15 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
 /* Responsive Breakpoints (v3.2–v4.0) */
 @media (min-width: 781px) {
   .mobile-overflow-item { min-height: 34px; }
-  .topbar-right { gap: 7px; }
+  .topbar-right { gap: 7px; container: topbar-tools / inline-size; }
 }
-@media (min-width: 781px) and (max-width: 1280px) {
-  .topbar-right > #browserDrawerBtn { display: none; }
-  .topbar-right { gap: 4px; }
-}
+/* What does not fit moves into the "…" menu, least used first. */
+@container topbar-tools (max-width: 690px) { #terminalToggleBtn { display: none; } }
+@container topbar-tools (max-width: 650px) { #browserDrawerBtn { display: none; } }
+@container topbar-tools (max-width: 560px) { #diffToggleBtn { display: none; } }
+@container topbar-tools (max-width: 495px) { #relayModeBtn:not(.is-review) { display: none; } }
+@container topbar-tools (max-width: 375px) { .search-shell { display: none; } }
+@container topbar-tools (max-width: 235px) { #stopAllBtn { display: none; } }
 @media (max-width: 1520px) {
   #exportReplayBtn .hide-narrow { display: none; }
   .search-input { width: 132px; }
@@ -7221,18 +6907,17 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   body.is-popout-mode .app-shell { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 780px) {
-  .compare-grid, .invite-form-grid, .browser-type-fields, .onboarding-starter-grid,
-  .usage-window-tiles {
+  .compare-grid, .invite-form-grid, .browser-type-fields, .onboarding-starter-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .blind-round-bar, .blind-feed-bar, .relay-gate-actions, .diff-gh-agent-bar, .invite-row,
+  .blind-round-bar, .blind-feed-bar, .diff-gh-agent-bar, .invite-row,
   .remote-url-row, .remote-cmd-row, .remote-audit-row, .browser-console-head,
   .browser-send-actions, .onboarding-footer, .computer-use-audit-bar,
   .project-scripts-bar.is-empty, .queue-strip-head {
     flex-direction: column;
     align-items: stretch;
   }
-  .blind-round-actions { justify-content: flex-start; }
+  .blind-round-actions, .relay-gate-actions { justify-content: flex-start; }
   .msg-blind-sealed-card { flex-direction: column; align-items: flex-start; }
   .topbar-right .desktop-topbar-tool, .topbar-right #relayModeBtn,
   .mobile-overflow-menu [data-mobile-proxy="splitViewBtn"], .relay-mode-pill {
@@ -7240,7 +6925,8 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   }
   .mission-card { margin-top: 0; }
   .needs-you-pill { padding: 3px 7px; font-size: 11px; }
-  .relay-gate-btns, .invite-row-actions { justify-content: flex-end; }
+  .ny-item { grid-template-columns: minmax(0, 1fr); }
+  .invite-row-actions { justify-content: flex-end; }
   .diff-gh-agent-field { justify-content: space-between; }
   .teammate-pill {
     max-width: 148px;
@@ -7261,7 +6947,6 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   .browser-send-btn { margin-left: 0; justify-content: center; }
   .onboarding-modal { max-width: calc(100vw - 16px); }
   .onboarding-card { padding: 14px 12px; }
-  .ny-killswitch-btn { margin-left: 0; }
   .diff-repo-switcher, .queue-strip-head-actions { width: 100%; }
   .diff-repo-switcher #diffRepoSelect { max-width: 100%; flex: 1 1 100%; }
   .visual-reply-frame { height: 240px; }
@@ -7297,264 +6982,150 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   .brand-ver-btn, .spend-summary-pill, .snapshot-download-link, .channel-group-summary { transition: none; }
 }
 
-/* --- Orchestration Workflows Browser & Team Launcher --- */
+/* --- Workflows --- */
 .workflows-btn { margin-bottom: 6px; justify-content: center; }
-.workflows-dialog { max-width: min(1060px, 96vw); width: min(1060px, 96vw); }
+.workflows-dialog { max-width: min(1000px, 96vw); width: min(1000px, 96vw); }
 .workflows-card {
   display: flex;
   flex-direction: column;
-  max-height: min(86vh, 840px);
+  max-height: min(88vh, 860px);
   overflow: hidden;
 }
 .workflows-layout {
   display: grid;
-  grid-template-columns: 286px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 20px;
   min-height: 0;
   flex: 1 1 auto;
   overflow: hidden;
   padding-top: 12px;
 }
 .workflows-sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
   min-height: 0;
   border-right: 1px solid var(--border);
   padding-right: 14px;
   overflow: hidden;
 }
-.wf-filter-bar {
+.workflows-sidebar, .wf-tpl-list, .workflows-detail, .wf-detail-scroll, .wf-role-body {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.wf-filter-chip {
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  font: 500 12px var(--font-sans);
-  cursor: pointer;
-  transition: background 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease);
-}
-.wf-filter-chip:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
-.wf-filter-chip.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent-text);
+  flex-direction: column;
 }
 .wf-tpl-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  gap: 2px;
   overflow-y: auto;
-  padding-right: 2px;
   min-height: 0;
 }
-.wf-tpl-card {
+.wf-tpl-list:focus, .workflows-detail:focus { outline: none; }
+.wf-new-btn { justify-content: center; margin-bottom: 8px; flex-shrink: 0; }
+.wf-group-label {
+  margin: 8px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.wf-tpl-card, .wf-pat-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  width: 100%;
+  gap: 3px;
   text-align: left;
-  padding: 11px 12px;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
+  background: transparent;
   color: var(--text-primary);
+  font-family: inherit;
   cursor: pointer;
   transition: background 120ms var(--ease), border-color 120ms var(--ease);
 }
-.wf-tpl-card:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
-}
-.wf-tpl-card.active {
+.wf-tpl-card { padding: 8px 10px; }
+.wf-pat-card { padding: 9px 11px; border-color: var(--border); }
+.wf-tpl-card:hover, .wf-pat-card:hover, .wf-role-card > summary:hover { background: var(--bg-surface-hover); }
+.wf-tpl-card.active, .wf-pat-card.active {
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
-.wf-tpl-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.wf-tpl-name {
-  font: 600 13.5px/1.3 var(--font-sans);
-  color: var(--text-primary);
-}
-.wf-tpl-tagline {
-  margin: 0;
-  font-size: 12px;
+.wf-tpl-name, .wf-pat-card strong { font-size: 13.5px; font-weight: 600; line-height: 1.3; }
+.wf-tpl-tagline, .wf-pat-card span {
+  font-size: 12.5px;
   line-height: 1.4;
   color: var(--text-secondary);
 }
-.wf-tpl-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.workflows-detail {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
+.wf-loading { margin: 10px; font-size: 13px; color: var(--text-muted); }
+.workflows-detail { min-height: 0; overflow: hidden; }
 .wf-detail-scroll {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   overflow-y: auto;
   min-height: 0;
   flex: 1 1 auto;
-  padding-right: 4px;
+  padding: 0 4px 4px 0;
 }
-.wf-detail-head {
+.wf-detail-scroll > * { flex-shrink: 0; margin: 0; }
+.wf-detail-head, .wf-roles-head-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
-.wf-detail-title {
-  margin: 0 0 4px;
-  font: 600 16px/1.25 var(--font-sans);
-  color: var(--text-primary);
-}
-.wf-detail-summary {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--text-secondary);
-}
+.wf-detail-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.3; }
+.wf-detail-actions, .wf-footer-actions { display: flex; align-items: center; gap: 8px; }
+.wf-section-label { margin: 0; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.wf-detail-scroll > .wf-section-label, .wf-roles-head-row, .wf-task { margin-top: 6px; }
 .wf-flow-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-inset);
 }
 .wf-flow-node {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: var(--radius-sm);
+  padding: 2px 8px;
   border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
+  border-radius: var(--radius-sm);
   font: 500 12px var(--font-mono);
   color: var(--text-primary);
 }
-.wf-flow-node.wf-flow-human {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-.wf-flow-arrow {
-  color: var(--text-muted);
-  font-size: 12px;
-}
+.wf-flow-node.wf-flow-human { border-color: transparent; padding-inline: 2px; font-family: inherit; color: var(--text-secondary); }
+.wf-flow-arrow { font-size: 12px; color: var(--text-muted); }
 .wf-explain-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 20px;
+  font-size: 13px;
+  line-height: 1.5;
 }
-.wf-explain-box {
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-}
-.wf-explain-box p {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.48;
-  color: var(--text-secondary);
-}
-.wf-explain-label {
-  margin-bottom: 5px;
-  font: 600 11.5px var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-}
-.wf-room-bar {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-}
-.wf-section-label {
-  font: 600 11.5px var(--font-mono);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-}
+.wf-explain-grid dt { margin-bottom: 2px; font-weight: 600; }
+.wf-explain-grid dd { margin: 0; color: var(--text-secondary); }
 .wf-roles-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.wf-role-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: var(--radius-md);
   border: 1px solid var(--border);
-  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  overflow: hidden;
 }
-.wf-role-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.wf-role-title-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.wf-role-title {
-  font: 600 13.5px var(--font-sans);
-  color: var(--text-primary);
-}
-.wf-role-hint {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-.wf-suggest-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--green-soft);
-  border: 1px solid var(--green-border);
-  color: var(--green);
-  font-size: 11.5px;
-}
-.wf-suggest-note .icon {
-  width: 13px;
-  height: 13px;
-  flex: 0 0 auto;
-}
-.wf-role-grid {
+.wf-role-card + .wf-role-card { border-top: 1px solid var(--border); }
+.wf-role-card > summary {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-  gap: 8px;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr) 15px;
+  gap: 1px 12px;
+  align-items: center;
+  padding: 8px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  list-style: none;
+}
+.wf-role-card > summary::-webkit-details-marker { display: none; }
+.wf-role-card > summary:focus-visible { outline-offset: -2px; }
+.wf-role-card > summary > .icon { color: var(--text-muted); transition: transform 120ms var(--ease); }
+.wf-role-card[open] > summary > .icon { transform: rotate(180deg); }
+.wf-role-who, .wf-role-setup { min-width: 0; overflow-wrap: anywhere; }
+.wf-role-title { font-weight: 600; }
+.wf-role-setup { text-align: right; color: var(--text-secondary); font-size: 12.5px; }
+.wf-role-hint { grid-column: 1 / 3; font-size: 12.5px; color: var(--text-muted); }
+.wf-role-hint:empty { display: none; }
+.wf-role-missing { margin: 0; font-size: 12.5px; color: var(--amber); }
+.wf-role-body { gap: 10px; padding: 4px 12px 12px; }
+.wf-role-body > .check-row { display: flex; align-items: flex-start; }
+.wf-detail-scroll .field-hint { margin: -4px 0 0; color: var(--text-muted); }
+.wf-role-grid, .wf-name-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
 }
 .wf-field {
   display: flex;
@@ -7562,33 +7133,36 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   gap: 4px;
   min-width: 0;
 }
-.wf-field > span {
-  font: 500 11.5px var(--font-sans);
-  color: var(--text-secondary);
+.wf-field > span:not(.wf-section-label) { font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.wf-prompt-area { width: 100%; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; }
+.wf-remove { align-self: flex-start; }
+.wf-pattern-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
-.wf-prompt-details {
-  border-top: 1px solid var(--border);
-  padding-top: 7px;
-}
-.wf-prompt-details > summary {
-  cursor: pointer;
-  font: 500 12px var(--font-sans);
-  color: var(--text-secondary);
-  user-select: none;
-}
-.wf-prompt-details > summary:hover {
-  color: var(--text-primary);
-}
-.wf-prompt-area {
-  margin-top: 8px;
-  width: 100%;
-  font-family: var(--font-mono);
-  font-size: 12px;
+.wf-advice {
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-size: 13px;
   line-height: 1.45;
 }
-.wf-kickoff-box {
-  padding-top: 2px;
+.wf-advice.is-urgent { border-color: var(--amber-border); background: var(--amber-soft); }
+.wf-advice h4 { margin: 0 0 2px; font-size: 13px; }
+.wf-advice ul { margin: 0; padding: 0; list-style: none; }
+.wf-advice li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  color: var(--text-secondary);
 }
+.wf-advice li + li { border-top: 1px solid var(--border); }
+.wf-advice li:last-child { padding-bottom: 0; }
+.wf-advice li strong { font-weight: 600; color: var(--text-primary); }
+.wf-advice li .btn-secondary { flex-shrink: 0; }
 .wf-detail-footer {
   display: flex;
   align-items: center;
@@ -7599,178 +7173,20 @@ body.is-popout-mode .app-shell.roster-collapsed:has(#rosterMode:not(.hidden)) {
   border-top: 1px solid var(--border);
   flex-shrink: 0;
 }
-.wf-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-.wf-new-btn {
-  justify-content: center;
-  border-style: dashed;
-  border-color: var(--accent-border);
-  color: var(--accent-text);
-}
-.wf-new-btn.active {
-  background: var(--accent-soft);
-}
-.wf-tpl-badges, .wf-detail-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.wf-custom-pill {
-  border-color: var(--iris-border);
-  background: var(--iris-soft);
-  color: var(--iris);
-}
-.wf-pattern-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.wf-pat-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  text-align: left;
-  padding: 10px 11px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: background 120ms var(--ease), border-color 120ms var(--ease);
-}
-.wf-pat-card:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
-}
-.wf-pat-card.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-.wf-pat-card strong {
-  font: 600 13px/1.3 var(--font-sans);
-  color: var(--text-primary);
-}
-.wf-pat-card span {
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-secondary);
-}
-.wf-pat-tips {
-  margin: 0;
-  padding: 8px 12px 8px 26px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-inset);
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--text-secondary);
-}
-.wf-coach-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-subtle);
-}
-.wf-coach-box.is-strong {
-  border-color: var(--green-border);
-  background: var(--green-soft);
-}
-.wf-coach-box.is-warn {
-  border-color: var(--amber-border);
-  background: var(--amber-soft);
-}
-.wf-coach-box.is-risky {
-  border-color: var(--red-border);
-  background: var(--red-soft);
-}
-.wf-coach-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  color: var(--text-primary);
-}
-.wf-coach-title-row .icon {
-  width: 14px;
-  height: 14px;
-}
-.wf-coach-score {
-  margin-left: auto;
-  font: 600 11.5px var(--font-mono);
-  color: var(--text-secondary);
-}
-.wf-coach-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.wf-coach-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-}
-.wf-coach-item-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1 1 220px;
-}
-.wf-coach-item-text strong {
-  font: 600 12.5px/1.3 var(--font-sans);
-  color: var(--text-primary);
-}
-.wf-coach-item-text span {
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-secondary);
-}
-.wf-coach-sev-error { border-left: 3px solid var(--red); }
-.wf-coach-sev-warn { border-left: 3px solid var(--amber); }
-.wf-coach-sev-tip { border-left: 3px solid var(--blue); }
-.wf-coach-sev-ok { border-left: 3px solid var(--green); }
-.wf-coach-fix-btn {
-  flex: 0 0 auto;
-}
-.wf-roles-head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.wf-check-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
+.wf-footer-actions { margin-left: auto; }
 @media (max-width: 860px) {
-  .workflows-layout, .wf-explain-grid, .wf-room-bar, .wf-role-grid, .wf-pattern-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .workflows-layout, .wf-explain-grid, .wf-pattern-grid { grid-template-columns: minmax(0, 1fr); }
+  .workflows-layout { grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
+  .wf-explain-grid { gap: 8px; }
   .workflows-sidebar {
     border-right: none;
     border-bottom: 1px solid var(--border);
-    padding-right: 0;
-    padding-bottom: 12px;
-    max-height: 220px;
+    padding: 0 0 10px;
+    max-height: 190px;
   }
+  .wf-role-card > summary { grid-template-columns: minmax(0, 1fr) 15px; }
+  .wf-role-setup, .wf-role-hint { grid-column: 1 / 2; grid-row: auto; text-align: left; }
+  .wf-role-card > summary > .icon { grid-column: 2; grid-row: 1; }
 }
 
 /* --- Quiet Handoffs, Pre-Send Quota Strip, Keep-Awake & Local QR Pairing --- */

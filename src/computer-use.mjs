@@ -481,7 +481,7 @@ export function createComputerUseManager({
       const oldest = resolvedApprovals.keys().next().value;
       if (oldest !== undefined) resolvedApprovals.delete(oldest);
     }
-    if (notify) safeNotify(onApprovalChanged);
+    if (notify) safeNotify(onApprovalChanged, { action: 'resolved', approval: clonePlain(rec) });
   }
 
   function detachPending(pending) {
@@ -555,7 +555,7 @@ export function createComputerUseManager({
       decidedBy: actor,
       note: enabled ? 'Computer Use opted in by owner' : KILL_SWITCH_DENY_REASON,
     });
-    if (cancelledIds.length > 0) safeNotify(onApprovalChanged);
+    if (cancelledIds.length > 0) safeNotify(onApprovalChanged, { action: 'resolved' });
     return status();
   }
 
@@ -590,7 +590,7 @@ export function createComputerUseManager({
         signal.addEventListener('abort', entry.onAbort, { once: true });
       }
       pendingApprovals.set(id, entry);
-      safeNotify(onApprovalChanged);
+      safeNotify(onApprovalChanged, { action: 'requested', approval: clonePlain(record) });
     });
   }
 

@@ -5,6 +5,7 @@ import { nowIso } from '../config.mjs';
 import { buildChildEnv, killTree, resolveCommand } from './env.mjs';
 import { protectedReason } from './protected.mjs';
 import { looksLikeSecret, redactSecrets } from './schema.mjs';
+import { worktreeEnv } from '../worktrees.mjs';
 
 const VALID_POLICIES = new Set(['never', 'on-failure', 'always']);
 const MAX_LOG_CHUNKS = 100;
@@ -189,9 +190,10 @@ export class JobSupervisor {
       const resolved = resolveCommand(job.command, { env: this.baseEnv });
       const file = resolved ? resolved.file : job.command;
       const spawnArgs = resolved ? [...resolved.prefixArgs, ...(job.args || [])] : job.args || [];
+      const cwd = job.cwd || this.defaultCwd || process.cwd();
       child = spawn(file, spawnArgs, {
-        cwd: job.cwd || this.defaultCwd || process.cwd(),
-        env: buildChildEnv({}, this.baseEnv),
+        cwd,
+        env: buildChildEnv(worktreeEnv(cwd, this.baseEnv), this.baseEnv),
         shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {

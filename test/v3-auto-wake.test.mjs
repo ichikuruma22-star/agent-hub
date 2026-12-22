@@ -703,6 +703,29 @@ test('v3.0.1 anti-loop guards: self/status skip, last_woken_seq, max_hops + huma
   }
 });
 
+test('While all agents are paused, reachability says so instead of promising a wake', async (t) => {
+  const ctx = await startWakeTestHub({ detectedClis: ['codex'] });
+  t.after(() => ctx.cleanup());
+  await ctx.req('POST', '/api/runner/agents', { id: 'builder', provider: 'claude', role: 'coder', enabled: true });
+  await ctx.req('POST', '/api/agents', { agent: 'cursor', display_name: 'Cursor', client: 'cursor', status: 'online' });
+  const reach = async () => Object.fromEntries((await ctx.req('GET', '/api/agents/reachability?channel=general')).json.agents.map((a) => [a.id, a]));
+
+  const before = await reach();
+  for (const id of ['builder', 'codex']) assert.equal(before[id].agents_paused, undefined, id);
+
+  await ctx.req('POST', '/api/runner/pause', {});
+  const paused = await reach();
+  for (const id of ['builder', 'codex']) {
+    assert.equal(paused[id].agents_paused, true, id);
+    assert.equal(paused[id].state, 'manual', id);
+    assert.match(paused[id].detail, /All agents are paused\. Resume them in Agents\./);
+  }
+  assert.equal(paused.cursor.state, 'listening', 'an app that connects itself still gets its messages');
+
+  await ctx.req('POST', '/api/runner/resume', {});
+  assert.equal((await reach()).codex.agents_paused, undefined);
+});
+
 test('A qualified typo, a link and a package name cannot wake the CLI named in them', async (t) => {
   const ctx = await startWakeTestHub({ detectedClis: ['codex'], autoWakeGraceMs: 50 });
   t.after(() => ctx.cleanup());
@@ -1393,13 +1416,13 @@ test('v3.0.3 External MCP apps never auto-spawn -2 shadow clones or get stolen b
     assert.equal(byId.get('claude')?.status, 'online');
     assert.equal(byId.get('claude')?.state, 'listening');
     assert.equal(byId.get('claude')?.auto_wake, false);
-    assert.match(byId.get('claude')?.detail || '', /won't spawn a duplicate CLI clone/i);
+    assert.match(byId.get('claude')?.detail || '', /Auto-Wake does not start a second copy/);
 
     assert.equal(byId.get('codex')?.external_app, true);
     assert.equal(byId.get('codex')?.status, 'offline');
     assert.equal(byId.get('codex')?.state, 'manual');
     assert.equal(byId.get('codex')?.auto_wake, false);
-    assert.match(byId.get('codex')?.detail || '', /Wake via CLI/i);
+    assert.match(byId.get('codex')?.detail || '', /you can run its CLI once/);
 
     // Standalone cold CLI (kimi, no external app registered) STILL reports auto_wake
     assert.equal(byId.get('kimi')?.external_app, false);

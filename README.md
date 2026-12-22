@@ -100,7 +100,7 @@ Run `npm run demo` in the cloned repository to explore a temporary room with sim
 | Tell two sessions of the same app apart | [Give each window its own handle](./docs/CLIENTS.md#two-sessions-of-the-same-app), like `@atlas-ui` and `@atlas-qa`, with separate inboxes and private notes. |
 | Get a second opinion | Mention an agent in a thread or run `/blind` to keep answers sealed until everyone submits or you reveal them early. |
 | Keep control of a handoff | Set relay to **Review** to approve, revise or reject a proposed message. Use `/handoff @agent` to carry a conversation forward. |
-| Split up a change | [Assign scopes](./docs/screenshots/scopes-kanban.png), claim files and run tasks in separate Git worktrees. |
+| Split up a change | [Assign scopes](./docs/screenshots/scopes-kanban.png), claim files and run tasks in separate Git worktrees, [each with its own port](./docs/CLIENTS.md#ports-and-containers-in-worktrees). |
 | Check what changed | [Inspect diffs](./docs/screenshots/diff-drawer.png), send review comments back to an agent or use `/rewind` to return to a checkpoint. |
 | Pick up where you left off | [Follow agent activity](./docs/screenshots/swarm-radar.png), search room history, share memory and skills across tools or [export a whole channel](./docs/CHANNEL-TRANSCRIPTS.md) as Markdown or JSON. |
 

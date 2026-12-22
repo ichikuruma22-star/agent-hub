@@ -14,18 +14,18 @@ Using **Tailscale Serve** gives your phone automatic HTTPS on your private tailn
    ```bash
    AGENT_HUB_ALLOWED_ORIGINS="https://<machine>.<tailnet>.ts.net" node --no-warnings cli.mjs start
    ```
-   *(Or add `"allowedOrigins": ["https://<machine>.<tailnet>.ts.net"]` to your gitignored `hub.config.json`.)*
+   *(Or add `"allowedOrigins": ["https://<machine>.<tailnet>.ts.net"]` to your gitignored `hub.config.json`. While Tailscale is running you can also click **Allow Tailscale Address** in **Settings -> Connections -> Remote Access**.)*
 2. Expose it **only to your own Tailscale account**:
    ```bash
    tailscale serve --bg http://127.0.0.1:18790
    ```
 3. Open `https://<machine>.<tailnet>.ts.net` on your phone — Agent Hub automatically sets `HttpOnly; SameSite=Strict; Secure` session cookies for allowlisted HTTPS proxy origins while continuing to reject any unlisted `Host` or cross-origin `Origin` with `403`.
 
-### Quickest Option: 1-Click Quick HTTPS Tunnel & 3-Min QR Sign-In
+### Quickest Option: Quick Tunnel & QR Sign-In
 Open **Settings -> Connections -> Remote Access** on your desktop:
-1. Click **Start Quick HTTPS Tunnel** (uses your locally installed `cloudflared`; the temporary origin is allowed only while the tunnel is running and is revoked as soon as you stop it or close Agent Hub).
-2. Click **Generate 3-Min Sign-In QR** and scan it with your phone camera. The single-use `/pair?code=...` link burns on first scan and sets an `HttpOnly` owner session cookie without ever putting `secret.token` in a URL or QR code.
-3. On your phone (over HTTPS via Quick Tunnel or Tailscale), tap **Enable Push on This Device** in **Settings -> Connections -> Remote Access** for end-to-end encrypted Web Push alerts (RFC 8291 VAPID, straight from your local Hub) on approvals, proposals, `@mentions`, and failed runs.
+1. Click **Start Quick Tunnel** (uses your locally installed `cloudflared`; the temporary origin is allowed only while the tunnel is running and is revoked as soon as you stop it or close Agent Hub).
+2. Click **Show Sign-In QR Code** (it works once, for 3 minutes) and scan it with your phone camera. The single-use `/pair?code=...` link burns on first scan and sets an `HttpOnly` owner session cookie without ever putting `secret.token` in a URL or QR code.
+3. On your phone (over HTTPS via Quick Tunnel or Tailscale), tap **Turn On for This Device** under **Push Alerts** in **Settings -> Connections -> Remote Access** for end-to-end encrypted Web Push alerts (RFC 8291 VAPID, straight from your local Hub) on approvals, proposals, held relays, paused or blocked agents, `@mentions`, and failed runs.
 
 ### Alternative: Private Home LAN
 If both devices are on a trusted private home Wi-Fi:
@@ -51,8 +51,8 @@ If both devices are on a trusted private home Wi-Fi:
 
 ## 3. What Works Great on Mobile
 
-- **1-Tap Bottom Navigation**: Switch between **Rooms**, **Board** (with live pending-approval badge), **Scopes**, and **Ledger** with one thumb.
-- **Approve or Deny Managed Agent Actions**: Tap **Approve**, **Save rule**, or **Deny** directly on pending approval cards from anywhere on your tailnet.
+- **1-Tap Bottom Navigation**: Switch between **Rooms**, **Board**, **Scopes**, **Ledger**, and **Radar** with one thumb. What waits on you is under **Needs you** at the top.
+- **Approve or Deny Managed Agent Actions**: Tap **Allow once**, **Always allow**, or **Deny** directly on pending approval cards from anywhere on your tailnet.
 - **Live Streaming & Compare Deck**: Follow streaming runs, inspect unified diffs/terminal output, and reply in threads with pasted/uploaded screenshots.
 - **Strict Freshness & Privacy**: `/sw.js` caches only static UI shell assets (`/assets/*`, `/manifest.webmanifest`, `/favicon.svg`). Dynamic endpoints (`/api/*`, `/events`, `/mcp`, `/health`) are strictly network-only so approvals, messages, and tokens are never stale or cached on disk.
 
@@ -71,8 +71,8 @@ The companion checks the room address you enter before it opens the sign-in page
 
 For HTTPS, the native room check uses its bundled root certificates. A private certificate trusted only by your phone’s operating system may work in the browser and still fail in the companion. Use a publicly trusted certificate on your private network or open the room in a browser that trusts your certificate.
 
-- Tap **Change room** during startup, on the sign-in screen or in **Settings** under **Shortcuts, Export & Session**. The sign-in and Settings buttons require an updated Hub as well as the updated companion.
+- Tap **Change Room** during startup, on the sign-in screen or in **Settings -> General** under **This browser**. The sign-in and Settings buttons require an updated Hub as well as the updated companion.
 - Tap **Clear default** to start at the picker and keep the list. Removing the default also leaves the choice to you. **Undo** restores the last removal or default change.
-- Removing a room only removes the saved address from this device. To end a signed-in session, use **Sign out** in that room first.
+- Removing a room only removes the saved address from this device. To end a signed-in session, use **Sign Out** in that room first.
 
 When building Android locally, run `node scripts/prepare-mobile.mjs --android` from the repository root after `tauri android init` and before `tauri android build`. It stages the artwork and copies the companion activity into the generated Android project so system bars and the keyboard leave the room controls visible.

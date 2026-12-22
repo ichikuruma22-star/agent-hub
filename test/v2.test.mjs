@@ -45,7 +45,7 @@ import { ACP_PRESETS, CLI_PRESETS, MODEL_PRESETS } from '../src/runners/presets.
 import { normalizeAgentConfig } from '../src/runners/schema.mjs';
 import { checkTerms } from '../src/runners/terms.mjs';
 import { renderSwarmGraph } from '../src/public/assets/graph.js';
-import { renderAttentionStrip, renderMcpInspector } from '../src/public/assets/inspector.js';
+import { renderMcpInspector } from '../src/public/assets/inspector.js';
 import { createKeyRegistry, formatKeyCombo, parseKeyCombo } from '../src/public/assets/keys.js';
 import { parseDiffLines } from '../src/public/assets/kitchen.js';
 import { isSoundEnabled, playCue, setSoundEnabled } from '../src/public/assets/sound.js';
@@ -1009,6 +1009,7 @@ test('Transcript exports honor limits above one read page across all formats', a
     seqs.push(db.postMessage({ channel: 'work', sender: 'author', body: `Update ${i}` }).seq);
     if (i % 10 === 0) db.postMessage({ channel: 'other', sender: 'author', body: 'Unrelated' });
   }
+  for (const id of ['author', 'bystander']) db.upsertAgent({ id });
   const get = (format, suffix = '&limit=250') =>
     fetch(`${ctx.url}/api/export?channel=work&format=${format}${suffix}`, { headers: ctx.owner });
   const expected = seqs.slice(-250);
@@ -1020,6 +1021,10 @@ test('Transcript exports honor limits above one read page across all formats', a
   const html = await (await get('replay')).text();
   const replay = JSON.parse(html.match(/<script id="replay-data" type="application\/json">([^<]+)<\/script>/)[1]);
   assert.deepEqual(replay.messages.map(m => m.seq), expected);
+  // People share this file: it names who took part and carries nothing it does not show
+  assert.deepEqual(replay.agents.map(a => a.id), ['author']);
+  assert.deepEqual(Object.keys(replay).sort(), ['agents', 'exported_at', 'hub_name', 'messages', 'scope']);
+  assert.match(html, />250 messages · exported <time/);
   const audit = await (await get('audit-jsonl')).text();
   assert.equal(verifyAuditChainJsonl(audit).ok, true);
   assert.deepEqual(audit.trim().split('\n').slice(0, -1).map(line => JSON.parse(line).seq), expected);
@@ -1713,16 +1718,15 @@ test('v2 Frontend modules: Swarm Radar, MCP Inspector, Attention Inbox, Scopes K
   assert.match(inspHtml, /trace-transport-stdio/);
   assert.match(inspHtml, /trace-transport-a2a/);
   assert.match(inspHtml, /&lt;boom&gt;/);
+  assert.match(inspHtml, /2 calls · 216 ms on average · <span class="is-error">1 error<\/span>/);
+  assert.match(inspHtml, />Clear List<\/button>/);
   assert.doesNotMatch(inspHtml, /\sstyle=/i);
-
-  const attHtml = renderAttentionStrip({
-    count: 2,
-    proposals: [{ seq: 9, channel: 'work', sender: 'claude', subject: 'Schema <plan>' }],
-    blocked_claims: [{ scope_key: 'ui:x', owner: 'codex', target: 'Fix CSS' }],
-  });
-  assert.match(attHtml, /attention-proposal/);
-  assert.match(attHtml, /Schema &lt;plan&gt;/);
-  assert.doesNotMatch(attHtml, /\sstyle=/i);
+  const filteredHtml = renderMcpInspector([{ agent: 'claude', tool: 'hub_post', latency_ms: 0.4, ok: true }], { query: 'post', agent: 'all' });
+  assert.match(filteredHtml, /1 call · &lt;1 ms on average · no errors/);
+  assert.match(filteredHtml, />Clear Filter<\/button>/);
+  const noCallsHtml = renderMcpInspector([]);
+  assert.match(noCallsHtml, /No calls yet\./);
+  assert.doesNotMatch(noCallsHtml, /data-trace-query|on average/);
 
   const kanbanHtml = renderScopesKanban(
     [

@@ -192,6 +192,28 @@ test('analyzeWorkflowHealth catches multi-writer collisions, unsafe blind writes
   assert.ok(badBlind.checks.some((c) => c.id === 'blind-council-writes' && c.fixId === 'make-council-readonly'));
 });
 
+test('analyzeWorkflowHealth flags two editors only when they work at the same time, and an agent nobody calls', () => {
+  const builder = { key: 'a', label: 'Builder', defaultHandle: 'builder', approvalMode: 'auto_safe', promptTemplate: 'Build the change, run the tests, then @mention {{b}} with a summary.' };
+  const tester = { key: 'b', label: 'Tester', defaultHandle: 'tester', approvalMode: 'auto-edits', promptTemplate: 'Add the missing tests, run all of them, then stop and report to the human.' };
+  const check = (spec) => analyzeWorkflowHealth({ roles: [builder, tester], ...spec }).checks;
+
+  assert.deepEqual(check({ pattern: 'sequential' }).map((c) => c.id), ['all-good'], 'agents that take turns share one folder');
+  const clash = check({ pattern: 'parallel-worktree' }).find((c) => c.id === 'multi-writer-collision');
+  assert.deepEqual(clash.roles, ['a', 'b'], 'the fix changes only the agents that share a folder');
+  assert.equal(check({ pattern: 'parallel-worktree', roles: [builder, tester].map((r) => ({ ...r, worktree: true })) }).some((c) => c.id === 'multi-writer-collision'), false);
+
+  const alone = check({ pattern: 'sequential', roles: [{ ...builder, promptTemplate: 'Build the change, run the tests, then stop and report to the human.' }, tester] });
+  assert.match(alone[0].title, /Nobody hands over to Tester/);
+  const { roles: canEdit } = check({ pattern: 'review-loop', roles: [builder, { ...tester, label: 'Reviewer', defaultHandle: 'reviewer' }] }).find((c) => c.id === 'reviewer-has-write');
+  assert.deepEqual(canEdit, ['b'], 'making reviewers read-only must not touch the builder');
+});
+
+test('The built-in workflows have nothing to fix', () => {
+  for (const tpl of WORKFLOW_TEMPLATES) {
+    assert.deepEqual(analyzeWorkflowHealth(tpl, fakeProviders(['claude', 'codex'])).checks.map((c) => c.title), ['Nothing to fix'], tpl.name);
+  }
+});
+
 async function withHub(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ahub-wf-'));
   const hub = createHubServer({
@@ -335,6 +357,16 @@ test('HTTP workflows API lists templates, launches teams atomically, dedupes def
     },
   });
   assert.equal(collide.status, 409);
+  assert.equal((await listAgents()).length, beforeCount);
+
+  // An archived room takes no messages, so the launch stops before any agent exists
+  hub.db.updateChannel('build-login', { archived: true });
+  const archived = await req('/api/runner/workflows/apply', {
+    method: 'POST',
+    body: { templateId: 'builder-reviewer', createChannel: true, channelName: 'build-login' },
+  });
+  assert.equal(archived.status, 409);
+  assert.match(archived.data.error, /#build-login is archived/);
   assert.equal((await listAgents()).length, beforeCount);
 
   // 6) Blind council with taskPrompt creates a real blind compare round (pause runners so tests never spawn live CLIs)
@@ -481,6 +513,12 @@ test('HTTP custom workflow CRUD persists in SQLite, analyzes health, launches cu
   });
   assert.equal(updated.status, 200, JSON.stringify(updated.data));
   assert.equal(updated.data.workflow.name, 'Release Checker v2');
+
+  // Choosing the tool's own default model is a choice too, so it must not come back as a suggested model
+  const roles = updated.data.workflow.roles.map((r) => ({ key: r.key, label: r.label, defaultHandle: r.defaultHandle, approvalMode: r.approvalMode, preferredProvider: 'claude', preferredModel: '', promptTemplate: r.promptTemplate }));
+  assert.equal((await req(`/api/runner/workflows/${customId}`, { method: 'PUT', body: { name: 'Release Checker v2', pattern: 'review-loop', roles } })).status, 200);
+  const kept = (await req('/api/runner/workflows')).data.templates.find((x) => x.id === customId);
+  assert.deepEqual(kept.roles.map((r) => [r.provider, r.model]), [['claude', ''], ['claude', '']]);
 
   // 6) Cannot overwrite or delete built-in template
   assert.equal((await req('/api/runner/workflows/builder-reviewer', { method: 'DELETE' })).status, 400);

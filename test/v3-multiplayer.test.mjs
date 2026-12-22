@@ -596,6 +596,29 @@ test('v3.5.0 teammate anti-spoofing, strict 403 on owner-only endpoints, and imm
 // 4. Teammate @mention Wakes Managed Runner (Relay Gate Bypass & Hop Reset)
 // ---------------------------------------------------------------------------
 
+test('Unread counts leave out your own messages, for the owner and for a teammate', async () => {
+  const ctx = await startTestHub({ seed: false });
+  try {
+    const { db } = ctx.hub;
+    const post = (sender, channel, body) => db.postMessage({ sender, channel, body }).seq;
+    for (const room of ['general', 'design', 'quiet']) db.ensureChannel(room);
+    const start = { general: post('claude', 'general', 'first'), design: post('claude', 'design', 'first'), quiet: post('claude', 'quiet', 'only') };
+    const { raw_token } = (await ctx.req('POST', '/api/invites', { handle: 'riley', display_name: 'Riley' })).json;
+    post('claude', 'general', 'news');
+    post('human', 'general', 'from the owner');
+    post('riley', 'general', 'from the teammate');
+    const gone = post('claude', 'design', 'taken back');
+    db.deleteMessage(gone, { sender: 'claude' });
+
+    const unread = async (options) => (await ctx.req('POST', '/api/channels/unread', { read: start }, options)).json.unread;
+    assert.deepEqual(await unread(), { general: 2 }, 'the owner has read their own message, and a deleted one is not news');
+    assert.deepEqual(await unread({ cookie: '', headers: { 'X-Invite-Token': raw_token } }), { general: 2 }, 'a teammate counts for their own name');
+    assert.deepEqual((await ctx.req('POST', '/api/channels/unread', { read: {} })).json.unread, {}, 'a room this browser never opened is not counted');
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 test('v3.5.0 teammate @mention bypasses review relay gate, resets hop count, and wakes managed runner cleanly', async () => {
   const receivedTurns = [];
   const ctx = await startTestHub({

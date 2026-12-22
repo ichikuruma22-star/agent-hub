@@ -750,7 +750,8 @@ test('v3.6.0 GET /api/remote-access & POST /api/remote-access/origins manage HTT
     assert.equal(ra0.json.ok, true);
     assert.equal(ra0.json.port, ctx.port);
     assert.equal(ra0.json.localUrl, `http://127.0.0.1:${ctx.port}`);
-    assert.deepEqual(ra0.json.lanUrls, [`http://192.168.1.42:${ctx.port}`]);
+    assert.deepEqual(ra0.json.lanUrls, [], 'a hub bound to 127.0.0.1 must not offer LAN addresses nobody can open');
+    assert.equal(ra0.json.lanAddress, '192.168.1.42');
     assert.deepEqual(ra0.json.tailscale, {
       installed: true,
       running: true,

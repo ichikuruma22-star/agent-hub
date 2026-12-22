@@ -212,7 +212,7 @@ export function planUserMcp(provider, { inherit = false, hubTools = true, env = 
       }
     }
     if (hubTools) plan.loads.unshift('agent-hub (this hub)');
-    plan.notes.push(inherit ? 'claude.ai connectors and plugin MCP servers also load, as in the CLI; the agent card lists what actually connected' : '--strict-mcp-config: only the servers Agent Hub passes');
+    plan.notes.push(inherit ? 'claude.ai connectors and plugin MCP servers also load, as in the CLI; the agent card lists what actually connected' : 'Loads only the servers that Agent Hub passes to it (--strict-mcp-config)');
   } else if (provider === 'codex') {
     const user = readCodexMcp(env, cwd, opts).filter((u) => u.enabled);
     const drop = inherit ? user.filter((u) => u.hub) : user;

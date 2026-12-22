@@ -41,6 +41,7 @@ import {
   mergeWorktree,
   pruneCleanWorktrees,
   removeWorktree,
+  worktreeEnv,
 } from '../src/worktrees.mjs';
 
 import { DEFAULT_ALIASES } from '../src/config.mjs';
@@ -389,6 +390,32 @@ test('git hidden-ref checkpoints: non-mutating snapshot, listing, diffing, workt
 // ============================================================================
 // 2. src/worktrees.mjs — Unified Discovery, Untracked Diff, Squash/Rebase, Prune
 // ============================================================================
+
+test('mergeWorktree does not report uncommitted work as merged', async (t) => {
+  const repoDir = await initTempRepo('ahub-v3-wt-uncommitted-');
+  t.after(() => rmTemp(repoDir));
+  const wt = (await createWorktree(repoDir, { agent: 'gemini', slug: 'docs' })).worktree;
+  await fs.writeFile(path.join(wt.path, 'guide.md'), 'draft\n', 'utf8');
+
+  for (const strategy of ['merge', 'ff-only', 'squash']) {
+    await assert.rejects(
+      () => mergeWorktree(repoDir, wt.id, { strategy }),
+      (err) => err?.status === 409 && /Nothing to merge.*1 uncommitted change/.test(err.message),
+      strategy,
+    );
+  }
+
+  // Finished commits still merge, also when the main checkout is on a detached HEAD. The result says what stayed behind.
+  await runGit(['add', '.'], wt.path);
+  await runGit(['commit', '-m', 'docs: guide'], wt.path);
+  await fs.writeFile(path.join(wt.path, 'faq.md'), 'draft\n', 'utf8');
+  await runGit(['checkout', '--detach'], repoDir);
+  const merged = await mergeWorktree(repoDir, wt.id);
+  assert.equal(merged.merged, true);
+  assert.equal(merged.uncommitted, 1);
+  assert.equal(await fs.readFile(path.join(repoDir, 'guide.md'), 'utf8'), 'draft\n');
+  await assert.rejects(() => fs.access(path.join(repoDir, 'faq.md')));
+});
 
 test('worktrees v3: unified hub+runner discovery/deletion, untracked diff, dirty main check, squash/rebase & pruneCleanWorktrees', async (t) => {
   const repoDir = await initTempRepo('ahub-v3-wt-');
@@ -1209,6 +1236,44 @@ test('worktrees v3.4: detectWorktreeKey pure string path classification (hub, ru
   assert.equal(detectWorktreeKey('/tmp/data/runners/codex/other'), 'main');
   assert.equal(detectWorktreeKey('/repo/.agent-hub-worktrees/..'), 'main');
   assert.equal(detectWorktreeKey('/repo/.agent-hub-worktrees/bad..id'), 'main');
+});
+
+test('agent worktrees get their own port and Compose project; other folders are left alone', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ahub-wt-env-'));
+  const repoDir = await initTempRepo('ahub-wt-env-repo-');
+  const mgr = createTerminalManager({});
+  t.after(async () => {
+    await mgr.shutdown();
+    await rmTemp(root);
+    await rmTemp(repoDir);
+  });
+  const runner = (id) => path.join(root, 'data', 'runners', id, 'worktree');
+  for (const id of ['codex', 'claude', 'v1.2']) await fs.mkdir(path.join(runner(id), 'src'), { recursive: true });
+
+  assert.deepEqual(worktreeEnv(root), {});
+  const codex = worktreeEnv(runner('codex'));
+  assert.match(codex.AGENT_HUB_WORKTREE_PORT, /^2[0-3]\d{3}$/);
+  assert.deepEqual(worktreeEnv(path.join(runner('codex'), 'src')), codex, 'a subfolder is still the same worktree');
+  assert.notEqual(worktreeEnv(runner('claude')).AGENT_HUB_WORKTREE_PORT, codex.AGENT_HUB_WORKTREE_PORT);
+
+  // Compose names a project after its folder, and every managed worktree folder is called "worktree".
+  assert.equal(codex.COMPOSE_PROJECT_NAME, 'agent-hub-codex');
+  assert.equal(worktreeEnv(runner('v1.2')).COMPOSE_PROJECT_NAME, 'agent-hub-v1-2', 'Compose rejects dots');
+  // A name chosen by the project or the owner wins.
+  assert.equal(worktreeEnv(runner('codex'), { COMPOSE_PROJECT_NAME: 'shop' }).COMPOSE_PROJECT_NAME, undefined);
+  await fs.writeFile(path.join(runner('codex'), '.env'), 'PORT=3000\r\nCOMPOSE_PROJECT_NAME=shop\r\n');
+  assert.equal(worktreeEnv(path.join(runner('codex'), 'src')).COMPOSE_PROJECT_NAME, undefined);
+  await fs.writeFile(path.join(runner('claude'), 'compose.yaml'), 'name: shop\nservices: {}\n');
+  assert.equal(worktreeEnv(runner('claude')).COMPOSE_PROJECT_NAME, undefined);
+
+  // Agents outside the hub read the port from the listing. It matches what a command run in that folder sees.
+  const made = (await createWorktree(repoDir, { agent: 'codex', slug: 'fix', bootstrap: false })).worktree;
+  assert.equal((await listWorktrees(repoDir)).worktrees.find((w) => w.is_main).port, null);
+  const seen = await mgr.run({
+    cwd: path.join(repoDir, '.agent-hub-worktrees', 'codex-fix'),
+    command: [process.execPath, '-p', 'process.env.AGENT_HUB_WORKTREE_PORT + "/" + process.env.COMPOSE_PROJECT_NAME'],
+  });
+  assert.equal((await mgr.wait(seen.id)).output.trim(), `${made.port}/undefined`);
 });
 
 test('worktrees v3.4: createWorktree auto-bootstrap copies untracked .env*, skips tracked/symlinks, links ignored deps', async (t) => {

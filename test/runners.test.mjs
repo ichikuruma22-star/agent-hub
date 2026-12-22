@@ -714,7 +714,7 @@ test('Identity: one handle namespace across external and managed agents, roles, 
     assert.ok(y.json.agent.config.yoloExpiresAt);
     hub.runtime.runner.listAgents().find((x) => x.config.id === 'yolo1').config.yoloExpiresAt = new Date(Date.now() - 1000).toISOString();
     await call('POST', '/api/messages', { channel: 'general', sender: 'human', body: '@yolo1 hello' });
-    await sse.waitFor((e) => e.event === 'message' && e.data.sender === 'system' && /Yolo mode for `yolo1` expired/.test(e.data.body), 15000, 'yolo expiry notice');
+    await sse.waitFor((e) => e.event === 'message' && e.data.sender === 'system' && /Timed full auto for `yolo1` ended/.test(e.data.body), 15000, 'yolo expiry notice');
     await sse.waitFor((e) => e.event === 'run_finished' && e.data.agent === 'yolo1', 15000, 'yolo1 run');
     assert.equal((await call('GET', '/api/runner/agents/yolo1')).json.agent.config.approvalMode, 'ask');
     const spawned = fs.readFileSync(argsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l).argv);

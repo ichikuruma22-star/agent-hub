@@ -16,10 +16,8 @@ import {
   normalizeChannelRoster,
 } from './ux.js';
 
-const QUICK_REACTIONS = ['ack', 'approved', 'done', 'blocked', 'eyes'];
-
 // Shared local micro-helpers (strict CSP: zero inline styles or event handlers).
-const plural = (n, s, p = `${s}s`) => `${n} ${n === 1 ? s : p}`;
+export const plural = (n, s, p = `${s}s`) => `${n} ${n === 1 ? s : p}`;
 const toSet = (v) => (v instanceof Set ? v : new Set(Array.isArray(v) ? v : []));
 const firstArray = (...vals) => vals.find(Array.isArray) || [];
 const cleanHandle = (raw, fallback = 'claude') =>
@@ -27,6 +25,8 @@ const cleanHandle = (raw, fallback = 'claude') =>
 const pill = (text, cls = '', attrs = '') =>
   `<span class="tag-pill${cls ? ` ${cls}` : ''}"${attrs}>${escHtml(text)}</span>`;
 const btn = (cls, attrs, html) => `<button type="button" class="${cls}"${attrs ? ` ${attrs}` : ''}>${html}</button>`;
+const menuItem = (show, attrs, label, cls = '') => (show ? `<button type="button" role="menuitem"${cls ? ` class="${cls}"` : ''} ${attrs}>${label}</button>` : '');
+const MENU_SEP = '<div class="channel-menu-sep" role="separator"></div>';
 const emptyBox = (title, body, { cls = '', action = '', icon = '' } = {}) =>
   `<div class="empty-state${cls ? ` ${cls}` : ''}">${icon}<h3>${title}</h3><p>${body}</p>${action ? `<div class="empty-state-actions">${action}</div>` : ''}</div>`;
 const entryRow = ({ cls = '', attrs = '', headLeft, headRight = '', body = '', footLeft = '', footRight = '' }) =>
@@ -37,7 +37,12 @@ const entryRow = ({ cls = '', attrs = '', headLeft, headRight = '', body = '', f
   </article>`;
 const pathsRow = (paths) =>
   paths.length ? `<div class="scope-paths-row">${paths.map((p) => `<code class="scope-path-chip">${escHtml(p)}</code>`).join('')}</div>` : '';
-const formatDur = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
+export function formatDur(ms) {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const sec = Math.round(ms / 1000), min = Math.floor(sec / 60);
+  return min < 60 ? `${min}m ${sec % 60}s` : `${Math.floor(min / 60)}h ${min % 60}m`;
+}
 const hasRunMetaData = (meta) =>
   Boolean(meta && ((meta.managed && meta.run_id) || (Array.isArray(meta.timeline) && meta.timeline.length > 0) || meta.thinking || meta.thinking_summary));
 const reachMapOf = (reachability) =>
@@ -52,6 +57,15 @@ export function agentHueClass(agentId) {
   return `hue-${Math.abs(h) % 8}`;
 }
 
+/** When an unanswered request gets turned down, with the weekday if that is not today. */
+export function approvalDeadline(expiresAt, nowMs = Date.now()) {
+  const at = new Date(expiresAt || NaN);
+  if (Number.isNaN(at.getTime())) return '';
+  const day = at.toDateString() === new Date(nowMs).toDateString() ? {} : { weekday: 'short' };
+  const time = at.toLocaleTimeString([], { ...day, hour: '2-digit', minute: '2-digit', hour12: false });
+  return `<span class="mono-meta approval-deadline" title="Denied automatically if nobody answers by then">Expires ${escHtml(time)}</span>`;
+}
+
 export function formatTime(iso) {
   if (!iso) return '';
   const d = new Date(iso);
@@ -60,10 +74,10 @@ export function formatTime(iso) {
 
 export function formatRelativeTime(iso) {
   if (!iso) return 'never';
-  const ms = Date.parse(iso);
+  const ms = new Date(iso).getTime();
   if (Number.isNaN(ms)) return iso;
   const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (s < 45) return 'just now';
+  if (s < 60) return 'just now';
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
@@ -158,14 +172,10 @@ export function renderChannelList(state) {
     0,
   );
   const allActive = state.view === 'chat' && state.channel === 'all';
-  const hasMultiWs = Array.isArray(state.workspaces) && state.workspaces.length > 1;
-  const totalCount = wsId === 'default' && !hasMultiWs && state.totalMessages != null
-    ? state.totalMessages
-    : wsChannels.reduce((sum, c) => sum + (c.message_count || 0), 0);
 
   const allRow = `<button type="button" class="channel-btn ${allActive ? 'active' : ''}" data-ch="all">
-    <span class="channel-name-wrap"><span class="channel-prefix">*</span><span class="channel-label">all channels</span></span>
-    <span class="channel-meta">${totalUnreadAll > 0 && !allActive ? `<span class="channel-unread">${totalUnreadAll}</span>` : ''}<span class="channel-count">${totalCount}</span></span>
+    <span class="channel-name-wrap"><span class="channel-prefix">*</span><span class="channel-label">All rooms</span></span>
+    <span class="channel-meta">${totalUnreadAll > 0 && !allActive ? `<span class="channel-unread">${totalUnreadAll}</span>` : ''}</span>
   </button>`;
 
   const attnMap = state.channelAttention || {};
@@ -187,19 +197,19 @@ export function renderChannelList(state) {
       ? `<span class="channel-merged-tag" title="Pulled back into #${escHtml(c.merged_into)}">merged</span>`
       : '';
     return `<div class="channel-row${c.archived ? ' archived' : ''}${isMuted ? ' is-muted' : ''}${isPinned ? ' is-pinned' : ''}${isTemp ? ' is-temp' : ''}${isSubthread ? ' is-subthread' : ''}${attn ? ` has-attn-${escHtml(attn)}` : ''}">
-      <button type="button" class="channel-btn ${isActive ? 'active' : ''}" data-ch="${escHtml(c.name)}" title="${escHtml(c.topic || label)}${isTemp ? ' (temp sub-thread)' : ''}${isMuted ? ' (muted)' : ''}">
+      <button type="button" class="channel-btn ${isActive ? 'active' : ''}" data-ch="${escHtml(c.name)}" title="${escHtml(c.topic || label)}${isTemp ? ' (sub-thread)' : ''}${isMuted ? ' (muted)' : ''}">
         <span class="channel-name-wrap">
           ${attn && ATTN_TITLES[attn] ? `<span class="attn-ring attn-${escHtml(attn)}" title="${escHtml(ATTN_TITLES[attn])}" aria-label="${escHtml(ATTN_TITLES[attn])}"></span>` : ''}
           ${prefix}<span class="channel-label">${escHtml(label)}</span>
           ${isPinned && !isGeneralChannel(c) ? `<span class="channel-pin-mark" title="Pinned room" aria-label="Pinned">${iconSvg('pin')}</span>` : ''}
           ${mergedTag}
-          ${chWt?.branch ? `<span class="channel-wt-tag mono-meta" data-dev-only="1" title="Bound worktree: ${escHtml(chWt.branch)}">${iconSvg('gitBranch')}<span>${escHtml(chWt.branch)}</span></span>` : ''}
+          ${chWt?.branch ? `<span class="channel-wt-tag mono-meta" data-dev-only="1" title="Works in worktree ${escHtml(chWt.branch)}">${iconSvg('gitBranch')}<span>${escHtml(chWt.branch)}</span></span>` : ''}
           ${hasDraft ? '<span class="channel-draft-dot" title="Unsent draft" aria-label="Unsent draft"></span>' : ''}
-          ${isMuted ? '<span class="channel-muted-tag" title="Channel muted (direct @mentions still notify)" aria-label="Muted">muted</span>' : ''}
+          ${isMuted ? '<span class="channel-muted-tag" title="Muted. Direct @mentions still notify you." aria-label="Muted">muted</span>' : ''}
         </span>
-        <span class="channel-meta">${unread > 0 && !isActive ? `<span class="channel-unread">${unread}</span>` : ''}<span class="channel-count">${c.message_count || 0}</span></span>
+        <span class="channel-meta">${unread > 0 && !isActive ? `<span class="channel-unread">${unread}</span>` : ''}</span>
       </button>
-      <button type="button" class="channel-more" data-ch-menu="${escHtml(c.name)}" aria-label="Channel settings for #${escHtml(label)}" title="Sub-thread, pull back, pin, mute, rename or archive">⋯</button>
+      <button type="button" class="channel-more" data-ch-menu="${escHtml(c.name)}" aria-label="Actions for #${escHtml(label)}" title="More actions">⋯</button>
     </div>`;
   };
 
@@ -228,7 +238,7 @@ export function renderChannelList(state) {
     ? `<details class="channel-group channel-pinned-group" id="pinnedChannels"${state.pinnedGroupOpen !== false ? ' open' : ''}>
         <summary class="channel-group-summary"><span class="channel-group-title">${iconSvg('pin')}<span>Pinned</span></span><span class="channel-group-count mono-meta">${customPinned.length}</span></summary>
         <div class="channel-group-list">${customPinned.map((c) => renderWithChildren(c, { isPinned: true })).join('')}</div>
-      </details>${hasLowerChannels ? '<div class="channel-group-divider" aria-hidden="true"><span>Channels</span></div>' : ''}`
+      </details>${hasLowerChannels ? '<div class="channel-group-divider" aria-hidden="true"><span>Rooms</span></div>' : ''}`
     : '';
 
   const tempHasActive = state.view === 'chat' && standaloneTemp.some((c) => c.name === state.channel);
@@ -236,14 +246,14 @@ export function renderChannelList(state) {
   const tempUnread = standaloneTemp.reduce((s, c) => s + (isChannelMuted(mutedSet, c.name, wsId) ? 0 : (state.unreadByChannel?.[c.name] || 0)), 0);
   const tempBlock = standaloneTemp.length
     ? `<details class="channel-group channel-temp-group" id="tempChannels"${tempOpen ? ' open' : ''}>
-        <summary class="channel-group-summary"><span class="channel-group-title">${iconSvg('gitBranch')}<span>Temp</span></span><span class="channel-group-meta">${tempUnread > 0 ? `<span class="channel-unread">${tempUnread}</span>` : ''}<span class="channel-group-count mono-meta">${standaloneTemp.length}</span></span></summary>
+        <summary class="channel-group-summary"><span class="channel-group-title">${iconSvg('gitBranch')}<span>Sub-threads</span></span><span class="channel-group-meta">${tempUnread > 0 ? `<span class="channel-unread">${tempUnread}</span>` : ''}<span class="channel-group-count mono-meta">${standaloneTemp.length}</span></span></summary>
         <div class="channel-group-list">${standaloneTemp.map((c) => renderWithChildren(c)).join('')}</div>
       </details>`
     : '';
 
   const quietBlock = quietEmpty.length
     ? `<details class="channel-group channel-quiet-group" id="quietChannels"${state.quietGroupOpen ? ' open' : ''}>
-        <summary class="channel-group-summary"><span class="channel-group-title"><span>Quiet</span></span><span class="channel-group-count mono-meta">${quietEmpty.length}</span></summary>
+        <summary class="channel-group-summary"><span class="channel-group-title"><span>Empty rooms</span></span><span class="channel-group-count mono-meta">${quietEmpty.length}</span></summary>
         <div class="channel-group-list">${quietEmpty.map((c) => row(c)).join('')}</div>
       </details>`
     : '';
@@ -269,12 +279,12 @@ export function renderSubthreadBanner(channel, allChannels = []) {
   if (channel.archived && channel.merged_into) {
     const targetLabel = labelOf(channel.merged_into);
     const jumpSeqBtn = channel.merged_seq
-      ? `<button type="button" class="btn-secondary btn-xs" data-subthread-jump-ch="${escHtml(channel.merged_into)}" data-subthread-jump-seq="${Number(channel.merged_seq)}">Jump to summary #${Number(channel.merged_seq)}</button>`
+      ? `<button type="button" class="btn-secondary btn-xs" data-subthread-jump-ch="${escHtml(channel.merged_into)}" data-subthread-jump-seq="${Number(channel.merged_seq)}">Go to the summary</button>`
       : `<button type="button" class="btn-secondary btn-xs" data-subthread-jump-ch="${escHtml(channel.merged_into)}">Go to #${escHtml(targetLabel)}</button>`;
     return `<div class="subthread-bar-inner is-merged">
       <div class="subthread-bar-copy">
         <span class="subthread-bar-icon">${iconSvg('gitMerge')}</span>
-        <span>Pulled back into <strong>#${escHtml(targetLabel)}</strong> · read-only history</span>
+        <span>Pulled back into <strong>#${escHtml(targetLabel)}</strong> · read-only</span>
       </div>
       <div class="subthread-bar-actions">${jumpSeqBtn}</div>
     </div>`;
@@ -288,16 +298,16 @@ export function renderSubthreadBanner(channel, allChannels = []) {
   const targetName = parentName && chByName.get(parentName) && !chByName.get(parentName).archived ? parentName : defGen;
   const targetLabel = labelOf(targetName);
   const parentLink = parentName
-    ? ` under <button type="button" class="subthread-parent-link" data-subthread-jump-ch="${escHtml(parentName)}">#${escHtml(labelOf(parentName))}</button>`
+    ? ` of <button type="button" class="subthread-parent-link" data-subthread-jump-ch="${escHtml(parentName)}">#${escHtml(labelOf(parentName))}</button>`
     : '';
   return `<div class="subthread-bar-inner is-temp">
     <div class="subthread-bar-copy">
       <span class="subthread-bar-icon">${iconSvg('gitBranch')}</span>
-      <span>Temp sub-thread${parentLink}</span>
+      <span>Sub-thread${parentLink}</span>
     </div>
     <div class="subthread-bar-actions">
       <button type="button" class="btn-primary btn-xs subthread-pull-btn" data-open-merge-back="${escHtml(channel.name)}">${iconSvg('gitMerge')}<span>Pull back to #${escHtml(targetLabel)}</span></button>
-      <button type="button" class="btn-secondary btn-xs" data-promote-channel="${escHtml(channel.name)}">Promote to main</button>
+      <button type="button" class="btn-secondary btn-xs" data-promote-channel="${escHtml(channel.name)}" data-owner-only="1">Make it a main room</button>
     </div>
   </div>`;
 }
@@ -316,10 +326,10 @@ export function renderTidyChannelsBody(channels = [], workspaceId = 'default') {
   const emptySection = emptyRooms.length
     ? `<div class="tidy-empty-card">
         <div class="tidy-empty-copy">
-          <strong>${emptyRooms.length} empty ${emptyRooms.length === 1 ? 'channel' : 'channels'}</strong>
+          <strong>${plural(emptyRooms.length, 'empty room')}</strong>
           <span class="mono-meta">${emptyRooms.map((c) => `#${escHtml(c.display_name || c.name)}`).join(', ')}</span>
         </div>
-        <button type="button" class="btn-secondary btn-xs" id="tidyArchiveEmptyBtn">Archive empty (${emptyRooms.length})</button>
+        <button type="button" class="btn-secondary btn-xs" id="tidyArchiveEmptyBtn">Archive ${emptyRooms.length === 1 ? 'it' : `all ${emptyRooms.length}`}</button>
       </div>`
     : '';
 
@@ -336,33 +346,33 @@ export function renderTidyChannelsBody(channels = [], workspaceId = 'default') {
         return `<label class="tidy-channel-item">
           <input type="checkbox" class="tidy-ch-check" value="${escHtml(c.name)}"${preChecked ? ' checked' : ''} />
           <span class="tidy-ch-name">#${escHtml(lbl)}</span>
-          <span class="tidy-ch-kind${isTemp ? ' is-temp' : ''}">${isTemp ? 'Temp' : 'Main'}</span>
-          <span class="tidy-ch-count mono-meta">${n} ${n === 1 ? 'msg' : 'msgs'}</span>
+          <span class="tidy-ch-kind${isTemp ? ' is-temp' : ''}">${isTemp ? 'Sub-thread' : 'Main room'}</span>
+          <span class="tidy-ch-count mono-meta">${plural(n, 'message')}</span>
         </label>`;
       }).join('')
-    : '<p class="modal-desc">Your sidebar is already clean — only #general is active.</p>';
+    : '<p class="modal-desc">Nothing to tidy: #general is the only room.</p>';
 
-  return `<div class="tidy-summary-bar mono-meta">${mainCount} main · ${tempCount} temp · ${emptyRooms.length} empty</div>
+  return `<div class="tidy-summary-bar mono-meta">${[plural(mainCount, 'room'), plural(tempCount, 'sub-thread'), `${emptyRooms.length} empty`].join(' · ')}</div>
     ${emptySection}
     ${sorted.length ? `<div class="tidy-section-head">
-      <span class="tidy-section-title">Select channels to organize</span>
+      <span class="tidy-section-title">Choose rooms</span>
       <div class="tidy-select-links">
-        <button type="button" class="btn-ghost-xs" data-tidy-select="small">Low activity</button>
+        <button type="button" class="btn-ghost-xs" data-tidy-select="small">20 messages or fewer</button>
         <button type="button" class="btn-ghost-xs" data-tidy-select="all">All</button>
         <button type="button" class="btn-ghost-xs" data-tidy-select="none">None</button>
       </div>
     </div>
     <div class="tidy-channel-list">${listRows}</div>
     <div class="tidy-target-row">
-      <label class="tidy-target-label" for="tidyTargetParent">Parent / pull-back target</label>
+      <label class="tidy-target-label" for="tidyTargetParent">Main room</label>
       <select id="tidyTargetParent" class="field-select compact">${targetOpts}</select>
     </div>
     <div class="tidy-actions">
-      <button type="button" class="btn-secondary btn-xs" id="tidyMoveTempBtn">${iconSvg('gitBranch')}<span>Move to Temp</span></button>
+      <button type="button" class="btn-secondary btn-xs" id="tidyMoveTempBtn">${iconSvg('gitBranch')}<span>Make sub-threads</span></button>
       <button type="button" class="btn-primary btn-xs" id="tidyPullBackBtn">${iconSvg('gitMerge')}<span>Pull back &amp; archive</span></button>
       <button type="button" class="btn-secondary btn-xs" id="tidyArchiveSelBtn">${iconSvg('archive')}<span>Archive</span></button>
     </div>` : listRows}
-    <p class="modal-desc tight tidy-footnote">Nothing is deleted — archived and pulled-back channels stay searchable under Archived.</p>`;
+    <p class="modal-desc tight tidy-footnote">Nothing is deleted. Archived rooms stay searchable.</p>`;
 }
 
 const EMBLEMS = new Map(Object.entries({
@@ -377,15 +387,15 @@ const EMBLEMS = new Map(Object.entries({
 
 export function avatar(agent, config, status, human) {
   const provider = config?.provider || agent.metadata?.provider;
-  const emblem = agent.id === human ? 'person'
+  const emblem = agent.id === human || agent.metadata?.teammate ? 'person'
     : EMBLEMS.get(provider === 'openai-compat' ? config?.preset : provider) ||
       EMBLEMS.get(String(agent.client || '').toLowerCase().split(/[- ]/)[0]) ||
       (agent.client ? 'plug' : '');
   return `<span class="agent-badge avatar-ring state-${escHtml(status)}" aria-hidden="true">${emblem ? iconSvg(emblem) : escHtml(agent.id.slice(0, 2))}</span>`;
 }
 
-const AUTH_PAUSED_LABEL = 'Auth paused · /login';
-const AUTH_PAUSED_TIP = 'Paused after login/auth error — run /login, then click Wake';
+const AUTH_PAUSED_LABEL = 'Needs sign-in';
+const AUTH_PAUSED_TIP = 'Its CLI could not sign in. Run /login there, then click Wake.';
 
 const isAgentAuthPaused = (agent, managedEntry, reach, avail) =>
   Boolean(managedEntry?.state?.auth_paused || agent?.metadata?.auth_paused || reach?.auth_paused || avail?.auth_paused);
@@ -398,11 +408,6 @@ function isAgentExternalApp(agent, managedEntry, reach, avail, defaultHuman = 'h
   if (reach && !agent && (reach.cli_id || reach.managed_id)) return false;
   return Boolean(agent);
 }
-
-const originMicroTagHtml = (isExternal) =>
-  isExternal
-    ? '<span class="roster-origin-tag is-external" title="External app — connected over MCP from its own native window">External app</span>'
-    : '<span class="roster-origin-tag is-managed" title="Managed CLI — local runner managed by Agent Hub">Managed CLI</span>';
 
 export function presence(agent, managed, reach = null, avail = null) {
   if (isAgentAuthPaused(agent, managed, reach, avail)) return 'auth_paused';
@@ -420,14 +425,14 @@ const STATUS_LABELS = {
   auth_paused: AUTH_PAUSED_LABEL,
   model_unavailable: 'Model unavailable',
   disabled: 'Disabled',
+  queued: 'Queued',
 };
 
 export const statusText = (status) => STATUS_LABELS[status] || status;
 
-function rosterStatusLabel(status, uiMode = 'full') {
-  if (['auth_paused', 'model_unavailable', 'disabled'].includes(status)) return statusText(status);
-  if (status === 'awaiting_approval') return uiMode === 'simple' ? 'Needs OK' : 'Needs approval';
-  if (status === 'budget_paused') return uiMode === 'simple' ? 'Paused' : 'Budget paused';
+export function rosterStatusLabel(status, uiMode = 'full') {
+  if (['auth_paused', 'budget_paused', 'model_unavailable', 'disabled', 'queued'].includes(status)) return statusText(status);
+  if (status === 'awaiting_approval') return 'Needs approval';
   if (status === 'working' || status === 'running') return 'Working';
   if (status === 'offline') return 'Offline';
   if (uiMode === 'simple' || status === 'online') return 'Ready';
@@ -435,12 +440,25 @@ function rosterStatusLabel(status, uiMode = 'full') {
   return status === 'idle' ? 'Idle' : statusText(status);
 }
 
+/** One name per tool, wherever it is shown. */
+export const PROVIDER_NAMES = {
+  claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', omp: 'Oh My Pi', acp: 'ACP Agent',
+  'openai-compat': 'API model', qwen: 'Qwen Code', kimi: 'Kimi Code', codebuddy: 'CodeBuddy', qoder: 'Qoder CLI',
+  iflow: 'iFlow CLI', grok: 'Grok CLI', opencode: 'OpenCode', 'gemini-cli': 'Gemini CLI',
+};
+/** One name per approval mode, wherever it is shown. */
+export const APPROVAL_LABELS = {
+  ask: 'Ask first', auto_safe: 'Auto-Safe', 'auto-edits': 'Auto-edit files', auto: 'Provider decides',
+  plan: 'Plan first', 'read-only': 'Read-only', yolo: 'Timed full auto',
+};
+export const HUB_TOOLS_TIP = 'Can read and post in rooms and use scopes, the ledger and memory.';
+export const CHAT_ONLY_TIP = 'Can only answer in chat. It cannot use scopes, the ledger or memory.';
 const BADGE_TIPS = {
-  Managed: 'Built-in — runs inside Agent Hub with no separate app window needed',
-  External: 'External app — connected over MCP from its own native window',
-  'Hub tools': 'Autonomous in-process Agent Hub MCP tools enabled (room read/post, scopes, ledger, memory)',
-  'Chat only': 'Chat-only mode (Hub MCP tools disabled)',
-  Tools: 'Native CLI / ACP tool runtime with Hub MCP access',
+  Managed: 'Runs inside Agent Hub',
+  External: 'Runs in its own app and connects over MCP',
+  'Hub tools': HUB_TOOLS_TIP,
+  'Chat only': CHAT_ONLY_TIP,
+  Tools: 'Has its own tools and can use Agent Hub',
 };
 
 export function agentBadges(agent, config, human) {
@@ -518,7 +536,7 @@ export function renderRoomStage(state, managed, runs) {
   const rank = (s) => (s === 'awaiting_approval' ? 0 : s === 'working' ? 1 : 2);
   members.sort((a, b) => rank(a.status) - rank(b.status) || a.a.id.localeCompare(b.a.id));
   const chips = members.map(({ a, c, status }) => {
-    const label = !c && a.id !== human ? `${statusText(status)} (Hub presence)` : statusText(status);
+    const label = isTeammateAgent(a) || a.id === human ? '' : rosterStatusLabel(status);
     const title = [a.display_name, `@${a.id}`, agentContext(a), label].filter(Boolean).join(' · ');
     return btn(
       `participant-chip ${agentHueClass(a.id)}`,
@@ -527,7 +545,7 @@ export function renderRoomStage(state, managed, runs) {
     );
   }).join('');
   const offlinePill = offlineCount > 0
-    ? `<button type="button" class="participant-offline-badge" data-open-room-roster="offline" title="Show ${plural(offlineCount, 'offline agent')} in room roster">+${offlineCount} offline</button>`
+    ? `<button type="button" class="participant-offline-badge" data-open-room-roster="offline" title="Show ${plural(offlineCount, 'offline agent')}">+${offlineCount} offline</button>`
     : '';
   const counts = ['awaiting_approval', 'working', 'listening']
     .map((s) => { const n = members.filter((p) => p.status === s).length; return n ? `${n} ${s === 'awaiting_approval' ? 'awaiting approval' : s}` : ''; })
@@ -536,9 +554,9 @@ export function renderRoomStage(state, managed, runs) {
 }
 
 const REACH_BADGES = {
-  listening: ['listening', 'Listening', 'Listening now — receives @mentions immediately'],
-  push: ['push', 'Live Push', 'Live push active in open window'],
-  auto_wake: ['auto_wake', 'Auto-Wake', 'Idle right now — wakes automatically on @mention'],
+  listening: ['listening', 'Listening', 'Gets @mentions right away.'],
+  push: ['push', 'Listening', 'Gets @mentions right away, in its open window.'],
+  auto_wake: ['auto_wake', 'Auto-Wake', 'Idle. An @mention starts it.'],
 };
 
 export function reachBadgeInfo(reach, { authPaused = false } = {}) {
@@ -550,8 +568,8 @@ export function reachBadgeInfo(reach, { authPaused = false } = {}) {
   if (reach.state === 'manual') {
     return {
       cls: 'manual',
-      label: reach.circuit_open ? 'Wake paused' : 'Manual',
-      tip: reach.detail || (reach.circuit_open ? 'Auto-Wake paused after repeated errors — click Wake to retry' : 'Manual IDE — check Agent Hub in its app window'),
+      label: reach.budget_paused ? 'Budget paused' : reach.agents_paused ? 'Paused' : reach.circuit_open ? 'Wake paused' : 'Manual',
+      tip: reach.detail || (reach.circuit_open ? 'Its last wakes failed, so Auto-Wake stopped trying. Click Wake to retry.' : 'Its app is not connected. It sees messages when it next checks Agent Hub.'),
     };
   }
   return null;
@@ -714,6 +732,59 @@ export function computeRoomRosterBuckets(
   };
 }
 
+const isRemovedAgent = (a) => Boolean(a?.metadata?.removed_at);
+const isRetiredAgent = (a) => Boolean(a?.metadata?.retired_at);
+const isTeammateAgent = (a) => a?.metadata?.teammate === true;
+const PERSON_STATUS = { online: ['online', 'Online'], working: ['online', 'Online'], idle: ['offline', 'Away'], offline: ['offline', 'Offline'] };
+/** A person's dot and label: nothing can wake them, so "Inbox" or "Manual" would only confuse. */
+const personStatus = (a) => PERSON_STATUS[a.status] || PERSON_STATUS.offline;
+/** The status an agent or a person shows on Board, on Radar and in its details, so the three never disagree. */
+export function statusBadge(agent, status, { reach = null, viewer = '', owner = '' } = {}) {
+  const is = (id) => String(agent.id).toLowerCase() === String(id).toLowerCase();
+  if (is(viewer)) return { cls: 'online', label: 'You', tip: 'You' };
+  if (is(owner) || isTeammateAgent(agent)) { const [cls, label] = personStatus(agent); return { cls, label: is(owner) ? 'Owner' : label, tip: label }; }
+  const label = rosterStatusLabel(status);
+  return (['idle', 'online', 'listening'].includes(status) && reachBadgeInfo(reach)) || { cls: status, label, tip: label };
+}
+const BUSY_STATUSES = new Set(['working', 'running', 'awaiting_approval', 'budget_paused', 'model_unavailable', 'disabled']);
+
+/** How the owner can start an agent that is not listening: '' (no way), 'wake' (its row says so), 'mention' (an @mention does it too) or 'cli' (its own app is open). */
+function rosterWake({ agent = null, managed = null, reach = null, avail = null, managedAgent = false }, status = '') {
+  if (BUSY_STATUSES.has(status) || isRemovedAgent(agent) || isRetiredAgent(agent) || isTeammateAgent(agent)) return '';
+  const authPaused = isAgentAuthPaused(agent, managed, reach, avail);
+  if (!reach?.cli_id && !reach?.managed_id && !(authPaused && managedAgent)) return '';
+  if (authPaused) return 'wake';
+  if (reach.named_external && !reach.auto_wake) return '';
+  if (reach.external_app) return 'cli';
+  if (reach.agents_paused) return '';
+  return reach.state === 'manual' ? 'wake' : reach.state === 'auto_wake' ? 'mention' : '';
+}
+
+/** Everything the owner can do with one participant. Most of it is rare, so a menu holds it instead of every row. */
+export function renderRosterMenu(entry, { roomLabel = '', autoWakeOff = false } = {}) {
+  const { agent = null, managed = null, reach = null, managedAgent = false, reason = '' } = entry;
+  const id = agent?.id || reach?.id || '';
+  const eid = escHtml(id);
+  if (isTeammateAgent(agent)) return menuItem(true, 'data-manage-invites="1"', 'Manage teammate invites…');
+  const gone = isRemovedAgent(agent) || isRetiredAgent(agent);
+  const wake = rosterWake(entry, agent ? presence(agent, managed, reach, entry.avail) : '');
+  const wakesOnMention = reach?.auto_wake !== false;
+  const use = [
+    menuItem(wake === 'mention' || wake === 'cli', `data-wake-agent="${eid}"`, wake === 'cli' ? 'Run its CLI once' : 'Wake now'),
+    menuItem(managed, `data-config-agent="${eid}"`, 'Settings…'),
+    menuItem(agent && !gone, `data-inspect-agent="${eid}" data-dev-only="1"`, 'Inspect session…'),
+    menuItem(!gone && !managedAgent && !autoWakeOff && reach?.cli_id && !reach.managed_id, `data-set-autowake="${eid}" data-on="${wakesOnMention ? '0' : '1'}"`,
+      wakesOnMention ? 'Stop waking it on @mention' : 'Wake it on @mention'),
+  ].join('');
+  const remove = [
+    menuItem(roomLabel && !reason && !gone, `data-kick-agent="${eid}"`, `Remove from #${escHtml(roomLabel)}`),
+    menuItem(agent && !managedAgent && !gone, `data-remove-agent="${eid}"`, 'Remove from Agent Hub', 'danger'),
+    menuItem(agent && managedAgent && !gone, `data-delete-runner="${eid}"`, `Delete @${eid}`, 'danger'),
+  ].join('');
+  return [use, remove].filter(Boolean).join(MENU_SEP);
+}
+
+/** Everyone in the room. `owner` is false for a teammate, who can read the list and mention people but not manage it. */
 export function renderRosterList(
   agents,
   managed = {},
@@ -728,184 +799,131 @@ export function renderRosterList(
     offlineSectionOpen = false,
     query = '',
     buckets: precomputedBuckets = null,
+    owner = true,
+    viewer = defaultHuman,
   } = {},
 ) {
   const ctaBtns = (primaryConnect) =>
-    btn(`${primaryConnect ? 'btn-primary' : 'btn-secondary'} btn-xs`, 'data-roster-action="connect"', `${iconSvg('plug')}<span>Connect an App</span>`) +
+    btn(`${primaryConnect ? 'btn-primary' : 'btn-secondary'} btn-xs`, 'data-roster-action="connect"', `${iconSvg('plug')}<span>Connect Apps</span>`) +
     btn('btn-secondary btn-xs', 'data-roster-action="agents"', `${iconSvg('plus')}<span>Add Built-in AI</span>`);
-  const emptyCtaHtml = `<div class="roster-empty-cta"><p class="roster-empty-copy">No AIs connected yet.</p><div class="roster-empty-actions">${ctaBtns(true)}</div></div>`;
-  const secondaryCtaHtml = `<div class="roster-empty-actions roster-ready-cta">${ctaBtns(false)}</div>`;
+  const emptyCtaHtml = `<div class="roster-empty-cta"><p class="roster-empty-copy">No AIs connected yet.</p>${owner ? `<div class="roster-empty-actions">${ctaBtns(true)}</div>` : ''}</div>`;
+  const secondaryCtaHtml = owner ? `<div class="roster-empty-actions roster-ready-cta">${ctaBtns(false)}</div>` : '';
 
   const reachAgents = Array.isArray(reachability?.agents) ? reachability.agents : [];
   const reachById = reachMapOf(reachability);
-  const masterAutoWakeOff = reachability != null && reachability.auto_wake_enabled === false;
   const buckets = precomputedBuckets || computeRoomRosterBuckets(agents, managed, defaultHuman, { reachability, channel, channelRoster });
   const availDetails = buckets.roster?.available_details || null;
   const chDisplay = channelLabel || channel || 'general';
-  const kickLabel = uiMode === 'simple' ? 'Remove' : 'Kick';
 
   if (!agents.length && !buckets.inRoomClis.length && !buckets.notInRoomClis.length && buckets.offlineCount === 0 && !reachAgents.some((r) => r && (r.state === 'auto_wake' || r.cli_id))) {
     return emptyCtaHtml;
   }
 
   const isManaged = (a) => Boolean(managed[a.id]) || a.metadata?.managed === true;
-  const isRemoved = (a) => Boolean(a.metadata?.removed_at);
-  const isRetired = (a) => Boolean(a.metadata?.retired_at);
-  const autoWakeCheck = (id, checked, tip) =>
-    `<label class="cli-autowake-check" title="${escHtml(tip)}"><input type="checkbox" data-toggle-agent-autowake="${escHtml(id)}"${checked ? ' checked' : ''}${masterAutoWakeOff ? ' disabled' : ''} /><span>Auto-Wake</span></label>`;
-  const cleanupGhostsBtn = (n) =>
-    btn('btn-secondary btn-xs roster-cleanup-ghosts-btn', `data-cleanup-ghosts="1" title="Remove ${plural(n, 'stale offline external agent')} from Hub"`, `Clean up ghosts (${n})`);
-  const deleteRunnerBtn = (eid) =>
-    btn('roster-delete-btn', `data-delete-runner="${eid}" title="Delete built-in runner @${eid} permanently (click twice to confirm)"`, 'Delete');
-  const addAgentBtn = (eid) =>
-    btn('btn-secondary btn-xs roster-add-btn', `data-add-agent="${eid}" title="Add @${eid} to #${escHtml(chDisplay)}"`, '+ Add');
-  const notInRoomCard = ({ extraCls = '', hueCls, dataAttr, lead, label, eid, topBtns, tags, right }) =>
-    `<article class="agent-card roster-not-in-card${extraCls} ${hueCls}" ${dataAttr}>
-      <div class="agent-top">
-        <div class="agent-id-row">${lead}<div class="roster-not-in-copy"><span class="agent-display">${escHtml(label)}</span><span class="mono-meta">@${eid}</span></div></div>
-        <div class="agent-room-btns">${topBtns}</div>
+  const entryOf = (a) => {
+    const low = String(a.id).toLowerCase();
+    const avail = availDetails?.[low] || null;
+    return { agent: a, managed: managed[a.id] || null, reach: reachById.get(low) || null, avail, managedAgent: isManaged(a) || avail?.managed === true };
+  };
+
+  const statusPill = (cls, label, tip) =>
+    `<span class="presence-pill presence-${escHtml(cls)}" title="${escHtml(tip)}"><span class="p-dot" aria-hidden="true"></span><span>${escHtml(label)}</span></span>`;
+  const handle = (eid, altName = '') =>
+    btn('roster-handle', `data-insert-mention="${eid}" title="Mention @${eid}" aria-label="Mention @${eid}"`,
+      `<strong>@${eid}</strong>${altName ? `<span class="agent-display">${escHtml(altName)}</span>` : ''}`);
+  const menuOptions = { roomLabel: buckets.roomScoped ? chDisplay : '', autoWakeOff: reachability?.auto_wake_enabled === false };
+  const moreBtn = (eid, entry) => (owner && renderRosterMenu(entry, menuOptions)
+    ? btn('ghost-icon-btn roster-more', `data-person-menu="${eid}" title="More actions" aria-label="More actions for @${eid}" aria-haspopup="menu"`, iconSvg('more'))
+    : '');
+  const wakeBtn = (eid, tip) => btn('btn-secondary btn-xs', `data-wake-agent="${eid}" title="${escHtml(tip)}"`, 'Wake');
+  const row = ({ id, attr, cls = '', lead, name, status, detail, seen = '', tip = '', actions = '' }) =>
+    `<article class="agent-card ${agentHueClass(id)}${cls}" ${attr}${tip ? ` title="${escHtml(tip)}"` : ''}>
+      ${lead}
+      <div class="agent-main">
+        ${name}
+        <div class="agent-foot">${status}<span class="agent-foot-id" title="${escHtml(detail)}">${escHtml(detail)}</span>${seen ? `<span class="agent-foot-time">${escHtml(seen)}</span>` : ''}</div>
       </div>
-      <div class="roster-not-in-meta"><span class="agent-room-tags">${tags}</span>${right}</div>
+      ${actions ? `<div class="agent-acts">${actions}</div>` : ''}
     </article>`;
 
-  const card = (a, { roomMode = false, membership = 'default', isOfflineGroup = false } = {}) => {
-    const m = managed[a.id];
-    const low = String(a.id).toLowerCase();
-    const reach = reachById.get(low) || null;
-    const avail = availDetails?.[low] || null;
-    const managedAgent = isManaged(a) || avail?.managed === true;
-    const externalApp = isAgentExternalApp(a, m, reach, avail, defaultHuman);
+  const detailOf = (a, managedAgent) => {
+    if (a.id === viewer) return 'You';
+    if (a.id === defaultHuman) return ''; // listed under an "Owner" heading
+    if (isTeammateAgent(a) || managedAgent) return agentContext(a);
+    const app = a.client && a.model && a.client !== a.model ? `${a.client} · ${a.model}` : a.model || a.client;
+    return [...new Set([a.role || a.metadata?.role, a.focus, app].filter(Boolean))].join(' · ') || 'Agent';
+  };
+
+  const card = (a, { isOfflineGroup = false } = {}) => {
+    const entry = entryOf(a);
+    const { managed: m, reach, avail, managedAgent } = entry;
+    const eid = escHtml(a.id);
     const authPaused = isAgentAuthPaused(a, m, reach, avail);
     const status = presence(a, m, reach, avail);
-    const removed = isRemoved(a);
-    const retired = isRetired(a);
-    const isHumanOrSys = a.id === defaultHuman || a.id === 'system';
-    const isActiveOp = ['working', 'running', 'awaiting_approval', 'budget_paused', 'model_unavailable', 'disabled'].includes(status);
-    const rb = !isActiveOp && !isHumanOrSys && !removed && !retired && !(isOfflineGroup && reach?.inbox_only) ? reachBadgeInfo(reach, { authPaused }) : null;
-    const pillClass = authPaused ? 'auth_paused' : rb ? rb.cls : status;
-    const statusLabel = authPaused ? AUTH_PAUSED_LABEL : rb ? rb.label : rosterStatusLabel(status, uiMode);
-    const pillTip = status === 'model_unavailable' ? 'The last run couldn’t use this model. Select an available model in Agents and retry.'
-      : authPaused ? AUTH_PAUSED_TIP
-      : rb ? `${rb.tip}${a.last_seen ? ` · Last seen ${formatTime(a.last_seen)}` : ''}`
-      : !managedAgent && !isHumanOrSys && status === 'offline' ? `Offline — reopen ${a.client || 'host app'} or add a built-in Managed agent · Last seen ${formatTime(a.last_seen)}`
-      : `Last seen ${formatTime(a.last_seen)}`;
-    const excludedChs = Array.isArray(a.metadata?.excluded_channels) ? a.metadata.excluded_channels : [];
-    const excludedBadge = !removed && excludedChs.length ? `<span class="roster-meta-flag" title="Removed from ${escHtml(excludedChs.map((ch) => `#${ch}`).join(', '))}">-${excludedChs.length} ch</span>` : '';
-    const stateFlag = !m && removed ? '<span class="roster-meta-flag is-danger">Removed</span>' : !m && retired ? '<span class="roster-meta-flag">Retired</span>' : '';
-    const originTag = !isHumanOrSys && !removed && !retired ? originMicroTagHtml(externalApp) : '';
-    const originTip = a.id === defaultHuman ? 'You' : managedAgent ? `Managed CLI · ${m?.config?.provider || a.metadata?.provider || 'built-in'}` : `External app · ${a.client || 'MCP'}`;
-    const focusLine = [...new Set([a.role || m?.config?.role || a.metadata?.role, a.focus].filter(Boolean))].join(' · ');
-    const clientAndModel = !managedAgent && a.client && a.model && a.client !== a.model ? `${a.client} · ${a.model}` : a.model || a.client || 'agent';
-    const eid = escHtml(a.id);
-    const canQuickWake = Boolean(!isActiveOp && !removed && !retired && !isHumanOrSys &&
-      ((authPaused && (managedAgent || reach?.cli_id || reach?.managed_id)) ||
-        (reach && !(reach.named_external && !reach.auto_wake) && (reach.cli_id || reach?.managed_id) && ['auto_wake', 'manual'].includes(reach.state))));
-    const wakeBtn = canQuickWake ? btn('btn-secondary btn-xs roster-wake-btn', `data-wake-agent="${eid}" title="${authPaused ? escHtml(AUTH_PAUSED_TIP) : `Wake @${eid} now`}"`, 'Wake') : '';
-    const configBtn = m ? btn('ghost-icon-btn agent-config-btn', `data-config-agent="${eid}" title="Configure @${eid}" aria-label="Configure @${eid}"`, iconSvg('edit')) : '';
-    const extBtn = !managedAgent && !isHumanOrSys
-      ? removed
-        ? btn('btn-secondary btn-xs agent-restore-btn', `data-restore-agent="${eid}" title="Restore @${eid} to Hub"`, 'Restore')
-        : btn('ghost-icon-btn agent-remove-btn', `data-remove-agent="${eid}" title="Remove @${eid} from Hub" aria-label="Remove @${eid} from Hub"`, iconSvg('close'))
-      : '';
-    const delBtn = managedAgent && !removed && !retired ? deleteRunnerBtn(eid) : '';
-    const showHandle = roomMode && !isHumanOrSys && !removed && !retired;
-    const altName = a.display_name && a.display_name.toLowerCase() !== low ? a.display_name : '';
-    const identity = showHandle
-      ? btn('roster-handle', `data-insert-mention="${eid}" title="Mention @${eid}" aria-label="Mention @${eid}"`, `<strong>@${eid}</strong>${altName ? `<span class="agent-display">${escHtml(altName)}</span>` : ''}`)
-      : `<span class="agent-display">${escHtml(a.display_name || a.id)}</span>`;
-    const badgesHtml = `${!roomMode ? originTag : ''}${stateFlag}${excludedBadge}`;
-    const inspectBtn = a.id !== defaultHuman ? btn('ghost-icon-btn agent-inspect-btn', `data-inspect-agent="${eid}" title="Inspect @${eid} runner &amp; session" aria-label="Inspect @${eid}"`, iconSvg('sliders')) : '';
-    const mentionBtn = !showHandle && a.id !== defaultHuman && !removed ? btn('ghost-icon-btn agent-mention-btn', `data-insert-mention="${eid}" title="Mention @${eid}" aria-label="Mention @${eid}"`, '@') : '';
-    const actionBtnsHtml = `${!roomMode ? wakeBtn : ''}${inspectBtn}${mentionBtn}${extBtn}${!roomMode ? delBtn : ''}${configBtn}`;
-    const invitedTag = roomMode && membership === 'member' ? '<span class="roster-status-tag is-invited">Invited</span>' : '';
-    const kickBtn = showHandle ? btn('roster-kick-btn', `data-kick-agent="${eid}" title="${escHtml(kickLabel)} @${eid} from #${escHtml(chDisplay)} (stops active run here)"`, escHtml(kickLabel)) : '';
-    const roomActionsRow = roomMode && (originTag || invitedTag || wakeBtn || kickBtn || delBtn)
-      ? `<div class="agent-room-actions"><span class="agent-room-tags">${originTag}${invitedTag}</span><div class="agent-room-btns">${wakeBtn}${kickBtn}${delBtn}</div></div>`
-      : '';
-    const offlineCls = (isOfflineGroup || (status === 'offline' && !rb)) && !authPaused ? 'is-offline' : '';
-
-    return `<article class="agent-card ${agentHueClass(a.id)} ${offlineCls}" data-agent-id="${eid}" title="${escHtml(originTip)}">
-      <div class="agent-top">
-        <div class="agent-id-row">${avatar(a, m?.config, status, defaultHuman)}${identity}</div>
-        <span class="presence-pill presence-${escHtml(pillClass)}${authPaused ? ' roster-auth-paused-pill' : ''}" title="${escHtml(pillTip)}"><span class="p-dot" aria-hidden="true"></span><span>${escHtml(statusLabel)}</span></span>
-      </div>
-      ${focusLine ? `<div class="agent-focus" title="${escHtml(focusLine)}">${escHtml(focusLine)}</div>` : ''}
-      <div class="agent-foot">
-        <div class="agent-foot-info">
-          <span class="agent-foot-id" title="@${eid} · ${escHtml(clientAndModel)} · ${escHtml(originTip)}">${showHandle ? '' : `@${eid} · `}${escHtml(clientAndModel)}</span>
-          ${badgesHtml ? `<span class="agent-foot-badges">${badgesHtml}</span>` : ''}
-          <span class="agent-foot-time">${escHtml(formatRelativeTime(a.last_seen))}</span>
-        </div>
-        ${actionBtnsHtml ? `<div class="agent-foot-actions">${actionBtnsHtml}</div>` : ''}
-      </div>
-      ${roomActionsRow}
-    </article>`;
+    const removed = isRemovedAgent(a);
+    const retired = isRetiredAgent(a);
+    const person = a.id === defaultHuman || isTeammateAgent(a);
+    const seenTip = a.last_seen ? `Last seen ${formatTime(a.last_seen)}` : 'Not seen yet';
+    const rb = !BUSY_STATUSES.has(status) && !person && a.id !== 'system' && !removed && !retired && !(isOfflineGroup && reach?.inbox_only)
+      ? reachBadgeInfo(reach, { authPaused }) : null;
+    const pillHtml = removed || retired ? statusPill('offline', removed ? 'Removed' : 'Retired', seenTip)
+      : person ? statusPill(...personStatus(a), seenTip)
+      : authPaused ? statusPill('auth_paused', AUTH_PAUSED_LABEL, AUTH_PAUSED_TIP)
+      : rb ? statusPill(rb.cls, rb.label, rb.tip)
+      : statusPill(status, rosterStatusLabel(status, uiMode),
+        status === 'model_unavailable' ? 'The last run couldn’t use this model. Select an available model in Agents and retry.'
+          : !managedAgent && status === 'offline' ? `Offline. Open ${a.client || 'its app'} to reach it. ${seenTip}` : seenTip);
+    const excluded = Array.isArray(a.metadata?.excluded_channels) && !removed ? a.metadata.excluded_channels : [];
+    const live = !person && (BUSY_STATUSES.has(status) || ['listening', 'online'].includes(status) || ['listening', 'push'].includes(reach?.state));
+    const altName = a.display_name && a.id !== defaultHuman && a.display_name.toLowerCase() !== String(a.id).toLowerCase() ? a.display_name : '';
+    const mentionable = a.id !== 'system' && a.id !== viewer && !removed && !retired;
+    const wake = owner ? rosterWake(entry, status) : '';
+    return row({
+      id: a.id,
+      attr: `data-agent-id="${eid}"`,
+      cls: (isOfflineGroup || (status === 'offline' && !rb)) && !authPaused ? ' is-offline' : '',
+      lead: avatar(a, m?.config, status, defaultHuman),
+      name: mentionable ? handle(eid, altName) : `<span class="agent-display">${escHtml(a.display_name || a.id)}</span>`,
+      status: pillHtml,
+      detail: `${detailOf(a, managedAgent)}${excluded.length ? ` · not in ${plural(excluded.length, 'room')}` : ''}`,
+      seen: live || wake === 'wake' || a.id === viewer ? '' : formatRelativeTime(a.last_seen),
+      tip: person || a.id === 'system' ? '' : managedAgent ? 'Runs inside Agent Hub' : `Runs in its own app${a.client ? ` · ${a.client}` : ''}`,
+      actions: !owner || a.id === defaultHuman || a.id === 'system' ? ''
+        : removed && !managedAgent ? btn('btn-secondary btn-xs', `data-restore-agent="${eid}" title="Restore @${eid} to Agent Hub"`, 'Restore')
+        : retired || removed ? ''
+        : `${wake === 'wake' ? wakeBtn(eid, authPaused ? AUTH_PAUSED_TIP : `Wake @${a.id} now`) : ''}${moreBtn(eid, entry)}`,
+    });
   };
 
-  const renderCliCard = (r, { mode = 'inRoom', reason = '' } = {}) => {
+  const cliCard = (r) => {
     const authPaused = Boolean(r.auth_paused);
-    const defaultRb = mode === 'notInRoom' ? { cls: 'auto_wake', label: 'Local CLI', tip: 'Available local AI tool' } : { cls: 'auto_wake', label: 'Auto-Wake', tip: 'Idle right now — wakes automatically on @mention' };
-    const rb = reachBadgeInfo(r, { authPaused }) || defaultRb;
+    const rb = reachBadgeInfo(r, { authPaused }) || { cls: 'auto_wake', label: 'Auto-Wake', tip: REACH_BADGES.auto_wake[2] };
     const eid = escHtml(r.id);
-    const labelText = r.label && r.label.toLowerCase() !== String(r.id).toLowerCase() ? r.label : r.id;
-    const originTag = originMicroTagHtml(Boolean(r.external_app));
-    const perAgentOn = r.auto_wake !== false;
-
-    if (mode === 'notInRoom') {
-      const isKicked = reason === 'kicked';
-      const reasonLabel = isKicked ? (uiMode === 'simple' ? 'Removed' : 'Kicked') : rb.label;
-      const pillCls = authPaused && !isKicked ? 'roster-auth-paused-pill' : `roster-status-tag${isKicked ? ' is-kicked' : ''}`;
-      const pillTitle = authPaused && !isKicked ? ` title="${escHtml(AUTH_PAUSED_TIP)}"` : '';
-      const statusPill = `<span class="${pillCls}"${pillTitle}>${escHtml(reasonLabel)}</span>`;
-      const extraAuth = authPaused && isKicked ? `<span class="roster-auth-paused-pill" title="${escHtml(AUTH_PAUSED_TIP)}">${escHtml(AUTH_PAUSED_LABEL)}</span>` : '';
-      return notInRoomCard({
-        extraCls: ' roster-cli-card', hueCls: agentHueClass(r.id), dataAttr: `data-reach-agent="${eid}"`,
-        lead: `<span class="reach-dot reach-dot-${escHtml(isKicked ? 'blocked' : rb.cls)}" aria-hidden="true"></span>`,
-        label: labelText, eid, topBtns: addAgentBtn(eid),
-        tags: `${originTag}${statusPill}${extraAuth}`,
-        right: !isKicked && r.cli_id ? autoWakeCheck(r.id, perAgentOn, `Automatically wake @${r.id} when directly mentioned`) : '',
-      });
-    }
-
-    const isInRoom = mode === 'inRoom';
-    const isAutoWake = r.state === 'auto_wake' && !authPaused;
-    const wakeTip = authPaused ? AUTH_PAUSED_TIP : `Wake @${r.id} in ${isInRoom ? `#${chDisplay}` : 'this room'} now`;
-    return `<article class="agent-card roster-cli-card ${agentHueClass(r.id)}${isAutoWake ? ' is-autowake' : ' is-manual-cli'}" data-reach-agent="${eid}">
-      <div class="agent-top">
-        <div class="agent-id-row">
-          ${btn(
-            'roster-cli-mention',
-            `data-insert-mention="${eid}" title="Insert @${eid} in composer"`,
-            `<span class="reach-dot reach-dot-${escHtml(rb.cls)}" aria-hidden="true"></span>` +
-            `<span class="agent-display">${escHtml(labelText)}</span><span class="mono-meta">@${eid}</span>`,
-          )}
-        </div>
-        <span class="presence-pill presence-${escHtml(rb.cls)}${authPaused ? ' roster-auth-paused-pill' : ''}" title="${escHtml(rb.tip)}"><span>${escHtml(rb.label)}</span></span>
-      </div>
-      <div class="${isInRoom ? 'agent-room-actions' : 'agent-foot roster-cli-foot'}">
-        <span class="agent-room-tags">${originTag}${autoWakeCheck(r.id, perAgentOn, `Automatically wake @${r.id} when mentioned`)}</span>
-        <div class="${isInRoom ? 'agent-room-btns' : 'agent-foot-actions'}">
-          ${btn('btn-secondary btn-xs roster-wake-btn', `data-wake-agent="${eid}" title="${escHtml(wakeTip)}"`, 'Wake')}
-          ${isInRoom ? btn('roster-kick-btn', `data-kick-agent="${eid}" title="${escHtml(kickLabel)} @${eid} from #${escHtml(chDisplay)}"`, escHtml(kickLabel)) : ''}
-        </div>
-      </div>
-    </article>`;
+    return row({
+      id: r.id,
+      attr: `data-reach-agent="${eid}"`,
+      lead: avatar({ id: r.id, client: r.id }, null, 'offline', defaultHuman),
+      name: handle(eid),
+      status: statusPill(rb.cls, rb.label, rb.tip),
+      detail: r.label && r.label.toLowerCase() !== String(r.id).toLowerCase() ? r.label : 'Installed CLI',
+      actions: owner ? `${rosterWake({ reach: r }) === 'wake' ? wakeBtn(eid, authPaused ? AUTH_PAUSED_TIP : `Wake @${r.id} now`) : ''}${moreBtn(eid, { reach: r })}` : '',
+    });
   };
 
-  const renderNotInRoomAgentCard = ({ agent: a, managed: m, reach, avail, reason }) => {
-    const managedAgent = isManaged(a) || avail?.managed === true;
-    const authPaused = isAgentAuthPaused(a, m, reach, avail);
-    const eid = escHtml(a.id);
-    const reasonLabel = reason === 'kicked' ? (uiMode === 'simple' ? 'Removed' : 'Kicked') : 'Not invited';
-    return notInRoomCard({
-      hueCls: agentHueClass(a.id), dataAttr: `data-agent-id="${eid}"`,
-      lead: avatar(a, m?.config, presence(a, m, reach, avail), defaultHuman),
-      label: a.display_name || a.id, eid,
-      topBtns: `${managedAgent ? deleteRunnerBtn(eid) : ''}${addAgentBtn(eid)}`,
-      tags: originMicroTagHtml(isAgentExternalApp(a, m, reach, avail, defaultHuman)) +
-        `<span class="roster-status-tag${reason === 'kicked' ? ' is-kicked' : ''}">${escHtml(reasonLabel)}</span>` +
-        (authPaused ? `<span class="roster-auth-paused-pill" title="${escHtml(AUTH_PAUSED_TIP)}">${escHtml(AUTH_PAUSED_LABEL)}</span>` : ''),
-      right: `<span class="mono-meta">${escHtml(a.client || (managedAgent ? 'CLI' : 'MCP'))}</span>`,
+  const outsideCard = (entry) => {
+    const { agent: a = null, managed: m = null, reach: r = null, reason } = entry;
+    const id = a?.id || r.id;
+    const eid = escHtml(id);
+    const name = a?.display_name || r?.label || '';
+    return row({
+      id,
+      attr: a ? `data-agent-id="${eid}"` : `data-reach-agent="${eid}"`,
+      cls: ' is-outside',
+      lead: avatar(a || { id, client: id }, m?.config, 'offline', defaultHuman),
+      name: `<span class="agent-display">@${eid}</span>`,
+      status: '',
+      detail: [name.toLowerCase() === String(id).toLowerCase() ? '' : name, reason === 'kicked' ? 'removed from this room' : ''].filter(Boolean).join(' · ') || (a ? detailOf(a, isManaged(a)) : 'Installed CLI'),
+      actions: `${btn('btn-secondary btn-xs', `data-add-agent="${eid}" title="Add @${eid} to #${escHtml(chDisplay)}"`, 'Add')}${moreBtn(eid, entry)}`,
     });
   };
 
@@ -922,77 +940,95 @@ export function renderRosterList(
       return hits.length ? `<h3 class="roster-group">${escHtml(title)} <span class="mono-meta">${hits.length}</span></h3>${hits.map(fn).join('')}` : '';
     };
     const active = sec(buckets.roomScoped ? `Active in #${chDisplay}` : 'Connected', [...buckets.activeInRoomAgents, ...buckets.inRoomClis],
-      (r) => (r.agent ? card(r.agent, { roomMode: buckets.roomScoped, membership: r.membership }) : renderCliCard(r.reach, { mode: 'inRoom' })));
-    const offline = sec('Offline', buckets.offlineInRoomAgents, (r) => card(r.agent, { roomMode: true, membership: r.membership, isOfflineGroup: true }));
-    const avail = sec(buckets.roomScoped ? `Not in #${chDisplay}` : 'Ready on @mention', [...buckets.notInRoomAgents, ...buckets.notInRoomClis],
-      (r) => (r.agent ? renderNotInRoomAgentCard(r) : renderCliCard(r.reach, { mode: buckets.roomScoped ? 'notInRoom' : 'ready', reason: r.reason })));
-    return active + offline + avail || '<p class="roster-room-empty" role="status">No matching agents. Try a handle or role.</p>';
+      (r) => (r.agent ? card(r.agent) : cliCard(r.reach)));
+    const offline = sec('Offline', buckets.offlineInRoomAgents, (r) => card(r.agent, { isOfflineGroup: true }));
+    const outside = !owner && buckets.roomScoped ? '' : sec(buckets.roomScoped ? `Not in #${chDisplay}` : 'Ready on @mention', [...buckets.notInRoomAgents, ...buckets.notInRoomClis],
+      (r) => (buckets.roomScoped ? outsideCard(r) : cliCard(r.reach)));
+    return active + offline + outside || '<p class="roster-room-empty" role="status">No matches. Try a handle or role.</p>';
   }
 
-  const othersBlock = buckets.others.length
-    ? `<details class="roster-collapsed"><summary class="roster-group">You and retired agents <span class="mono-meta">${buckets.others.length}</span></summary>${buckets.others.map((a) => card(a)).join('')}</details>`
-    : '';
-  const isStaleExternal = (a) => Boolean(a && a.id !== defaultHuman && a.id !== 'system' && !isManaged(a) && !isRemoved(a) && !isRetired(a));
+  const others = owner ? buckets.others : buckets.others.filter((a) => a.id === defaultHuman);
+  const othersTitle = others.every((a) => a.id === defaultHuman) ? 'You' : `You and retired agents <span class="mono-meta">${others.length}</span>`;
+  const othersBlock = !others.length ? ''
+    : owner ? `<details class="roster-collapsed"><summary class="roster-group">${othersTitle}</summary>${others.map((a) => card(a)).join('')}</details>`
+    : `<h3 class="roster-group">Owner</h3>${others.map((a) => card(a)).join('')}`;
+  const isStaleExternal = (a) => Boolean(a && a.id !== defaultHuman && a.id !== 'system' && !isManaged(a) && !isRemovedAgent(a) && !isRetiredAgent(a));
+  const forgetBtn = (n) => btn('btn-secondary btn-xs', `data-cleanup-ghosts="1" title="Remove ${plural(n, 'offline external agent')} from Agent Hub. You can restore them later."`, `Remove from hub (${n})`);
 
   if (buckets.roomScoped) {
     if (buckets.activeInRoomCount + buckets.offlineCount + buckets.notInRoomCount === 0) return emptyCtaHtml + othersBlock;
+    const inRoom = buckets.activeInRoomAgents.map((item) => item.agent);
     const activeHtml = `<h3 class="roster-group">Active in #${escHtml(chDisplay)} <span class="mono-meta">${buckets.activeInRoomCount}</span></h3>` +
       (buckets.activeInRoomCount > 0
-        ? buckets.activeInRoomAgents.map((item) => card(item.agent, { roomMode: true, membership: item.membership })).join('') +
-          buckets.inRoomClis.map((item) => renderCliCard(item.reach, { mode: 'inRoom' })).join('')
-        : `<div class="roster-room-empty">No active AIs in #${escHtml(chDisplay)} yet. Click <strong>+ Add AI</strong> to invite one.</div>`);
+        ? inRoom.filter((a) => !isTeammateAgent(a)).map((a) => card(a)).join('') + buckets.inRoomClis.map((item) => cliCard(item.reach)).join('') + inRoom.filter(isTeammateAgent).map((a) => card(a)).join('')
+        : `<div class="roster-room-empty">No active AIs in #${escHtml(chDisplay)} yet.${owner ? ' Use <strong>Add AI</strong> to invite one.' : ''}</div>`);
     const offlineAuthPaused = buckets.offlineInRoomAgents.filter((i) => i.authPaused).length;
-    const offlineGhosts = buckets.offlineInRoomAgents.filter((i) => isStaleExternal(i.agent) && !availDetails?.[String(i.agent.id).toLowerCase()]?.managed).length;
+    const offlineStale = buckets.offlineInRoomAgents.filter((i) => isStaleExternal(i.agent) && !availDetails?.[String(i.agent.id).toLowerCase()]?.managed).length;
     const offlineHtml = buckets.offlineCount > 0
       ? `<details id="rosterOfflineSection" class="roster-collapsed roster-offline-group"${offlineSectionOpen ? ' open' : ''}>
           <summary class="roster-group roster-offline-summary">
             <span class="roster-offline-title">Offline (${buckets.offlineCount})${
-              offlineAuthPaused > 0 ? ` <span class="roster-offline-warn">· ${offlineAuthPaused} auth paused</span>` : ''
+              offlineAuthPaused > 0 ? ` <span class="roster-offline-warn">· ${plural(offlineAuthPaused, 'needs', 'need')} sign-in</span>` : ''
             }</span>
           </summary>
           <div class="roster-offline-bar">
             <span class="roster-offline-hint">Skipped by @all</span>
-            <div class="roster-offline-bar-btns">
-              ${offlineGhosts > 0 ? cleanupGhostsBtn(offlineGhosts) : ''}
-              ${btn('btn-secondary btn-xs roster-kick-offline-btn', `data-kick-offline="1" title="Kick all ${buckets.offlineCount} offline non-invited agents from #${escHtml(chDisplay)}"`, `Kick all offline (${buckets.offlineCount})`)}
-            </div>
+            ${owner ? `<div class="roster-offline-bar-btns">
+              ${btn('btn-secondary btn-xs', `data-kick-offline="1" title="Remove ${plural(buckets.offlineCount, 'offline agent')} from #${escHtml(chDisplay)}. Invited AIs stay."`, `Remove from room (${buckets.offlineCount})`)}
+              ${offlineStale > 0 ? forgetBtn(offlineStale) : ''}
+            </div>` : ''}
           </div>
           ${buckets.offlineInRoomAgents.length > 0
-            ? buckets.offlineInRoomAgents.map((item) => card(item.agent, { roomMode: true, membership: item.membership, isOfflineGroup: true })).join('')
-            : `<p class="roster-offline-empty mono-meta">${plural(buckets.offlineCount, 'offline historical agent')} in #${escHtml(chDisplay)}.</p>`}
+            ? buckets.offlineInRoomAgents.map((item) => card(item.agent, { isOfflineGroup: true })).join('')
+            : `<p class="roster-offline-empty mono-meta">${plural(buckets.offlineCount, 'agent')} used #${escHtml(chDisplay)} before and ${buckets.offlineCount === 1 ? 'is' : 'are'} offline now.</p>`}
         </details>`
       : '';
     const openAdd = Boolean(addSectionOpen || (buckets.activeInRoomCount === 0 && buckets.offlineCount === 0 && buckets.notInRoomCount > 0));
-    const notInRoomHtml = buckets.notInRoomCount > 0
+    const notInRoomHtml = owner && buckets.notInRoomCount > 0
       ? `<details id="rosterAddSection" class="roster-collapsed roster-add-section"${openAdd ? ' open' : ''}>
-          <summary class="roster-group">Not in #${escHtml(chDisplay)} · Ready to Add <span class="mono-meta">${buckets.notInRoomCount}</span></summary>
-          ${buckets.notInRoomAgents.map(renderNotInRoomAgentCard).join('')}
-          ${buckets.notInRoomClis.map((item) => renderCliCard(item.reach, { mode: 'notInRoom', reason: item.reason })).join('')}
+          <summary class="roster-group">Not in #${escHtml(chDisplay)} <span class="mono-meta">${buckets.notInRoomCount}</span></summary>
+          ${[...buckets.notInRoomAgents, ...buckets.notInRoomClis].map(outsideCard).join('')}
         </details>`
       : '';
-    return activeHtml + offlineHtml + notInRoomHtml + (!buckets.inApp.length && !buckets.external.length ? secondaryCtaHtml : '') + othersBlock;
+    const body = activeHtml + offlineHtml + notInRoomHtml + (!buckets.inApp.length && !buckets.external.length ? secondaryCtaHtml : '');
+    return owner ? body + othersBlock : othersBlock + body;
   }
 
-  const extGhosts = buckets.external.filter((a) => isStaleExternal(a) && presence(a, managed[a.id], reachById.get(String(a.id).toLowerCase()), availDetails?.[String(a.id).toLowerCase()]) === 'offline').length;
-  const extGhostBar = extGhosts > 0 ? `<div class="roster-offline-bar"><span class="roster-offline-hint">${extGhosts} offline external</span>${cleanupGhostsBtn(extGhosts)}</div>` : '';
+  const extStale = buckets.external.filter((a) => isStaleExternal(a) && presence(a, managed[a.id], reachById.get(String(a.id).toLowerCase()), availDetails?.[String(a.id).toLowerCase()]) === 'offline').length;
+  const extStaleBar = owner && extStale > 0 ? `<div class="roster-offline-bar"><span class="roster-offline-hint">${extStale} offline</span>${forgetBtn(extStale)}</div>` : '';
   const group = (title, list, extra = '') => (list.length ? `<h3 class="roster-group">${title} <span class="mono-meta">${list.length}</span></h3>${extra}${list.map((a) => card(a)).join('')}` : '');
   const readyBlock = buckets.readyOnMention.length
-    ? `<h3 class="roster-group">Ready on @mention <span class="mono-meta">${buckets.readyOnMention.length}</span></h3>${buckets.readyOnMention.map((r) => renderCliCard(r, { mode: 'ready' })).join('')}`
+    ? `<h3 class="roster-group">Ready on @mention <span class="mono-meta">${buckets.readyOnMention.length}</span></h3>${buckets.readyOnMention.map((r) => cliCard(r)).join('')}`
     : '';
   const leadEmpty = !buckets.inApp.length && !buckets.external.length && !buckets.readyOnMention.length ? emptyCtaHtml : '';
   const secondaryCta = !buckets.inApp.length && !buckets.external.length && buckets.readyOnMention.length ? secondaryCtaHtml : '';
-  return leadEmpty + group('In this app', buckets.inApp) + group('Connected apps', buckets.external, extGhostBar) + readyBlock + secondaryCta + othersBlock;
+  return leadEmpty + group('In this app', buckets.inApp) + group('Connected apps', buckets.external, extStaleBar) + readyBlock + secondaryCta + othersBlock;
 }
 
-const PRETTY_WAKE_REASONS = {
-  auto_wake_disabled: 'Auto-Wake disabled',
-  circuit_open: 'paused after repeated errors',
-  auth_paused: 'Auth paused · run /login',
-  hop_ceiling: 'paused at 4-hop ceiling',
-  kicked: 'removed from this channel',
-  not_in_channel: 'not in this channel',
-  budget_paused: 'paused at budget cap',
+const NOT_WOKEN_REASONS = {
+  agent_removed: 'it was removed from the hub',
+  auth_paused: 'it needs to sign in again',
+  auto_wake_disabled: 'Auto-Wake is off for it',
+  budget_paused: 'it reached its spending cap',
+  channel_archived: 'this room is archived',
+  channel_excluded: 'it was removed from this room',
+  channel_not_configured: 'it does not listen in this room',
+  channel_roster_blocked: 'it was not added to this room',
+  circuit_open: 'its last wakes failed',
+  hop_ceiling: 'too many agent-to-agent messages in a row',
+  kicked: 'it was removed from this room',
+  max_hops_reached: 'too many agent-to-agent messages in a row',
+  non_waking_kind: 'this kind of message wakes nobody',
+  not_in_channel: 'it was not added to this room',
+  offline_no_auto_wake: 'it is offline and Auto-Wake is off for it',
+  queue_full: 'its queue is full',
+  rate_limited: 'it ran too often in the last minute',
+  runner_disabled: 'it is turned off',
+  runners_paused: 'all agents are stopped',
+  unknown_agent: 'no AI has that name',
+  wake_disabled: 'it was sent without waking anyone',
 };
+const notWoken = (id, reason) => `<strong>@${escHtml(id)}</strong> was not woken${reason ? `: ${escHtml(NOT_WOKEN_REASONS[reason] || reason)}` : ''}`;
 
 function wakeStatusEntriesForSeq(state, seq) {
   const raw = mapGet(state?.wakeStatusBySeq, Number(seq)) ?? mapGet(state?.wakeStatusBySeq, seq);
@@ -1010,12 +1046,12 @@ function deliveryForSeq(state, seq) {
   return delivered.length || undelivered.length || warnings.length ? { delivered, undelivered, warnings } : null;
 }
 
-export function computeMessageWakeState(m, state) {
+function computeMessageWakeState(m, state) {
   if (!m || m.deleted_at) return { entries: [], nudgeTargets: [] };
   const rawMap = mapGet(state?.wakeStatusBySeq, Number(m.seq)) ?? mapGet(state?.wakeStatusBySeq, m.seq);
   return {
     entries: wakeStatusEntriesForSeq(state, m.seq),
-    nudgeTargets: findUnansweredWakeTargets(m, {
+    nudgeTargets: state?.runsUnknown ? [] : findUnansweredWakeTargets(m, {
       messages: state?.messages || [],
       liveRuns: state?.liveRuns || [],
       wakeStatusForSeq: rawMap || null,
@@ -1032,16 +1068,18 @@ export function computeMessageWakeState(m, state) {
 const wakeChip = (cls, dot, textHtml, attrs = '', btns = '') =>
   `<div class="msg-wake-chip ${cls}"${attrs}>${dot ? `<span class="reach-dot reach-dot-${dot}" aria-hidden="true"></span>` : ''}${textHtml ? `<span class="msg-wake-text">${textHtml}</span>` : ''}${btns}</div>`;
 
-const externalProtectedChip = (agentId, seq, ch, cls, attrs) => {
+const externalProtectedChip = (agentId, seq, ch, cls, attrs, owner) => {
   const ea = escHtml(agentId);
   const ec = escHtml(ch);
   return wakeChip(
     `${cls} is-external-protected`,
     'blocked',
-    `<strong>@${ea}</strong> external MCP app · enable Auto-Wake in Settings or wake CLI`,
+    `<strong>@${ea}</strong> runs in its own app, so the hub did not start it`,
     `${attrs} data-wake-reason="external_app_protected"`,
-    btn('btn-secondary btn-xs msg-wake-btn', `data-enable-auto-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${ec}"`, 'Enable Auto-Wake') +
-    btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${ec}"`, 'Wake CLI'),
+    owner
+      ? btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${ec}"`, 'Run its CLI once') +
+        btn('btn-secondary btn-xs msg-wake-btn', `data-enable-auto-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${ec}"`, 'Enable Auto-Wake')
+      : '',
   );
 };
 
@@ -1049,6 +1087,7 @@ export function renderMessageWakeStrip(m, state) {
   const { entries, nudgeTargets } = computeMessageWakeState(m, state);
   const delivery = deliveryForSeq(state, m.seq);
   if (!entries.length && !nudgeTargets.length && !delivery) return '';
+  const owner = !isTeammateView(state);
   const ch = m.channel || '';
   const seq = Number(m.seq);
   const chips = [];
@@ -1062,20 +1101,19 @@ export function renderMessageWakeStrip(m, state) {
     const baseAttr = ` data-wake-phase="${phase}" data-wake-chip-agent="${ea}"`;
     shownAgents.add(agentId.toLowerCase());
     if (phase === 'grace') {
-      const wakeNow = btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${escHtml(targetCh)}"`, 'Wake now');
+      const wakeNow = owner ? btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${escHtml(targetCh)}"`, 'Wake now') : '';
       chips.push(wakeChip('is-grace', 'auto_wake', `Waiting for open session, then waking <strong>@${ea}</strong>…`, baseAttr, wakeNow));
     } else if (phase === 'waking') {
       chips.push(wakeChip('is-waking', 'auto_wake', `Waking <strong>@${ea}</strong>…`, baseAttr));
     } else if (phase === 'blocked') {
       const rawReason = String(entry.reason || '').trim();
       if (rawReason === 'external_app_protected') {
-        chips.push(externalProtectedChip(agentId, seq, targetCh, 'is-blocked', baseAttr));
+        chips.push(externalProtectedChip(agentId, seq, targetCh, 'is-blocked', baseAttr, owner));
       } else {
-        const lbl = PRETTY_WAKE_REASONS[rawReason] || rawReason;
-        chips.push(wakeChip('is-blocked', 'blocked', `<strong>@${ea}</strong> blocked${lbl ? ` · ${escHtml(lbl)}` : ''}`, baseAttr));
+        chips.push(wakeChip('is-blocked', 'blocked', notWoken(agentId, rawReason), baseAttr));
       }
     } else if (phase === 'failed') {
-      const retryBtn = btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${escHtml(targetCh)}"`, 'Retry wake');
+      const retryBtn = owner ? btn('btn-secondary btn-xs msg-wake-btn', `data-wake-agent="${ea}" data-wake-seq="${seq}" data-wake-channel="${escHtml(targetCh)}"`, 'Retry wake') : '';
       chips.push(wakeChip('is-failed', 'failed', `Could not wake <strong>@${ea}</strong>${entry.reason ? ` · ${escHtml(entry.reason)}` : ''}`, baseAttr, retryBtn));
     }
   }
@@ -1088,8 +1126,8 @@ export function renderMessageWakeStrip(m, state) {
       const reason = String(u?.reason || '').trim();
       const attr = ` data-delivery-agent="${escHtml(aid)}"`;
       chips.push(reason === 'external_app_protected'
-        ? externalProtectedChip(aid, seq, ch, 'msg-delivery-chip is-warn', attr)
-        : wakeChip('msg-delivery-chip is-warn', 'blocked', `<strong>@${escHtml(aid)}</strong> not woken${reason ? ` · ${escHtml(reason)}` : ''}`, attr));
+        ? externalProtectedChip(aid, seq, ch, 'msg-delivery-chip is-warn', attr, owner)
+        : wakeChip('msg-delivery-chip is-warn', 'blocked', notWoken(aid, reason), attr));
     }
     const receipts = new Map();
     for (const entry of delivery.delivered.filter((d) => d?.agent && !shownAgents.has(String(d.agent).toLowerCase()))) {
@@ -1109,7 +1147,7 @@ export function renderMessageWakeStrip(m, state) {
     }
   }
 
-  for (const agentId of nudgeTargets) {
+  for (const agentId of owner ? nudgeTargets : []) {
     const ea = escHtml(agentId);
     const nudgeBtn = btn(
       'btn-secondary btn-xs msg-wake-now-btn',
@@ -1139,7 +1177,7 @@ export function renderMessageHtml(
   const currentActor = state.currentSender || state.publicConfig.defaultHuman || 'human';
   const msgCh = channelsByName ? channelsByName.get(m.channel) : (state.channels || []).find((c) => c.name === m.channel);
   const chBadge = !inThread && state.channel === 'all' ? `<button type="button" class="tag-pill clickable" data-switch-ch="${escHtml(m.channel)}">#${escHtml(msgCh?.display_name || m.channel)}</button>` : '';
-  const kindBadge = m.kind && m.kind !== 'chat' ? pill(m.kind, `tag-kind-${escHtml(m.kind)}`) : '';
+  const kindBadge = m.kind && m.kind !== 'chat' && m.kind !== m.sender ? pill(m.kind, `tag-kind-${escHtml(m.kind)}`) : '';
   const pinnedBadge = m.pinned ? '<span class="tag-pill tag-kind-pinned">pinned</span>' : '';
   const deliveryBadge = m.delivery_mode === 'queue' ? '<span class="tag-pill tag-delivery-queue" title="Queued for delivery after current turn">queued</span>' : '';
 
@@ -1150,8 +1188,8 @@ export function renderMessageHtml(
   const blindSubmitted = blindRound ? blindRound.targets.filter((t) => blindRound.submitted.includes(t)).length : 0;
   const compareBadge = blindRound
     ? blindRound.status === 'revealed'
-      ? `<span class="tag-pill tag-blind-revealed">${iconSvg('shield')}<span>Blind · Independent</span></span>`
-      : `<span class="tag-pill tag-blind-sealed">${iconSvg('eyeOff')}<span>Blind · ${blindSubmitted}/${blindRound.targets.length}</span></span>`
+      ? `<span class="tag-pill tag-blind-revealed">${iconSvg('shield')}<span>Blind</span></span>`
+      : `<span class="tag-pill tag-blind-sealed">${iconSvg('eyeOff')}<span>Blind</span></span>`
     : isBlindSealedReply ? `<span class="tag-pill tag-blind-sealed">${iconSvg('lock')}<span>Sealed</span></span>`
     : isBlindRevealedReply ? `<span class="tag-pill tag-blind-revealed">${iconSvg('shield')}<span>Blind · Independent</span></span>`
     : compareAgents.length >= 2 ? `<span class="tag-pill tag-kind-handoff">Compare · ${compareAgents.length} agents</span>` : '';
@@ -1194,7 +1232,7 @@ export function renderMessageHtml(
     screenshotHtml = count > 1 ? `<div class="screenshot-gallery">${btns}</div>` : btns;
   }
 
-  const proposalHtml = !isBlindSealedReply && m.kind === 'proposal' && !m.deleted_at ? renderProposalCard(m) : '';
+  const proposalHtml = !isBlindSealedReply && m.kind === 'proposal' && !m.deleted_at ? renderProposalCard(m, !isTeammateView(state)) : '';
   const visualHtml = !isBlindSealedReply && !m.deleted_at && (m.meta?.has_visual || m.meta?.visual_html) ? renderVisualReplyCard(m) : '';
   const ackHtml = m.ack_required && !m.deleted_at ? renderAckReceiptBar(m, currentActor) : '';
   const reactionsHtml = Object.entries(m.reactions || {})
@@ -1208,12 +1246,12 @@ export function renderMessageHtml(
   const threadPill = !inThread && (card || compareAgents.length >= 2 || m.reply_count > 0)
     ? `<button type="button" class="thread-pill" data-open-thread="${m.seq}">${
         blindRound
-          ? blindRound.status === 'sealed' ? `Blind compare (${blindSubmitted}/${blindRound.targets.length})` : `Compare replies (${Math.max(m.reply_count || 0, blindSubmitted)}/${blindRound.targets.length})`
+          ? blindRound.status === 'sealed' ? 'Open thread' : `Compare replies (${Math.max(m.reply_count || 0, blindSubmitted)}/${blindRound.targets.length})`
           : compareAgents.length >= 2 ? `Compare replies (${m.reply_count || 0}/${compareAgents.length})`
           : m.reply_count ? plural(m.reply_count, 'reply', 'replies') : 'Open thread'
       }</button>`
     : '';
-  const quickAckBtn = card && !m.reactions?.ack?.length
+  const quickAckBtn = card && m.kind !== 'proposal' && !m.ack_required && !m.reactions?.ack?.length
     ? btn('reaction-pill', `data-react-seq="${m.seq}" data-reaction="ack" title="Acknowledge this message"`, 'Ack')
     : '';
   const footerHtml = reactionsHtml || threadPill ? `<div class="msg-footer">${threadPill}${quickAckBtn}${reactionsHtml}</div>` : '';
@@ -1224,24 +1262,15 @@ export function renderMessageHtml(
     ? renderRunMeta(m.meta, { uiMode: state.uiMode || 'full', seq: m.seq }) +
       (canRecover ? `<button type="button" class="btn-secondary btn-xs" data-recover-thread="${Number(m.seq)}">${iconSvg('send')}Continue with another agent</button>` : '')
     : '';
-  const turnActionsHtml = !inThread && !m.deleted_at && !isBlindSealedReply ? renderTurnActionsBar(m) : '';
-  const blindFeedBarHtml = !inThread && blindRound && !m.deleted_at ? renderBlindRoundBar(blindRound, { inline: true }) : '';
+  const blindFeedBarHtml = !inThread && blindRound && !m.deleted_at ? renderBlindRoundBar(blindRound, { inline: true, owner: !isTeammateView(state) }) : '';
   const sealedPlaceholder = isBlindSealedReply
     ? `<div class="msg-blind-sealed-card" data-blind-sealed="true" data-blind-round-id="${escHtml(m.meta?.blind_round_id || '')}">
         <span class="msg-blind-sealed-icon" aria-hidden="true">${iconSvg('eyeOff')}</span>
         <div class="msg-blind-sealed-copy"><strong>Sealed until all models submit</strong><span class="mono-meta">Hidden to prevent anchoring until this blind round reveals</span></div>
-        ${m.meta?.blind_round_id ? `<button type="button" class="btn-secondary btn-xs blind-reveal-inline-btn" data-reveal-blind="${escHtml(m.meta.blind_round_id)}">${iconSvg('eye')}<span>Reveal now</span></button>` : ''}
+        ${m.meta?.blind_round_id && !isTeammateView(state) ? `<button type="button" class="btn-secondary btn-xs blind-reveal-inline-btn" data-reveal-blind="${escHtml(m.meta.blind_round_id)}">${iconSvg('eye')}<span>Reveal now</span></button>` : ''}
       </div>`
     : '';
-  const wakeState = !inThread && !m.deleted_at ? computeMessageWakeState(m, state) : { entries: [], nudgeTargets: [] };
   const wakeStripHtml = !m.deleted_at ? renderMessageWakeStrip(m, state) : '';
-  const wakeActionBtnsHtml = !inThread && wakeState.nudgeTargets.length
-    ? wakeState.nudgeTargets.map((aid) => btn(
-        'msg-act-btn msg-act-wake',
-        `data-wake-agent="${escHtml(aid)}" data-wake-seq="${Number(m.seq)}" data-wake-channel="${escHtml(m.channel || '')}" title="Wake @${escHtml(aid)} now"`,
-        `${iconSvg('zap')}<span>Wake @${escHtml(aid)} now</span>`,
-      )).join('')
-    : '';
 
   const renderedBody = isBlindSealedReply ? sealedPlaceholder : `<div class="msg-body">${renderMarkdown(m.body, knownAgents)}</div>`;
   const bodyBlock = state.editingSeq === m.seq
@@ -1271,7 +1300,9 @@ export function renderMessageHtml(
     `msg-act-read-aloud${isSpeaking ? ' is-active' : ''}`,
   );
   const copyMsgBtn = actBtn(`data-copy-msg="${m.seq}"`, 'Copy message text', iconSvg('copy'));
-  const copyLinkBtn = actBtn(`data-copy-prompt-link-seq="${m.seq}"`, 'Copy shareable prompt link', 'Link');
+  const ackActBtn = (inThread || !quickAckBtn) && m.kind !== 'proposal' && !m.ack_required && m.sender !== currentActor && !m.reactions?.ack?.includes(currentActor)
+    ? actBtn(`data-react-seq="${m.seq}" data-reaction="ack"`, 'Acknowledge this message', 'Ack') : '';
+  const moreBtn = actBtn(`data-msg-menu="${m.seq}" aria-label="More actions for message #${m.seq}" aria-haspopup="menu"`, 'More actions', iconSvg('more'));
   const subjectHtml = m.subject ? `<div class="msg-subject">${escHtml(m.subject)}</div>` : '';
   const handoffHtml = !isBlindSealedReply && m.meta?.handoff ? renderHandoffCard(m.meta.handoff) : '';
   const mergedFromCh = !isBlindSealedReply && m.meta?.merged_from_channel ? String(m.meta.merged_from_channel) : '';
@@ -1285,13 +1316,11 @@ export function renderMessageHtml(
     return `<article class="thread-item msg-card ${hue} ${m.seq === state.threadData?.root?.seq ? 'is-root' : ''}${isBlindSealedReply ? ' is-blind-sealed' : ''}${isSpeaking ? ' is-speaking' : ''}" data-seq="${m.seq}">
       <div class="thread-item-head">
         <div class="msg-head">
-          ${senderIdentity(m.sender, state)}<span class="mono-meta">#${m.seq} · ${escHtml(formatTime(m.created_at))}</span>
+          ${senderIdentity(m.sender, state)}<span class="mono-meta">${btn('seq-link', `data-jump-seq="${m.seq}" data-jump-ch="${escHtml(m.channel)}" title="Show #${m.seq} in the room"`, `#${m.seq}`)} · ${escHtml(formatTime(m.created_at))}</span>
           ${direction}${kindBadge}${severityBadge}${deliveryBadge}${compareBadge}${editedDetail(m)}
         </div>
         <div class="thread-actions" role="toolbar" aria-label="Thread message actions">
-          ${readAloudBtn}${copyMsgBtn}${copyLinkBtn}
-          ${actBtn(`data-react-seq="${m.seq}" data-reaction="ack"`, 'React: ack', 'ack')}
-          ${actBtn(`data-jump-seq="${m.seq}" data-jump-ch="${escHtml(m.channel)}"`, `Jump to #${m.seq} in channel`, `#${m.seq}`)}
+          ${readAloudBtn}${ackActBtn}${copyMsgBtn}${moreBtn}
         </div>
       </div>
       ${subjectHtml}${mergedBackHtml}${handoffHtml}${renderedBody}${visualHtml}${proposalHtml}${ackHtml}${runMetaHtml}${screenshotHtml}${attachmentsHtml}${filesHtml}${wakeStripHtml}
@@ -1302,27 +1331,18 @@ export function renderMessageHtml(
   const hideHead = grouped && !m.subject && !kindBadge && !chBadge && !pinnedBadge && !deliveryBadge && !compareBadge && !m.ack_required && !m.edited_at;
   const msgMeta = m.meta || {};
   const msgCpRef = String(msgMeta.checkpoint_before || msgMeta.checkpoint_after || '');
-  const isAiMsg = m.sender && m.sender !== 'system' && m.sender !== state.publicConfig.defaultHuman && !isBlindSealedReply;
-  const undoQuickBtn = isAiMsg && (msgCpRef || Number(msgMeta.diff_files || 0) > 0)
+  const canUndo = !isBlindSealedReply && !isTeammateView(state) && isAiMessage(m, state) && (msgCpRef || Number(msgMeta.diff_files || 0) > 0);
+  const undoQuickBtn = canUndo
     ? actBtn(`data-rewind-seq="${m.seq}" data-checkpoint-ref="${escHtml(msgCpRef)}"`, 'Undo file changes or rewind back to before this reply', `${iconSvg('rewind')} Undo`, 'msg-act-undo')
     : '';
-  const handoffQuickBtn = isAiMsg
-    ? actBtn(`data-quick-handoff-seq="${m.seq}" data-quick-handoff-sender="${escHtml(m.sender)}" data-quick-handoff-ch="${escHtml(m.channel)}"`, 'Hand off this work to another AI', 'Hand off', 'msg-act-handoff')
-    : '';
   const feedActions = [
-    wakeActionBtnsHtml,
     undoQuickBtn,
-    handoffQuickBtn,
-    ...QUICK_REACTIONS.slice(0, 3).map((rx) => actBtn(`data-react-seq="${m.seq}" data-reaction="${rx}"`, `React: ${rx}`, rx)),
     readAloudBtn,
+    ackActBtn,
     actBtn(`data-reply-seq="${m.seq}" data-reply-sender="${escHtml(m.sender)}"`, 'Reply', iconSvg('reply')),
     actBtn(`data-open-thread="${m.seq}"`, 'Open thread', 'Thread'),
-    copyMsgBtn, copyLinkBtn,
-    actBtn(`data-remember-seq="${m.seq}"`, 'Remember: save as a memory note', 'Remember'),
-    actBtn(`data-save-skill-seq="${m.seq}" data-dev-only="1"`, 'Save as reusable /skill', iconSvg('bookmark')),
-    actBtn(`data-pin-seq="${m.seq}" data-pinned="${m.pinned ? 'true' : 'false'}"`, m.pinned ? 'Unpin' : 'Pin', iconSvg('pin')),
-    actBtn(`data-start-edit="${m.seq}"`, 'Edit', iconSvg('edit')),
-    actBtn(`data-delete-seq="${m.seq}"`, 'Delete', iconSvg('trash'), 'danger'),
+    copyMsgBtn,
+    moreBtn,
   ].join('');
   const rowClasses = [
     'msg-row msg-card', hue, `kind-${escHtml(m.kind || 'chat')}`,
@@ -1343,10 +1363,42 @@ export function renderMessageHtml(
     <div class="msg-avatar-col">${grouped ? '<span class="agent-swatch-bar" aria-hidden="true"></span>' : avatar(author, null, 'message', state.publicConfig.defaultHuman)}</div>
     <div class="msg-content">
       ${replyQuote}${msgHeadHtml}
-      ${subjectHtml}${mergedBackHtml}${handoffHtml}${bodyBlock}${visualHtml}${blindFeedBarHtml}${proposalHtml}${ackHtml}${runMetaHtml}${screenshotHtml}${attachmentsHtml}${filesHtml}${turnActionsHtml}${wakeStripHtml}${footerHtml}
+      ${subjectHtml}${mergedBackHtml}${handoffHtml}${bodyBlock}${visualHtml}${blindFeedBarHtml}${proposalHtml}${ackHtml}${runMetaHtml}${screenshotHtml}${attachmentsHtml}${filesHtml}${wakeStripHtml}${footerHtml}
     </div>
     <div class="msg-actions" role="toolbar" aria-label="Message actions">${feedActions}</div>
   </article>`;
+}
+
+const isTeammateView = (state) => state?.publicConfig?.currentActor?.role === 'teammate';
+const isAiMessage = (m, state) => Boolean(m.sender && m.sender !== 'system' && m.sender !== (state?.publicConfig?.defaultHuman || 'human'));
+
+/** What the "…" button on a message offers: everything not worth a button on every row. */
+export function renderMessageMenu(m, state = {}, { inThread = false } = {}) {
+  const seq = Number(m.seq);
+  const owner = !isTeammateView(state);
+  const mine = m.sender === (state.currentSender || state.publicConfig?.defaultHuman || 'human');
+  const sealed = m.meta?.blind_sealed === true;
+  const speaking = Number(state.speakingSeq) === seq;
+  const checkpoint = String(m.meta?.checkpoint_before || m.meta?.checkpoint_after || '');
+  const undoInBar = checkpoint || Number(m.meta?.diff_files || 0) > 0;
+  const work = [
+    menuItem(owner && !inThread && !sealed && isAiMessage(m, state), `data-quick-handoff-seq="${seq}" data-quick-handoff-sender="${escHtml(m.sender)}" data-quick-handoff-ch="${escHtml(m.channel)}"`, 'Hand off to another agent…'),
+    menuItem(owner && !inThread && !sealed && m.sender !== 'system', `data-fork-seq="${seq}" data-dev-only="1"`, 'Start a new room from here…'),
+    menuItem(owner && !inThread && !sealed && m.meta?.managed && !undoInBar, `data-rewind-seq="${seq}" data-checkpoint-ref="" data-dev-only="1"`, 'Rewind to here…'),
+  ].join('');
+  const keep = [
+    menuItem(!sealed, `data-read-aloud-seq="${seq}"`, speaking ? 'Stop reading aloud' : 'Read aloud'),
+    menuItem(!sealed, `data-remember-seq="${seq}"`, 'Save to memory…'),
+    menuItem(owner && !sealed, `data-save-skill-seq="${seq}" data-dev-only="1"`, 'Save as a skill…'),
+    menuItem(!sealed, `data-copy-prompt-link-seq="${seq}"`, 'Copy as a prompt link'),
+    // A proposal is decided on its own card; an "approved" reaction there would look like that decision.
+    menuItem(m.kind !== 'proposal', `data-react-seq="${seq}" data-reaction="approved"`, 'React “approved”'),
+    menuItem(true, `data-react-seq="${seq}" data-reaction="done"`, 'React “done”'),
+    menuItem(!inThread, `data-pin-seq="${seq}" data-pinned="${m.pinned ? 'true' : 'false'}"`, m.pinned ? 'Unpin' : 'Pin'),
+    menuItem(!inThread && (owner || mine), `data-start-edit="${seq}"`, 'Edit'),
+  ].join('');
+  const remove = menuItem(!inThread && (owner || mine), `data-delete-seq="${seq}"`, 'Delete', 'danger');
+  return [work, keep, remove].filter(Boolean).join(MENU_SEP);
 }
 
 const PROPOSAL_STATUS_LABELS = {
@@ -1356,7 +1408,7 @@ const PROPOSAL_STATUS_LABELS = {
   rejected: 'Rejected',
 };
 
-function renderProposalCard(m) {
+function renderProposalCard(m, owner) {
   const raw = String(m.proposal_status || m.meta?.proposal?.status || 'pending').toLowerCase();
   const status = PROPOSAL_STATUS_LABELS[raw] ? raw : 'pending';
   const kind = String(m.meta?.proposal?.kind || '').trim();
@@ -1365,7 +1417,9 @@ function renderProposalCard(m) {
   const decidedAt = m.proposal_decided_at || m.meta?.proposal?.decided_at || '';
   const seq = Number(m.seq);
 
-  const bodyHtml = status === 'pending'
+  const bodyHtml = status === 'pending' && !owner
+    ? '<p class="approval-hint">Only the owner can decide this.</p>'
+    : status === 'pending'
     ? `<div class="proposal-decide-row">
         <input type="text" class="field-input compact proposal-note-input" data-decide-note-seq="${seq}" placeholder="Optional decision note or requested changes…" maxlength="500" aria-label="Decision note for proposal #${seq}" />
         <div class="proposal-actions">
@@ -1417,7 +1471,7 @@ function renderAckReceiptBar(m, currentActor) {
   const pending = targets.filter((id) => !ackedMap.has(id.toLowerCase()));
   const acked = [...ackedMap.values()];
   const actorLower = String(currentActor || '').toLowerCase();
-  const canQuickAck = Boolean(actorLower && actorLower !== senderLower && !ackedMap.has(actorLower));
+  const canQuickAck = Boolean(actorLower && actorLower !== senderLower && !ackedMap.has(actorLower) && (!targets.length || pending.some((id) => id.toLowerCase() === actorLower)));
 
   const ackedPart = acked.map((a) => `<span class="ack-item ack-item-done" title="${escHtml(a.at ? `Acked by @${a.id} at ${formatTime(a.at)}` : `Acked by @${a.id}`)}">✓ @${escHtml(a.id)}</span>`).join(', ');
   const pendingPart = pending.length ? `awaiting ${pending.map((id) => `<span class="ack-item ack-item-pending" title="Awaiting acknowledgement from @${escHtml(id)}">@${escHtml(id)}</span>`).join(', ')}` : '';
@@ -1440,7 +1494,7 @@ export function renderHandoffCard(h) {
     `${safeUrl ? `<a class="handoff-source-link" href="${escHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">Source ↗</a>` : ''}</div>`;
 }
 
-function renderBlindRoundBar(blindRound, { submittedSet = null, inline = false } = {}) {
+function renderBlindRoundBar(blindRound, { submittedSet = null, inline = false, owner = true } = {}) {
   if (!blindRound) return '';
   const targets = blindRound.targets || [];
   const submitted = submittedSet instanceof Set ? submittedSet : new Set(blindRound.submitted || []);
@@ -1457,7 +1511,7 @@ function renderBlindRoundBar(blindRound, { submittedSet = null, inline = false }
     }).join('');
     return `<div class="${baseCls} is-sealed" data-blind-round-id="${rid}" role="region" aria-label="Blind compare round status">
       <div class="blind-round-main"><span class="blind-round-title">${iconSvg('eyeOff')}<span>Blind round · ${submittedCount}/${targets.length} submitted</span></span><div class="blind-target-chips">${chipsHtml}</div></div>
-      <div class="blind-round-actions">${btn('btn-primary btn-xs blind-reveal-btn', `data-reveal-blind="${rid}" title="Reveal all submitted answers now"`, `${iconSvg('eye')}<span>Reveal now</span>`)}</div>
+      ${owner ? `<div class="blind-round-actions">${btn('btn-primary btn-xs blind-reveal-btn', `data-reveal-blind="${rid}" title="Show the answers that are in"`, `${iconSvg('eye')}<span>Reveal now</span>`)}</div>` : ''}
     </div>`;
   }
 
@@ -1465,12 +1519,12 @@ function renderBlindRoundBar(blindRound, { submittedSet = null, inline = false }
     (blindRound.revealed_at ? ` · revealed ${escHtml(formatTime(blindRound.revealed_at))}` : '');
   const crossBtn = btn(
     'btn-secondary btn-xs blind-crosscheck-btn',
-    `data-crosscheck-blind="${rid}" data-crosscheck-targets="${escHtml(targets.join(','))}" title="Prefill composer to cross-check differences across these blind answers"`,
+    `data-crosscheck-blind="${rid}" data-crosscheck-targets="${escHtml(targets.join(','))}" title="Writes a prompt that asks where these answers differ"`,
     `${iconSvg('sparkles')}<span>Cross-check differences</span>`,
   );
   return `<div class="${baseCls} is-revealed" data-blind-round-id="${rid}" role="region" aria-label="Revealed blind compare round">
     <div class="blind-round-main">
-      <span class="blind-independent-badge" title="Each AI answered independently while sibling answers stayed sealed">${iconSvg('shield')}<span>Blind · Independent</span></span>
+      <span class="blind-independent-badge" title="No agent could see the other answers while it wrote its own">${iconSvg('shield')}<span>Blind · Independent</span></span>
       <span class="blind-round-meta mono-meta">${revealedMeta}</span>
     </div>
     <div class="blind-round-actions">${crossBtn}</div>
@@ -1482,7 +1536,7 @@ function renderCompareTelemetry(meta) {
   const pills = [];
   const durMs = Number(meta.duration_ms ?? meta.elapsed_ms ?? meta.latency_ms ?? 0);
   if (Number.isFinite(durMs) && durMs > 0) {
-    pills.push(`<span class="compare-telemetry-pill is-latency" title="Elapsed latency">${iconSvg('clock')}<span>${escHtml(formatDur(durMs))}</span></span>`);
+    pills.push(`<span class="compare-telemetry-pill is-latency" title="Time taken">${iconSvg('clock')}<span>${escHtml(formatDur(durMs))}</span></span>`);
   }
   const costUsd = Number(meta.cost_usd ?? meta.costUsd ?? 0);
   const totalTok = Number(meta.total_tokens ?? (Number(meta.input_tokens ?? meta.usage?.input_tokens ?? 0) + Number(meta.output_tokens ?? meta.usage?.output_tokens ?? 0)));
@@ -1490,7 +1544,7 @@ function renderCompareTelemetry(meta) {
   const hasTok = Number.isFinite(totalTok) && totalTok > 0;
   if (hasCost || hasTok) {
     const parts = [hasCost ? `$${costUsd.toFixed(costUsd < 0.01 ? 4 : 2)}` : '', hasTok ? `${fmtSpendTok(totalTok)} tok` : ''].filter(Boolean);
-    pills.push(`<span class="compare-telemetry-pill is-cost" title="Token and cost usage">${iconSvg('dollar')}<span>${escHtml(parts.join(' · '))}</span></span>`);
+    pills.push(`<span class="compare-telemetry-pill is-cost" title="Cost and tokens">${iconSvg('dollar')}<span>${escHtml(parts.join(' · '))}</span></span>`);
   }
   const diffAdded = Number(meta.diff_added ?? meta.additions ?? 0);
   const diffDeleted = Number(meta.diff_deleted ?? meta.deletions ?? 0);
@@ -1498,9 +1552,9 @@ function renderCompareTelemetry(meta) {
   if ((Number.isFinite(diffAdded) && diffAdded > 0) || (Number.isFinite(diffDeleted) && diffDeleted > 0) || (Number.isFinite(diffFiles) && diffFiles > 0)) {
     const addN = Math.max(0, Math.round(Number.isFinite(diffAdded) ? diffAdded : 0));
     const delN = Math.max(0, Math.round(Number.isFinite(diffDeleted) ? diffDeleted : 0));
-    pills.push(`<span class="compare-telemetry-pill is-diff" title="Diff statistics">${iconSvg('gitDiff')}<span>+${addN} -${delN}</span></span>`);
+    pills.push(`<span class="compare-telemetry-pill is-diff" title="Lines added and removed">${iconSvg('gitDiff')}<span>+${addN} -${delN}</span></span>`);
   }
-  return pills.length ? `<div class="compare-col-telemetry" aria-label="Run telemetry">${pills.join('')}</div>` : '';
+  return pills.length ? `<div class="compare-col-telemetry" aria-label="Run stats">${pills.join('')}</div>` : '';
 }
 
 /** Side-by-side Compare Deck for multi-agent /compare and /blind threads (strict CSP). */
@@ -1534,7 +1588,7 @@ export function renderCompareDeck(root, replies = [], state = {}) {
     const rep = replyByAgent.get(key) || null;
     const hue = agentHueClass(key);
     if ((rep && rep.meta?.blind_sealed === true) || (isSealedRound && submittedSet.has(key))) {
-      const revealBtn = blindRound?.id ? `<button type="button" class="btn-secondary btn-xs blind-reveal-inline-btn" data-reveal-blind="${escHtml(blindRound.id)}">${iconSvg('eye')}<span>Reveal now</span></button>` : '';
+      const revealBtn = blindRound?.id && !isTeammateView(state) ? `<button type="button" class="btn-secondary btn-xs blind-reveal-inline-btn" data-reveal-blind="${escHtml(blindRound.id)}">${iconSvg('eye')}<span>Reveal now</span></button>` : '';
       const sealedSub = `Answer hidden until reveal${rep?.seq ? ` · #${Number(rep.seq)}` : ''}${rep?.created_at ? ` · ${escHtml(formatTime(rep.created_at))}` : ''}`;
       return compareCol(
         key, `compare-col-sealed ${hue}`, `${rep?.seq ? ` data-seq="${Number(rep.seq)}"` : ''} data-blind-sealed="true"`,
@@ -1569,7 +1623,7 @@ export function renderCompareDeck(root, replies = [], state = {}) {
 
   if (blindRound) {
     return `<div class="compare-deck is-blind is-${escHtml(blindRound.status)}" data-blind-round-id="${escHtml(blindRound.id)}">
-      ${renderBlindRoundBar(blindRound, { submittedSet, inline: false })}
+      ${renderBlindRoundBar(blindRound, { submittedSet, owner: !isTeammateView(state) })}
       <div class="compare-grid" role="region" aria-label="Side-by-side blind comparison">${cols}</div>
     </div>`;
   }
@@ -1577,24 +1631,6 @@ export function renderCompareDeck(root, replies = [], state = {}) {
 }
 
 export const renderCompareGrid = renderCompareDeck;
-
-function renderTurnActionsBar(m) {
-  const meta = m.meta || {};
-  const cpRef = String(meta.checkpoint_before || meta.checkpoint_after || '');
-  const seq = Number(m.seq);
-  const btns = [];
-  if (Number(meta.diff_files || 0) > 0 || meta.checkpoint_after) {
-    const diffAttrs = `data-open-turn-diff="${escHtml(meta.run_id || '')}" data-checkpoint-from="${escHtml(meta.checkpoint_before || '')}" ` +
-      `data-checkpoint-to="${escHtml(meta.checkpoint_after || '')}" title="Inspect files edited in this turn"`;
-    btns.push(btn('turn-act-btn', diffAttrs, `${iconSvg('gitDiff')}<span>${escHtml(meta.diff_files ? `Diff (${meta.diff_files})` : 'Diff')}</span>`));
-  }
-  if (cpRef || meta.managed) {
-    btns.push(btn('turn-act-btn', `data-rewind-seq="${seq}" data-checkpoint-ref="${escHtml(cpRef)}" title="Rewind chat or files to this turn"`, `${iconSvg('rewind')}<span>Rewind</span>`));
-  }
-  if (meta.managed || m.sender !== 'system') btns.push(`<button type="button" class="turn-act-btn" data-fork-seq="${seq}" title="Fork a new room from #${seq}">${iconSvg('gitFork')}<span>Fork</span></button>`);
-  if (meta.managed) btns.push(`<button type="button" class="turn-act-btn" data-save-skill-seq="${seq}" title="Save this turn as a reusable /skill">${iconSvg('bookmark')}<span>Save Skill</span></button>`);
-  return btns.length ? `<details class="turn-secondary" data-dev-only="1"><summary>Turn actions</summary><div class="turn-actions-bar" role="group" aria-label="Turn actions">${btns.join('')}</div></details>` : '';
-}
 
 export function renderStructuredToolCards(items = [], { uiMode = 'full', open = false } = {}) {
   if (!Array.isArray(items) || !items.length) return '';
@@ -1625,7 +1661,7 @@ export function renderStructuredToolCards(items = [], { uiMode = 'full', open = 
 const NON_TOOL_TIMELINE_TYPES = new Set(['thinking', 'thinking_delta', 'plan', 'usage_live', 'checkpoint', 'file_edit', 'status', 'text']);
 
 function renderRunMeta(meta, { uiMode = 'full' } = {}) {
-  const parts = [meta.provider, meta.model || 'default model'];
+  const parts = [PROVIDER_NAMES[meta.provider] || meta.provider, meta.model].filter(Boolean);
   if (meta.fallback_from) parts.push(`fallback from ${meta.fallback_from}`);
   const tools = Array.isArray(meta.tools) ? meta.tools : [];
   const timelineArr = Array.isArray(meta.timeline) ? meta.timeline : [];
@@ -1633,10 +1669,10 @@ function renderRunMeta(meta, { uiMode = 'full' } = {}) {
   const structuredTools = timelineTools.length ? timelineTools : tools;
   if (tools.length) parts.push(plural(tools.length, 'tool'));
   if (meta.approvals) parts.push(plural(meta.approvals, 'approval'));
-  if (meta.taint_guarded) parts.push('taint-guarded (ask)');
+  if (meta.taint_guarded) parts.push('auto-approval off (not started by you)');
   const diffLabel = meta.diff_files ? `${plural(meta.diff_files, 'file')} (+${Number(meta.diff_added || 0)} -${Number(meta.diff_deleted || 0)})` : '';
   if (diffLabel) parts.push(diffLabel);
-  if (meta.duration_ms) parts.push(`${(meta.duration_ms / 1000).toFixed(1)}s`);
+  if (meta.duration_ms) parts.push(formatDur(meta.duration_ms));
   if (meta.cost_usd >= 0.0001) parts.push(`$${Number(meta.cost_usd).toFixed(meta.cost_usd < 0.01 ? 4 : 2)}`);
   const context = contextReading(meta);
   if (context) parts.push(`${context.kind} ${context.label}`);
@@ -1700,17 +1736,12 @@ function editedDetail(m) {
   </details>`;
 }
 
-const PROVIDER_LABEL = {
-  claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', omp: 'OMP', acp: 'ACP',
-  'openai-compat': 'API / Local', grok: 'Grok', qwen: 'Qwen', kimi: 'Kimi', codebuddy: 'CodeBuddy', qoder: 'Qoder', vibe: 'Vibe',
-};
-
 function senderIdentity(id, state) {
   const a = (state.agents || []).find((x) => x.id === id);
   const name = a?.display_name && a.display_name !== id ? `<span class="msg-display">${escHtml(a.display_name)}</span>` : '';
   let originTip = '';
-  if (a?.metadata?.managed) originTip = `${PROVIDER_LABEL[a.metadata.provider] || 'Agent'} · Managed`;
-  else if (a && id !== 'system' && id !== (state.publicConfig?.defaultHuman || 'human')) originTip = a.client ? `External · ${a.client}` : 'External app';
+  if (a?.metadata?.managed) originTip = 'Runs inside Agent Hub';
+  else if (a && id !== 'system' && id !== (state.publicConfig?.defaultHuman || 'human')) originTip = `Runs in its own app${a.client ? ` (${a.client})` : ''}`;
   const detail = originTip ? [originTip, agentContext(a)].filter(Boolean).join(' · ') : '';
   return `${name}<span class="msg-sender"${detail ? ` title="${escHtml(detail)}"` : ''}>@${escHtml(id)}</span>`;
 }
@@ -1767,7 +1798,7 @@ export function partitionFoldableHandoffs(messages, { defaultHuman = 'human', en
   return out;
 }
 
-export function computeComposerQuotaWarnings({ recipientIds = [], managed = {}, usageWindows = null } = {}) {
+export function computeComposerQuotaWarnings({ recipientIds = [], managed = {} } = {}) {
   const targets = [...new Set((Array.isArray(recipientIds) ? recipientIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
   if (!targets.length) return [];
   const warnings = [];
@@ -1785,13 +1816,13 @@ export function computeComposerQuotaWarnings({ recipientIds = [], managed = {}, 
       pushWarn(`budget:${id}`, {
         severity: 'error',
         agentId: id,
-        text: `@${id} is paused (daily budget reached)`,
+        text: `@${id} is paused: it reached its spending cap`,
       });
     } else if (inst.authPaused) {
       pushWarn(`auth:${id}`, {
         severity: 'error',
         agentId: id,
-        text: `@${id} is paused (auth or quota limit)`,
+        text: `@${id} is paused until you sign in to its CLI again`,
       });
     } else {
       const cap = Number(inst.config?.dailyBudgetUsd ?? 0);
@@ -1807,23 +1838,6 @@ export function computeComposerQuotaWarnings({ recipientIds = [], managed = {}, 
     }
   }
 
-  const wins = usageWindows?.windows && typeof usageWindows.windows === 'object' ? usageWindows.windows : null;
-  if (wins) {
-    for (const [label, key] of [['5h', 'five_hour'], ['24h', 'day']]) {
-      const w = wins[key] || wins[label];
-      if (!w) continue;
-      const pct = Number(w.budget_pct ?? w.pct ?? 0);
-      if (w.exceeded || pct >= 85) {
-        const resetTxt = w.resets_in_label || (w.resets_at ? `resets ${formatRelativeTime(w.resets_at)}` : '');
-        pushWarn(`win:${label}`, {
-          severity: w.exceeded || pct >= 100 ? 'error' : 'warn',
-          agentId: targets[0],
-          text: `${label} workspace window at ${Math.round(pct)}%${resetTxt ? ` · ${resetTxt}` : ''}`,
-        });
-        break;
-      }
-    }
-  }
   return warnings.slice(0, 3);
 }
 
@@ -1844,7 +1858,7 @@ export function renderComposerQuotaStrip(warnings = []) {
 export function renderMessageFeed(messages, state) {
   if (!messages.length) {
     const activeCh = (state.channels || []).find((c) => c.name === state.channel);
-    const scope = state.channel === 'all' ? 'all channels' : `#${escHtml(activeCh?.display_name || state.channel)}`;
+    const scope = state.channel === 'all' ? 'any room' : `#${escHtml(activeCh?.display_name || state.channel)}`;
     const actor = state.currentSender || state.publicConfig?.defaultHuman || 'human';
     const hasFilters = Boolean(state.search?.trim() || state.pinnedOnly || state.mentionsOnly || (state.kindFilter && state.kindFilter !== 'all'));
     const filterParts = [
@@ -1855,7 +1869,9 @@ export function renderMessageFeed(messages, state) {
     ].filter(Boolean);
     return emptyBox(
       `No messages in ${scope}${filterParts.length ? ` ${filterParts.join(' · ')}` : ''}`,
-      hasFilters ? 'Try clearing one or more active filters to see the full stream.' : 'Start a conversation below, or click <strong>Connect Apps</strong> to link Claude Code, Codex, Antigravity, or Cursor into this room.',
+      hasFilters ? 'Try clearing one or more active filters to see the full stream.'
+        : state.writesTo ? `The message box writes to #${escHtml(state.writesTo)}. To write here, open ${scope}.`
+          : 'Start a conversation below, or click <strong>Connect Apps</strong> to link Claude Code, Codex, Antigravity, or Cursor into this room.',
       { action: hasFilters ? '<button type="button" class="btn-secondary btn-xs" data-reset-filters="1">Reset filters</button>' : '' },
     );
   }
@@ -1955,62 +1971,85 @@ export function parseClaimWorktree(raw) {
   return value && stripped ? { raw: value, id: stripped, label: stripped } : null;
 }
 
+const claimStatus = (c) => String(c?.status || 'active').toLowerCase();
+
 function prepareClaimView(c, readySet, nowMs, isActive) {
-  const paths = parseStringList(c.paths, c.paths_json);
   const deps = parseStringList(c.depends_on, c.depends_on_json);
   const priority = ['critical', 'high', 'low'].includes(String(c.priority || '').toLowerCase()) ? String(c.priority).toLowerCase() : '';
-  const readyTag = readySet.has(c.scope_key) || c.is_ready === true ? '<span class="tag-pill scope-ready-badge" title="All upstream dependencies are done">READY</span>' : '';
-  const prioTag = priority ? pill(priority, `sev-${priority}`) : '';
   const lease = isActive ? resolveClaimLease(c, nowMs) : null;
-  const showRenew = isActive && c.id != null && (Boolean(c.expires_at) || lease?.tone === 'expired');
   const wt = parseClaimWorktree(c.worktree);
-  const metaInline = [`@${c.owner}`, c.project || c.contest || 'general', paths.length ? (c.mode === 'shared' ? 'shared' : 'exclusive') : '', c.content_hash ? `sha256:${c.content_hash.slice(0, 8)}` : ''].filter(Boolean).join(' · ');
-  const wtPill = wt ? `<span class="scope-wt-pill" title="Bound worktree: ${escHtml(wt.raw)}">${iconSvg('gitBranch')}<span>${escHtml(wt.label)}</span></span>` : '';
-  return { hue: agentHueClass(c.owner), paths, deps, readyTag, prioTag, showRenew, wt, wtPill, metaInline, pathsHtml: pathsRow(paths) };
+  const paths = parseStringList(c.paths, c.paths_json);
+  const project = c.project || c.contest || '';
+  return {
+    hue: agentHueClass(c.owner), deps, wt,
+    readyTag: deps.length && (readySet.has(c.scope_key) || c.is_ready === true) ? '<span class="tag-pill scope-ready-badge" title="Everything it depends on is done">Ready</span>' : '',
+    prioTag: priority ? pill(priority, `sev-${priority}`) : '',
+    leaseNeedsYou: lease?.tone === 'soon' || lease?.tone === 'expired',
+    wtPill: wt ? `<span class="scope-wt-pill" title="Works in worktree ${escHtml(wt.raw)}">${iconSvg('gitBranch')}<span>${escHtml(wt.label)}</span></span>` : '',
+    metaInline: [`@${c.owner}`, project === 'general' ? '' : project, paths.length ? (c.mode === 'shared' ? 'shared' : 'exclusive') : '', c.content_hash ? `sha256:${c.content_hash.slice(0, 8)}` : ''].filter(Boolean).join(' · '),
+    pathsHtml: pathsRow(paths.filter((p) => p !== c.target)),
+  };
 }
 
-export function renderClaimsList(claims, readyKeys = new Set(), { nowMs = Date.now() } = {}) {
+/** The hub lets a teammate change only their own scopes and ledger entries. */
+const canChange = (item, { owner, viewer }) => owner || !item.owner || item.owner === viewer;
+
+const canRenewClaim = (c) => claimStatus(c) === 'active' && c.id != null && (Boolean(c.expires_at) || c.expired === true);
+const renewClaimBtn = (c) => btn('btn-secondary btn-xs lease-renew-btn', `data-renew-claim="${escHtml(String(c.id))}" title="Hold these files for 60 more minutes"`, `${iconSvg('refresh')}<span>Renew +60m</span>`);
+const worktreeDiffBtn = (wt) => btn('btn-secondary btn-xs scope-wt-diff-btn', `data-open-wt-diff="${escHtml(wt.id)}" title="Show the changes in ${escHtml(wt.label)}"`, `${iconSvg('gitDiff')}<span>Diff</span>`);
+const claimMenuBtn = (c) => btn('ghost-icon-btn row-more', `data-claim-menu="${escHtml(String(c.id))}" title="More actions" aria-label="More actions for ${escHtml(c.target)}" aria-haspopup="menu"`, iconSvg('more'));
+
+/** Where a scope can go next. Its card shows the first steps as buttons, its menu holds the others. */
+const CLAIM_STEPS = {
+  active: [['done', 'Mark done'], ['released', 'Release'], ['blocked', 'Mark blocked']],
+  blocked: [['active', 'Unblock'], ['released', 'Release'], ['done', 'Mark done']],
+  done: [['active', 'Re-open'], ['released', 'Release']],
+  released: [['active', 'Re-open']],
+};
+const claimSteps = (status) => CLAIM_STEPS[status] || CLAIM_STEPS.released;
+const stepsOnCard = (status) => (status === 'active' || status === 'blocked' ? 2 : 1);
+
+/** The … menu of one scope. A card on the board has no buttons of its own, so there the menu holds every step. */
+export function renderClaimMenu(c, { owner = true, viewer = '', board = false } = {}) {
+  const mine = canChange(c, { owner, viewer });
+  const status = claimStatus(c);
+  const id = escHtml(String(c.id ?? ''));
+  const work = [
+    ...(mine ? claimSteps(status).slice(board ? 0 : stepsOnCard(status)) : []).map(([next, label]) => menuItem(true, `data-claim-status="${next}" data-key="${escHtml(c.scope_key)}"`, label)),
+    menuItem(mine && canRenewClaim(c), `data-renew-claim="${id}"`, 'Renew +60m'),
+    menuItem(owner && status === 'active' && c.id != null && !parseClaimWorktree(c.worktree), `data-run-claim-worktree="${id}"`, `Give @${escHtml(c.owner || 'agent')} a worktree`),
+  ].join('');
+  return [work, menuItem(mine && c.id != null, `data-delete-claim="${id}"`, 'Delete', 'danger')].filter(Boolean).join(MENU_SEP);
+}
+
+export function renderClaimsList(claims, readyKeys = new Set(), { nowMs = Date.now(), owner = true, viewer = '' } = {}) {
   if (!claims.length) {
     return emptyBox(
-      'No matching scope claims',
-      'Claim a file, feature, or subsystem before starting work so parallel AI agents never edit the same thing twice.',
-      { action: `<button type="button" class="btn-primary btn-xs" data-empty-action="claim-scope">${iconSvg('plus')}<span>Claim First Scope</span></button>` },
+      'No scopes here',
+      'An agent claims a file or task before it starts, so no two agents edit the same thing. You can claim one yourself.',
+      { action: `<button type="button" class="btn-primary btn-xs" data-empty-action="claim-scope">${iconSvg('plus')}<span>Claim Scope</span></button>` },
     );
   }
   const readySet = toSet(readyKeys);
   return claims.map((c) => {
-    const isActive = String(c.status || 'active').toLowerCase() === 'active';
+    const status = claimStatus(c);
+    const isActive = status === 'active';
     const v = prepareClaimView(c, readySet, nowMs, isActive);
-    const primaryTags = [v.readyTag, v.prioTag || pill(c.status, `st-${escHtml(c.status)}`)].filter(Boolean).slice(0, 2).join('');
     const ek = escHtml(c.scope_key);
-    const wtAction = v.wt
-      ? btn('btn-secondary btn-xs scope-wt-diff-btn', `data-open-wt-diff="${escHtml(v.wt.id)}" title="Inspect diff for worktree ${escHtml(v.wt.label)}"`, `${iconSvg('gitDiff')}<span>Diff</span>`)
-      : isActive && c.id != null
-        ? btn(
-            'btn-secondary btn-xs scope-run-wt-btn',
-            `data-run-claim-worktree="${escHtml(String(c.id))}" title="Create isolated git worktree and start @${escHtml(c.owner || 'agent')}"`,
-            `${iconSvg('gitBranch')}<span>Run in Worktree</span>`,
-          )
-        : '';
-    const statusBtns = isActive
-      ? `${btn('btn-secondary btn-xs', `data-claim-status="done" data-key="${ek}"`, 'Mark Done')}
-         ${btn('btn-secondary btn-xs', `data-claim-status="blocked" data-key="${ek}"`, 'Blocked')}
-         ${btn('btn-secondary btn-xs', `data-claim-status="released" data-key="${ek}" title="Release scope and unlock leased files"`, 'Release')}`
-      : btn('btn-secondary btn-xs', `data-claim-status="active" data-key="${ek}"`, 'Re-open');
-    const renewBtn = v.showRenew
-      ? btn('btn-secondary btn-xs lease-renew-btn', `data-renew-claim="${escHtml(String(c.id))}" title="Extend file lease by 60 minutes"`, `${iconSvg('refresh')}<span>Renew +60m</span>`)
-      : '';
+    const mine = canChange(c, { owner, viewer });
+    const stepBtns = !mine ? '' : claimSteps(status).slice(0, stepsOnCard(status)).map(([next, label]) =>
+      btn('btn-secondary btn-xs', `data-claim-status="${next}" data-key="${ek}"${next === 'released' ? ' title="Give the scope up, so others can edit these files"' : ''}`, label)).join('');
     return entryRow({
       cls: v.hue,
       attrs: ` data-claim-id="${c.id}" data-scope-key="${ek}"`,
       headLeft: `<span class="entry-title">${escHtml(c.target)}</span><span class="entry-meta-inline mono-meta" title="${escHtml(c.file_path || c.target)}">${escHtml(v.metaInline)}</span>`,
-      headRight: `${v.wtPill}${isActive ? renderLeaseTtlPill(c, nowMs) : ''}${primaryTags}`,
+      headRight: `${v.wtPill}${v.readyTag}${v.prioTag}${isActive ? renderLeaseTtlPill(c, nowMs) : pill(status, `st-${escHtml(status)}`)}`,
       body: (c.summary ? `<div class="entry-detail-line">${escHtml(c.summary)}</div>` : '') +
         v.pathsHtml +
-        (v.deps.length ? `<div class="scope-deps-row"><span class="mono-meta">depends on: ${v.deps.map(escHtml).join(', ')}</span></div>` : '') +
-        (c.notes ? `<div class="entry-detail-line mono-meta">${escHtml(c.notes)}</div>` : ''),
-      footLeft: `<span>key: ${ek}</span><span>updated: ${escHtml(formatRelativeTime(c.updated_at))}</span>`,
-      footRight: `${wtAction}${renewBtn}${statusBtns}${btn('btn-danger btn-xs', `data-delete-claim="${c.id}"`, 'Delete')}`,
+        (v.deps.length ? `<div class="scope-deps-row"><span class="mono-meta">Depends on: ${v.deps.map(escHtml).join(', ')}</span></div>` : '') +
+        (c.notes ? `<div class="entry-detail-line">${escHtml(c.notes)}</div>` : ''),
+      footLeft: `<span title="The name agents use for this scope">${ek}</span><span>${escHtml(formatRelativeTime(c.updated_at))}</span>`,
+      footRight: `${owner && v.wt ? worktreeDiffBtn(v.wt) : ''}${mine && v.leaseNeedsYou && canRenewClaim(c) ? renewClaimBtn(c) : ''}${stepBtns}${renderClaimMenu(c, { owner, viewer }) ? claimMenuBtn(c) : ''}`,
     });
   }).join('');
 }
@@ -2022,74 +2061,46 @@ const KANBAN_COLUMNS = [
   { key: 'released', label: 'Released' },
 ];
 
-const KANBAN_TRANSITIONS = {
-  active: [['done', 'Mark Done', 'Done'], ['blocked', 'Mark Blocked', 'Block'], ['released', 'Release scope', 'Rel']],
-  blocked: [['active', 'Move to Active', 'Unblock'], ['done', 'Mark Done', 'Done']],
-  done: [['active', 'Re-open scope', 'Re-open'], ['released', 'Release scope', 'Release']],
-  released: [['active', 'Re-open scope', 'Re-open']],
-};
-
-export function renderScopesKanban(claims = [], readyKeys = new Set(), { releasedExpanded = false, nowMs = Date.now() } = {}) {
+export function renderScopesKanban(claims = [], readyKeys = new Set(), { releasedExpanded = false, nowMs = Date.now(), owner = true, viewer = '' } = {}) {
   const list = Array.isArray(claims) ? claims : [];
   const readySet = toSet(readyKeys);
-  const collapseReleased = list.filter((c) => String(c?.status || 'active').toLowerCase() === 'released').length === 0 && !releasedExpanded;
+  const collapseReleased = !list.some((c) => claimStatus(c) === 'released') && !releasedExpanded;
 
   const colsHtml = KANBAN_COLUMNS.map((col) => {
-    const colItems = list.filter((c) => String(c?.status || 'active').toLowerCase() === col.key);
+    const colItems = list.filter((c) => claimStatus(c) === col.key);
     if (col.key === 'released' && collapseReleased) {
       return `<section class="kanban-col kanban-col-released is-collapsed" data-kanban-col="released" aria-label="Released scopes (collapsed, drop here to release)">
-        ${btn('kanban-collapsed-rail', 'data-expand-released="1" title="Expand Released column or drag a scope here to release"', '<span class="kanban-col-title">Released</span><span class="kanban-col-count mono-meta">0</span>')}
+        ${btn('kanban-collapsed-rail', 'data-expand-released="1" title="Show the Released column, or drop a scope here to release it"', '<span class="kanban-col-title">Released</span><span class="kanban-col-count mono-meta">0</span>')}
       </section>`;
     }
 
+    const isActiveCol = col.key === 'active';
     const cardsHtml = colItems.length
       ? colItems.map((c) => {
-          const isActiveCol = col.key === 'active';
           const v = prepareClaimView(c, readySet, nowMs, isActiveCol);
-          const topBadges = [v.readyTag, v.prioTag].filter(Boolean).slice(0, 2).join('');
-          const runWtBtn = isActiveCol && !v.wt && c.id != null
-            ? btn(
-                'btn-secondary btn-xs scope-run-wt-btn kanban-run-wt-btn',
-                `data-run-claim-worktree="${escHtml(String(c.id))}" title="Create isolated git worktree and start @${escHtml(c.owner || 'agent')}"`,
-                `${iconSvg('gitBranch')}<span>Run in Worktree</span>`,
-              )
-            : '';
-          const renewBtn = v.showRenew
-            ? btn('btn-secondary btn-xs lease-renew-btn kanban-renew-btn', `data-renew-claim="${escHtml(String(c.id))}" title="Extend file lease by 60 minutes"`, `${iconSvg('refresh')}<span>Renew +60m</span>`)
-            : '';
-          const leaseActs = renewBtn || runWtBtn ? `<div class="kanban-lease-actions">${renewBtn}${runWtBtn}</div>` : '';
-          const wtRow = v.wt
-            ? `<div class="kanban-wt-row">${v.wtPill}${btn(
-                'btn-secondary btn-xs scope-wt-diff-btn kanban-wt-diff-btn',
-                `data-open-wt-diff="${escHtml(v.wt.id)}" title="Inspect diff for worktree ${escHtml(v.wt.label)}"`,
-                `${iconSvg('gitDiff')}<span>Diff</span>`,
-              )}</div>`
-            : '';
-          const ek = escHtml(c.scope_key);
-          const transitions = (KANBAN_TRANSITIONS[col.key] || KANBAN_TRANSITIONS.released)
-            .map(([st, title, lbl]) => btn('btn-secondary btn-xs kanban-act-btn', `data-claim-status="${st}" data-key="${ek}" title="${title}"`, lbl))
-            .join('');
-          const cardAttrs = `draggable="true" tabindex="0" data-claim-id="${c.id}" data-scope-key="${ek}" ` +
-            `data-claim-current-status="${col.key}" aria-label="${escHtml(c.target)} (${col.label}) — drag or press Alt+Left/Right to move"`;
-          const delBtn = btn('btn-ghost-danger btn-xs kanban-del-btn', `data-delete-claim="${c.id}" title="Delete scope" aria-label="Delete ${escHtml(c.target)}"`, '&times;');
+          const badges = v.readyTag + v.prioTag;
+          const mine = canChange(c, { owner, viewer });
+          const cardAttrs = `${mine ? 'draggable="true" ' : ''}tabindex="0" data-claim-id="${c.id}" data-scope-key="${escHtml(c.scope_key)}" ` +
+            `data-claim-current-status="${col.key}" aria-label="${escHtml(c.target)} (${col.label})${mine ? '. Drag it, or press Alt+Left or Alt+Right, to move it.' : ''}"`;
           return `<article class="kanban-card ${v.hue}" ${cardAttrs}>
-            <div class="kanban-card-head"><strong class="kanban-card-title">${escHtml(c.target)}</strong>${topBadges ? `<div class="kanban-card-badges">${topBadges}</div>` : ''}</div>
+            <div class="kanban-card-head"><strong class="kanban-card-title">${escHtml(c.target)}</strong>${badges ? `<div class="kanban-card-badges">${badges}</div>` : ''}</div>
             <div class="kanban-card-meta mono-meta">${escHtml(v.metaInline)}</div>
             ${c.summary ? `<p class="kanban-card-summary">${escHtml(c.summary)}</p>` : ''}
-            ${v.pathsHtml}${v.deps.length ? `<div class="scope-deps-row"><span class="mono-meta">↳ ${v.deps.map(escHtml).join(', ')}</span></div>` : ''}
-            ${isActiveCol ? `<div class="kanban-lease-row">${renderLeaseTtlPill(c, nowMs)}${leaseActs}</div>` : ''}${wtRow}
+            ${v.pathsHtml}${v.deps.length ? `<div class="scope-deps-row"><span class="mono-meta">Depends on: ${v.deps.map(escHtml).join(', ')}</span></div>` : ''}
+            ${isActiveCol ? `<div class="kanban-lease-row">${renderLeaseTtlPill(c, nowMs)}${mine && v.leaseNeedsYou && canRenewClaim(c) ? renewClaimBtn(c) : ''}</div>` : ''}
+            ${v.wt ? `<div class="kanban-wt-row">${v.wtPill}${owner ? worktreeDiffBtn(v.wt) : ''}</div>` : ''}
             <div class="kanban-card-foot">
               <span class="mono-meta kanban-card-time">${escHtml(formatRelativeTime(c.updated_at))}</span>
-              <div class="kanban-card-actions">${transitions}${delBtn}</div>
+              ${renderClaimMenu(c, { owner, viewer, board: true }) ? claimMenuBtn(c) : ''}
             </div>
           </article>`;
         }).join('')
-      : col.key === 'active' && !list.length
-        ? `<div class="kanban-empty"><span class="mono-meta">No scopes yet</span><button type="button" class="btn-primary btn-xs" data-empty-action="claim-scope">${iconSvg('plus')}<span>Claim First Scope</span></button></div>`
-        : '<div class="kanban-empty mono-meta">Drop scope here</div>';
+      : isActiveCol && !list.length
+        ? `<div class="kanban-empty"><span class="mono-meta">No scopes yet</span><button type="button" class="btn-primary btn-xs" data-empty-action="claim-scope">${iconSvg('plus')}<span>Claim Scope</span></button></div>`
+        : '<div class="kanban-empty mono-meta">None</div>';
 
     const collapseBtn = col.key === 'released' && !colItems.length
-      ? `<button type="button" class="ghost-icon-btn kanban-collapse-btn" data-expand-released="1" title="Collapse empty Released column" aria-label="Collapse Released column">${iconSvg('close')}</button>`
+      ? `<button type="button" class="ghost-icon-btn kanban-collapse-btn" data-expand-released="1" title="Collapse this column" aria-label="Collapse the Released column">${iconSvg('close')}</button>`
       : '';
     return `<section class="kanban-col kanban-col-${col.key}" data-kanban-col="${col.key}" aria-label="${col.label} scopes">
       <header class="kanban-col-head">
@@ -2106,24 +2117,24 @@ export function renderScopesKanban(claims = [], readyKeys = new Set(), { release
 const mkStarter = (id, title, badge, description, tags, kind, subject, prompt) => ({ id, title, badge, description, tags, kind, subject, prompt });
 
 export const PLAYBOOK_TEMPLATES = [
-  mkStarter('parallel-feature-split', 'Parallel Feature Split', '2+ agents', 'Split backend and frontend work across peers with non-overlapping glob leases and a final integration handoff.', ['claims', 'handoff', 'globs'], 'handoff', 'Parallel feature split', '@claude @codex Let’s split this feature in parallel:\n1. Call `hub_claim` with non-overlapping file globs before editing.\n2. Post a `hub_propose` gate if any public contract or schema needs approval.\n3. Hand off with test results and release your scope when done.'),
-  mkStarter('adversarial-code-review', 'Adversarial Code Review', 'Builder + Reviewer', 'Have one agent propose a change and a second agent hunt edge cases, regressions, and missing invariants.', ['review', 'proposal', 'diff'], 'handoff', 'Adversarial code review', '@claude @codex Adversarial review workflow:\n- Author: summarize changed files and post a `hub_propose` plan/diff card.\n- Reviewer: audit for correctness, security, and edge cases with exact `file:line` citations — skip style nits.'),
-  mkStarter('cross-model-second-opinion', 'Cross-Model Second Opinion', '/compare', 'Ask two models side-by-side in the Compare Deck to stress-test an architecture trade-off or tricky root cause.', ['compare', 'multi-model'], 'chat', '', '/compare @claude @codex Give your independent diagnosis, trade-offs, and recommended minimal fix for: '),
-  mkStarter('security-audit', 'Security Audit', 'Ledger + Gates', 'Coordinate parallel vulnerability hunting across modules, log verified findings to the FTS5 Ledger, and gate fixes.', ['security', 'ledger', 'claims'], 'handoff', 'Parallel security audit', '@claude @codex Parallel security audit:\n1. Claim disjoint subsystems via `hub_claim` (with `paths` globs).\n2. Log only reproducible findings with `hub_finding_log` (severity, root cause, `file:line`).\n3. Gate any patch behind `hub_propose` before applying.'),
+  mkStarter('parallel-feature-split', 'Parallel Feature Split', '2 agents', 'Two agents build different parts at once. Each claims its own files first and hands off when it is done.', ['claims', 'handoff', 'globs'], 'handoff', 'Parallel feature split', '@claude @codex Let’s split this feature in parallel:\n1. Call `hub_claim` with non-overlapping file globs before editing.\n2. Post a `hub_propose` gate if any public contract or schema needs approval.\n3. Hand off with test results and release your scope when done.'),
+  mkStarter('adversarial-code-review', 'Adversarial Code Review', '2 agents', 'One agent proposes a change, another looks for bugs, regressions and missed cases.', ['review', 'proposal', 'diff'], 'handoff', 'Adversarial code review', '@claude @codex Adversarial review workflow:\n- Author: summarize changed files and post a `hub_propose` plan/diff card.\n- Reviewer: audit for correctness, security, and edge cases with exact `file:line` citations — skip style nits.'),
+  mkStarter('cross-model-second-opinion', 'Cross-Model Second Opinion', '2 agents', 'Two models answer the same question on their own, so you can see where they disagree.', ['compare', 'multi-model'], 'chat', '', '/compare @claude @codex Give your independent diagnosis, trade-offs, and recommended minimal fix for: '),
+  mkStarter('security-audit', 'Security Audit', '2 agents', 'Agents check separate modules and log what they can reproduce. Fixes wait for your approval.', ['security', 'ledger', 'claims'], 'handoff', 'Parallel security audit', '@claude @codex Parallel security audit:\n1. Claim disjoint subsystems via `hub_claim` (with `paths` globs).\n2. Log only reproducible findings with `hub_finding_log` (severity, root cause, `file:line`).\n3. Gate any patch behind `hub_propose` before applying.'),
 ];
 
 export const EVERYDAY_STARTERS = [
-  mkStarter('compare-two-ais', 'Compare two AIs on a question', '2 AIs', 'Ask two AIs the same question side by side so you can compare their answers and pick the best take.', ['compare', 'second-opinion'], 'chat', '', '/compare @claude @codex Give your independent answer, trade-offs, and best recommendation for: '),
-  mkStarter('brainstorm-idea', 'Brainstorm and refine an idea', 'Creative', 'Have one AI propose fresh options while another spots gaps and shapes the strongest parts into one clear plan.', ['brainstorm', 'ideas'], 'chat', '', '@claude @gemini Help me brainstorm and refine an idea:\n- @claude: propose 3 distinct angles or approaches.\n- @gemini: pick the strongest parts, spot gaps, and combine them into one clear plan.\n\nTopic: '),
-  mkStarter('review-draft-or-plan', 'Review a draft or plan', 'Feedback', 'Get two sets of eyes on an email, document, or project plan before you share or act on it.', ['writing', 'feedback'], 'chat', '', '@claude @codex Please review this draft or plan:\n- Point out anything unclear, risky, or missing.\n- Suggest concrete edits to make it stronger and easier to act on.\n\nDraft:\n'),
-  mkStarter('fix-bug-together', 'Fix a bug together', 'Coding', 'Have one AI find the cause and suggest a clean fix while a second AI double-checks edge cases and tests.', ['coding', 'debug'], 'chat', '', '@claude @codex Help me track down and fix a bug:\n- @claude: identify the likely cause and propose the smallest clean fix.\n- @codex: double-check edge cases and suggest a quick test to verify it.\n\nIssue: '),
+  mkStarter('compare-two-ais', 'Compare two AIs on a question', '2 AIs', 'Ask two AIs the same question and read the answers side by side.', ['compare', 'second-opinion'], 'chat', '', '/compare @claude @codex Give your independent answer, trade-offs, and best recommendation for: '),
+  mkStarter('brainstorm-idea', 'Brainstorm and refine an idea', '2 AIs', 'One AI suggests options, another finds the gaps and turns the best parts into a plan.', ['brainstorm', 'ideas'], 'chat', '', '@claude @gemini Help me brainstorm and refine an idea:\n- @claude: propose 3 distinct angles or approaches.\n- @gemini: pick the strongest parts, spot gaps, and combine them into one clear plan.\n\nTopic: '),
+  mkStarter('review-draft-or-plan', 'Review a draft or plan', '2 AIs', 'Two AIs point out what is unclear, risky or missing before you share it.', ['writing', 'feedback'], 'chat', '', '@claude @codex Please review this draft or plan:\n- Point out anything unclear, risky, or missing.\n- Suggest concrete edits to make it stronger and easier to act on.\n\nDraft:\n'),
+  mkStarter('fix-bug-together', 'Fix a bug together', '2 AIs', 'One AI finds the cause and suggests a fix, another checks edge cases and tests.', ['coding', 'debug'], 'chat', '', '@claude @codex Help me track down and fix a bug:\n- @claude: identify the likely cause and propose the smallest clean fix.\n- @codex: double-check edge cases and suggest a quick test to verify it.\n\nIssue: '),
 ];
 
 const renderStarterCard = (pb) => `<article class="playbook-card" data-playbook-id="${escHtml(pb.id)}">
-  <div class="playbook-card-head"><strong class="playbook-title">${escHtml(pb.title)}</strong>${pill(pb.badge)}</div>
+  <div class="playbook-card-head"><strong class="playbook-title">${escHtml(pb.title)}</strong></div>
   <p class="playbook-desc">${escHtml(pb.description)}</p>
   <div class="playbook-card-foot">
-    <div class="playbook-tags">${pb.tags.map((t) => pill(`#${t}`)).join('')}</div>
+    <span class="mono-meta">${escHtml(pb.badge)}</span>
     <button type="button" class="btn-secondary btn-xs playbook-launch-btn" data-run-playbook="${escHtml(pb.id)}">Use prompt</button>
   </div>
 </article>`;
@@ -2166,15 +2177,15 @@ export function renderMissionCard({ runnersEnabled = true, playbooksOpen = false
   </section>`;
 }
 
-export function renderFindingsList(findings, presetLabels = {}, { uiMode = 'full' } = {}) {
+export function renderFindingsList(findings, presetLabels = {}, { uiMode = 'full', owner = true, viewer = '' } = {}) {
   const isSimple = uiMode === 'simple';
   if (!findings.length) {
     return emptyBox(
-      isSimple ? 'No saved notes yet' : 'No matching ledger entries',
+      isSimple ? 'No notes here' : 'No entries here',
       isSimple
-        ? 'Save notes, ideas, or decisions here so all of your connected AIs can reference them anytime.'
-        : 'Log shared architecture decisions, bug discoveries, research notes, or findings so every connected agent can search them with FTS5.',
-      { action: `<button type="button" class="btn-primary btn-xs" data-empty-action="log-finding">${iconSvg('plus')}<span>${isSimple ? 'Add First Note' : 'Log First Entry'}</span></button>` },
+        ? 'Write down something your AIs should know. They can look it up when they need it.'
+        : 'Decisions, bugs and research that every connected agent can search. Agents add entries too.',
+      { action: `<button type="button" class="btn-primary btn-xs" data-empty-action="log-finding">${iconSvg('plus')}<span>${isSimple ? 'Add Note' : 'Add Entry'}</span></button>` },
     );
   }
   const summaryLabel = presetLabels.projectField === 'Engagement' ? 'Root cause' : 'Summary';
@@ -2185,30 +2196,37 @@ export function renderFindingsList(findings, presetLabels = {}, { uiMode = 'full
     const filesHtml = (f.files || []).length
       ? `<div class="msg-files">${f.files.map((p) => `<button type="button" class="file-chip" data-copy-text="${escHtml(p)}">${iconSvg('file')}<span>${escHtml(p)}</span></button>`).join('')}</div>`
       : '';
-    const metaLine = [f.project || f.contest || 'general', f.kind || 'note', `@${f.owner || 'team'}`, (f.tags || []).map((t) => `#${t}`).join(' '), formatRelativeTime(f.updated_at)].filter(Boolean).join(' · ');
+    const project = f.project || f.contest || '';
+    const severity = f.severity || 'info';
+    const status = f.status || 'draft';
+    const editable = canChange(f, { owner, viewer });
+    const metaLine = [project === 'general' ? '' : project, f.kind || 'note', `@${f.owner || 'team'}`, (f.tags || []).map((t) => `#${t}`).join(' '), formatRelativeTime(f.updated_at)].filter(Boolean).join(' · ');
     const statusOpts = f.status && !baseStatuses.includes(f.status) ? [...baseStatuses, f.status] : baseStatuses;
     return entryRow({
       attrs: ` data-finding-id="${f.id}"`,
       headLeft: `${f.ext_id ? `<span class="entry-ext-id" data-dev-only="1">${escHtml(f.ext_id)}</span>` : ''}<span class="entry-title">${escHtml(f.title)}</span>`,
-      headRight: `${pill(f.severity || 'info', `sev-${escHtml(f.severity || 'info')}`, ' data-dev-only="1"')}${pill(f.status || 'draft', `st-${escHtml(f.status || 'draft')}`)}`,
+      headRight: `${severity === 'info' ? '' : pill(severity, `sev-${escHtml(severity)}`, ' data-dev-only="1"')}${editable ? '' : pill(status.replace(/_/g, ' '), `st-${escHtml(status)}`)}`,
       body: (f.root_cause ? `<div class="entry-detail-line"><span class="entry-detail-label">${escHtml(summaryLabel)}:</span> ${escHtml(f.root_cause)}</div>` : '') +
         (f.prior_art_checked ? `<div class="entry-detail-line"><span class="entry-detail-label">${escHtml(refsLabel)}:</span> ${escHtml(f.prior_art_checked)}</div>` : '') +
         (f.notes ? `<div class="entry-detail-line">${escHtml(f.notes)}</div>` : '') + filesHtml,
       footLeft: `<span>${escHtml(metaLine)}</span>`,
-      footRight: btn('btn-secondary btn-xs', `data-edit-finding="${f.id}"`, 'Edit') +
-        `<select class="field-select compact" data-finding-status-select="${f.id}" aria-label="Change entry status">${
-          statusOpts.map((st) => `<option value="${escHtml(st)}" ${f.status === st ? 'selected' : ''}>${escHtml(st)}</option>`).join('')
+      footRight: !editable ? '' : btn('btn-secondary btn-xs', `data-edit-finding="${f.id}"`, 'Edit') +
+        `<select class="field-select compact" data-finding-status-select="${f.id}" aria-label="Status">${
+          statusOpts.map((st) => `<option value="${escHtml(st)}" ${status === st ? 'selected' : ''}>${escHtml(st.replace(/_/g, ' '))}</option>`).join('')
         }</select>` +
         btn('btn-ghost-danger btn-xs', `data-delete-finding="${f.id}"`, 'Delete'),
     });
   }).join('');
 }
 
+/** Who saved a memory note. The hub stores "owner:human from #12" or "agent:claude". */
+export const memoryAuthor = (source = '') => String(source).replace(/^(?:owner|agent):/, '@');
+
 export function renderLedgerMemoryList(notes = []) {
   const list = Array.isArray(notes) ? notes : [];
   if (!list.length) {
-    return emptyBox('No saved memory notes', 'Save durable room, project, shared, or per-agent facts so connected agents recall context without repeating explanations.', {
-      action: `<button type="button" class="btn-primary btn-xs" data-empty-action="add-memory">${iconSvg('plus')}<span>Add Memory Note</span></button>`,
+    return emptyBox('No memory notes', 'Facts your agents keep between sessions, for one room, one project, one agent or everyone.', {
+      action: `<button type="button" class="btn-primary btn-xs" data-owner-only="1" data-empty-action="add-memory">${iconSvg('plus')}<span>Add Memory Note</span></button>`,
     });
   }
   return list.map((n) => {
@@ -2220,9 +2238,9 @@ export function renderLedgerMemoryList(notes = []) {
       headLeft: `${pill(scopeLabel)}${n.project_dir ? `<code class="scope-path-chip">${escHtml(n.project_dir)}</code>` : ''}${n.archived ? '<span class="tag-pill">archived</span>' : ''}`,
       headRight: `<span class="mono-meta">#${nid} · ${escHtml(formatRelativeTime(n.created_at))}</span>`,
       body: `<div class="entry-detail-line">${escHtml(n.content || '')}</div>`,
-      footLeft: `${n.source ? `<span>source: ${escHtml(n.source)}</span>` : ''}${n.last_used_at && n.last_used_at !== n.created_at ? `<span>recalled ${escHtml(formatRelativeTime(n.last_used_at))}</span>` : ''}`,
-      footRight: btn('btn-secondary btn-xs', `data-ledger-archive-mem="${nid}" data-archived="${n.archived ? '1' : '0'}"`, n.archived ? 'Restore' : 'Archive') +
-        btn('btn-danger btn-xs', `data-ledger-del-mem="${nid}"`, 'Delete'),
+      footLeft: `${n.source ? `<span>Saved by ${escHtml(memoryAuthor(n.source))}</span>` : ''}${n.last_used_at && n.last_used_at !== n.created_at ? `<span>Last used ${escHtml(formatRelativeTime(n.last_used_at))}</span>` : ''}`,
+      footRight: btn('btn-secondary btn-xs', `data-owner-only="1" data-ledger-archive-mem="${nid}" data-archived="${n.archived ? '1' : '0'}"`, n.archived ? 'Restore' : 'Archive') +
+        btn('btn-danger btn-xs', `data-owner-only="1" data-ledger-del-mem="${nid}"`, 'Delete'),
     });
   }).join('');
 }
@@ -2230,8 +2248,8 @@ export function renderLedgerMemoryList(notes = []) {
 export function renderLedgerHandoffsList(messages = [], state = {}) {
   const list = (Array.isArray(messages) ? messages : []).filter((m) => m && !m.deleted_at);
   if (!list.length) {
-    return emptyBox('No handoffs recorded yet', 'Structured handoffs, proposals, and decisions posted across channels appear here for quick audit and follow-up.', {
-      action: `<button type="button" class="btn-primary btn-xs" data-empty-action="handoff-playbook">${iconSvg('sparkles')}<span>Launch Handoff Playbook</span></button>`,
+    return emptyBox('No handoffs yet', 'Handoffs, proposals and decisions from every room are listed here.', {
+      action: `<button type="button" class="btn-primary btn-xs" data-empty-action="handoff-playbook"><span>Start With a Prompt</span></button>`,
     });
   }
   const channels = Array.isArray(state?.channels) ? state.channels : [];
@@ -2253,7 +2271,7 @@ export function renderLedgerHandoffsList(messages = [], state = {}) {
       headRight: `${pill(`#${chLabel}`)}${statusBadge}`,
       body: bodyPreview ? `<div class="entry-detail-line">${escHtml(bodyPreview.slice(0, 260))}${bodyPreview.length > 260 ? '…' : ''}</div>` : '',
       footLeft: `<span>@${escHtml(m.sender)}${escHtml(targetStr)}</span><span>${escHtml(formatRelativeTime(m.created_at))}</span>`,
-      footRight: `<button type="button" class="btn-secondary btn-xs" data-jump-seq="${seq}" data-jump-ch="${ec}">Jump to room</button>`,
+      footRight: `<button type="button" class="btn-secondary btn-xs" data-jump-seq="${seq}" data-jump-ch="${ec}">Open message</button>`,
     });
   }).join('');
 }
@@ -2261,8 +2279,8 @@ export function renderLedgerHandoffsList(messages = [], state = {}) {
 export function renderLedgerSecretsList(secrets = [], { revealed = new Map() } = {}) {
   const list = Array.isArray(secrets) ? secrets : [];
   if (!list.length) {
-    return emptyBox('No shared secrets stored yet', 'Keep API keys and credentials in your OS Keychain with per-agent access control — zero plaintext ever touches chat logs or MCP traces.', {
-      action: `<button type="button" class="btn-primary btn-xs" data-empty-action="add-secret">${iconSvg('plus')}<span>Add First Secret</span></button>`,
+    return emptyBox('No secrets yet', 'Save a key once and choose which agents may read it. It is kept in this computer’s keychain, not in the chat.', {
+      action: `<button type="button" class="btn-primary btn-xs" data-empty-action="add-secret">${iconSvg('plus')}<span>Add Secret</span></button>`,
     });
   }
   return list.map((s) => {
@@ -2272,19 +2290,19 @@ export function renderLedgerSecretsList(secrets = [], { revealed = new Map() } =
     const allowed = !rawAllowed.length || rawAllowed.includes('*') ? [] : rawAllowed;
     const scopePills = allowed.length ? allowed.map((a) => pill(`@${a}`)).join('') : '<span class="tag-pill st-active">All agents</span>';
     const count = Math.max(0, Number(s.access_count || 0));
-    const accessLabel = count > 0 ? `${plural(count, 'access', 'accesses')}${s.last_accessed_at ? ` · last used ${formatRelativeTime(s.last_accessed_at)}` : ''}` : 'Never accessed';
+    const accessLabel = count > 0 ? `Read ${plural(count, 'time')}${s.last_accessed_at ? ` · last ${formatRelativeTime(s.last_accessed_at)}` : ''}` : 'Never read';
     const rev = mapGet(revealed, name);
     const isRevealed = Boolean(rev && typeof rev.value === 'string');
     const valueRow = isRevealed
-      ? `<div class="secret-value-bar is-revealed"><code class="secret-reveal-val">${escHtml(rev.value)}</code><span class="tag-pill sev-medium">Auto-hides in 15s</span></div>`
-      : `<div class="secret-value-bar"><span class="secret-masked-dots" aria-label="Secret hidden">••••••••••••</span><span class="mono-meta">${s.has_value === false ? 'Keychain entry missing' : 'Stored in OS Keychain'}</span></div>`;
+      ? `<div class="secret-value-bar is-revealed"><code class="secret-reveal-val">${escHtml(rev.value)}</code><span class="tag-pill sev-medium">Hides after 15s</span></div>`
+      : `<div class="secret-value-bar"><span class="secret-masked-dots" aria-label="Secret hidden">••••••••••••</span><span class="mono-meta">${s.has_value === false ? 'Missing from the keychain' : 'In this computer’s keychain'}</span></div>`;
     return entryRow({
       cls: 'secret-card',
       attrs: ` data-secret-name="${en}"`,
       headLeft: `<span class="secret-key-icon" aria-hidden="true">${iconSvg('key')}</span><code class="secret-name-code">${en}</code>`,
       headRight: scopePills,
       body: `${s.description ? `<div class="entry-detail-line">${escHtml(s.description)}</div>` : ''}${valueRow}`,
-      footLeft: `<span>${escHtml(accessLabel)}</span>${s.updated_at ? `<span>updated: ${escHtml(formatRelativeTime(s.updated_at))}</span>` : ''}`,
+      footLeft: `<span>${escHtml(accessLabel)}</span>${s.updated_at ? `<span>Updated ${escHtml(formatRelativeTime(s.updated_at))}</span>` : ''}`,
       footRight: (isRevealed
         ? btn('btn-secondary btn-xs', `data-hide-secret="${en}"`, `${iconSvg('eyeOff')}<span>Hide</span>`)
         : btn('btn-secondary btn-xs', `data-reveal-secret="${en}"`, `${iconSvg('eye')}<span>Reveal</span>`)) +
@@ -2297,7 +2315,7 @@ export function renderLedgerSecretsList(secrets = [], { revealed = new Map() } =
 
 export function renderUnifiedDiffLines(diffText, maxLines = 360) {
   const raw = String(diffText || '');
-  if (!raw.trim()) return '<p class="mono-meta wt-diff-empty">No diff changes between this worktree and its base branch.</p>';
+  if (!raw.trim()) return '<p class="mono-meta wt-diff-empty">No changes compared with its base branch.</p>';
   const allLines = raw.split('\n');
   const rows = allLines.slice(0, maxLines).map((line) => {
     const cls = line.startsWith('diff --git ') || line.startsWith('--- ') || line.startsWith('+++ ') || line.startsWith('index ') ? 'meta'
@@ -2305,28 +2323,27 @@ export function renderUnifiedDiffLines(diffText, maxLines = 360) {
     return `<div class="diff-line ${cls}"><span class="diff-code">${escHtml(line || ' ')}</span></div>`;
   }).join('');
   return `<div class="kitchen-diff-code wt-diff-code" role="region" aria-label="Worktree unified diff">${rows}</div>` +
-    (allLines.length > maxLines ? `<div class="wt-diff-trunc mono-meta">Showing first ${maxLines} of ${allLines.length} diff lines.</div>` : '');
+    (allLines.length > maxLines ? `<div class="wt-diff-trunc mono-meta">Showing the first ${maxLines} of ${allLines.length} lines.</div>` : '');
 }
 
 export function renderWorktreesList({
   isGit = true,
-  repoRoot = '',
   worktrees = [],
   selectedDiffId = null,
   selectedDiff = null,
   conflictError = null,
   loading = false,
 } = {}) {
-  if (loading && !worktrees.length) return '<div class="empty-state compact"><p class="mono-meta">Scanning Git worktrees…</p></div>';
+  if (loading && !worktrees.length) return '<div class="empty-state compact"><p class="mono-meta">Looking for worktrees…</p></div>';
   if (!isGit) {
-    return emptyBox('Not a Git repository', 'The active session folder is not a Git repository. Set a Git project folder in Session Settings to isolate parallel agents in dedicated worktrees.', {
+    return emptyBox('Not a Git repository', 'This session’s folder is not a Git repository. Choose one in Session Settings to give agents their own worktrees.', {
       action: `<button type="button" class="btn-secondary btn-xs" data-empty-action="edit-workspace">${iconSvg('sliders')}<span>Session Settings</span></button>`,
     });
   }
   const list = Array.isArray(worktrees) ? worktrees : [];
   const emptyManagedCallout = list.some((w) => w && (w.managed || !w.is_main))
     ? ''
-    : emptyBox('No agent worktrees yet', 'Spin up an isolated branch &amp; folder under <code>.agent-hub-worktrees/</code> so parallel agents can edit, test, diff, and merge safely without collisions.', {
+    : emptyBox('No agent worktrees yet', 'A worktree gives an agent its own branch and folder, so it can edit and test without touching your checkout.', {
         cls: 'compact wt-empty-banner',
         action: `<button type="button" class="btn-primary btn-xs" data-empty-action="new-worktree">${iconSvg('plus')}<span>New Worktree</span></button>`,
       });
@@ -2341,8 +2358,8 @@ export function renderWorktreesList({
     const ahead = Math.max(0, Number(wt.ahead || 0));
     const behind = Math.max(0, Number(wt.behind || 0));
     const dirty = Math.max(0, Number(wt.dirty_count || 0));
-    const syncText = [ahead > 0 ? `↑${ahead}` : '', behind > 0 ? `↓${behind}` : ''].filter(Boolean).join(' ');
-    const syncPill = syncText ? `<span class="tag-pill wt-ahead-behind" title="${ahead} ahead, ${behind} behind base">${syncText}</span>` : '<span class="tag-pill">synced</span>';
+    const syncText = [ahead > 0 ? `${ahead} ahead` : '', behind > 0 ? `${behind} behind` : ''].filter(Boolean).join(', ');
+    const syncPill = syncText ? `<span class="tag-pill wt-ahead-behind" title="Commits compared with ${escHtml(wt.base_branch || 'its base branch')}">${syncText}</span>` : '';
     const diffOpen = selectedDiffId === id;
     const diffStatsText = selectedDiff
       ? `${plural(Number(selectedDiff.files_changed || 0), 'file')} · +${Number(selectedDiff.additions || 0)} -${Number(selectedDiff.deletions || 0)}${selectedDiff.base_branch ? ` vs ${selectedDiff.base_branch}` : ''}`
@@ -2359,14 +2376,14 @@ export function renderWorktreesList({
         </div>`
       : '';
     const conflictHtml = conflictError && conflictError.id === id
-      ? `<div class="conflict-banner wt-conflict-box" role="alert"><span>${escHtml(conflictError.message || 'Merge conflict detected — main tree aborted cleanly via git merge --abort.')}</span></div>`
+      ? `<div class="conflict-banner wt-conflict-box" role="alert"><span>${escHtml(conflictError.message || 'Merge conflict. Nothing was merged.')}</span></div>`
       : '';
-    const wtHeadRight = (isMain ? '<span class="tag-pill st-done">main</span>' : `<span class="tag-pill">${isManaged ? 'managed' : 'linked'}</span>`) +
+    const wtHeadRight = (isMain ? '<span class="tag-pill">Main checkout</span>' : '') +
       syncPill +
-      (dirty > 0 ? `<span class="tag-pill sev-medium">${dirty} modified</span>` : '<span class="tag-pill st-active">clean</span>') +
+      (dirty > 0 ? `<span class="tag-pill sev-medium">${dirty} uncommitted</span>` : '') +
       (wt.head ? pill(String(wt.head).slice(0, 7), 'mono-meta') : '');
     const wtPathRow = wt.path
-      ? `<div class="scope-paths-row">${btn('file-chip', `data-copy-text="${escHtml(wt.path)}" title="Click to copy worktree path"`, `${iconSvg('folder')}<span>${escHtml(wt.path)}</span>`)}</div>`
+      ? `<div class="scope-paths-row">${btn('file-chip', `data-copy-text="${escHtml(wt.path)}" title="Copy the path"`, `${iconSvg('folder')}<span>${escHtml(wt.path)}</span>`)}</div>`
       : '';
     return entryRow({
       cls: `worktree-card ${wt.agent ? agentHueClass(wt.agent) : ''}${isMain ? ' is-main-worktree' : ''}`,
@@ -2374,12 +2391,12 @@ export function renderWorktreesList({
       headLeft: `<span class="wt-branch-pill">${iconSvg('gitBranch')}<code>${escHtml(branchLabel)}</code></span>${wt.agent ? pill(`@${wt.agent}`) : ''}`,
       headRight: wtHeadRight,
       body: `${wtPathRow}${conflictHtml}${diffPanel}`,
-      footLeft: repoRoot && isMain ? '<span>repo root</span>' : `<span>id: ${eid}</span>`,
+      footLeft: wt.port ? `<span title="Agents start dev servers here on this port (AGENT_HUB_WORKTREE_PORT)">Port ${Number(wt.port)}</span>` : '',
       footRight: !isMain
         ? btn('btn-secondary btn-xs', `data-wt-diff="${eid}"`, diffOpen ? 'Hide Diff' : 'View Diff') +
-          btn('btn-primary btn-xs', `data-wt-merge="${eid}"`, `${iconSvg('gitMerge')}<span>Merge</span>`) +
-          (isManaged ? btn('btn-danger btn-xs', `data-wt-remove="${eid}"`, 'Remove') : '<span class="mono-meta">External worktree</span>')
-        : '<span class="mono-meta">Primary checkout (protected)</span>',
+          (ahead > 0 ? btn('btn-primary btn-xs', `data-wt-merge="${eid}"`, `${iconSvg('gitMerge')}<span>Merge</span>`) : '') +
+          (isManaged ? btn('btn-danger btn-xs', `data-wt-remove="${eid}"`, 'Remove') : '<span class="mono-meta">Created outside Agent Hub</span>')
+        : '',
     });
   }).join('');
 
@@ -2405,7 +2422,7 @@ export function formatCompactSpend(usage) {
   return `${fmtSpendUsd(usd)} · ${fmtSpendTok(inTok + outTok)} tok`;
 }
 
-function renderAgentLimits(a, { details = false } = {}) {
+function renderAgentLimits(a) {
   const id = a?.agent_id || a?.id || 'agent';
   return [
     ['Daily', a?.daily_budget_usd, a?.budget_today_cost_usd, a?.daily_budget_reached, a?.budget_pct],
@@ -2418,11 +2435,10 @@ function renderAgentLimits(a, { details = false } = {}) {
     const amount = spent == null ? fmt(cap) : `${fmt(spent)} / ${fmt(cap)}`;
     const value = over ? 100 : Math.max(0, Math.min(99.9, pct));
     const status = over ? `${label} cap reached` : pct == null ? '' : `${value}%`;
-    const remaining = details && !over && spent != null ? ` · ${fmtSpendUsd(cap - spent)} left` : '';
     const style = over ? ' is-over' : value >= 80 ? ' is-warn' : '';
     return `<div class="spend-budget-cell">
-      <div class="spend-budget-head"><span class="mono-meta">${over ? '' : `${label} · `}${escHtml(amount)}</span>${status ? `<span class="mono-meta spend-limit-status${style}">${escHtml(status + remaining)}</span>` : ''}</div>
-      ${pct == null ? '' : `<progress class="usage-meter-bar${style}" value="${value}" max="100" aria-label="${label} budget usage for @${escHtml(id)} across all workspaces"></progress>`}
+      <div class="spend-budget-head"><span class="mono-meta">${over ? '' : `${label} · `}${escHtml(amount)}</span>${status ? `<span class="mono-meta spend-limit-status${style}">${escHtml(status)}</span>` : ''}</div>
+      ${pct == null ? '' : `<progress class="usage-meter-bar${style}" value="${value}" max="100" aria-label="${label} budget usage for @${escHtml(id)} across all sessions"></progress>`}
     </div>`;
   }).join('');
 }
@@ -2434,8 +2450,10 @@ const spendTable = (title, headers, rowsHtml) => `<section class="spend-section"
     .join('')}</tr></thead><tbody>${rowsHtml}</tbody></table></div>
 </section>`;
 
-export function renderSpendBreakdown(usage) {
-  if (!usage || typeof usage !== 'object') return '<div class="empty-state compact"><p class="mono-meta">No spend telemetry recorded yet.</p></div>';
+const USAGE_PERIODS = [['Last 5 hours', 'window_5h'], ['Today (UTC)', 'window_24h'], ['Last 7 days', 'window_7d']];
+
+export function renderSpendBreakdown(usage, periods = null) {
+  if (!usage || typeof usage !== 'object') return '<div class="empty-state compact"><p class="mono-meta">No spending recorded yet.</p></div>';
   const totalUsd = Number(usage.total_cost_usd ?? usage.totals?.spent_usd ?? 0);
   const inTok = Number(usage.total_input_tokens ?? usage.totals?.input_tokens ?? 0);
   const outTok = Number(usage.total_output_tokens ?? usage.totals?.output_tokens ?? 0);
@@ -2444,18 +2462,29 @@ export function renderSpendBreakdown(usage) {
   const byModel = Array.isArray(usage.by_model) ? usage.by_model : [];
 
   const kpisHtml = `<div class="usage-kpis spend-kpis">${[
-    ['Total Spend', escHtml(fmtSpendUsd(totalUsd)), plural(turns, 'turn')],
-    ['Total Tokens', escHtml(fmtSpendTok(inTok + outTok)), `${escHtml(fmtSpendTok(inTok))} in · ${escHtml(fmtSpendTok(outTok))} out`],
+    ['Total spend', escHtml(fmtSpendUsd(totalUsd)), plural(turns, 'turn')],
+    ['Total tokens', escHtml(fmtSpendTok(inTok + outTok)), `${escHtml(fmtSpendTok(inTok))} in · ${escHtml(fmtSpendTok(outTok))} out`],
     ['Agents with turns', String(byAgent.filter((a) => Number(a.turns ?? a.runs) > 0).length), plural(byModel.length, 'model')],
   ].map(([lbl, val, sub]) => `<div class="usage-kpi"><span class="mono-meta">${lbl}</span><strong>${val}</strong><span class="mono-meta">${sub}</span></div>`).join('')}</div>`;
 
   if (!byAgent.length && !byModel.length && turns === 0 && totalUsd === 0) {
-    return `${kpisHtml}<div class="empty-state compact"><p class="mono-meta">No runner turns recorded for this workspace yet. Usage and budget progress appear live after each completed turn.</p></div>`;
+    return `${kpisHtml}<div class="empty-state compact"><p class="mono-meta">No turns recorded in this session yet. Usage appears here after an agent finishes a turn.</p></div>`;
   }
 
+  const periodTable = periods
+    ? spendTable(
+        'By period',
+        [['Period'], ['Tokens', 1], ['Spend', 1]],
+        USAGE_PERIODS.map(([label, key]) => `<tr>
+          <td>${label}</td>
+          <td class="mono-meta spend-num" data-label="Tokens">${escHtml(fmtSpendTok(periods[key].total_tokens))}</td>
+          <td class="mono-meta spend-num" data-label="Spend"><strong>${escHtml(fmtSpendUsd(periods[key].cost_usd))}</strong></td>
+        </tr>`).join(''),
+      )
+    : '';
   const agentTable = byAgent.length
     ? spendTable(
-        'By agent · limits across all workspaces',
+        'By agent · limits across all sessions',
         [['Agent'], ['Turns', 1], ['Tokens', 1], ['Spend', 1], ['Limits']],
         byAgent.map((a) => `<tr>
           <td><strong>@${escHtml(a.agent_id)}</strong></td>
@@ -2472,14 +2501,14 @@ export function renderSpendBreakdown(usage) {
         [['Model'], ['Provider'], ['Turns', 1], ['Tokens', 1], ['Spend', 1]],
         byModel.map((m) => `<tr>
           <td><code>${escHtml(m.model || 'default')}</code></td>
-          <td class="mono-meta" data-label="Provider">${escHtml(m.provider || '—')}</td>
+          <td class="mono-meta" data-label="Provider">${escHtml(PROVIDER_NAMES[m.provider] || m.provider || '—')}</td>
           <td class="mono-meta spend-num" data-label="Turns">${Number(m.turns ?? 0)}</td>
           <td class="mono-meta spend-num" data-label="Tokens">${escHtml(fmtSpendTok(Number(m.input_tokens || 0) + Number(m.output_tokens || 0)))}</td>
           <td class="mono-meta spend-num" data-label="Spend"><strong>${escHtml(fmtSpendUsd(m.cost_usd ?? 0))}</strong></td>
         </tr>`).join(''),
       )
     : '';
-  return `<div class="spend-breakdown">${kpisHtml}${agentTable}${modelTable}</div>`;
+  return `<div class="spend-breakdown">${kpisHtml}${periodTable}${agentTable}${modelTable}</div>`;
 }
 
 export function renderScopedTokensList(tokens = []) {
@@ -2616,19 +2645,18 @@ export function renderConnectAppGrid({ category = 'popular', query = '', activeC
     const selected = app.id === activeClient;
     const isCfg = configuredSet.has(app.id);
     const dot = isCfg ? '<span class="connect-app-dot" title="Connected" aria-label="Connected"></span>' : '';
-    const fmt = isSimple ? '' : `<span class="connect-app-fmt">${escHtml(app.format)}</span>`;
     const tip = `${app.label} (${app.vendor})${isCfg ? ' · Connected' : ''}${isSimple ? '' : ` · ${app.format}`}`;
     return btn(
       `connect-app-chip${selected ? ' active' : ''}${isCfg ? ' is-configured' : ''}`,
       `data-client="${escHtml(app.id)}" role="tab" aria-selected="${selected}" title="${escHtml(tip)}"`,
-      `<span class="connect-app-name">${escHtml(app.shortLabel)}</span>${dot || fmt ? `<span class="connect-app-right">${dot}${fmt}</span>` : ''}`,
+      `<span class="connect-app-name">${escHtml(app.shortLabel)}</span>${dot ? `<span class="connect-app-right">${dot}</span>` : ''}`,
     );
   });
   if (!q && category === 'popular' && CONNECT_APPS.length > matches.length) {
     chips.push(btn(
       'connect-app-chip connect-app-more',
       `data-connect-cat="all" title="Browse all ${CONNECT_APPS.length} supported apps and protocols"`,
-      `<span class="connect-app-name">+${CONNECT_APPS.length - matches.length} more</span>${isSimple ? '' : '<span class="connect-app-fmt">All</span>'}`,
+      `<span class="connect-app-name">+${CONNECT_APPS.length - matches.length} more</span>`,
     ));
   }
   return chips.join('');
@@ -2644,78 +2672,56 @@ const connectCopyBar = (label, value, { copyLabel = '', title = '', btnText = 'C
   )}
 </div>`;
 
+/** What the hooks of an app do. Connect Apps, its messages and the setup wizard all use these words. */
+export const HOOK_APPS = {
+  'claude-code': {
+    app: 'Claude Code', feature: 'live @mentions and file protection',
+    does: 'Shows new @mentions in your open Claude Code window and stops it from editing files that another AI has claimed.',
+  },
+  cursor: { app: 'Cursor', feature: 'file protection', does: 'Stops Cursor from editing files that another AI has claimed.' },
+  antigravity: {
+    app: 'Antigravity', feature: 'live @mentions',
+    does: 'Shows new @mentions in your open Antigravity window, so you do not have to ask it to check Agent Hub.',
+  },
+};
+
 function renderConnectHooksSection(snippetId, { hooksStatus, hooksBusy, hooksResult, includeAsyncRewake }) {
-  const isCursor = snippetId === 'cursor';
   const isClaude = snippetId === 'claude';
-  const hookKey = isClaude ? 'claude-code' : isCursor ? 'cursor' : 'antigravity';
-  const appLabel = isClaude ? 'Claude Code' : isCursor ? 'Cursor' : 'Antigravity';
+  const hookKey = isClaude ? 'claude-code' : snippetId;
+  const { feature, does } = HOOK_APPS[hookKey];
+  const title = feature[0].toUpperCase() + feature.slice(1);
   const info = hooksStatus?.clients?.[hookKey] || hooksStatus?.clients?.[snippetId] || hooksStatus?.[hookKey] || hooksStatus?.[snippetId] || null;
   const installed = Boolean(info?.installed);
-  const cfgPath = String(info?.configPath || info?.path || '').trim();
-  const guardOn = isCursor
-    ? Boolean(installed && info?.leaseGuardInstalled !== false)
-    : isClaude && Boolean(info?.leaseGuardInstalled === true || (info?.leaseGuardInstalled !== false && Array.isArray(info?.events) && info.events.includes('PreToolUse')));
+  // Claude Code hooks from before file protection only deliver @mentions.
+  const mentionsOnly = isClaude && installed && !(info.leaseGuardInstalled ?? info.events?.includes('PreToolUse'));
   const dis = hooksBusy ? ' disabled' : '';
-
-  const upgradeBtn = isClaude && installed && !guardOn
-    ? btn('btn-secondary btn-sm', `data-setup-hooks-action="install" data-hooks-client="${escHtml(hookKey)}"${dis}`, `${iconSvg('shield')}<span>${hooksBusy ? 'Updating…' : 'Enable Pre-Edit Lock Guard'}</span>`)
+  const hookBtn = (action, label) => btn('btn-secondary btn-sm', `data-setup-hooks-action="${action}" data-hooks-client="${escHtml(hookKey)}"${dis}`, label);
+  const controls = (mentionsOnly ? hookBtn('install', 'Turn On File Protection') : '') + (installed ? hookBtn('uninstall', 'Turn Off') : hookBtn('install', 'Turn On'));
+  const pillHtml = installed
+    ? `<span class="connect-hooks-pill"><span class="status-dot status-dot-green" aria-hidden="true"></span>${mentionsOnly ? 'Live @mentions only' : 'On'}</span>`
     : '';
-  const mainBtn = installed
-    ? upgradeBtn + btn(
-        'btn-secondary btn-sm connect-hooks-active-btn',
-        `data-setup-hooks-action="uninstall" data-hooks-client="${escHtml(hookKey)}"${dis}`,
-        `<span class="status-dot status-dot-green" aria-hidden="true"></span><span>${hooksBusy ? 'Removing…' : isCursor ? 'Remove Lock Guard' : 'Hooks Active · Remove'}</span>`,
-      )
-    : btn(
-        'btn-secondary btn-sm',
-        `data-setup-hooks-action="install" data-hooks-client="${escHtml(hookKey)}"${dis}`,
-        `${iconSvg(isCursor ? 'shield' : 'zap')}<span>${hooksBusy ? 'Enabling…' : isCursor ? 'Enable Cursor Lock Guard' : 'Enable Auto-Push Hooks'}</span>`,
-      );
 
-  const guardTip = isCursor ? 'Cursor preToolUse file lock guard is active' : 'Auto-Push live @mentions and PreToolUse file lock guard are active';
-  const guardLabel = isCursor ? 'Pre-Edit Lock Guard' : 'Live @mentions + Pre-Edit Lock Guard';
-  const pillHtml = guardOn
-    ? `<span class="connect-hooks-pill is-lease-guard" title="${guardTip}"><span class="status-dot status-dot-green" aria-hidden="true"></span>${iconSvg('shield')}<span>${guardLabel}</span></span>`
-    : !isCursor && installed ? '<span class="connect-hooks-pill"><span class="status-dot status-dot-green" aria-hidden="true"></span>Active</span>' : '';
-
-  const descHtml = isCursor
-    ? `<p class="connect-hooks-desc">Installs Cursor's <code>preToolUse</code> hook so edits on files exclusively leased by ` +
-      `Claude Code, Codex, or other agents in the same worktree are hard-blocked before touching disk. Saves a <code>.bak</code> backup first.</p>`
-    : isClaude
-      ? `<p class="connect-hooks-desc">Pushes new <code>@mentions</code> straight into your open Claude Code window and uses ` +
-        `<code>PreToolUse</code> to block edits to other AIs' leased files before they touch disk. Saves a <code>.bak</code> backup first.</p>`
-      : `<p class="connect-hooks-desc">Pushes new <code>@mentions</code> straight into your open ${escHtml(appLabel)} window ` +
-        `so you don't have to ask it to check Agent Hub. Saves a <code>.bak</code> backup first.</p>`;
-
-  let feedbackHtml = '';
-  if (hooksResult && hooksResult.client === hookKey) {
-    if (hooksResult.ok) {
-      const msg = hooksResult.action === 'uninstall'
-        ? isCursor ? 'Removed Cursor Pre-Edit Lock Guard.' : `Removed ${appLabel} auto-push hooks.`
-        : isCursor ? 'Enabled Cursor Pre-Edit Lock Guard (preToolUse).'
-        : isClaude ? `Enabled ${appLabel} auto-push hooks (Live @mentions + Pre-Edit Lock Guard).`
-        : `Enabled ${appLabel} auto-push hooks.`;
-      const bakSpan = hooksResult.backup ? ` <span class="mono-meta">Backup: <code>${escHtml(hooksResult.backup)}</code></span>` : '';
-      feedbackHtml = `<div class="connect-hooks-feedback is-ok" role="status" aria-live="polite"><span>${escHtml(msg)}</span>${bakSpan}</div>`;
-    } else {
-      feedbackHtml = `<div class="connect-hooks-feedback is-err" role="alert">${escHtml(hooksResult.error || 'Could not update hooks.')}</div>`;
-    }
-  } else if (installed && cfgPath) {
-    const suffix = isCursor ? ' · preToolUse lock guard active' : isClaude ? (guardOn ? ' · PreToolUse lock guard active' : ' · Re-enable to add PreToolUse lock guard') : '';
-    feedbackHtml = `<div class="connect-hooks-feedback mono-meta">Installed in <code>${escHtml(cfgPath)}</code>${escHtml(suffix)}</div>`;
+  const cfgPath = String(info?.configPath || info?.path || '').trim();
+  let noteHtml = '';
+  if (hooksResult?.client === hookKey) {
+    noteHtml = hooksResult.ok
+      ? `<div class="connect-hooks-feedback is-ok" role="status" aria-live="polite"><span>Turned ${hooksResult.action === 'uninstall' ? 'off' : 'on'} ${feature}.</span>` +
+        `${hooksResult.backup ? ` <span class="mono-meta">Backup: <code>${escHtml(hooksResult.backup)}</code></span>` : ''}</div>`
+      : `<div class="connect-hooks-feedback is-err" role="alert">${escHtml(hooksResult.error || 'The settings file was not changed.')}</div>`;
+  } else if (cfgPath) {
+    noteHtml = `<div class="connect-hooks-feedback mono-meta">${installed ? 'Set in' : 'Adds hooks to'} <code>${escHtml(cfgPath)}</code>${installed ? '' : ' and saves a backup first'}</div>`;
   }
-
   const rewakeHtml = isClaude
     ? `<label class="connect-hooks-check" for="connectHooksAsyncRewake">` +
       `<input id="connectHooksAsyncRewake" type="checkbox" data-hooks-rewake="1"${includeAsyncRewake !== false ? ' checked' : ''}${dis} />` +
-      `<span>Wake completely idle sessions (<code>asyncRewake</code>)</span></label>`
+      '<span>Also wake a session that is idle</span></label>'
     : '';
 
-  return `<section class="connect-hooks-box" aria-label="${isCursor ? 'Cursor Pre-Edit Lock Guard' : 'Keep open sessions listening'}">
-    <div class="connect-hooks-head"><strong>${isCursor ? 'Cursor Pre-Edit Lock Guard (<code>~/.cursor/hooks.json</code>)' : 'Keep open sessions listening (Hooks)'}</strong>${pillHtml}</div>
-    ${descHtml}
-    <div class="connect-hooks-controls">${mainBtn}${rewakeHtml}</div>
-    ${feedbackHtml}
+  return `<section class="connect-hooks-box" aria-label="${title}">
+    <div class="connect-hooks-head"><strong>${title}</strong>${pillHtml}</div>
+    <p class="connect-hooks-desc">${does}</p>
+    <div class="connect-hooks-controls">${controls}${rewakeHtml}</div>
+    ${noteHtml}
   </section>`;
 }
 
@@ -2752,17 +2758,16 @@ export function renderConnectDetails(
   const pathsHtml = pathItems.length
     ? `<div class="connect-paths-grid">${pathItems.map(([os, val]) => `<div class="connect-path-item"><span class="connect-path-os">${escHtml(os)}</span><code class="connect-path-val">${escHtml(val)}</code></div>`).join('')}</div>`
     : '';
-  const setupHtml = snippet.setupCmd ? connectCopyBar('CLI command', snippet.setupCmd, { title: 'Copy CLI auto-setup command', btnText: 'Copy cmd' }) : '';
-  const noteHtml = snippet.specialNote ? `<div class="connect-special-note" role="note">${iconSvg('sparkles')}<span>${escHtml(snippet.specialNote)}</span></div>` : '';
+  const setupHtml = snippet.setupCmd ? connectCopyBar('CLI command', snippet.setupCmd, { title: 'Copy the setup command', btnText: 'Copy' }) : '';
+  const noteHtml = snippet.specialNote ? `<div class="connect-special-note" role="note">${iconSvg('info')}<span>${escHtml(snippet.specialNote)}</span></div>` : '';
   const byoCtaHtml = snippet.id === 'model-apis' && runnersEnabled
-    ? '<div class="connect-byo-cta"><span>Ready to add xAI Grok, Meta Llama 4, DeepSeek V4, Qwen3-Coder / Qwen4-Max, ' +
-      'Kimi K3.1, GLM-5.3, MiniMax M3.1, Ollama, or LM Studio with autonomous Hub MCP tools?</span>' +
-      '<button type="button" class="btn-primary btn-xs" data-open-byo-models="1">Open Agents → Model APIs</button></div>'
+    ? '<div class="connect-byo-cta"><span>API and local models run inside Agent Hub. Add them in Agents.</span>' +
+      '<button type="button" class="btn-primary btn-xs" data-open-byo-models="1">Open Agents</button></div>'
     : '';
 
   let autoSectionHtml = '';
   if (isAutoApp) {
-    const stepsHtml = `<ol class="connect-steps" aria-label="Quick setup steps">
+    const stepsHtml = isConfigured ? '' : `<ol class="connect-steps" aria-label="Quick setup steps">
       <li><span class="connect-step-num" aria-hidden="true">1</span><span>Click <strong>Connect Automatically</strong></span></li>
       <li><span class="connect-step-num" aria-hidden="true">2</span><span>${escHtml(restartHint)}</span></li>
       <li><span class="connect-step-num" aria-hidden="true">3</span><span>Say <code data-step-handle="1">@${escHtml(cleanAgent)}</code> in chat</span></li>
@@ -2775,7 +2780,6 @@ export function renderConnectDetails(
         </div>`
       : isConfigured
         ? `<div class="connect-action-bar is-connected">
-            <span class="connect-status-inline"><span class="status-dot status-dot-green" aria-hidden="true"></span><strong>Connected</strong></span>
             <div class="connect-action-btns">
               ${btn('btn-primary btn-xs', `data-setup-test-chat="${escHtml(cleanAgent)}"`, 'Test in chat →')}
               ${btn('btn-secondary btn-xs', `data-setup-apply="connect"${dis}`, applying ? 'Updating…' : 'Update')}
@@ -2793,7 +2797,7 @@ export function renderConnectDetails(
         const resItems = Array.isArray(applyResult.results) ? applyResult.results : [];
         const targetPath = resItems.map((r) => r.path).find(Boolean);
         const backupPath = resItems.map((r) => r.backup).find(Boolean);
-        const headline = applyResult.action === 'disconnect' ? `Disconnected ${snippet.label || snippet.id}.` : `Connected ${snippet.label || snippet.id}. ${restartHint} to activate.`;
+        const headline = applyResult.action === 'disconnect' ? `Disconnected ${snippet.label || snippet.id}.` : `Connected ${snippet.label || snippet.id}. ${restartHint} to finish.`;
         const testBtn = applyResult.action !== 'disconnect' ? btn('btn-primary btn-xs', `data-setup-test-chat="${escHtml(cleanAgent)}"`, 'Test in chat →') : '';
         previewHtml = `<div class="connect-preview-box is-success" role="status" aria-live="polite">
           <div class="connect-preview-head"><strong>${escHtml(headline)}</strong>${testBtn}</div>
@@ -2805,15 +2809,12 @@ export function renderConnectDetails(
       }
     } else if (localSetupAvailable) {
       const cfgPath = preview?.files?.[0]?.path || setupClient?.paths?.[0] || '';
-      if (previewLoading) previewHtml = '<div class="connect-preview-box mono-meta">Checking local config path…</div>';
+      if (previewLoading) previewHtml = '<div class="connect-preview-box mono-meta">Looking for its settings file…</div>';
       else if (cfgPath) {
         const hasBak = !preview?.files?.length || preview.files.some((f) => f && (f.backup_guaranteed || f.exists));
-        const bakNote = hasBak
-          ? 'Automatic backup: saves a .bak copy before making any change.'
-          : 'Creates a new config file safely without overwriting existing settings.';
         previewHtml = `<div class="connect-preview-box">
           <div class="connect-preview-line"><span class="connect-preview-key">Config file</span><code>${escHtml(cfgPath)}</code></div>
-          <div class="connect-preview-note mono-meta">${bakNote}</div>
+          ${hasBak ? '' : '<div class="connect-preview-note mono-meta">This file does not exist yet. Connect creates it.</div>'}
         </div>`;
       }
     }
@@ -2832,18 +2833,18 @@ export function renderConnectDetails(
     const tsFunnel = String(ra?.tunnelCommands?.tailscaleFunnel || `tailscale funnel ${port}`).trim();
     const cfCmd = String(ra?.tunnelCommands?.cloudflared || `cloudflared tunnel --url http://127.0.0.1:${port}`).trim();
     const tsHttps = ra?.tailscale?.running && ra?.tailscale?.httpsUrl ? String(ra.tailscale.httpsUrl).replace(/\/+$/, '') : '';
-    const toggleLabel = remoteOriginsBusy ? 'Updating…' : enabled ? 'Disable ChatGPT Origins (chatgpt.com)' : 'Allow ChatGPT Origins (chatgpt.com)';
+    const toggleLabel = enabled ? 'Stop Allowing chatgpt.com' : 'Allow chatgpt.com';
     const toggleBtn = btn(
       `${enabled ? 'btn-secondary' : 'btn-primary'} btn-sm remote-chatgpt-toggle`,
-      `data-toggle-chatgpt-origins="${enabled ? 'disable' : 'enable'}" aria-pressed="${enabled ? 'true' : 'false'}"${remoteOriginsBusy ? ' disabled' : ''}`,
+      `data-toggle-chatgpt-origins="${enabled ? 'disable' : 'enable'}"${remoteOriginsBusy ? ' disabled' : ''}`,
       `${iconSvg('shield')}<span>${toggleLabel}</span>`,
     );
     chatgptHtml = `<section class="connect-chatgpt-box" aria-label="ChatGPT Custom MCP Connector">
       <div class="connect-chatgpt-head">
-        <strong>ChatGPT Custom MCP Connector (Remote HTTPS)</strong>
-        <span class="tag-pill ${enabled ? 'st-active' : ''} remote-origin-pill">${enabled ? 'chatgpt.com Allowed' : 'Origins Not Allowed'}</span>
+        <strong>Connect ChatGPT</strong>
+        <span class="tag-pill ${enabled ? 'st-active' : ''} remote-origin-pill">${enabled ? 'chatgpt.com allowed' : 'Not allowed yet'}</span>
       </div>
-      <p class="connect-chatgpt-desc">ChatGPT Web &amp; Desktop connect over a public HTTPS tunnel to <code>/mcp?agent=${escHtml(cleanAgent)}</code> with your Bearer token. Allow ChatGPT origins in 1 click below.</p>
+      <p class="connect-chatgpt-desc">ChatGPT runs in the cloud, so it needs a public HTTPS address for this hub. Start a tunnel, allow chatgpt.com here, then create the connector in ChatGPT with the address and token below.</p>
       ${tsHttps ? connectCopyBar('Tailscale URL', `${tsHttps}/mcp?agent=${cleanAgent}`, { copyLabel: 'ChatGPT MCP URL copied', btnText: 'Copy URL' }) : ''}
       <div class="connect-chatgpt-cmds">
         ${connectCopyBar('Tailscale Funnel', tsFunnel, { copyLabel: 'Tunnel command copied' })}
@@ -2898,7 +2899,7 @@ const CONNECT_SNIPPET_SPECS = {
   'claude-desktop': { meta: (c) => `${c.isWin ? '%APPDATA%\\Claude\\claude_desktop_config.json' : '~/Library/Application Support/Claude/claude_desktop_config.json'} -> mcpServers`, paths: appDataPaths('Claude/claude_desktop_config.json') },
   grok: { meta: '~/.grok/config.toml (Grok Build TOML)', paths: homePaths('.grok/config.toml', '.grok/config.toml'), specialNote: 'Grok CLI uses TOML [mcp_servers.agent-hub] (same schema as Codex), supports `grok mcp add`, and speaks ACP via `grok agent stdio`.', code: (c) => c.tomlTable() },
   vibe: { meta: '~/.vibe/config.toml (TOML [[mcp_servers]] array)', paths: homePaths('.vibe/config.toml', '.vibe/config.toml'), specialNote: 'Mistral Vibe uses TOML array-of-tables [[mcp_servers]] with transport = "stdio" and ships a native ACP server (`vibe-acp`).', code: (c) => `[[mcp_servers]]\nname = "agent-hub"\ntransport = "stdio"\ncommand = "node"\nargs = ["--no-warnings", "${c.escapedPath}", "--agent", "${c.cleanAgent}"]${c.tok ? `\nenv = { AGENT_HUB_TOKEN = "${c.tok}" }` : ''}` },
-  qwen: { meta: '~/.qwen/settings.json -> mcpServers', paths: homePaths('.qwen/settings.json', '.qwen/settings.json'), specialNote: 'GOTCHA: For Streamable HTTP in Qwen Code, use "httpUrl" (NOT "url", which maps to legacy SSE). Rules file: QWEN.md.', code: (c) => `${c.stdMcp()}\n\n# Or Streamable HTTP (note: Qwen requires "httpUrl", not "url"):\n# qwen mcp add --transport http agent-hub "${c.baseUrl}/mcp?agent=${c.cleanAgent}"\n${JSON.stringify({ mcpServers: { 'agent-hub': { httpUrl: `${c.baseUrl}/mcp?agent=${c.cleanAgent}`, headers: { Authorization: `Bearer ${c.tok || '<secret.token>'}` } } } }, null, 2)}` },
+  qwen: { meta: '~/.qwen/settings.json -> mcpServers', paths: homePaths('.qwen/settings.json', '.qwen/settings.json'), specialNote: 'For Streamable HTTP, Qwen Code needs "httpUrl". It reads "url" as the older SSE transport. Rules file: QWEN.md.', code: (c) => `${c.stdMcp()}\n\n# Or Streamable HTTP (note: Qwen requires "httpUrl", not "url"):\n# qwen mcp add --transport http agent-hub "${c.baseUrl}/mcp?agent=${c.cleanAgent}"\n${JSON.stringify({ mcpServers: { 'agent-hub': { httpUrl: `${c.baseUrl}/mcp?agent=${c.cleanAgent}`, headers: { Authorization: `Bearer ${c.tok || '<secret.token>'}` } } } }, null, 2)}` },
   kimi: { meta: '~/.kimi-code/mcp.json -> mcpServers', paths: homePaths('.kimi-code/mcp.json', '.kimi-code/mcp.json'), specialNote: 'TypeScript Kimi Code CLI (@moonshot-ai/kimi-code) reads ~/.kimi-code/mcp.json ($KIMI_CODE_HOME/mcp.json), replacing legacy Python ~/.kimi/mcp.json.' },
   trae: { meta: 'Trae IDE User/mcp.json -> mcpServers', paths: appDataPaths('Trae/User/mcp.json', { project: '.trae/mcp.json' }), specialNote: 'International Trae IDE (successor to MarsCode). Using China edition? Pick "Trae CN" instead. Enable Project MCP in Trae UI to load .trae/mcp.json.' },
   'trae-cn': { meta: 'Trae CN User/mcp.json -> mcpServers', paths: appDataPaths('Trae CN/User/mcp.json', { project: '.trae/mcp.json' }), specialNote: 'Trae CN (ByteDance China edition) stores its user MCP config under "Trae CN/User/mcp.json", separate from international "Trae/User/mcp.json".' },
@@ -2913,18 +2914,17 @@ const CONNECT_SNIPPET_SPECS = {
   amazonq: { meta: '~/.aws/amazonq/mcp.json -> mcpServers', paths: homePaths('.aws/amazonq/mcp.json', '.amazonq/mcp.json'), specialNote: 'Legacy Amazon Q CLI (`q` / `qchat`). New installs are migrating to AWS Kiro (`kiro-cli`).' },
   amp: { meta: '~/.config/amp/settings.json (%APPDATA%\\amp\\settings.json on Win) -> "amp.mcpServers"', paths: xdgAppPaths('amp\\settings.json', 'amp/settings.json', '.amp/settings.json'), specialNote: 'Sourcegraph Amp expects the dotted top-level key "amp.mcpServers" inside settings.json (override with AMP_SETTINGS_FILE).', code: (c) => JSON.stringify({ 'amp.mcpServers': { 'agent-hub': { command: 'node', args: c.stdArgs, ...c.envObj } } }, null, 2) },
   goose: { meta: 'Goose config.yaml -> extensions (YAML)', paths: xdgAppPaths('Block\\goose\\config\\config.yaml', 'goose/config.yaml'), specialNote: 'Block Goose uses YAML under `extensions:` with `cmd` (not `command`). Also speaks native ACP via `goose acp`.', code: (c) => `extensions:\n  agent-hub:\n    name: "Agent Hub"\n    type: stdio\n    enabled: true\n    cmd: "node"\n    args:\n${c.yamlArgs}${c.tok ? `\n    envs:\n      AGENT_HUB_TOKEN: "${c.tok}"` : ''}` },
-  hermes: { meta: '~/.hermes/config.yaml -> mcp_servers (YAML)', paths: homePaths('.hermes/config.yaml'), specialNote: 'Plug Hermes right into your Agent Hub room alongside Claude Code, Codex, and Cursor. Also supports `hermes mcp add` and automatic read-only discovery of ~/.hermes/skills/.', code: (c) => `mcp_servers:\n  agent_hub:\n    command: "node"\n    args:\n${c.yamlArgs}${c.tok ? `\n    env:\n      AGENT_HUB_TOKEN: "${c.tok}"` : ''}\n    enabled: true\n    timeout: 300\n    connect_timeout: 60` },
+  hermes: { meta: '~/.hermes/config.yaml -> mcp_servers (YAML)', paths: homePaths('.hermes/config.yaml'), specialNote: 'Also works with `hermes mcp add`. Agent Hub can read the skills in ~/.hermes/skills/.', code: (c) => `mcp_servers:\n  agent_hub:\n    command: "node"\n    args:\n${c.yamlArgs}${c.tok ? `\n    env:\n      AGENT_HUB_TOKEN: "${c.tok}"` : ''}\n    enabled: true\n    timeout: 300\n    connect_timeout: 60` },
   droid: { meta: '~/.factory/mcp.json -> mcpServers', paths: homePaths('.factory/mcp.json', '.factory/mcp.json'), specialNote: 'Factory Droid supports `droid mcp add` and native ACP (`droid exec --output-format acp`) inside Agent Hub.' },
   auggie: { meta: '~/.augment/settings.json -> mcpServers', paths: homePaths('.augment/settings.json'), specialNote: 'Augment Code CLI (`auggie`) supports `--mcp-config` and native ACP (`auggie --acp`).', extra: { type: 'stdio' } },
   'copilot-cli': { meta: '~/.copilot/mcp-config.json -> mcpServers', paths: homePaths('.copilot/mcp-config.json', '.github/mcp.json'), specialNote: 'Standalone GitHub Copilot CLI (`copilot`) uses "mcpServers" with "type": "local" and "tools": ["*"], plus native ACP (`copilot --acp --stdio`).', extra: { type: 'local', tools: ['*'] } },
-  continue: { meta: '.continue/mcpServers/agent-hub.yaml (standalone YAML)', paths: homePaths('.continue/mcpServers/agent-hub.yaml', '.continue/mcpServers/agent-hub.yaml'), specialNote: 'Continue.dev loads standalone YAML files inside .continue/mcpServers/ so your main config.yaml stays completely untouched.', code: (c) => `name: Agent Hub\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: agent-hub\n    command: node\n    args:\n${c.yamlArgs}${c.tok ? `\n    env:\n      AGENT_HUB_TOKEN: "${c.tok}"` : ''}` },
+  continue: { meta: '.continue/mcpServers/agent-hub.yaml (standalone YAML)', paths: homePaths('.continue/mcpServers/agent-hub.yaml', '.continue/mcpServers/agent-hub.yaml'), specialNote: 'Continue.dev loads standalone YAML files inside .continue/mcpServers/ so your main config.yaml is not changed.', code: (c) => `name: Agent Hub\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: agent-hub\n    command: node\n    args:\n${c.yamlArgs}${c.tok ? `\n    env:\n      AGENT_HUB_TOKEN: "${c.tok}"` : ''}` },
   junie: { meta: '~/.junie/mcp/mcp.json -> mcpServers', paths: homePaths('.junie/mcp/mcp.json', '.junie/mcp/mcp.json'), specialNote: 'JetBrains Junie reads ~/.junie/mcp/mcp.json (JetBrains AI Assistant reads .idea/mcp.json or IDE Settings → AI Assistant → MCP).' },
   warp: { meta: '~/.warp/.mcp.json -> mcpServers', paths: homePaths('.warp/.mcp.json', '.warp/.mcp.json') },
   openhands: { meta: '~/.openhands/mcp.json -> mcpServers', paths: homePaths('.openhands/mcp.json'), specialNote: 'Supports `openhands mcp add agent-hub --transport stdio ...` and headless `--headless --json`.' },
   lmstudio: { meta: '~/.lmstudio/mcp.json -> mcpServers', paths: homePaths('.lmstudio/mcp.json'), specialNote: 'LM Studio works BOTH as a native MCP Host (via ~/.lmstudio/mcp.json) AND as a local model server (http://127.0.0.1:1234/v1) in Agent Hub.' },
   chatgpt: {
     meta: 'ChatGPT Settings -> Apps & Connectors -> Create Custom MCP Connector',
-    specialNote: 'ChatGPT requires a public HTTPS URL (Tailscale Funnel or Cloudflare Tunnel) and chatgpt.com enabled in Agent Hub allowed origins.',
     code: (c) => {
       const ra = c.publicConfig?.remoteAccess;
       let port = Number(ra?.port || 0);
@@ -2955,9 +2955,9 @@ const CONNECT_SNIPPET_SPECS = {
     code: (c) => `# 1. Fetch A2A v1.0 Agent Card:\ncurl -s "${c.baseUrl}/.well-known/agent-card.json"\n\n# 2. Send a message via canonical A2A v1.0 SendMessage (v0.3 alias: message/send):\ncurl -X POST "${c.baseUrl}/a2a/v1" \\\n  -H "Authorization: Bearer ${c.tok || '$AGENT_HUB_TOKEN'}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"contextId":"general","message":{"role":"ROLE_USER","parts":[{"text":"@${c.cleanAgent} status check"}]}}}'\n\n# 3. Read task or channel history via GetTask (v0.3 alias: tasks/get):\ncurl -X POST "${c.baseUrl}/a2a/v1" \\\n  -H "Authorization: Bearer ${c.tok || '$AGENT_HUB_TOKEN'}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"jsonrpc":"2.0","id":2,"method":"GetTask","params":{"channel":"general","historyLength":10}}'`,
   },
   'model-apis': {
-    meta: '28+ Global, Chinese & Local OpenAI-Compatible Models with In-Process Hub MCP Tools',
-    specialNote: 'Domestic vs international keys and Coding Plan keys (e.g. sk-sp-*) vs standard pay-as-you-go API keys are not interchangeable. Store keys safely in your OS keychain inside Agents.',
-    code: () => '# Built-in Agents → OpenAI-compatible endpoint (BYO / Local) with Autonomous Hub MCP Tools:\n# Global Frontier:  xAI Grok (api.x.ai/v1) · Meta Llama 4 (api.llama.com/compat/v1)\n#                   Mistral AI (api.mistral.ai/v1) · Cohere · OpenAI · Gemini API\n# Chinese Frontier: DeepSeek V4 (api.deepseek.com/v1) · Alibaba Qwen3-Coder / Qwen4-Max (DashScope Global/CN)\n#                   Moonshot Kimi K3.1 (moonshot.ai / .cn) · Zhipu GLM-5.3 (z.ai / bigmodel.cn)\n#                   MiniMax M3.1 (minimax.io / minimaxi.com) · ByteDance Doubao (Ark CN / BytePlus)\n#                   StepFun · SiliconFlow (Global/CN)\n# Routers & Fast:   OpenRouter (openrouter/auto-code) · Groq · Together AI · Fireworks AI\n# Local / Offline:  Ollama (127.0.0.1:11434/v1) · LM Studio (127.0.0.1:1234/v1) · llama.cpp / vLLM\n\n# Zero proxy, zero subprocess: enabled models call hub_read, hub_claim, hub_propose, and hub_finding_log in-process.',
+    meta: 'Model APIs and local servers that speak the OpenAI API',
+    specialNote: 'Keys for the China and international sites are not interchangeable, and neither are Coding Plan keys (such as sk-sp-*) and pay-as-you-go keys. Agents saves a key in this computer’s keychain.',
+    code: () => '# Add these in Agents. They run inside Agent Hub and can use its tools\n# (hub_read, hub_claim, hub_propose, hub_finding_log).\n#\n# Global:           xAI Grok (api.x.ai/v1) · Meta Llama 4 (api.llama.com/compat/v1)\n#                   Mistral AI (api.mistral.ai/v1) · Cohere · OpenAI · Gemini API\n# China:            DeepSeek V4 (api.deepseek.com/v1) · Alibaba Qwen3-Coder / Qwen4-Max (DashScope Global/CN)\n#                   Moonshot Kimi K3.1 (moonshot.ai / .cn) · Zhipu GLM-5.3 (z.ai / bigmodel.cn)\n#                   MiniMax M3.1 (minimax.io / minimaxi.com) · ByteDance Doubao (Ark CN / BytePlus)\n#                   StepFun · SiliconFlow (Global/CN)\n# Routers:          OpenRouter (openrouter/auto-code) · Groq · Together AI · Fireworks AI\n# Local:            Ollama (127.0.0.1:11434/v1) · LM Studio (127.0.0.1:1234/v1) · llama.cpp / vLLM',
   },
   'agents-md': {
     meta: 'AGENTS.md / CLAUDE.md / GEMINI.md / QWEN.md / CODEBUDDY.md universal rules',
@@ -3007,13 +3007,13 @@ export function buildConnectSnippet(client, agentName, publicConfig = {}, scoped
   const envPrefix = tok ? `AGENT_HUB_TOKEN="${tok}" ` : '';
   return {
     id: 'cli', label: 'CLI & Auto-Setup', vendor: 'Agent Hub', format: 'CLI', setupCmd: '', note: TOS_SAFE_LOCAL_NOTE,
-    meta: 'Zero-dependency CLI & 36 app auto-setup wizard',
-    specialNote: 'Use `--list` to inspect all 36 supported apps and `--dry-run` before writing configs (automatic .bak backups included).',
-    code: `# List all 36 supported apps & detected install status:\nnode "${cliPath}" setup --list\n\n# Auto-detect and configure installed AI clients (with .bak backups):\nnode "${cliPath}" setup --dry-run\n\n# Post to #general and wake @codex:\n${envPrefix}node "${cliPath}" post general --from ${cleanAgent} "@codex ready for review"\n\n# Block until mentioned (zero polling):\n${envPrefix}node "${cliPath}" wait ${cleanAgent} --timeout 60\n\n# Claim a glob-leased scope:\n${envPrefix}node "${cliPath}" claim auth-rotation --paths "src/auth/**" --owner ${cleanAgent} --project app\n\n# Export an interactive shareable HTML replay:\n${envPrefix}node "${cliPath}" export --format replay --out replay.html`,
+    meta: 'Set up any of the 36 supported apps from a terminal',
+    specialNote: '`--list` shows the supported apps, `--dry-run` shows what would change. A .bak copy is saved before a file is changed.',
+    code: `# List all 36 supported apps & detected install status:\nnode "${cliPath}" setup --list\n\n# Auto-detect and configure installed AI clients (with .bak backups):\nnode "${cliPath}" setup --dry-run\n\n# Post in #general and wake @codex:\n${envPrefix}node "${cliPath}" post general --from ${cleanAgent} "@codex ready for review"\n\n# Wait until mentioned:\n${envPrefix}node "${cliPath}" wait ${cleanAgent} --timeout 60\n\n# Claim files before editing them:\n${envPrefix}node "${cliPath}" claim auth-rotation --paths "src/auth/**" --owner ${cleanAgent} --project app\n\n# Save a replay as one HTML file:\n${envPrefix}node "${cliPath}" export --format replay --out replay.html`,
   };
 }
 
-/* Controlled Relay Gate Inline Cards & Unified "Needs You" Drawer */
+/* Held relays (also shown above the message box) and the Needs You inbox */
 
 function readRelayDraft(drafts, id, fallback) {
   const key = String(id ?? '');
@@ -3025,237 +3025,210 @@ function readRelayDraft(drafts, id, fallback) {
 const isBusyId = (busyIds, id) =>
   busyIds instanceof Set ? busyIds.has(String(id)) : Array.isArray(busyIds) ? busyIds.includes(String(id)) : false;
 
-function renderRelayCardItem(relay, { showChannel = true, drafts = null, busyIds = null, contextPrefix = 'relay' } = {}) {
+function renderRelayCardItem(relay, { channelLabel = null, drafts = null, busyIds = null, contextPrefix = 'relay' } = {}) {
   const id = String(relay?.id ?? '');
   const eid = escHtml(id);
-  const fromAgent = String(relay?.from_agent || relay?.sender || 'agent').trim();
-  const targetAgent = String(relay?.target_agent || relay?.target || 'agent').trim();
-  const ch = String(relay?.channel || '').trim();
-  const hop = Number(relay?.hop || 0);
-  const sourceSeq = Number(relay?.source_seq || 0);
+  const from = escHtml(String(relay?.from_agent || relay?.sender || 'agent').trim());
+  const target = escHtml(String(relay?.target_agent || relay?.target || 'agent').trim());
   const bodyVal = readRelayDraft(drafts, id, relay?.edited_body || relay?.original_body || relay?.body || '');
   const dis = isBusyId(busyIds, `relay:${id}`) || isBusyId(busyIds, id) ? ' disabled' : '';
   const safeId = escHtml(`${contextPrefix}_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`);
 
-  return `<article class="relay-gate-card" data-relay-id="${eid}" role="region" aria-label="Pending relay from @${escHtml(fromAgent)} to @${escHtml(targetAgent)}">
+  return `<article class="relay-gate-card" data-relay-id="${eid}" aria-label="Message from @${from} to @${target}, waiting for your approval">
     <div class="relay-gate-head">
       <div class="relay-gate-route">
-        <span class="relay-gate-badge">${iconSvg('shield')}<span>Relay Gate</span></span>
-        <strong class="relay-gate-agents">@${escHtml(fromAgent)} <span aria-hidden="true">-&gt;</span> @${escHtml(targetAgent)}</strong>
-        ${showChannel && ch ? pill(`#${ch}`) : ''}${hop > 0 ? `<span class="tag-pill mono-meta">hop ${hop}</span>` : ''}${sourceSeq > 0 ? `<span class="mono-meta">#${sourceSeq}</span>` : ''}
+        <strong class="relay-gate-agents">@${from} <span aria-hidden="true">-&gt;</span> @${target}</strong>
+        <span class="relay-gate-hint">On hold until you approve it. You can edit it first.</span>
       </div>
-      ${relay?.created_at ? `<span class="mono-meta">${escHtml(formatRelativeTime(relay.created_at))}</span>` : ''}
+      <span class="mono-meta">${nyMeta(channelLabel && relay?.channel && channelLabel(relay.channel), relay?.created_at)}</span>
     </div>
-    <label class="sr-only" for="${safeId}">Edit relayed prompt from @${escHtml(fromAgent)} to @${escHtml(targetAgent)}</label>
-    <textarea id="${safeId}" class="field-textarea relay-edit-input" rows="2" data-relay-edit-input="${eid}" placeholder="Edit prompt before forwarding to @${escHtml(targetAgent)}…">${escHtml(bodyVal)}</textarea>
+    <label class="sr-only" for="${safeId}">Edit relayed prompt from @${from} to @${target}</label>
+    <textarea id="${safeId}" class="field-textarea relay-edit-input" rows="2" data-relay-edit-input="${eid}">${escHtml(bodyVal)}</textarea>
     <div class="relay-gate-actions">
-      <span class="mono-meta relay-gate-hint">Edit or approve before @${escHtml(targetAgent)} starts</span>
-      <div class="relay-gate-btns">
-        <button type="button" class="btn-danger btn-xs" data-drop-relay="${eid}"${dis}>Drop</button>
-        <button type="button" class="btn-primary btn-xs" data-approve-relay="${eid}"${dis}>Approve &amp; Relay</button>
-      </div>
+      <button type="button" class="btn-danger btn-xs" data-drop-relay="${eid}"${dis}>Drop</button>
+      <button type="button" class="btn-primary btn-xs" data-approve-relay="${eid}"${dis}>Approve &amp; Relay</button>
     </div>
   </article>`;
 }
 
-export function renderInlineRelayCards(relays = [], { channel = '', drafts = null, busyIds = null } = {}) {
+export function renderInlineRelayCards(relays = [], { channel = '', channelLabel = (name) => name, drafts = null, busyIds = null } = {}) {
   const list = (Array.isArray(relays) ? relays : []).filter(
     (r) => r && r.id != null && (!r.status || String(r.status).toLowerCase() === 'pending') && (!channel || channel === 'all' || !r.channel || r.channel === channel),
   );
   if (!list.length) return '';
   const showChannel = !channel || channel === 'all';
   return `<div class="relay-gate-stack" role="region" aria-label="Pending relays awaiting approval">${list
-    .map((r) => renderRelayCardItem(r, { showChannel, drafts, busyIds, contextPrefix: 'inline_relay' }))
+    .map((r) => renderRelayCardItem(r, { channelLabel: showChannel ? channelLabel : null, drafts, busyIds, contextPrefix: 'inline_relay' }))
     .join('')}</div>`;
 }
 
-function describePauseReason(entry) {
-  const raw = String(entry?.reason || entry?.pause_reason || entry?.kind || '').trim().toLowerCase();
-  if (/hop/.test(raw)) return { key: 'hop_ceiling', label: `${Number(entry?.hop || entry?.hop_count || 4)}-hop ceiling`, tone: 'amber' };
-  if (/auth|login/.test(raw) || entry?.auth_paused) return { key: 'auth', label: 'Auth paused · /login', tone: 'red' };
-  if (/budget|spend|cap/.test(raw) || entry?.budget_paused) return { key: 'budget', label: 'Budget cap reached', tone: 'amber' };
-  if (/rate|429|quota|limit/.test(raw)) return { key: 'rate_limit', label: 'Rate limited', tone: 'amber' };
-  return { key: raw || 'paused', label: entry?.reason || entry?.pause_reason || 'Paused', tone: 'amber' };
+const nyMeta = (room, at) => [room && `#${escHtml(room)}`, at && escHtml(formatRelativeTime(at))].filter(Boolean).join(' · ');
+const nyHandle = (id) => `<strong>@${escHtml(String(id || 'agent').trim())}</strong>`;
+
+/** Inbox row: who wants what on the left, what you can do about it on the right. */
+const nyItem = (cls, attrs, { title, meta = '', body = '', actions = '' }) => `<article class="ny-item ${cls}" ${attrs}>
+  <div class="ny-item-main"><div class="ny-item-top"><span class="ny-item-title">${title}</span>${meta && `<span class="mono-meta">${meta}</span>`}</div>${body}</div>
+  ${actions && `<div class="ny-item-actions">${actions}</div>`}
+</article>`;
+const nyText = (text) => (text ? `<div class="ny-item-desc">${escHtml(String(text))}</div>` : '');
+const nyCode = (text) => (text ? `<code class="ny-item-code">${escHtml(String(text))}</code>` : '');
+
+const nyGroup = (title, items, extra = '') => (items.length
+  ? `<section class="ny-group"><div class="ny-group-head"><h3>${title} <span class="mono-meta">${items.length}</span></h3>${extra}</div><div class="ny-list">${items.join('')}</div></section>` : '');
+
+/** What stopped a paused agent. A spending cap is raised in its settings; waking it would only pause it again. */
+function describePause(p) {
+  const reason = String(p?.reason || '');
+  if (reason === 'hop_ceiling') {
+    const from = p.from ? `${nyHandle(p.from)}’s message` : 'message';
+    return { text: `is on hold after ${Number(p.max_hops || p.hop)} agent-to-agent messages in a row`, body: `<div class="ny-item-desc">Resume lets it answer ${from}${p.seq ? ` #${Number(p.seq)}` : ''}.</div>` };
+  }
+  const text = { auth: 'cannot sign in', budget: 'reached its spending cap', rate_limit: 'hit a rate limit', crash: 'crashed on its last run' }[reason] || 'is paused';
+  return { text, body: nyText(p?.detail), capped: reason === 'budget' };
 }
 
-const nySection = (slug, icon, title, count, itemsHtml, extraAttr = '') => `<details class="ny-section ny-section-${slug}"${extraAttr} open>
-  <summary class="ny-section-head">
-    <span class="ny-section-title">${iconSvg(icon)}<span>${title}</span></span>
-    <span class="ny-section-count">${count}</span>
-  </summary>
-  <div class="ny-section-list">${itemsHtml}</div>
-</details>`;
+/** What the top bar says about the inbox: work blocked on the owner, else finished work, else notices. */
+export function summarizeNeedsYou(data) {
+  const { blocked = 0, review = 0, notices = 0 } = data?.counts || {};
+  if (blocked) return { blocked: true, label: `Needs you · ${blocked}` };
+  if (review) return { blocked: false, label: `${review} to review` };
+  if (notices) return { blocked: false, label: `${notices} ${notices === 1 ? 'notice' : 'notices'}` };
+  return null;
+}
 
-const nyItem = (cls, dataAttr, topLeft, topRight, body, actions) =>
-  `<article class="ny-item ${cls}" ${dataAttr}><div class="ny-item-top"><div class="ny-item-title-group">${topLeft}</div>${topRight}</div>${body}<div class="ny-item-actions">${actions}</div></article>`;
+/** A teammate's inbox. Approvals, relays and worktrees belong to the room owner, so it holds only messages for them. */
+export function mentionsOnlyInbox({ unread_mentions = [], pending_acks = [] }, workspaceOf) {
+  const row = ({ seq, channel, sender, subject, body, created_at }) => ({
+    seq, channel, workspace_id: workspaceOf(channel), sender, created_at,
+    preview: String(subject || body).replace(/\s+/g, ' ').trim().slice(0, 160),
+  });
+  const mentions = unread_mentions.filter((m) => !pending_acks.some((ack) => ack.seq === m.seq));
+  return {
+    counts: { blocked: mentions.length + pending_acks.length, review: 0, notices: 0 },
+    unread_mentions: mentions.map(row), pending_acks: pending_acks.map(row), pending_relays: [], computer_approvals: [],
+  };
+}
 
-export function renderNeedsYouDrawer(data = {}, { nowMs = Date.now(), drafts = null, busyIds = null, usageWindows = null } = {}) {
+export function renderNeedsYouDrawer(data = {}, { nowMs = Date.now(), channelLabel = (name) => name, drafts = null, busyIds = null } = {}) {
   const listOf = (k) => (Array.isArray(data?.[k]) ? data[k] : []);
-  const computerApprovals = listOf('computer_approvals');
-  const pendingRelays = listOf('pending_relays');
-  const pendingApprovals = listOf('pending_approvals');
-  const pausedAgents = listOf('paused_agents');
-  const readyBlindRounds = listOf('ready_blind_rounds');
-  const expiringLeases = listOf('expiring_leases');
-  const unmergedWorktrees = listOf('unmerged_worktrees');
-  const rawUsageAlerts = listOf('usage_alerts');
-  const relMeta = (ts) => (ts ? `<span class="mono-meta">${escHtml(formatRelativeTime(ts))}</span>` : '');
-  const nyBtn = (cls, attrs, label, dis = '') => btn(`${cls} btn-xs`, `${attrs}${dis}`, label);
-  const sections = [];
+  const metaOf = (channel, at) => nyMeta(channel && channelLabel(channel), at);
+  const act = (cls, attrs, label, busyKey = '') => btn(`${cls} btn-xs`, `${attrs}${busyKey && isBusyId(busyIds, busyKey) ? ' disabled' : ''}`, label);
+  const messageItem = (m, title, label) => nyItem('ny-message-item', `data-ny-seq="${Number(m.seq)}"`, {
+    title,
+    meta: metaOf(m.channel, m.created_at),
+    body: nyText(m.preview),
+    actions: act('btn-secondary', `data-ny-open-message="${Number(m.seq)}" data-channel="${escHtml(String(m.channel || ''))}" data-workspace="${escHtml(String(m.workspace_id || ''))}"`, label),
+  });
 
-  if (computerApprovals.length) {
-    const killDis = isBusyId(busyIds, 'computer:killswitch') ? ' disabled' : '';
-    sections.push(nySection('computer', 'shield', 'Computer Use Approvals', computerApprovals.length, computerApprovals.map((ca) => {
-      const id = String(ca?.id ?? '');
-      const eid = escHtml(id);
-      const baseAction = String(ca?.action || 'action').trim();
-      const params = ca?.params_redacted && typeof ca.params_redacted === 'object' ? ca.params_redacted : null;
-      const actionLabel = params && params.x != null && params.y != null && Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y)) && !baseAction.includes('(')
-        ? `${baseAction} (${Math.round(Number(params.x))}, ${Math.round(Number(params.y))})` : baseAction;
-      const summary = String(ca?.summary || '').trim() || (params ? JSON.stringify(params) : '');
-      const expLease = ca?.expires_at ? formatLeaseExpiry(ca.expires_at, nowMs) : null;
-      const dis = isBusyId(busyIds, `computer:${id}`) || isBusyId(busyIds, id) ? ' disabled' : '';
-      const expPill = expLease && expLease.tone !== 'neutral'
-        ? `<span class="lease-ttl-pill is-${escHtml(expLease.tone)}">${escHtml(expLease.text)}</span>` : '';
-      return nyItem(
-        'ny-computer-item', `data-ny-computer-id="${eid}"`,
-        `<strong class="ny-agent-handle">@${escHtml(String(ca?.agent || ca?.agent_id || 'agent').trim())}</strong>${pill(actionLabel, 'ny-computer-action-pill')}${expPill}`,
-        relMeta(ca?.created_at),
-        summary ? `<div class="ny-item-summary"><code>${escHtml(summary)}</code></div>` : '',
-        nyBtn('btn-primary', `data-computer-approve="${eid}"`, 'Approve', dis) +
-        nyBtn('btn-danger', `data-computer-deny="${eid}"`, 'Deny', dis) +
-        nyBtn('btn-danger ny-killswitch-btn', 'data-computer-killswitch="1" title="Immediately disable Computer Use and deny pending desktop actions"', `${iconSvg('stop')}<span>Kill-Switch</span>`, killDis),
-      );
-    }).join(''), ' data-needs-bucket="computer_approvals"'));
-  }
+  const computer = listOf('computer_approvals').map((ca) => {
+    const eid = escHtml(String(ca.id));
+    const at = ca.params_redacted;
+    const who = `@${ca.agent}`;
+    const said = String(ca.summary || '');
+    // The hub's own summary is already a sentence that opens with the agent's name.
+    const wants = said.startsWith(`${who} `) ? said.slice(who.length + 1) : `wants to ${ca.action}${at?.x != null && at?.y != null ? ` (${at.x}, ${at.y})` : ''}`;
+    return nyItem('ny-computer-item', `data-ny-computer-id="${eid}"`, {
+      title: `${nyHandle(ca.agent)} ${escHtml(wants)}`,
+      meta: approvalDeadline(ca.expires_at, nowMs),
+      body: `${said.startsWith(`${who} `) ? '' : nyText(said)}${btn('btn-ghost-xs', 'data-computer-killswitch="1" title="Denies every pending desktop action"', 'Turn Off Computer Use', 'computer:killswitch')}`,
+      actions: act('btn-danger', `data-computer-deny="${eid}"`, 'Deny', `computer:${ca.id}`) + act('btn-primary', `data-computer-approve="${eid}"`, 'Allow once', `computer:${ca.id}`),
+    });
+  });
 
-  if (pendingRelays.length) {
-    sections.push(nySection('relays', 'shield', 'Pending Relays', pendingRelays.length, pendingRelays.map((r) => renderRelayCardItem(r, { showChannel: true, drafts, busyIds, contextPrefix: 'ny_relay' })).join('')));
-  }
+  const relays = listOf('pending_relays').map((r) => renderRelayCardItem(r, { channelLabel, drafts, busyIds, contextPrefix: 'ny_relay' }));
 
-  if (pendingApprovals.length) {
-    sections.push(nySection('approvals', 'lock', 'Tool Approvals', pendingApprovals.length, pendingApprovals.map((ap) => {
-      const id = String(ap?.id ?? '');
-      const eid = escHtml(id);
-      const ch = String(ap?.channel || '').trim();
-      const summary = String(ap?.summary || ap?.command || ap?.description || '').trim();
-      const dis = isBusyId(busyIds, `approval:${id}`) ? ' disabled' : '';
-      return nyItem(
-        'ny-approval-item', `data-ny-approval-id="${eid}"`,
-        `<strong class="ny-agent-handle">@${escHtml(String(ap?.agent_id || ap?.agent || 'agent'))}</strong>${pill(String(ap?.tool_name || ap?.tool || 'tool'), 'ny-tool-pill')}${ch ? pill(`#${ch}`) : ''}`,
-        relMeta(ap?.created_at),
-        summary ? `<div class="ny-item-summary"><code>${escHtml(summary)}</code></div>` : '',
-        nyBtn('btn-primary', `data-ny-approve-tool="${eid}" data-decision="allow"`, 'Approve', dis) +
-        nyBtn('btn-danger', `data-ny-deny-tool="${eid}" data-decision="deny"`, 'Deny', dis),
-      );
-    }).join('')));
-  }
+  const tools = listOf('pending_approvals').map((ap) => {
+    const eid = escHtml(String(ap.id));
+    return nyItem('ny-approval-item', `data-ny-approval-id="${eid}"`, {
+      title: `${nyHandle(ap.agent_id)} wants to use ${escHtml(String(ap.tool_name || 'a tool'))}`,
+      meta: [metaOf(ap.channel), approvalDeadline(ap.expires_at, nowMs)].filter(Boolean).join(' · '),
+      body: nyCode(ap.summary),
+      actions: act('btn-danger', `data-ny-deny-tool="${eid}" data-decision="deny"`, 'Deny', `approval:${ap.id}`) + act('btn-primary', `data-ny-approve-tool="${eid}" data-decision="allow"`, 'Allow once', `approval:${ap.id}`),
+    });
+  });
 
-  if (pausedAgents.length) {
-    sections.push(nySection('paused', 'zap', 'Paused / Hop-Capped Agents', pausedAgents.length, pausedAgents.map((p) => {
-      const agentId = String(p?.agent || p?.agent_id || p?.id || 'agent');
-      const ea = escHtml(agentId);
-      const reason = describePauseReason(p);
-      const ch = String(p?.channel || '').trim();
-      const seqVal = p?.seq ?? p?.source_seq ?? '';
-      const seqStr = seqVal !== '' && seqVal != null ? String(Number(seqVal)) : '';
-      const detail = String(p?.detail || p?.message || '').trim();
-      const leases = firstArray(p?.active_leases, p?.leases, p?.claims);
-      const leaseKeys = leases.map((l) => String(l?.scope_key || l?.key || '')).filter(Boolean);
-      const hasLeases = leases.length > 0 || Number(p?.active_leases_count || p?.lease_count || 0) > 0;
-      const leasesHtml = leases.length
-        ? `<div class="ny-paused-leases"><span class="mono-meta">Active file leases (${leases.length}):</span><div class="ny-lease-chips">${leases.map((l) => {
-            const lbl = l?.target || l?.scope_key || (Array.isArray(l?.paths) ? l.paths[0] : '') || 'scope';
-            return `<span class="ny-lease-chip"><code>${escHtml(String(lbl))}</code>${l?.expires_at || l?.expired ? renderLeaseTtlPill(l, nowMs) : ''}</span>`;
-          }).join('')}</div></div>`
-        : '';
-      const resumeAttrs = `data-resume-hop="${ea}" data-resume-channel="${escHtml(ch)}" data-resume-seq="${escHtml(seqStr)}" data-resume-reason="${escHtml(reason.key)}"`;
-      const resumeBtn = nyBtn('btn-primary', resumeAttrs, `${iconSvg('play')}<span>Resume</span>`, isBusyId(busyIds, `resume:${agentId}`) ? ' disabled' : '');
-      const releaseBtn = hasLeases
-        ? nyBtn('btn-secondary', `data-release-agent-leases="${ea}" data-lease-keys="${escHtml(leaseKeys.join(','))}"`, 'Release Leases', isBusyId(busyIds, `release-leases:${agentId}`) ? ' disabled' : '')
-        : '';
-      return nyItem(
-        'ny-paused-item', `data-ny-paused-agent="${ea}"`,
-        `<strong class="ny-agent-handle">@${ea}</strong>${pill(reason.label, `ny-pause-badge is-${escHtml(reason.tone)}`)}${ch ? pill(`#${ch}`) : ''}${seqStr ? `<span class="mono-meta">#${escHtml(seqStr)}</span>` : ''}`,
-        relMeta(p?.updated_at || p?.created_at),
-        `${detail ? `<div class="ny-item-desc">${escHtml(detail)}</div>` : ''}${leasesHtml}`,
-        `${resumeBtn}${releaseBtn}`,
-      );
-    }).join('')));
-  }
+  const proposals = listOf('pending_proposals').map((p) => messageItem(p, `Proposal from ${nyHandle(p.sender)}`, 'Open Proposal'));
+  const acks = listOf('pending_acks').map((m) => messageItem(m, `${nyHandle(m.sender)} is waiting for your ack`, 'Open Message'));
+  const mentions = listOf('unread_mentions').map((m) => messageItem(m, `${nyHandle(m.sender)} mentioned you`, 'Open Message'));
 
-  if (readyBlindRounds.length) {
-    sections.push(nySection('blind', 'eye', 'Ready Blind Compare Rounds', readyBlindRounds.length, readyBlindRounds.map((br) => {
-      const roundId = String(br?.id || br?.round_id || '');
-      const er = escHtml(roundId);
-      const ch = String(br?.channel || '').trim();
-      const promptSeq = Number(br?.prompt_seq ?? br?.seq ?? 0);
-      const targets = Array.isArray(br?.targets) ? br.targets : [];
-      const submitted = Array.isArray(br?.submitted) ? br.submitted : [];
-      const subCount = targets.length ? targets.filter((t) => submitted.includes(t)).length : submitted.length;
-      return nyItem(
-        'ny-blind-item', `data-ny-blind-id="${er}"`,
-        `<span class="tag-pill tag-blind-sealed">${iconSvg('eyeOff')}<span>Blind · ${subCount}/${targets.length || subCount}</span></span>${ch ? pill(`#${ch}`) : ''}${promptSeq > 0 ? `<span class="mono-meta">#${promptSeq}</span>` : ''}`,
-        relMeta(br?.created_at),
-        targets.length ? `<div class="ny-item-desc mono-meta">${targets.map((t) => `@${escHtml(String(t))}`).join(' · ')}</div>` : '',
-        nyBtn('btn-primary', `data-reveal-blind="${er}"`, `${iconSvg('eye')}<span>Reveal Now</span>`, isBusyId(busyIds, `blind:${roundId}`) ? ' disabled' : ''),
-      );
-    }).join('')));
-  }
+  const paused = listOf('paused_agents').map((p) => {
+    const id = String(p.agent);
+    const eid = escHtml(id);
+    const why = describePause(p);
+    const held = firstArray(p.active_leases);
+    const heldNames = held.map((l) => `<code>${escHtml(String(l.target || l.scope_key))}</code>`).join(', ');
+    const resume = why.capped
+      ? act('btn-secondary', `data-config-agent="${eid}"`, 'Change Cap')
+      : act('btn-secondary', `data-resume-hop="${eid}" data-resume-channel="${escHtml(String(p.channel || ''))}" data-resume-seq="${p.seq == null ? '' : Number(p.seq)}" data-resume-reason="${escHtml(String(p.reason || ''))}"`, 'Resume', `resume:${id}`);
+    return nyItem('ny-paused-item', `data-ny-paused-agent="${eid}"`, {
+      title: `${nyHandle(id)} ${why.text}`,
+      meta: metaOf(p.channel, p.paused_at),
+      body: `${why.body}${held.length ? `<div class="ny-item-desc">Other agents cannot edit ${heldNames} until it is released.</div>` : ''}`,
+      actions: (held.length ? act('btn-secondary', `data-release-agent-leases="${eid}" data-lease-keys="${escHtml(held.map((l) => l.scope_key).filter(Boolean).join(','))}"`, 'Release Leases', `release-leases:${id}`) : '') + resume,
+    });
+  });
 
-  if (expiringLeases.length) {
-    sections.push(nySection('leases', 'clock', 'Expiring File Leases (&lt; 15m)', expiringLeases.length, expiringLeases.map((c) => {
-      const claimId = String(c?.id ?? '');
-      const scopeKey = String(c?.scope_key || c?.key || '');
-      const dis = isBusyId(busyIds, `claim:${claimId || scopeKey}`) ? ' disabled' : '';
-      return nyItem(
-        'ny-lease-item', `data-ny-claim-id="${escHtml(claimId)}"`,
-        `<strong>${escHtml(String(c?.target || scopeKey || 'Scope'))}</strong><span class="mono-meta">@${escHtml(String(c?.owner || 'agent'))}</span>`,
-        renderLeaseTtlPill(c, nowMs),
-        pathsRow(parseStringList(c?.paths, c?.paths_json)),
-        (claimId ? nyBtn('btn-secondary lease-renew-btn', `data-renew-claim="${escHtml(claimId)}"`, `${iconSvg('refresh')}<span>Renew +60m</span>`, dis) : '') +
-        (scopeKey ? nyBtn('btn-secondary', `data-ny-release-claim="${escHtml(scopeKey)}"`, 'Release', dis) : ''),
-      );
-    }).join('')));
-  }
+  const blind = listOf('ready_blind_rounds').map((br) => {
+    const er = escHtml(String(br.id));
+    const names = new Intl.ListFormat('en').format(firstArray(br.targets).map((t) => `@${t}`));
+    return nyItem('ny-blind-item', `data-ny-blind-id="${er}"`, {
+      title: `Blind answers from ${escHtml(names)} are in`,
+      meta: metaOf(br.channel, br.created_at),
+      actions: act('btn-secondary', `data-reveal-blind="${er}"`, 'Reveal', `blind:${br.id}`),
+    });
+  });
 
-  if (unmergedWorktrees.length) {
-    sections.push(nySection('worktrees', 'gitBranch', 'Unmerged Worktrees', unmergedWorktrees.length, unmergedWorktrees.map((wt) => {
-      const wtId = String(wt?.id || wt?.slug || wt?.name || wt?.branch || '');
-      const branch = String(wt?.branch || wtId || 'worktree');
-      const dirty = Math.max(0, Number(wt?.dirty_count || 0));
-      return nyItem(
-        'ny-worktree-item', `data-ny-wt-id="${escHtml(wtId)}"`,
-        `<span class="wt-branch-pill">${iconSvg('gitBranch')}<code>${escHtml(branch)}</code></span>${wt?.agent ? pill(`@${String(wt.agent)}`) : ''}`,
-        `<div class="ny-wt-badges"><span class="tag-pill ny-ahead-pill">+${Math.max(0, Number(wt?.ahead || 0))} ahead</span>${dirty > 0 ? `<span class="tag-pill sev-medium">${dirty} modified</span>` : ''}</div>`,
-        '',
-        nyBtn('btn-secondary', `data-open-wt-diff="${escHtml(wtId)}" data-wt-branch="${escHtml(branch)}"`, `${iconSvg('gitDiff')}<span>Review Diff</span>`),
-      );
-    }).join('')));
-  }
+  const worktrees = listOf('unmerged_worktrees').filter((wt) => !wt.in_progress).map((wt) => {
+    const eid = escHtml(String(wt.id));
+    return nyItem('ny-worktree-item', `data-ny-wt-id="${eid}"`, {
+      title: `<code>${escHtml(String(wt.branch || wt.id))}</code>`,
+      meta: [wt.ahead > 0 && `+${Number(wt.ahead)} ahead`, wt.dirty_count > 0 && `${Number(wt.dirty_count)} uncommitted`].filter(Boolean).join(' · '),
+      actions: act('btn-secondary', `data-open-wt-diff="${eid}"`, 'Review Diff'),
+    });
+  });
 
-  const resolvedWindows = usageWindows || data?.usage_windows || null;
-  const winAlerts = Array.isArray(resolvedWindows?.alerts) ? resolvedWindows.alerts : [];
-  const inboxAt = Date.parse(data?.usage_generated_at);
-  const windowsAt = Date.parse(resolvedWindows?.generated_at);
-  let alerts = rawUsageAlerts;
-  if (Number.isFinite(inboxAt) && Number.isFinite(windowsAt)) {
-    if (windowsAt >= inboxAt) alerts = winAlerts;
-  } else if (winAlerts.length) {
-    const seen = new Set(winAlerts.map((a) => `${a.agent_id}|${a.kind}`));
-    alerts = winAlerts.concat(rawUsageAlerts.filter((a) => !seen.has(`${a.agent_id}|${a.kind}`)));
-  }
-  const usageHtml = renderUsageWindowsSummary({ ...resolvedWindows, alerts }, { nowMs });
+  const leases = listOf('expiring_leases').filter((c) => !c.expired).map((c) => {
+    const claimId = String(c.id ?? '');
+    const key = String(c.scope_key || '');
+    return nyItem('ny-lease-item', `data-ny-claim-id="${escHtml(claimId)}"`, {
+      title: `${nyHandle(c.owner)}’s claim on <code>${escHtml(String(c.target || key))}</code> runs out soon`,
+      meta: escHtml(formatLeaseExpiry(c.expires_at, nowMs).text),
+      actions: act('btn-secondary', `data-ny-release-claim="${escHtml(key)}"`, 'Release', `claim:${claimId}`) + act('btn-secondary', `data-renew-claim="${escHtml(claimId)}"`, 'Renew +60m', `claim:${claimId}`),
+    });
+  });
 
-  if (!sections.length) {
-    if (alerts.length) return usageHtml;
-    const clearBody = 'No pending relays, tool approvals, paused agents, ready blind rounds, expiring file leases, or unmerged worktrees need your attention right now.';
-    return `${emptyBox('All clear', clearBody, {
-      cls: 'compact ny-all-clear',
-      icon: `<div class="ny-clear-icon" aria-hidden="true">${iconSvg('checkCircle')}</div>`,
-    })}${usageHtml}`;
-  }
-  return `<div class="ny-sections">${sections.join('')}</div>${usageHtml}`;
+  const blockedScopes = listOf('blocked_claims').map((c) => {
+    const key = escHtml(String(c.scope_key || ''));
+    return nyItem('ny-blocked-scope-item', `data-ny-scope-key="${key}"`, {
+      title: `${nyHandle(c.owner)} is blocked on ${escHtml(String(c.target || c.scope_key))}`,
+      meta: metaOf('', c.updated_at),
+      body: nyText(c.notes),
+      actions: act('btn-secondary', `data-ny-release-claim="${key}"`, 'Release'),
+    });
+  });
+
+  // A paused agent already has its own row.
+  const pausedKinds = new Set(listOf('paused_agents').map((p) => `${p.agent}:${p.reason}_paused`));
+  const usage = listOf('usage_alerts').filter((al) => !pausedKinds.has(`${al.agent_id}:${al.kind}`)).map((al) => {
+    const id = String(al.agent_id || '');
+    const said = String(al.message || '');
+    return nyItem('ny-usage-item', `data-ny-usage-agent="${escHtml(id)}"`, {
+      title: said.startsWith(`@${id} `) ? `${nyHandle(id)} ${escHtml(said.slice(id.length + 2))}` : `${nyHandle(id)}: ${escHtml(said)}`,
+      actions: al.kind === 'circuit_open'
+        ? act('btn-secondary', `data-resume-hop="${escHtml(id)}"`, 'Wake', `resume:${id}`)
+        : act('btn-secondary', 'data-open-usage="1"', 'View Usage'),
+    });
+  });
+
+  const markRead = mentions.length > 1 ? btn('btn-ghost-xs', 'data-ny-mark-read="1"', 'Mark mentions as read') : '';
+  const groups = nyGroup('Waiting on you', [...computer, ...relays, ...tools, ...proposals, ...acks, ...mentions, ...paused], markRead)
+    + nyGroup('Ready to review', [...blind, ...worktrees])
+    + nyGroup('Notices', [...usage, ...blockedScopes, ...leases]);
+  const inUse = listOf('unmerged_worktrees').filter((wt) => wt.in_progress).map((wt) => `<code>${escHtml(String(wt.branch || wt.id))}</code>`);
+  return (groups || emptyBox('All clear', 'No agent is waiting on you, and there is no finished work to review.', {
+    cls: 'compact ny-all-clear',
+    icon: `<div class="ny-clear-icon" aria-hidden="true">${iconSvg('checkCircle')}</div>`,
+  })) + (inUse.length ? `<p class="ny-in-use">Still being worked on: ${inUse.join(', ')}</p>` : '');
 }
 
 export const SOUL_PROFILE_LIMIT = 4000;
@@ -3326,22 +3299,15 @@ export function renderBrowserConsolePane(browserState = {}, opts = {}) {
   const netErrs = networkErrors.length;
   const hasAny = entries.length > 0 || netErrs > 0;
   const sending = Boolean(browserState?.sending || opts?.sending);
+  if (!hasAny) return '<div class="browser-console-pane"><p class="browser-hint-text">No logs or errors yet.</p></div>';
   const headerHtml = `<div class="browser-console-head">
-    <div class="browser-console-counts">
-      <span class="tag-pill ${jsErrs > 0 ? 'browser-pill-err' : ''}">${jsErrs} JS ${jsErrs === 1 ? 'error' : 'errors'}</span>
-      <span class="tag-pill ${netErrs > 0 ? 'browser-pill-err' : ''}">${netErrs} HTTP ${netErrs === 1 ? 'error' : 'errors'}</span>
-      <span class="mono-meta">${plural(entries.length, 'log')}</span>
-    </div>
-    <button type="button" class="btn-primary btn-xs browser-send-btn" data-browser-send="console"${sending || !hasAny ? ' disabled' : ''}>${iconSvg('send')}<span>${sending ? 'Sending…' : 'Send Errors to Chat'}</span></button>
+    ${renderBrowserTargetPicker(String(browserState?.targetAgent || '').trim(), opts)}
+    <button type="button" class="btn-primary btn-xs browser-send-btn" data-browser-send="console"${sending ? ' disabled' : ''}>${iconSvg('send')}<span>${sending ? 'Sending…' : jsErrs + netErrs ? 'Send Errors' : 'Send Logs'}</span></button>
   </div>`;
-  const targetRowHtml = renderBrowserTargetPicker(String(browserState?.targetAgent || '').trim(), opts);
-  if (!hasAny) {
-    return `<div class="browser-console-pane">${headerHtml}${targetRowHtml}<p class="browser-hint-text">No console logs, uncaught JS exceptions, or HTTP &gt;= 400 network errors captured yet.</p></div>`;
-  }
 
   const netSection = netErrs
     ? `<section class="browser-console-section" aria-label="Network errors">
-        <h4 class="browser-sub-heading">Network Errors (${netErrs})</h4>
+        <h4 class="browser-sub-heading">Failed requests (${netErrs})</h4>
         <ul class="browser-console-list">${networkErrors.slice(-40).map((ne) => {
           const detail = String(ne?.statusText || ne?.error || ne?.errorText || '').trim();
           const code = ne?.status != null && ne.status !== '' ? String(ne.status) : 'ERR';
@@ -3355,7 +3321,7 @@ export function renderBrowserConsolePane(browserState = {}, opts = {}) {
     : '';
   const logSection = entries.length
     ? `<section class="browser-console-section" aria-label="Console messages">
-        <h4 class="browser-sub-heading">Console &amp; Exceptions (${entries.length}${jsErrs + netErrs > 0 ? ` · ${jsErrs} errors` : ''})</h4>
+        <h4 class="browser-sub-heading">Console (${entries.length})</h4>
         <ul class="browser-console-list">${entries.slice(-60).map((e) => {
           const lvl = String(e?.level || e?.type || 'log').trim().toLowerCase();
           const tone = isConsoleErrorEntry(e) ? 'is-error' : lvl === 'warn' || lvl === 'warning' ? 'is-warn' : 'is-info';
@@ -3371,31 +3337,26 @@ export function renderBrowserConsolePane(browserState = {}, opts = {}) {
         }).join('')}</ul>
       </section>`
     : '';
-  return `<div class="browser-console-pane">${headerHtml}${targetRowHtml}${netSection}${logSection}</div>`;
+  return `<div class="browser-console-pane">${headerHtml}${netSection}${logSection}</div>`;
 }
 
-const browserSendFooter = ({ note, targetAgent, opts, placeholder, ariaLabel, sendKey, btnLabel, disabled, countMeta = '' }) => `<div class="browser-send-footer">
-  <input type="text" class="field-input compact browser-note-input" data-browser-note-input="1" value="${escHtml(note)}" placeholder="${placeholder}" maxlength="500" aria-label="${ariaLabel}" />
+const browserSendFooter = ({ note, targetAgent, opts, placeholder, sendKey, btnLabel, disabled }) => `<div class="browser-send-footer">
+  <input type="text" class="field-input compact browser-note-input" data-browser-note-input="1" value="${escHtml(note)}" placeholder="${placeholder}" maxlength="500" aria-label="Note" />
   ${renderBrowserTargetPicker(targetAgent, opts)}
-  <div class="browser-send-actions">${countMeta}<button type="button" class="btn-primary btn-xs browser-send-btn" data-browser-send="${sendKey}"${disabled ? ' disabled' : ''}>${iconSvg('send')}<span>${btnLabel}</span></button></div>
+  <div class="browser-send-actions"><button type="button" class="btn-primary btn-xs browser-send-btn" data-browser-send="${sendKey}"${disabled ? ' disabled' : ''}>${iconSvg('send')}<span>${btnLabel}</span></button></div>
 </div>`;
 
 export function renderBrowserInspectorPane(browserState = {}, opts = {}) {
-  if (browserState?.status?.available === false) {
-    return `<div class="browser-unavailable-box" role="alert">
-      <div class="browser-unavailable-head">${iconSvg('info')}<strong>Headless Browser Unavailable</strong></div>
-      <p class="browser-unavailable-copy">No local Chrome/Edge/Chromium detected — install Chrome or Edge or set AGENT_HUB_BROWSER_PATH</p>
-    </div>`;
-  }
+  // Without a page there is nothing to work on, and the stage above says why.
+  if (!browserState?.screenshotDataUrl) return '';
+  const errorBanner = browserState?.error ? `<div class="browser-inline-error" role="alert">${escHtml(String(browserState.error))}</div>` : '';
   const mode = String(browserState?.mode || 'inspect').toLowerCase();
-  if (mode === 'console') return renderBrowserConsolePane(browserState, opts);
+  if (mode === 'console') return errorBanner + renderBrowserConsolePane(browserState, opts);
 
   const sending = Boolean(browserState?.sending || opts?.sending);
   const loading = Boolean(browserState?.loading);
-  const running = Boolean(browserState?.status?.running || browserState?.screenshotDataUrl);
   const note = String(browserState?.note || '');
   const targetAgent = String(browserState?.targetAgent || '').trim();
-  const errorBanner = browserState?.error ? `<div class="browser-inline-error" role="alert">${escHtml(String(browserState.error))}</div>` : '';
 
   if (mode === 'annotate') {
     const tool = browserState?.annotateTool === 'box' ? 'box' : 'pin';
@@ -3403,24 +3364,21 @@ export function renderBrowserInspectorPane(browserState = {}, opts = {}) {
     const listHtml = annotations.length
       ? `<ol class="browser-ann-list" aria-label="Numbered screenshot annotations">${annotations.map((a, idx) => {
           const num = Number(a?.num || idx + 1);
-          const xy = `${Math.round(Number(a?.x || 0))},${Math.round(Number(a?.y || 0))}`;
-          const coords = a?.kind === 'box' ? `box ${Math.round(Number(a?.w || 0))}×${Math.round(Number(a?.h || 0))} @ ${xy}` : `pin @ ${xy}`;
           return `<li class="browser-ann-item" data-annotation-idx="${idx}">
             <span class="browser-ann-num" aria-hidden="true">#${num}</span>
             <div class="browser-ann-main">
-              <div class="browser-ann-meta mono-meta">${escHtml(coords)}</div>
               <input type="text" class="field-input compact browser-ann-note-input" data-annotation-note-idx="${idx}"
-                value="${escHtml(String(a?.note || ''))}" placeholder="Describe change for #${num}…" maxlength="300" aria-label="Note for annotation #${num}" />
+                value="${escHtml(String(a?.note || ''))}" placeholder="What should change here?" maxlength="300" aria-label="Note for annotation #${num}" />
             </div>
             ${btn('ghost-icon-btn browser-ann-remove-btn', `data-annotation-remove-idx="${idx}" title="Remove annotation #${num}" aria-label="Remove annotation #${num}"`, iconSvg('close'))}
           </li>`;
         }).join('')}</ol>`
-      : '<p class="browser-hint-text">Click the preview to drop numbered pins (#1, #2) or switch to Draw Box and drag a callout rectangle.</p>';
+      : '<p class="browser-hint-text">Click the page to drop a numbered pin, or choose Draw Box and drag over an area.</p>';
     return `<div class="browser-annotate-pane">
       ${errorBanner}
       <div class="browser-annotate-toolbar">
         <div class="segmented-toggle" role="group" aria-label="Annotation drawing tool">
-          <button type="button" class="segmented-btn${tool === 'pin' ? ' active' : ''}" data-annotate-tool="pin" aria-pressed="${tool === 'pin' ? 'true' : 'false'}">Drop Pin (#1, #2)</button>
+          <button type="button" class="segmented-btn${tool === 'pin' ? ' active' : ''}" data-annotate-tool="pin" aria-pressed="${tool === 'pin' ? 'true' : 'false'}">Drop Pin</button>
           <button type="button" class="segmented-btn${tool === 'box' ? ' active' : ''}" data-annotate-tool="box" aria-pressed="${tool === 'box' ? 'true' : 'false'}">Draw Box</button>
         </div>
         <div class="browser-annotate-btns">
@@ -3431,12 +3389,10 @@ export function renderBrowserInspectorPane(browserState = {}, opts = {}) {
       ${listHtml}
       ${browserSendFooter({
         note, targetAgent, opts,
-        placeholder: 'Optional summary note for this annotated screenshot…',
-        ariaLabel: 'Summary note for annotated screenshot',
+        placeholder: 'Anything else? (optional)',
         sendKey: 'annotated',
-        btnLabel: sending ? 'Posting…' : 'Post Annotated Screenshot to Chat',
-        disabled: sending || !browserState?.screenshotDataUrl,
-        countMeta: `<span class="mono-meta">${plural(annotations.length, 'callout')}</span>`,
+        btnLabel: sending ? 'Sending…' : 'Send Screenshot',
+        disabled: sending,
       })}
     </div>`;
   }
@@ -3445,7 +3401,7 @@ export function renderBrowserInspectorPane(browserState = {}, opts = {}) {
     const sel = String(browserState?.typeSelector || browserState?.inspectedElement?.selector || '');
     return `<div class="browser-interact-pane">
       ${errorBanner}
-      <p class="browser-hint-text">Click anywhere on the preview to interact with the live page, or type into an input below.</p>
+      <p class="browser-hint-text">Clicks go to the live page. To fill in a field, give its selector and the text.</p>
       <form class="browser-type-form" data-browser-type-form="1" autocomplete="off">
         <div class="browser-type-fields">
           <label class="field-label"><span>CSS Selector</span><input type="text" name="selector" class="field-input compact mono-input" value="${escHtml(sel)}" placeholder="e.g. input[name=&quot;q&quot;], #search" required /></label>
@@ -3454,7 +3410,7 @@ export function renderBrowserInspectorPane(browserState = {}, opts = {}) {
         <div class="browser-type-actions">
           <label class="browser-check-inline"><input type="checkbox" name="clear"${browserState?.typeClear !== false ? ' checked' : ''} /><span>Clear first</span></label>
           <label class="browser-check-inline"><input type="checkbox" name="submit"${browserState?.typeSubmit !== false ? ' checked' : ''} /><span>Submit (Enter)</span></label>
-          <button type="submit" class="btn-primary btn-xs"${loading || !running ? ' disabled' : ''}>Type into Page</button>
+          <button type="submit" class="btn-primary btn-xs"${loading ? ' disabled' : ''}>Type into Page</button>
         </div>
       </form>
     </div>`;
@@ -3462,11 +3418,9 @@ export function renderBrowserInspectorPane(browserState = {}, opts = {}) {
 
   const el = browserState?.inspectedElement;
   if (!el || el.found === false) {
-    const noMatch = el && el.found === false ? '<p class="mono-meta">No DOM element matched that coordinate — click another spot on the preview.</p>' : '';
     return `<div class="browser-inspect-pane browser-inspect-empty">
       ${errorBanner}
-      <p class="browser-hint-text">Click anywhere on the preview to inspect its CSS selector, styles, and cropped screenshot.</p>
-      ${noMatch}
+      <p class="browser-hint-text">${el ? 'Nothing found there. Click another spot.' : 'Click an element in the page to see its selector and styles, and to send it to an agent.'}</p>
     </div>`;
   }
   const tag = String(el.tag || '').toLowerCase();
@@ -3500,10 +3454,9 @@ export function renderBrowserInspectorPane(browserState = {}, opts = {}) {
     </div>` : ''}
     ${browserSendFooter({
       note, targetAgent, opts,
-      placeholder: 'Add design feedback or fix note (optional)…',
-      ariaLabel: 'Design feedback note',
+      placeholder: 'What should change? (optional)',
       sendKey: 'element',
-      btnLabel: sending ? 'Sending…' : 'Send Element + Crop to Chat',
+      btnLabel: sending ? 'Sending…' : 'Send Element',
       disabled: sending,
     })}
   </div>`;
@@ -3525,19 +3478,6 @@ export function renderStarterParticipants(participants) {
   </fieldset>`;
 }
 
-function formatWindowResetLabel(iso, nowMs = Date.now(), fallback = 'Window idle', action = 'Resets') {
-  if (!iso) return fallback;
-  const ms = Date.parse(String(iso));
-  if (Number.isNaN(ms)) return String(iso);
-  const diffMs = ms - nowMs;
-  if (diffMs <= 0) return `${action} now`;
-  const mins = Math.max(1, Math.ceil(diffMs / 60000));
-  if (mins < 60) return `${action} in ${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  const rem = mins % 60;
-  return rem > 0 ? `${action} in ${hrs}h ${rem}m` : `${action} in ${hrs}h`;
-}
-
 export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
   const st = onboardingState && typeof onboardingState === 'object' ? onboardingState : {};
   const connecting = Boolean(opts?.connecting);
@@ -3545,41 +3485,46 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
   const includeLockGuards = opts?.includeLockGuards !== false;
   const installed = (Array.isArray(st.detectedClients) ? st.detectedClients : []).filter((c) => c && c.installed !== false);
   const hooksAvail = st.hooksAvailable && typeof st.hooksAvailable === 'object' ? st.hooksAvailable : {};
-  const hookTargets = [hooksAvail.claudeCode ? 'Claude Code' : '', hooksAvail.cursor ? 'Cursor' : ''].filter(Boolean);
+  const unprotected = (key) => hooksAvail[key] && !st.hooksStatus?.[key]?.leaseGuardInstalled;
+  const hookTargets = [unprotected('claudeCode') ? 'Claude Code' : '', unprotected('cursor') ? 'Cursor' : ''].filter(Boolean);
   const unconnectedCount = typeof st.unconnectedCount === 'number' && Number.isFinite(st.unconnectedCount)
     ? Math.max(0, st.unconnectedCount)
     : installed.filter((c) => !c.configured && c.supportsAutoConnect !== false).length;
 
-  const clientPillsHtml = installed.length
-    ? `<div class="onboarding-client-pills" role="list" aria-label="Detected AI tools">${installed.map((c) => {
+  const nothingLeft = !connecting && installed.length > 0 && unconnectedCount === 0;
+
+  const clientPillsHtml = nothingLeft
+    ? `<p class="onboarding-empty-note">${installed.length === 1 ? 'The app' : `All ${installed.length} apps`} found on this computer ${installed.length === 1 ? 'is' : 'are'} connected.</p>`
+    : installed.length
+    ? `<div class="onboarding-client-pills" role="list" aria-label="Apps found on this computer">${installed.map((c) => {
         const isConn = Boolean(c.configured);
         const canAuto = c.supportsAutoConnect !== false;
         const cls = isConn ? 'is-connected' : canAuto ? 'is-ready' : 'is-manual';
         const lbl = isConn ? 'Connected' : canAuto ? 'Ready to connect' : 'Manual setup';
         return `<span class="onboarding-client-pill ${cls}" role="listitem">` +
           `<span class="onboarding-client-dot" aria-hidden="true"></span>` +
-          `<span class="onboarding-client-name">${escHtml(String(c.label || c.id || 'AI Tool'))}</span>` +
+          `<span class="onboarding-client-name">${escHtml(String(c.label || c.id || 'App'))}</span>` +
           `<span class="onboarding-client-status ${cls}">${lbl}</span></span>`;
       }).join('')}</div>`
-    : '<p class="onboarding-empty-note">No local apps detected on this computer. Choose an app to see setup instructions.</p>';
+    : '<p class="onboarding-empty-note">No apps found on this computer. Choose an app to see how to connect it.</p>';
 
   let resultBoxHtml = '';
   if (connecting) {
-    resultBoxHtml = '<div class="onboarding-progress" role="status" aria-live="polite"><span>Connecting detected AI tools and writing safe <code>.bak</code> backups…</span></div>';
+    resultBoxHtml = '<div class="onboarding-progress" role="status" aria-live="polite"><span>Connecting the apps found here. Each settings file is backed up first…</span></div>';
   } else if (connectResult) {
     if (connectResult.ok !== false && !connectResult.error) {
       const conn = Array.isArray(connectResult.connected) ? connectResult.connected : [];
       const hooks = Array.isArray(connectResult.hooksInstalled) ? connectResult.hooksInstalled : [];
       const baks = Array.isArray(connectResult.backups) ? connectResult.backups : [];
-      const summary = String(connectResult.summary || '').trim() || `Connected ${plural(conn.length, 'tool')}${hooks.length ? ` and enabled ${plural(hooks.length, 'lock guard')}` : ''}.`;
-      const details = [conn.length ? `${conn.length} connected` : '', hooks.length ? plural(hooks.length, 'lock guard') : '', baks.length ? plural(baks.length, '.bak backup') : ''].filter(Boolean);
+      const summary = String(connectResult.summary || '').trim() || `Connected ${plural(conn.length, 'app')}${hooks.length ? ' and turned on file protection' : ''}.`;
       resultBoxHtml = `<div class="onboarding-result-box is-success" role="status" aria-live="polite">
         <div class="onboarding-result-head">${iconSvg('checkCircle')}<strong>${escHtml(summary)}</strong></div>
-        ${details.length ? `<span class="mono-meta">${escHtml(details.join(' · '))}</span>` : ''}
+        ${baks.length ? `<span class="mono-meta">${plural(baks.length, 'backup')} saved</span>` : ''}
         ${conn.length || hooks.length ? '<span>Restart the apps you configured, then ask each one to join Agent Hub.</span>' : ''}
       </div>`;
     } else {
-      resultBoxHtml = `<div class="onboarding-result-box is-error" role="alert"><span>${escHtml(String(connectResult.error || 'Could not complete 1-click setup. Open Connect Apps for manual config.'))}</span></div>`;
+      const failed = (Array.isArray(connectResult.errors) ? connectResult.errors : []).map((f) => `${f.label || f.client}: ${f.error}`);
+      resultBoxHtml = `<div class="onboarding-result-box is-error" role="alert"><span>${escHtml(String(connectResult.error || [failed.length ? `Not connected. ${failed.join('; ')}.` : 'Setup did not finish.', 'Choose apps to connect one by hand.'].join(' ')))}</span></div>`;
     }
   }
 
@@ -3597,107 +3542,37 @@ export function renderOnboardingWizard(onboardingState = {}, opts = {}) {
     </button>`;
   }).join('');
 
-  const canConnect = installed.some((c) => c.supportsAutoConnect !== false) || hookTargets.length > 0;
-  const lockCheckHtml = hookTargets.length
-    ? `<label class="onboarding-lock-check" for="onboardingLockGuardsCheck">
-        <input id="onboardingLockGuardsCheck" type="checkbox"${includeLockGuards ? ' checked' : ''}${connecting ? ' disabled' : ''} />
-        <span class="onboarding-lock-copy">
+  const canConnect = !nothingLeft && (installed.some((c) => c.supportsAutoConnect !== false) || hookTargets.length > 0);
+  const protectCopy = `<span class="onboarding-lock-copy">
           <strong>Protect files in ${escHtml(hookTargets.join(' and '))}</strong>
-          <span class="onboarding-lock-hint">Install a check that blocks edits to files another AI has claimed.</span>
-        </span>
-      </label>`
-    : '';
+          <span class="onboarding-lock-hint">Stops ${hookTargets.length > 1 ? 'them' : 'it'} from editing files that another AI has claimed.</span>
+        </span>`;
+  const lockCheckHtml = !hookTargets.length ? ''
+    : nothingLeft ? `<div class="onboarding-lock-row">${protectCopy}${btn('btn-secondary btn-sm', 'data-onboarding-connect-all="1"', 'Turn On')}</div>`
+    : `<label class="onboarding-lock-check" for="onboardingLockGuardsCheck">
+        <input id="onboardingLockGuardsCheck" type="checkbox"${includeLockGuards ? ' checked' : ''}${connecting ? ' disabled' : ''} />
+        ${protectCopy}
+      </label>`;
   const connectAllText = connecting ? 'Connecting…' : hookTargets.length && includeLockGuards ? 'Connect all with file protection' : 'Connect all';
-  const connectSubText = unconnectedCount > 0
-    ? 'Connect all updates supported apps and backs up their settings first.'
-    : 'Connecting again refreshes supported apps and backs up their settings first.';
   return `<div class="onboarding-wizard">
-    <section class="onboarding-step" aria-label="Detected tools">
-      <h3 class="onboarding-step-title">Detected tools</h3>
+    <section class="onboarding-step" aria-label="Apps on this computer">
+      ${nothingLeft ? '' : '<h3 class="onboarding-step-title">Found on this computer</h3>'}
       ${clientPillsHtml}
       ${lockCheckHtml}
-      ${canConnect ? `<p class="onboarding-step-sub">${connectSubText}</p>` : ''}
+      ${canConnect ? '<p class="onboarding-step-sub">Agent Hub adds itself to each app\'s settings file and saves a backup first.</p>' : ''}
       ${resultBoxHtml}
     </section>
     <footer class="onboarding-footer">
-      ${btn('btn-secondary btn-sm', 'data-onboarding-dismiss="1"', connectResult?.ok ? 'Done' : 'Skip for now')}
-      ${btn(`${canConnect ? 'btn-secondary' : 'btn-primary'} btn-sm`, 'data-onboarding-open-connect="1"', 'Choose apps')}
+      ${nothingLeft ? '' : btn('btn-secondary btn-sm', 'data-onboarding-dismiss="1"', connectResult?.ok ? 'Done' : 'Skip for now')}
+      ${btn(`${canConnect || nothingLeft ? 'btn-secondary' : 'btn-primary'} btn-sm`, 'data-onboarding-open-connect="1"', 'Choose apps')}
+      ${nothingLeft ? btn('btn-primary btn-sm', 'data-onboarding-dismiss="1"', 'Done') : ''}
       ${canConnect || connecting ? btn('btn-primary btn-sm onboarding-connect-btn', `data-onboarding-connect-all="1"${connecting ? ' disabled' : ''}`, `<span data-connect-label>${connectAllText}</span>`) : ''}
     </footer>
-    <details class="onboarding-prompts"${connectResult?.ok ? ' open' : ''}>
+    <details class="onboarding-prompts"${connectResult?.ok || nothingLeft ? ' open' : ''}>
       <summary>Try a starter prompt</summary><div id="starterParticipants"></div>
       <div class="onboarding-starter-grid hidden">${starterCardsHtml}</div>
     </details>
   </div>`;
-}
-
-export function renderUsageWindowsSummary(usageWindows = null, { nowMs = Date.now() } = {}) {
-  if (!usageWindows || typeof usageWindows !== 'object') return '';
-  const w5 = usageWindows.window_5h && typeof usageWindows.window_5h === 'object' ? usageWindows.window_5h : null;
-  const w24 = usageWindows.window_24h && typeof usageWindows.window_24h === 'object' ? usageWindows.window_24h : null;
-  const w7 = usageWindows.window_7d && typeof usageWindows.window_7d === 'object' ? usageWindows.window_7d : null;
-  const agents = Array.isArray(usageWindows.agents) ? usageWindows.agents : [];
-  const alerts = Array.isArray(usageWindows.alerts) ? usageWindows.alerts : [];
-  if (!w5 && !w24 && !w7 && !agents.length && !alerts.length) return '';
-
-  const tokOf = (w) => (!w ? 0 : w.total_tokens != null && Number.isFinite(Number(w.total_tokens)) ? Math.max(0, Number(w.total_tokens)) : Math.max(0, Number(w.tokens_in || 0) + Number(w.tokens_out || 0)));
-  const tilesHtml = w5 || w24 || w7
-    ? `<div class="usage-window-tiles">${[
-        ['Last 5 hours', w5, formatWindowResetLabel(w5?.resets_at, nowMs, 'Window idle', 'Oldest run leaves')],
-        ['Today (UTC)', w24, w24?.resets_at ? `${formatWindowResetLabel(w24.resets_at, nowMs, 'Resets 00:00 UTC')} (UTC)` : 'Resets 00:00 UTC'],
-        ['7-Day Total', w7, ''],
-      ].map(([lbl, w, extra]) => `<div class="usage-window-tile">
-          <span class="usage-window-label">${lbl}</span>
-          <strong class="usage-window-val">${escHtml(fmtSpendUsd(w?.cost_usd || 0))} · ${escHtml(fmtSpendTok(tokOf(w)))} tok</strong>
-          <span class="usage-window-meta mono-meta">${plural(Number(w?.runs || 0), 'run')}${extra ? ` · ${escHtml(extra)}` : ''}</span>
-        </div>`).join('')}</div>`
-    : '';
-
-  const alertsHtml = alerts.length
-    ? `<ul class="usage-window-alerts" aria-label="Quota and usage alerts">${alerts.map((al) => {
-        const aid = String(al?.agent_id || al?.agent || '').trim();
-        const msg = String(al?.message || '').trim();
-        const detail = aid && msg.startsWith(`@${aid} `) ? msg.slice(aid.length + 2) : msg;
-        const isOver = al?.severity === 'critical' || /pause|exceed|over|auth|100/i.test(String(al?.kind || 'alert'));
-        return `<li class="usage-window-alert ${isOver ? 'is-over' : 'is-warn'}">${aid ? `<strong>@${escHtml(aid)}</strong>` : ''}<span class="usage-window-alert-msg">${escHtml(detail)}</span></li>`;
-      }).join('')}</ul>`
-    : '';
-
-  const agentsHtml = agents.length
-    ? `<div class="usage-window-agents" aria-label="Per-agent budget meters">${agents.map((a) => {
-        const aid = String(a?.id || a?.agent_id || 'agent');
-        const limits = renderAgentLimits(a, { details: true });
-        const isOver = Boolean(a?.budget_paused || a?.total_budget_reached || a?.daily_budget_reached || a?.budget_pct >= 100);
-        const isWarn = !isOver && (a?.budget_pct >= 80 || a?.total_budget_pct >= 80);
-        const chips = [
-          a?.budget_paused && !a?.max_budget_usd ? '<span class="tag-pill usage-status-chip is-over">Budget paused</span>' : '',
-          a?.auth_paused ? '<span class="tag-pill usage-status-chip is-over">Auth paused</span>' : '',
-          a?.circuit_open ? '<span class="tag-pill usage-status-chip is-warn">Circuit open</span>' : '',
-        ].join('');
-        const modelMeta = [a?.provider, a?.model].filter(Boolean).join(' · ');
-        const subMeta = [
-          Number(a?.window_5h_tokens || 0) > 0 || Number(a?.window_5h_cost_usd || 0) > 0 ? `Last 5 hours · ${fmtSpendTok(a.window_5h_tokens || 0)} tok · ${fmtSpendUsd(a.window_5h_cost_usd || 0)}` : '',
-          Array.isArray(a?.fallback_models) && a.fallback_models.length ? `fallbacks: ${a.fallback_models.join(', ')}` : '',
-        ].filter(Boolean).join(' · ');
-        return `<article class="usage-window-agent-row${isOver ? ' is-over' : isWarn ? ' is-warn' : ''}" data-usage-agent="${escHtml(aid)}">
-          <div class="usage-window-agent-head">
-            <div class="usage-window-agent-ident">
-              <strong>@${escHtml(aid)}</strong>${modelMeta ? `<span class="mono-meta">${escHtml(modelMeta)}</span>` : ''}${chips}
-            </div>
-            <span class="mono-meta usage-window-agent-cost">${escHtml(`${fmtSpendUsd(a?.today_cost_usd)} today${limits ? '' : ' · No cap'}`)}</span>
-          </div>
-          ${limits}${subMeta ? `<div class="usage-window-agent-sub mono-meta">${escHtml(subMeta)}</div>` : ''}
-        </article>`;
-      }).join('')}</div>`
-    : '';
-
-  return `<section class="usage-windows-summary" aria-label="Live Usage and Window Reset Tracker">
-    <div class="usage-windows-head">
-      <span class="usage-windows-title">${iconSvg('dollar')}<span>Usage and limits</span></span>
-      ${alerts.length ? `<span class="tag-pill usage-status-chip is-warn">${plural(alerts.length, 'alert')}</span>` : ''}
-    </div>
-    ${alertsHtml}${tilesHtml ? '<p class="usage-scope-note">Runs in this workspace. Limits apply across all workspaces. Provider quotas aren’t included.</p>' : ''}${tilesHtml}${agentsHtml}
-  </section>`;
 }
 
 /* Sandboxed Visual Replies, Portable Handoff & Safe Prompt Links */
@@ -3854,7 +3729,7 @@ export function formatSignedBytesDelta(delta) {
 
 export function renderRamGuardBody(snap, lastFree = null) {
   if (!snap || typeof snap !== 'object') {
-    return '<p class="panel-sub">Memory telemetry is loading…</p>';
+    return '<p class="panel-sub">Checking memory…</p>';
   }
   const lvl = String(snap.level || 'healthy');
   const pct = Number(snap.effective_pct || 0);
@@ -3877,68 +3752,68 @@ export function renderRamGuardBody(snap, lastFree = null) {
 
   const cards = [
     metricCard(
-      'Host Physical RAM',
+      'Physical memory',
       phys ? `${phys.used_pct}% used` : 'n/a',
       phys ? `${formatBytesCompact(phys.available_bytes)} free of ${formatBytesCompact(phys.total_bytes)}` : 'Unavailable',
       phys && phys.used_pct >= 90 ? 'crit' : phys && phys.used_pct >= 80 ? 'warn' : '',
     ),
     commit
       ? metricCard(
-          commit.enforced ? 'Windows Commit' : 'Commit Accounting',
+          commit.enforced ? 'Windows Commit' : 'Committed memory',
           `${commit.used_pct}% used`,
           `${formatBytesCompact(commit.available_bytes)} free of ${formatBytesCompact(commit.total_bytes)}`,
           commit.enforced && commit.used_pct >= 90 ? 'crit' : commit.enforced && commit.used_pct >= 80 ? 'warn' : '',
         )
       : cgroup
         ? metricCard(
-            `Container Limit (${cgroup.version})`,
+            'Container limit',
             `${cgroup.used_pct}% used`,
             `${formatBytesCompact(cgroup.available_bytes)} free of ${formatBytesCompact(cgroup.limit_bytes)}`,
             cgroup.used_pct >= 90 ? 'crit' : cgroup.used_pct >= 80 ? 'warn' : '',
           )
-        : metricCard('Pressure Status', `${pct}% (${levelLabel})`, `Driver: ${snap.driver || 'physical'}`, lvl === 'critical' || lvl === 'high' ? 'crit' : lvl === 'elevated' ? 'warn' : ''),
+        : metricCard('Memory pressure', `${pct}%`, levelLabel, lvl === 'critical' || lvl === 'high' ? 'crit' : lvl === 'elevated' ? 'warn' : ''),
     metricCard(
-      'Agent Hub Server',
+      'Agent Hub',
       formatBytesCompact(hub.rss_bytes || 0),
       `Heap ${formatBytesCompact(hub.heap_used_bytes || 0)} · PID ${hub.pid || '—'}`,
     ),
     metricCard(
-      'Managed Agents & Browser',
+      'Agents and browser',
       formatBytesCompact((snap.totals?.managed_rss_bytes || 0) + (browser.rss_bytes || 0)),
-      `${snap.totals?.managed_sessions || 0} session${(snap.totals?.managed_sessions || 0) === 1 ? '' : 's'} (${snap.totals?.hibernatable_sessions || 0} idle) · Browser ${browser.running ? (browser.busy ? 'busy' : 'idle') : 'off'}`,
+      `${plural(Number(snap.totals?.managed_sessions || 0), 'session')} (${snap.totals?.hibernatable_sessions || 0} idle) · Browser ${browser.running ? (browser.busy ? 'busy' : 'idle') : 'off'}`,
     ),
   ].join('');
 
   const policyBanner = policy.memory_paused
-    ? `<div class="ram-policy-banner is-crit">RAM Critical (${pct}%): new dispatches paused automatically until memory drops below 90%. Active turns stay protected.</div>`
+    ? `<div class="ram-policy-banner is-crit">Memory is ${pct}% full. New turns wait until it drops below 90%. Turns that are already running carry on.</div>`
     : policy.concurrency_cap
-      ? `<div class="ram-policy-banner is-warn">RAM High (${pct}%): queued turns are serialized to ${policy.concurrency_cap} at a time to prevent crashes.</div>`
+      ? `<div class="ram-policy-banner is-warn">Memory is ${pct}% full, so only ${plural(Number(policy.concurrency_cap), 'turn')} can run at a time.</div>`
       : '';
 
   const freeBanner = lastFree
     ? `<div class="ram-free-banner">
-        <strong>Last cleanup:</strong> ${escHtml(lastFree.actions?.length ? lastFree.actions.join(' · ') : 'Everything already slim')}
+        <strong>Last cleanup:</strong> ${escHtml(lastFree.actions?.length ? lastFree.actions.join(' · ') : 'Nothing to close')}
         <span class="mono-meta"> · Agents ${escHtml(formatSignedBytesDelta(lastFree.delta?.managed_rss_delta_bytes || 0))} · Browser ${escHtml(formatSignedBytesDelta(lastFree.delta?.browser_rss_delta_bytes || 0))}${lastFree.delta?.physical_available_delta_bytes != null ? ` · Host free ${escHtml(formatSignedBytesDelta(lastFree.delta.physical_available_delta_bytes))}` : ''}</span>
       </div>`
     : '';
 
   const sessionRows = sessions.length
     ? `<div class="ram-section">
-        <h3>Warm Agent Process Trees (${sessions.length})</h3>
+        <h3>Open Agent Sessions (${sessions.length})</h3>
         <div class="ram-session-list">
           ${sessions.map((s) => {
             const stateBadge = s.busy
               ? '<span class="ram-badge is-active">Active (protected)</span>'
               : s.hibernatable
-                ? `<span class="ram-badge is-idle">Idle ${Math.round((s.idle_ms || 0) / 1000)}s · resumes cleanly</span>`
-                : '<span class="ram-badge">Keep warm</span>';
+                ? `<span class="ram-badge is-idle" title="Can be closed to free memory. It picks up where it left off.">Idle ${formatDur(s.idle_ms || 0)}</span>`
+                : '<span class="ram-badge">Kept open</span>';
             const memTxt = s.rss_bytes > 0
-              ? `${formatBytesCompact(s.rss_bytes)}${s.private_bytes && s.private_bytes !== s.rss_bytes ? ` (priv ${formatBytesCompact(s.private_bytes)})` : ''}`
-              : 'resident';
+              ? `${formatBytesCompact(s.rss_bytes)}${s.private_bytes && s.private_bytes !== s.rss_bytes ? ` (${formatBytesCompact(s.private_bytes)} private)` : ''}`
+              : '';
             return `<div class="ram-session-row">
               <div class="ram-session-main">
                 <strong>@${escHtml(s.agent_id)}</strong>
-                <span class="mono-meta">#${escHtml(s.channel)} · ${escHtml(s.provider)}${s.process_count ? ` · ${s.process_count} proc${s.process_count === 1 ? '' : 's'}` : ''}</span>
+                <span class="mono-meta">#${escHtml(s.channel)} · ${escHtml(PROVIDER_NAMES[s.provider] || s.provider)}${s.process_count ? ` · ${plural(s.process_count, 'process', 'processes')}` : ''}</span>
               </div>
               <div class="ram-session-meta">
                 <span class="mono-meta">${escHtml(memTxt)}</span>
@@ -3948,11 +3823,11 @@ export function renderRamGuardBody(snap, lastFree = null) {
           }).join('')}
         </div>
       </div>`
-    : '<div class="ram-section"><p class="panel-sub">No warm background agent processes right now — sessions spin up on demand and resume saved context automatically.</p></div>';
+    : '<div class="ram-section"><p class="panel-sub">No agent session is open. One starts when an agent has work.</p></div>';
 
   const actionsHtml = actions.length
     ? `<div class="ram-section">
-        <h3>Recent RAM Guard Activity</h3>
+        <h3>Recent Activity</h3>
         <ul class="ram-action-log">
           ${actions.slice(0, 6).map((a) => `<li><span class="mono-meta">${escHtml(formatRelativeTime(a.ts))}</span> ${escHtml(a.detail)}</li>`).join('')}
         </ul>
@@ -3967,17 +3842,17 @@ export function renderRamGuardBody(snap, lastFree = null) {
   const kaBadge = !ka
     ? ''
     : !ka.supported
-      ? '<span class="ram-badge">Unsupported on OS</span>'
+      ? '<span class="ram-badge">Not supported on this system</span>'
       : ka.holding
         ? `<span class="ram-badge is-active">Active (${Number(ka.active_runs || 1)} running)</span>`
         : ka.enabled
-          ? '<span class="ram-badge is-idle">Armed · auto-holds on run</span>'
-          : '<span class="ram-badge">Off</span>';
+          ? '<span class="ram-badge is-idle">On, no agent running</span>'
+          : '';
   const keepAwakeHtml = ka
     ? `<label class="ram-keep-awake-row" for="ramKeepAwakeToggle">
         <span class="ram-keep-awake-copy">
           <strong>Keep computer awake while agents run</strong>
-          <span class="mono-meta">Prevents OS sleep during active runs and releases automatically once idle.</span>
+          <span class="mono-meta">It can sleep again when they finish.</span>
         </span>
         <span class="ram-keep-awake-ctrl">
           ${kaBadge}
@@ -3988,7 +3863,7 @@ export function renderRamGuardBody(snap, lastFree = null) {
 
   return `<div class="ram-summary-head">
       <span class="ram-level-pill is-${escHtml(lvl)}">${escHtml(levelLabel)} · ${pct}%</span>
-      <span class="mono-meta">Auto-hibernated: ${Number(policy.auto_hibernated_total || 0)} · Browser cleanups: ${Number(policy.auto_browser_closed_total || 0)}</span>
+      <span class="mono-meta">Closed to save memory: ${plural(Number(policy.auto_hibernated_total || 0), 'session')}, ${plural(Number(policy.auto_browser_closed_total || 0), 'browser')}</span>
     </div>
     ${policyBanner}${freeBanner}
     <div class="ram-stats-grid">${cards}</div>

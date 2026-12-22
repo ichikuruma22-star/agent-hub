@@ -48,7 +48,7 @@ export const PROVIDER_TERMS = {
     ['No local file or shell tools (in-process Agent Hub MCP tools only when enabled). Use a CLI harness for file/shell work.'],
   ),
   omp: term(
-    'Oh My Pi (omp) — ACP',
+    'Oh My Pi (omp)',
     'Bring-your-own API key (env var or OS keychain) or a local OpenAI-compatible endpoint. Agent Hub isolates PI_CODING_AGENT_DIR so subscription OAuth logins are never reused.',
     ['Your own provider API key (env var or keychain) or a local model server (Ollama / LM Studio).'],
     ['Using Claude/Codex/coding-plan subscription OAuth tokens inside omp from Agent Hub.'],

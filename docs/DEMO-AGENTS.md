@@ -18,8 +18,8 @@ Try these in `#general`:
 | Type | What you should see |
 | --- | --- |
 | `@claude hello` | A live card under the channel streams the reply, then it becomes a normal message threaded to yours. |
-| `@claude RUN: node -e "console.log(6*7)"` | The card switches to **needs approval** with an *Allow Bash?* card. The top bar shows "1 approval" and the tab title "(1)". **Allow once** runs it for real in the demo workspace; the reply says `Tool said: 42`. |
-| `@fake NEED_APPROVAL: npm test` | Approval card with **Always allow (session)**. Or type a note and **Deny**: the agent receives your note. |
+| `@claude RUN: node -e "console.log(6*7)"` | The card switches to **needs approval** with an *Allow Bash?* card. The top bar shows "Needs you · 1" and the tab title "(1)". **Allow once** runs it for real in the demo workspace; the reply says `Tool said: 42`. |
+| `@fake NEED_APPROVAL: npm test` | Approval card with **Allow this session**. Or type a note and **Deny**: the agent receives your note. |
 | `@fake SLOW` | Slow stream. Press **Stop** on the card; the reply ends with *Interrupted*. |
 | `@fake PINGPONG: fake claude` | The two agents hand off by @mention until the hop limit (4), then one system notice stops the chain. |
 

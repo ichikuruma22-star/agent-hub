@@ -25,16 +25,16 @@ const toolSpec = ([id, label, updateNote, opts = {}]) => [
 export const CLI_TOOL_SPECS = Object.freeze(
   Object.fromEntries(
     [
-      ['claude', 'Claude Code', 'Runs `claude update` (official Claude Code updater).', { updateArgs: ['update'] }],
-      ['codex', 'Codex CLI', 'Runs `codex update` (official Codex CLI updater) and queries live models, efforts & speed tiers via `codex app-server`.', { updateArgs: ['update'], modelsArgs: ['app-server', '--stdio'], modelsMode: 'codex-app-server' }],
-      ['antigravity', 'Antigravity CLI (agy)', 'Runs `agy update` (official Antigravity CLI updater) and queries `agy models` live.', { updateArgs: ['update'], modelsArgs: ['models'] }],
-      ['omp', 'Oh My Pi (omp)', 'Update via your package manager.'],
-      ['grok', 'Grok CLI', 'Update via your package manager; live models discovered via `grok models`.', { modelsArgs: ['models'] }],
-      ['opencode', 'OpenCode', 'Update via your package manager; live models discovered via `opencode models`.', { modelsArgs: ['models'] }],
-      ['qwen', 'Qwen Code', 'Update via `npm i -g @qwen-code/qwen-code`.'],
-      ['kimi', 'Kimi Code CLI', 'Update via `npm i -g @moonshot-ai/kimi-code`.'],
-      ['codebuddy', 'CodeBuddy CLI', 'Update via `npm i -g @tencent-ai/codebuddy-code`.'],
-      ['qoder', 'Qoder CLI', 'Update via `npm i -g @qoder-ai/qodercli`.'],
+      ['claude', 'Claude Code', 'Runs `claude update`.', { updateArgs: ['update'] }],
+      ['codex', 'Codex CLI', 'Runs `codex update`.', { updateArgs: ['update'], modelsArgs: ['app-server', '--stdio'], modelsMode: 'codex-app-server' }],
+      ['antigravity', 'Antigravity CLI (agy)', 'Runs `agy update`.', { updateArgs: ['update'], modelsArgs: ['models'] }],
+      ['omp', 'Oh My Pi (omp)', 'Update it with your package manager.'],
+      ['grok', 'Grok CLI', 'Update it with your package manager.', { modelsArgs: ['models'] }],
+      ['opencode', 'OpenCode', 'Update it with your package manager.', { modelsArgs: ['models'] }],
+      ['qwen', 'Qwen Code', 'Update it with `npm i -g @qwen-code/qwen-code`.'],
+      ['kimi', 'Kimi Code CLI', 'Update it with `npm i -g @moonshot-ai/kimi-code`.'],
+      ['codebuddy', 'CodeBuddy CLI', 'Update it with `npm i -g @tencent-ai/codebuddy-code`.'],
+      ['qoder', 'Qoder CLI', 'Update it with `npm i -g @qoder-ai/qodercli`.'],
     ].map(toolSpec),
   ),
 );

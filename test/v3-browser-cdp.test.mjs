@@ -110,6 +110,10 @@ async function startMockCdpServer() {
       } catch {
         /* ignore */
       }
+      if (pathPart === '/down') {
+        sendJson(socket, { method: 'Page.frameNavigated', params: { frame: { id: 'frame-main', url: 'chrome-error://chromewebdata/', unreachableUrl: params.url } } });
+        return sendJson(socket, { id, result: { frameId: 'frame-main', errorText: 'net::ERR_CONNECTION_REFUSED' } });
+      }
       state.title = `Mock Page ${pathPart}`;
       sendJson(socket, { id, result: { frameId: 'frame-main' } });
 
@@ -165,6 +169,11 @@ async function startMockCdpServer() {
         sendJson(socket, {
           method: 'Network.loadingFailed',
           params: { requestId: 'req-1', errorText: 'net::ERR_CONNECTION_REFUSED' },
+        });
+        // A request the page gave up itself is not an error
+        sendJson(socket, {
+          method: 'Network.loadingFailed',
+          params: { requestId: 'req-3', errorText: 'net::ERR_ABORTED', canceled: true },
         });
         sendJson(socket, {
           method: 'Network.responseReceived',
@@ -681,6 +690,20 @@ test('v3.7.0 BrowserCdpManager full lifecycle: open, snapshot, inspectAt, click,
     assert.equal(afterClear.count, 0);
     assert.equal(afterClear.network_errors.length, 0);
 
+    // Loading a page again starts with an empty console, or an error that is already fixed would still count
+    for (let i = 0; i < 2; i++) {
+      const again = await mgr.open({ url: 'http://localhost:4173/dashboard' });
+      assert.deepEqual([again.console_error_count, again.network_error_count], [2, 2]);
+    }
+    assert.equal(mgr.console({ limit: 50 }).count, 4);
+
+    // An app that is not running: say so, and keep its address instead of Chromium's own error page
+    await assert.rejects(
+      mgr.open({ url: 'http://localhost:4173/down' }),
+      (err) => err.status === 502 && err.message === 'Nothing answers at http://localhost:4173/down. Is the app running?',
+    );
+    assert.deepEqual([mgr.status().url, mgr.status().title, mgr.console().count], ['http://localhost:4173/down', '', 0]);
+
     // close
     const closed = await mgr.close();
     assert.deepEqual(closed, { ok: true, closed: true });
@@ -1019,6 +1042,13 @@ test('v3.7.0 /api/browser/* owner-only REST routes, send-to-chat with annotation
     });
     assert.equal(readLiveShot.status, 200);
     assert.equal(Buffer.from(await readLiveShot.arrayBuffer()).toString('base64'), FULL_PNG_B64);
+
+    // Without a note the subject alone names the page
+    const noNoteRes = await fetch(`${ctx.url}/api/browser/send-to-chat`, {
+      method: 'POST', headers: ctx.ownerHeaders, body: JSON.stringify({ channel: 'general' }),
+    });
+    const { message: noNote } = await noNoteRes.json();
+    assert.deepEqual([noNote.subject, noNote.body], ['Design note: Mock Page /app', '- **Page:** http://localhost:4173/app']);
 
     // send-to-chat rejects invalid non-PNG annotatedImageDataUrl with 400
     const badImgRes = await fetch(`${ctx.url}/api/browser/send-to-chat`, {

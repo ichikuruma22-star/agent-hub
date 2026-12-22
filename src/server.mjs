@@ -57,9 +57,11 @@ import { prReviewMessage } from './public/assets/pr-review.js';
 import { ONBOARDING_STARTERS } from './public/assets/starters.js';
 import { ACP_PRESETS, CLI_PRESETS, MODEL_PRESETS } from './runners/presets.mjs';
 import { redactSecrets } from './runners/schema.mjs';
+import { isInsideDir } from './runners/workspace.mjs';
 import { createTerminalManager, detectPresets } from './terminal.mjs';
 import {
-  createWorktree, getWorktreeDiff, listWorktrees, mergeWorktree, pruneCleanWorktrees, removeWorktree,
+  createWorktree, detectWorktreeKey, getWorktreeDiff, listWorktrees, mergeWorktree, normalizeWorktreeKey,
+  pruneCleanWorktrees, removeWorktree,
 } from './worktrees.mjs';
 import { WEBHOOK_TOKEN_KEY, sendWebhookNotification, validateWebhookConfigInput } from './notify.mjs';
 
@@ -589,7 +591,7 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8', 
 }
 
 const UI_BUILD_HASH_CACHE = new Map(); // publicDir -> { key, hash }
-const WORKTREE_NEEDS_YOU_CACHE = new Map(); // repoHint -> { stamp, unmerged }
+const WORKTREE_NEEDS_YOU_CACHE = new Map(); // repoHint -> { stamp, rows }
 
 function findGitDirUpward(startDir) {
   let cur = path.resolve(startDir);
@@ -640,6 +642,29 @@ function computeGitWorktreeStamp(gitDir, dataDir) {
   }
   if (dataDir) parts.push(statMtime(path.join(dataDir, 'runners')));
   return parts.join('|');
+}
+
+/**
+ * Linked worktrees holding work nobody merged. Ones the hub created count from their first uncommitted change.
+ * Listing spawns several git processes, so the result is kept until a commit moves the stamp or an agent finishes.
+ */
+async function listWorktreesToReview(repoHint, gitDir, opts, { refresh = false } = {}) {
+  const key = `${repoHint}\0${opts.dataDir || ''}`;
+  const stamp = computeGitWorktreeStamp(gitDir, opts.dataDir);
+  let entry = WORKTREE_NEEDS_YOU_CACHE.get(key);
+  if (refresh || entry?.stamp !== stamp) {
+    const rows = listWorktrees(repoHint, opts).then(({ worktrees }) =>
+      worktrees.filter((wt) => !wt.is_main && (wt.ahead > 0 || (wt.managed && wt.dirty_count > 0))));
+    if (WORKTREE_NEEDS_YOU_CACHE.size > 32) WORKTREE_NEEDS_YOU_CACHE.clear();
+    entry = { stamp, rows };
+    WORKTREE_NEEDS_YOU_CACHE.set(key, entry);
+  }
+  try {
+    return await entry.rows;
+  } catch {
+    if (WORKTREE_NEEDS_YOU_CACHE.get(key) === entry) WORKTREE_NEEDS_YOU_CACHE.delete(key);
+    return [];
+  }
 }
 
 function computeUiBuildHashCached(publicDir) {
@@ -931,7 +956,9 @@ function createOwnedHubServer(options, config, roomLock) {
       const uris = resourceUrisForEvent(event, data);
       if (uris.length) notifyResourceUpdated(uris);
     }
-    if (event === 'worktrees_updated') WORKTREE_NEEDS_YOU_CACHE.clear();
+    // Uncommitted edits leave no trace in .git, so also look again whenever an agent stops working in a worktree.
+    const releasedWorktree = event === 'claims_updated' && data?.claim?.worktree && data.claim.status !== 'active';
+    if (event === 'worktrees_updated' || event === 'run_finished' || releasedWorktree) WORKTREE_NEEDS_YOU_CACHE.clear();
     if (event === 'runners_updated' && autoWake && !autoWake.closed) autoWake.broadcastReachability();
   }
 
@@ -1389,8 +1416,15 @@ function createOwnedHubServer(options, config, roomLock) {
 
   computerUse = createComputerUseManager({
     db, driver: options.computerUseDriver || null, approvalTimeoutMs: options.computerUseApprovalTimeoutMs,
-    onApprovalChanged: () => {
-      broadcastEvent('computer_approval_updated', computerUse.status(), null, true);
+    onApprovalChanged: ({ action, approval }) => {
+      broadcastEvent('computer_approval_updated', { ...computerUse.status(), action, approval }, null, true);
+      if (action === 'requested') {
+        dispatchWebPush('approval', {
+          title: `Desktop approval · @${approval.agent}`,
+          body: `${approval.action} awaiting your approval`,
+          tag: `ahub-cu-${approval.id}`,
+        });
+      }
       broadcastAttention();
     },
     onAuditEntry: (entry) => broadcastEvent('computer_audit_entry', entry, null, true),
@@ -1622,12 +1656,18 @@ function createOwnedHubServer(options, config, roomLock) {
           body: `${ap.tool_name || ap.tool || 'Action'}: ${ap.summary || 'Waiting for your approval'}`,
           tag: `ahub-approval-${ap.id || 'pending'}`,
         });
-      } else if (type === 'computer_use_approval') {
-        const ap = payload?.approval || payload || {};
-        dispatchWebPush('approval', {
-          title: `Desktop approval · @${ap.agent_id || ap.agent || 'agent'}`,
-          body: `${ap.action || 'Desktop action'} awaiting your approval`,
-          tag: `ahub-cu-${ap.id || 'pending'}`,
+      } else if (type === 'relay_pending') {
+        const { id, from_agent, target_agent, channel } = payload.relay;
+        dispatchWebPush('relay', {
+          title: 'Relay waiting for approval',
+          body: `@${from_agent} → @${target_agent} in #${channel}`,
+          tag: `ahub-relay-${id}`,
+        });
+      } else if (type === 'hop_ceiling') {
+        dispatchWebPush('paused', {
+          title: `@${payload.target} paused`,
+          body: `After ${payload.maxHops} agent-to-agent messages in a row in #${payload.channel}`,
+          tag: `ahub-hop-${payload.channel}-${payload.target}`,
         });
       } else if (type === 'run_finished' && payload?.status === 'error' && !payload?.fallback_retrying && !payload?.failover_to) {
         dispatchWebPush('error', {
@@ -1947,7 +1987,7 @@ function createOwnedHubServer(options, config, roomLock) {
         alerts.push({ agent_id: a.id, kind: 'auth_paused', severity: 'critical', message: `@${a.id} is paused due to an authentication error` });
       }
       if (a.circuit_open) {
-        alerts.push({ agent_id: a.id, kind: 'circuit_open', severity: 'warning', message: `@${a.id} auto-wake circuit breaker is open` });
+        alerts.push({ agent_id: a.id, kind: 'circuit_open', severity: 'warning', message: `@${a.id} is no longer woken automatically, because its last wakes failed.` });
       }
     }
     return {
@@ -2014,6 +2054,14 @@ function createOwnedHubServer(options, config, roomLock) {
     if (allowedHttpsHosts.has(parsed.key)) return true;
     return proto === 'https' && (allowedHostPorts.has(parsed.key) || (isLoopbackHost(parsed.hostname) && (allowedHttpsHosts.size > 0 || Boolean(activeTunnelHost))));
   }
+
+  const lanCandidates = () => detectLanUrls(serverPort, options.networkInterfacesImpl || os.networkInterfaces);
+  // Only addresses another device can open: none while bound to this computer, otherwise those the Host check accepts.
+  const reachableLanUrls = () => {
+    if (isLoopbackHost(host)) return [];
+    const bound = host === '0.0.0.0' || host === '::' ? [] : [`http://${host}:${serverPort}`];
+    return [...new Set([...bound, ...lanCandidates().filter((url) => allowedOriginSet.has(url))])];
+  };
 
   const formatCookie = (req, name, value, sameSite, maxAge = 2592000) =>
     `${name}=${value}; HttpOnly; SameSite=${sameSite}; Path=/; Max-Age=${maxAge}${isHttpsProxyRequest(req) ? '; Secure' : ''}`;
@@ -2608,9 +2656,9 @@ function createOwnedHubServer(options, config, roomLock) {
     return { ...extra, screenshotDataUrl: shot.dataUrl, console: browserCdp.console({ limit: 30 }) };
   };
 
-  const formatBrowserChatBody = (body, pageUrl, pageTitle) => {
+  const formatBrowserChatBody = (body, pageUrl) => {
     const rnd = (v) => Math.round(Number(v) || 0);
-    const lines = [String(body.note || '').trim().slice(0, 4000) || `**Design inspection**${pageTitle ? ` — ${pageTitle}` : ''}`];
+    const lines = [String(body.note || '').trim().slice(0, 4000)].filter(Boolean); // the subject names the page
     if (pageUrl) lines.push(`- **Page:** ${pageUrl}`);
     if (body.element && typeof body.element === 'object') {
       const el = body.element;
@@ -3449,7 +3497,7 @@ function createOwnedHubServer(options, config, roomLock) {
     const posted = postAndBroadcast({
       channel: normalizeChannel(body.channel || 'general'), sender: config.defaultHuman, to: toList, kind: 'chat',
       subject: pageTitle ? `Design note: ${pageTitle}`.slice(0, 160) : 'Browser design note',
-      body: formatBrowserChatBody(body, pageUrl, pageTitle), screenshots,
+      body: formatBrowserChatBody(body, pageUrl), screenshots,
       meta: {
         actor: actor === 'human' ? 'human' : 'api', browser_inspect: true,
         ...(pageUrl ? { browser_url: pageUrl } : {}),
@@ -3582,11 +3630,9 @@ function createOwnedHubServer(options, config, roomLock) {
           onboarding: true, connected: connected.map((x) => x.client), hooksInstalled: hooksInstalled.map((h) => h.client),
         }, null, true);
         autoWake?.broadcastReachability();
-        const hooksNote = hooksInstalled.length ? `, installed ${hooksInstalled.length} lock guard(s)` : '';
-        const backupsNote = backups.length ? ` (${backups.length} backup(s) saved)` : '';
         return {
           ok: errors.length === 0, connected, skipped, hooksInstalled, backups,
-          summary: `Connected ${connected.length} app(s)${hooksNote}${backupsNote}.`, ...(errors.length ? { errors } : {}),
+          summary: `Connected ${connected.length} ${connected.length === 1 ? 'app' : 'apps'}${hooksInstalled.length ? ' and turned on file protection' : ''}.`, ...(errors.length ? { errors } : {}),
         };
       },
     ),
@@ -3890,7 +3936,7 @@ function createOwnedHubServer(options, config, roomLock) {
       } else {
         targetSeq = db.getLatestSeq(workspaceId);
       }
-      const cursor = db.setCursor(targetAgent, targetSeq);
+      const cursor = body?.channel ? db.setChannelCursor(targetAgent, body.channel, targetSeq) : db.setCursor(targetAgent, targetSeq);
       broadcastAttention();
       return { ok: true, agent: targetAgent, cursor, ...getAttentionPayload({ agent: targetAgent, workspaceId }) };
     },
@@ -4001,7 +4047,7 @@ function createOwnedHubServer(options, config, roomLock) {
       ]);
       return {
         ok: true, port: serverPort, localUrl: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${serverPort}`,
-        lanUrls: detectLanUrls(serverPort, options.networkInterfacesImpl || os.networkInterfaces),
+        lanUrls: reachableLanUrls(), lanAddress: lanCandidates().map((url) => new URL(url).hostname)[0] || null,
         tailscale, allowedOrigins: [...config.allowedOrigins],
         chatgptOriginsEnabled: CHATGPT_ORIGINS.every((o) => allowedOriginSet.has(o)),
         tunnel: remoteTunnel.status(),
@@ -4029,7 +4075,7 @@ function createOwnedHubServer(options, config, roomLock) {
     'POST /api/remote-access/pair-code': withOwner(ownerApi('Generating phone pairing code'), async (c) => {
       const body = await readJsonObject(c.req, { optional: true });
       const localUrl = `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${serverPort}`;
-      const lanUrls = detectLanUrls(serverPort, options.networkInterfacesImpl || os.networkInterfaces);
+      const lanUrls = reachableLanUrls();
       let chosen = '';
       if (typeof body.baseUrl === 'string' && body.baseUrl.trim()) {
         const candidate = body.baseUrl.trim().replace(/\/+$/, '');
@@ -4046,7 +4092,8 @@ function createOwnedHubServer(options, config, roomLock) {
         const tailscale = options.detectTailscale
           ? await options.detectTailscale().catch(() => null)
           : await detectTailscaleStatus(options.tailscaleExecFile || execFile).catch(() => null);
-        chosen = remoteTunnel.activeOrigin() || tailscale?.httpsUrl || lanUrls[0] || localUrl;
+        const tailscaleUrl = allowedOriginSet.has(tailscale?.httpsUrl) ? tailscale.httpsUrl : '';
+        chosen = remoteTunnel.activeOrigin() || tailscaleUrl || lanUrls[0] || localUrl;
       }
       const issued = pairingCodes.issue({ baseUrl: chosen });
       return c.ok({ ok: true, baseUrl: chosen, ...issued }, { 'Cache-Control': 'no-store' });
@@ -4535,6 +4582,18 @@ function createOwnedHubServer(options, config, roomLock) {
       const nowMs = Date.now();
       const pending_relays = db.listPendingRelays({ status: 'pending', limit: 100 });
       const pending_approvals = typeof runner?.store?.listApprovals === 'function' ? runner.store.listApprovals({ status: 'pending', limit: 100 }) : [];
+      // Not waiting on the owner: a proposal addressed only to other agents, or left behind in an archived room.
+      const { proposals, unread_mentions: unread, pending_acks: acks, blocked_claims } = db.getAttentionSummary(config.defaultHuman);
+      const inOpenRooms = (messages) => messages.flatMap((m) => {
+        const room = db.getChannel(m.channel);
+        if (!room || room.archived) return [];
+        const text = String(m.subject || m.body).replace(/\s+/g, ' ').trim();
+        return [{ seq: m.seq, channel: m.channel, workspace_id: room.workspace_id || 'default', sender: m.sender, preview: text.slice(0, 160), created_at: m.created_at }];
+      });
+      const pending_proposals = inOpenRooms(proposals.filter((p) => !p.to.length || p.to.includes(config.defaultHuman)));
+      const pending_acks = inOpenRooms(acks);
+      const awaitingAck = new Set(acks.map((m) => m.seq));
+      const unread_mentions = inOpenRooms(unread.filter((m) => !awaitingAck.has(m.seq)));
 
       const activeClaims = db.listClaims({ status: 'active', include_expired: true });
       const claimsByOwner = new Map();
@@ -4590,22 +4649,19 @@ function createOwnedHubServer(options, config, roomLock) {
         const repoHint = resolveWorktreeRepoRoot(wsId);
         const runnerEnv = options.runnerEnv || process.env;
         const gitDir = runnerEnv?.GIT_DIR ? path.resolve(repoHint, runnerEnv.GIT_DIR) : findGitDirUpward(repoHint);
-        if (gitDir) {
-          const cacheKey = `${repoHint}\0${config.dataDir || ''}`;
-          const stamp = computeGitWorktreeStamp(gitDir, config.dataDir);
-          const cached = WORKTREE_NEEDS_YOU_CACHE.get(cacheKey);
-          if (cached && cached.stamp === stamp) {
-            unmerged_worktrees = cached.unmerged;
-          } else {
-            const wtListing = await listWorktrees(repoHint, worktreeOpts());
-            if (wtListing?.is_git && Array.isArray(wtListing.worktrees)) {
-              unmerged_worktrees = wtListing.worktrees.filter((wt) => !wt.is_main && Number(wt.ahead || 0) > 0);
-            }
-            if (WORKTREE_NEEDS_YOU_CACHE.size > 32) WORKTREE_NEEDS_YOU_CACHE.clear();
-            WORKTREE_NEEDS_YOU_CACHE.set(cacheKey, { stamp, unmerged: unmerged_worktrees });
-          }
-        }
+        if (gitDir) unmerged_worktrees = await listWorktreesToReview(repoHint, gitDir, worktreeOpts(), { refresh: c.sp.get('refresh') === 'true' });
       } catch { unmerged_worktrees = []; }
+      // In use: a managed turn is running there, or an agent that is still around holds a claim on it.
+      // Claims without file paths never expire, so a forgotten one stops counting once its owner is gone.
+      const runDirs = runner?.activeWorkdirs() || [];
+      const working = new Set(db.listAgents(getActiveWaiters())
+        .filter((a) => (a.metadata?.managed ? a.status === 'working' : a.status !== 'offline')).map((a) => a.id));
+      const claimedKeys = new Set(activeClaims
+        .filter((cl) => cl.worktree && !cl.expired && working.has(cl.owner)).map((cl) => normalizeWorktreeKey(cl.worktree)));
+      claimedKeys.delete('main');
+      unmerged_worktrees = unmerged_worktrees.map((wt) => ({
+        ...wt, in_progress: runDirs.some((dir) => isInsideDir(dir, wt.path)) || claimedKeys.has(detectWorktreeKey(wt.path)),
+      }));
 
       // Yield once on fast cache/non-git paths so an already-destroyed response is observed before sending.
       await Promise.resolve();
@@ -4615,11 +4671,16 @@ function createOwnedHubServer(options, config, roomLock) {
       const { alerts: usage_alerts, generated_at: usage_generated_at } = usage;
       const paused = new Set(paused_agents.map((p) => `${p.agent}:${p.reason}_paused`));
       const extraAlerts = usage_alerts.filter((alert) => !paused.has(`${alert.agent_id}:${alert.kind}`));
+      const blocked = pending_relays.length + pending_approvals.length + computer_approvals.length + pending_proposals.length + paused_agents.length
+        + unread_mentions.length + pending_acks.length;
+      // An expired lease is already free, so it stays in the list and out of the notices.
+      const notices = expiring_leases.filter((cl) => !cl.expired).length + extraAlerts.length + blocked_claims.length;
       return {
         ok: true,
-        total_count: pending_relays.length + pending_approvals.length + computer_approvals.length +
-          paused_agents.length + expiring_leases.length + ready_blind_rounds.length + unmerged_worktrees.length + extraAlerts.length,
-        pending_relays, pending_approvals, computer_approvals, usage_alerts, usage_generated_at,
+        total_count: blocked + expiring_leases.length + extraAlerts.length + blocked_claims.length + ready_blind_rounds.length + unmerged_worktrees.length,
+        counts: { blocked, review: ready_blind_rounds.length + unmerged_worktrees.filter((wt) => !wt.in_progress).length, notices },
+        pending_relays, pending_approvals, computer_approvals, pending_proposals, unread_mentions, pending_acks, blocked_claims,
+        usage_alerts, usage_generated_at,
         ...(c.sp.get('include_usage_windows') === 'true' ? { usage_windows: usage } : {}),
         paused_agents, expiring_leases, ready_blind_rounds, unmerged_worktrees,
       };
@@ -4693,6 +4754,10 @@ function createOwnedHubServer(options, config, roomLock) {
     'GET /api/channels': (c) => ({
       channels: db.listChannels({ includeArchived: c.sp.get('include_archived') === 'true', workspace_id: c.sp.get('workspace_id') || null }),
     }),
+    'POST /api/channels/unread': async (c) => {
+      const { read } = await readJsonObject(c.req);
+      return { unread: db.countUnreadByRoom(read, c.boundAgent || config.defaultHuman) };
+    },
     'POST /api/channels': async (c) => {
       const body = await readJsonBody(c.req);
       if (!body.name || !String(body.name).trim()) throw new HttpError(400, 'name is required');

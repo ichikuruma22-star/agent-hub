@@ -1345,7 +1345,7 @@ async function runWorktree(rt, flags, pos, asJson) {
     for (const w of listing.worktrees) {
       const count = Number(w.dirty_count ?? w.changed_files ?? 0);
       const dirtyTag = count > 0 || w.dirty ? `dirty(${count})` : 'clean';
-      console.log(`  ${w.id.padEnd(28)} [${dirtyTag.padEnd(10)}] ${w.branch || '(detached)'} -> ${w.path}`);
+      console.log(`  ${w.id.padEnd(28)} [${dirtyTag.padEnd(10)}] ${w.branch || '(detached)'} -> ${w.path}${w.port ? ` (dev port ${w.port})` : ''}`);
     }
     return;
   }
@@ -1358,7 +1358,7 @@ async function runWorktree(rt, flags, pos, asJson) {
       wtOpts,
     );
     if (asJson) return outJson(created);
-    return console.log(`Created worktree ${created.worktree.id} (${created.worktree.branch}) -> ${created.worktree.path}`);
+    return console.log(`Created worktree ${created.worktree.id} (${created.worktree.branch}) -> ${created.worktree.path}\nStart dev servers there on port ${created.worktree.port} so they don't collide with other copies of the project.`);
   }
   if (sub === 'diff') {
     if (!id) throw new Error('worktree diff requires <id>');
@@ -1376,7 +1376,7 @@ async function runWorktree(rt, flags, pos, asJson) {
     if (!merged.ok) process.exitCode = 1;
     if (asJson) return outJson(merged);
     return merged.ok
-      ? console.log(`Merged ${merged.branch} into ${merged.base_branch} (${merged.strategy || 'merge'})`)
+      ? console.log(`Merged ${merged.branch} into ${merged.base_branch} (${merged.strategy || 'merge'})${merged.uncommitted ? `. ${merged.uncommitted} uncommitted change(s) stayed in the worktree.` : ''}`)
       : console.error(`Merge failed for ${id}: ${merged.error || 'conflict'}`);
   }
   if (sub === 'remove' || sub === 'rm' || sub === 'delete') {

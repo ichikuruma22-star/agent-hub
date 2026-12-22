@@ -1,7 +1,9 @@
 // Browser-only tests run separately so npm test and the shipped app stay dependency-free.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -18,7 +20,8 @@ async function withRoom(t, engine, check, mode = 'simple', opts = {}) {
       await browser?.close();
     } finally {
       try { await hub?.close(); }
-      finally { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
+      // An installed CLI may still be listing its models in this folder. On Windows only the async rm waits for that.
+      finally { await rm(root, { recursive: true, force: true, maxRetries: 10 }); }
     }
   });
   hub = createHubServer({
@@ -371,6 +374,7 @@ async function voicePushToTalk({ page, url, db }) {
   await page.locator('#connIndicator.conn-live').waitFor();
 
   // 1) Voice Setup modal + Live Vocabulary Tester + Auto-send on release
+  await page.locator('#composerOptionsBtn').click();
   await page.locator('#voiceGearBtn').click();
   await page.locator('#voiceSettingsDialog[open]').waitFor();
   assert.equal(await page.locator('#voicePttKeySelect').inputValue(), 'Alt+V');
@@ -387,6 +391,7 @@ async function voicePushToTalk({ page, url, db }) {
   assert.equal(await page.locator('#voiceTestOutput').innerText(), '@astra fix the crate');
   await page.locator('#voiceSettingsClose').click();
   await page.locator('#voiceSettingsDialog[open]').waitFor({ state: 'detached' });
+  await page.locator('#composerOptionsBtn').click();
 
   // 2) Hold Alt+V over a multi-line draft, release while final words flush asynchronously -> preserves newlines & auto-sends!
   const box = page.locator('#msgInput');
@@ -513,7 +518,7 @@ async function contextMeter({ page, url, db, broadcast }) {
   assert.ok(await runner.evaluate(el => el === document.activeElement));
   await runner.selectOption('writer');
   await meter.waitFor();
-  await page.locator('.kitchen-session-dot').waitFor();
+  await page.locator('.kitchen-new-session').waitFor();
   await meter.click();
   assert.match(await dialog.innerText(), /Last turn/);
   const submit = dialog.getByRole('button', { name: 'Save excerpts and restart' });
@@ -546,7 +551,7 @@ async function contextMeter({ page, url, db, broadcast }) {
   await page.reload();
   await runner.waitFor();
   assert.equal(await meter.count(), 0);
-  assert.equal(await page.locator('.kitchen-session-dot').isVisible(), false);
+  assert.equal(await page.locator('.kitchen-new-session').isVisible(), false);
 }
 
 async function exportTranscript({ page, post, db, url }) {
@@ -615,14 +620,16 @@ async function orchestrationWorkflows({ page, post, db, url }) {
   await dlg.locator('.wf-tpl-card').first().waitFor();
   assert.ok((await dlg.locator('.wf-tpl-card').count()) >= 6);
 
-  // Switch to Builder + Reviewer template and verify explanation + auto-suggested models
+  // Every row says who does what with which tool before anything is opened
   await dlg.locator('[data-wf-select="builder-reviewer"]').click();
   await dlg.getByText('How it works').waitFor();
   await dlg.getByText('When to use it').waitFor();
-  assert.equal(await dlg.locator('.wf-role-card').count(), 2);
-  assert.ok((await dlg.locator('.wf-suggest-note').count()) >= 2);
+  const agents = dlg.locator('[data-wf-agent]');
+  assert.equal(await agents.count(), 2);
+  assert.match(await agents.first().locator('summary').innerText(), /@builder[\s\S]* · /);
 
-  // Customize room name and launch without kickoff prompt -> creates team, switches room, pre-fills composer
+  // Name the room and start without a task: the team is there, its room opens and the message box holds a first message
+  await dlg.locator('[data-wf-fold="room"] > summary').click();
   await dlg.locator('#wfChannelName').fill('wf-browser-demo');
   await dlg.locator('#wfLaunchBtn').click();
   await dlg.waitFor({ state: 'detached' });
@@ -631,19 +638,43 @@ async function orchestrationWorkflows({ page, post, db, url }) {
   assert.match(await page.locator('#msgInput').inputValue(), /^@builder /);
   assert.equal(db.listChannels().some((c) => c.name === 'wf-browser-demo'), true);
 
-  // Reopen dialog -> build a Guided Custom Workflow, trigger Workflow Coach warning, apply 1-click Auto-Fix, save & verify
+  // An own workflow: advice arrives while its text is written, without taking the field away
   await btn.click();
   await dlg.waitFor();
   await dlg.locator('#wfNewCustomBtn').click();
   await dlg.locator('.wf-pat-card').first().waitFor();
   await dlg.locator('#wfBName').fill('Docs QA Team');
-  // Intentionally set Planner role to a write mode to trigger the Coach guardrail
-  await dlg.locator('select[data-wf-bfield="approvalMode"][data-wf-idx="0"]').selectOption('auto-edits');
-  await dlg.locator('#wfCoachBox [data-wf-fix="readonly-reviewers"]').waitFor();
-  await dlg.locator('#wfCoachBox [data-wf-fix="readonly-reviewers"]').click();
-  await dlg.locator('#wfCoachBox.is-strong').waitFor();
+  const planner = dlg.locator('[data-wf-agent="0"]');
+  await planner.locator('summary').click();
+  const instructions = planner.locator('[data-wf-field="instructions"]');
+  const written = await instructions.inputValue();
+  await instructions.fill('Plan it.');
+  await dlg.locator('#wfAdvice').getByText(/Short instructions for/).waitFor();
+  assert.ok(await instructions.evaluate((el) => el === document.activeElement));
+  await instructions.fill(written);
+
+  // Closing by accident keeps the draft, and one click fixes a planner that may write
+  await planner.locator('[data-wf-field="approvalMode"]').selectOption('auto-edits');
+  const fix = dlg.locator('#wfAdvice [data-wf-fix="readonly-reviewers"]');
+  await fix.waitFor();
+  await page.keyboard.press('Escape');
+  await dlg.waitFor({ state: 'detached' });
+  await btn.click();
+  await fix.waitFor();
+  assert.equal(await dlg.locator('#wfBName').inputValue(), 'Docs QA Team');
+  await fix.click();
+  await fix.waitFor({ state: 'detached' });
   await dlg.locator('#wfSaveCustomBtn').click();
-  await dlg.locator('[data-wf-select="custom-docs-qa-team"]').waitFor();
+  const saved = dlg.locator('[data-wf-select="custom-docs-qa-team"]');
+  await saved.waitFor();
+  await dlg.getByText('Saved "Docs QA Team"').waitFor(); // a message outside the open dialog would be hidden behind it
+
+  // Deleting it takes a second click
+  await dlg.locator('#wfDeleteCustomBtn').click();
+  await dlg.locator('#wfDeleteCustomBtn').filter({ hasText: 'Sure?' }).waitFor();
+  assert.equal(await saved.count(), 1);
+  await dlg.locator('#wfDeleteCustomBtn').click();
+  await saved.waitFor({ state: 'detached' });
   await dlg.locator('#closeWorkflowsBtn').click();
   await dlg.waitFor({ state: 'detached' });
 
@@ -661,9 +692,176 @@ async function orchestrationWorkflows({ page, post, db, url }) {
   await page.locator('#messageList').getByText('Intermediate patch ready').first().waitFor();
 }
 
+/** A teammate gets the parts of the hub they can use: no owner control in any view, and nothing the hub refuses. */
+async function teammateView({ page, post, db, url }) {
+  db.postMessage({ sender: 'claude', channel: 'general', body: 'Morning' });
+  db.claim({ scope_key: 'api', target: 'src/api.mjs', owner: 'claude', paths: ['src/api.mjs'] });
+  db.claim({ scope_key: 'docs', target: 'docs/start.md', owner: 'riley', paths: ['docs/start.md'] });
+  const { join_url } = await (await post('/api/invites', { handle: 'riley', display_name: 'Riley' })).json();
+  const guest = await page.context().browser().newPage({ viewport: { width: 1280, height: 850 }, serviceWorkers: 'block', reducedMotion: 'reduce' });
+  const problems = [];
+  guest.on('pageerror', (error) => problems.push(error.message));
+  guest.on('response', (r) => { if (r.status() === 403) problems.push(`403 ${new URL(r.url()).pathname}`); });
+  await guest.addInitScript(() => localStorage.setItem('ahub_workspace_mode_v1', 'full'));
+  assert.equal(new URL(join_url).origin, url);
+  await guest.goto(join_url);
+  await guest.locator('#connIndicator.conn-live').waitFor();
+
+  for (const view of ['board', 'claims', 'findings', 'radar', 'chat']) {
+    await guest.locator(`.view-tab[data-view="${view}"]:visible`).first().click();
+    await settleLayout(guest);
+    const shown = await guest.locator('[data-owner-only="1"]:visible').evaluateAll((els) => els.map((el) => el.id || el.textContent.trim()));
+    assert.deepEqual(shown, [], `owner controls in ${view}`);
+  }
+
+  await guest.locator('.view-tab[data-view="board"]:visible').first().click();
+  await guest.locator('[data-board-agent="claude"]').getByRole('button', { name: 'Inspect' }).click();
+  const actions = guest.locator('#kitchenMode .kitchen-inspector-actions button:visible');
+  await actions.first().waitFor();
+  assert.deepEqual((await actions.allTextContents()).map((s) => s.trim()), ['@ Mention']);
+
+  await guest.locator('.view-tab[data-view="claims"]:visible').first().click();
+  assert.equal(await guest.locator('[data-scope-key="api"] button:visible').filter({ hasText: /Mark done|Release/ }).count(), 0);
+  await guest.locator('[data-scope-key="docs"]').getByRole('button', { name: 'Mark done' }).click();
+  await guest.waitForFunction(() => !document.querySelector('[data-scope-key="docs"] [data-claim-status="done"]'));
+  assert.equal(db.listClaims({ status: 'done' }).length, 1);
+  assert.deepEqual(problems, []);
+}
+
+/** The clicked control has focus while the drawer renders again, so every step here goes through a click. */
+async function reviewAndCommit({ page, db, url }) {
+  const repo = path.join(db.getWorkspace('default').cwd, 'shop');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  mkdirSync(repo);
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'core.autocrlf', 'false');
+  for (const file of ['cart.js', 'price.js']) writeFileSync(path.join(repo, file), 'export const total = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'Start');
+  for (const file of ['cart.js', 'price.js']) writeFileSync(path.join(repo, file), `export const total = 2; // ${file}\n`);
+  db.updateWorkspace('default', { cwd: repo });
+
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+  await page.keyboard.press('Control+Shift+D');
+  const drawer = page.locator('#diffBody');
+  const tab = (name) => drawer.getByRole('button', { name, exact: true });
+  await drawer.locator('.diff-drawer-code', { hasText: '// cart.js' }).waitFor();
+
+  await drawer.locator('[data-diff-select-file="price.js"]').click();
+  await drawer.locator('.diff-drawer-code', { hasText: '// price.js' }).waitFor();
+  await tab('Split').click();
+  await drawer.locator('.diff-split-table').waitFor();
+
+  await drawer.locator('[data-diff-stage="price.js"]').click();
+  await drawer.locator('[data-diff-stage="price.js"]').waitFor({ state: 'detached' });
+  await tab('Staged').click();
+  await drawer.locator('.diff-scope-tab.active', { hasText: 'Staged' }).waitFor();
+  assert.deepEqual(await drawer.locator('.diff-file-name').allTextContents(), ['price.js']);
+
+  await drawer.getByLabel('Git commit message').fill('Raise the total');
+  await drawer.getByRole('button', { name: 'Commit (1)' }).click();
+  await drawer.getByText('Nothing is staged.').waitFor();
+  assert.equal(git('log', '-1', '--format=%s').trim(), 'Raise the total');
+  assert.equal(git('status', '--porcelain').trim(), 'M cart.js');
+}
+
+/** Text that was not sent belongs to the room it was typed in, whichever way you leave that room. */
+async function unsentText({ page, post, url }) {
+  await post('/api/onboarding/dismiss', {});
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+  const box = page.locator('#msgInput');
+  const inRoom = name => page.locator('#topTitle').filter({ hasText: '#' + name }).waitFor();
+  const holds = async text => {
+    await page.waitForFunction(want => document.getElementById('msgInput').value === want, text, { timeout: 3000 })
+      .catch(async () => assert.equal(await box.inputValue(), text));
+  };
+  await inRoom('general');
+  await box.fill('Only for general');
+
+  await page.locator('#newChannelBtn').click();
+  await page.locator('#newChName').fill('design');
+  await page.locator('#saveChBtn').click();
+  await inRoom('design');
+  await holds('');
+  await post('/api/messages', { channel: 'design', body: 'Not an empty room.' });
+  await box.fill('Only for design');
+
+  const startTeam = async room => {
+    await page.locator('#workflowsBtn').click();
+    const dlg = page.locator('#workflowsDialog[open]');
+    await dlg.locator('[data-wf-select="builder-reviewer"]').click();
+    // The dialog remembers that this section was opened.
+    if (!(await dlg.locator('#wfRoomMode').isVisible())) await dlg.locator('[data-wf-fold="room"] > summary').click();
+    if (room) await dlg.locator('#wfChannelName').fill(room);
+    else await dlg.locator('#wfRoomMode').selectOption('current');
+    await dlg.locator('#wfLaunchBtn').click();
+    await dlg.waitFor({ state: 'detached' });
+  };
+  await startTeam('team');
+  await inRoom('team');
+  await holds('@builder ');
+
+  for (const [name, text] of [['team', '@builder '], ['design', 'Only for design'], ['general', 'Only for general']]) {
+    await page.locator(`#channelList [data-ch="${name}"]`).click();
+    await inRoom(name);
+    await holds(text);
+  }
+
+  // A team that starts in the open room gets the text that is already there as its task
+  await startTeam();
+  await holds('@builder-2 Only for general');
+}
+/** On a wide window the browser panel sits next to the chat, so you can write to an agent while you look at the page. */
+async function browserBesideChat({ page, post, db, url }) {
+  await post('/api/onboarding/dismiss', {});
+  const first = db.postMessage({ sender: 'writer', channel: 'general', body: 'The checkout page is up.' });
+  db.postMessage({ sender: 'reviewer', channel: 'general', body: 'Looking at it now.', reply_to: first.seq });
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.goto(url);
+  await page.locator('#connIndicator.conn-live').waitFor();
+  const drawer = page.locator('#browserDrawer');
+  const openBrowser = async () => {
+    await settleLayout(page);
+    const button = page.locator('#browserDrawerBtn');
+    if (await button.isVisible()) await button.click();
+    else {
+      await page.locator('#mobileMoreBtn').click();
+      await page.locator('[data-mobile-proxy="browserDrawerBtn"]').click();
+    }
+    await drawer.waitFor();
+  };
+  await openBrowser();
+  // Without a page there is nothing to inspect, reload or stop yet
+  for (const id of ['browserModeTabs', 'browserRefreshBtn', 'browserStopBtn']) assert.equal(await page.locator('#' + id).isVisible(), false, id);
+  assert.equal(await page.locator('#browserOpenBtn').innerText(), 'Open');
+
+  await page.locator('#msgInput').fill('The total is cut off on this page.');
+  await page.locator('#sendBtn').click();
+  await page.locator('#messageList').getByText('The total is cut off on this page.').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0);
+
+  // One panel on the right at a time
+  await page.locator(`#messageList .thread-pill[data-open-thread="${first.seq}"]`).click();
+  await page.locator('#threadMode').waitFor();
+  assert.equal(await drawer.isVisible(), false);
+  await openBrowser();
+  assert.equal(await page.locator('#threadMode').isVisible(), false);
+}
+
 for (const engine of [chromium, webkit]) {
+  test(`${engine.name()} • keep unsent text in the room it was typed in`, { timeout: 35_000 },
+    t => withRoom(t, engine, unsentText, 'full', { runnersEnabled: true }));
+  test(`${engine.name()} • write to the room next to the browser panel`, t => withRoom(t, engine, browserBesideChat, 'full'));
+  test(`${engine.name()} • review changes file by file, stage one and commit it`, t => withRoom(t, engine, reviewAndCommit, 'full'));
   test(`${engine.name()} • browse and launch plug-and-play orchestration workflows`, { timeout: 35_000 },
     t => withRoom(t, engine, orchestrationWorkflows, 'full', { runnersEnabled: true }));
+  test(`${engine.name()} • show a teammate only what they can use`, t => withRoom(t, engine, teammateView, 'full'));
   test(`${engine.name()} • download an entire channel transcript in both formats`, t => withRoom(t, engine, exportTranscript, 'full'));
   test(`${engine.name()} • inspect context without compacting a running session`, t => withRoom(t, engine, contextMeter, 'full'));
   test(`${engine.name()} • keep routine drafts and history within each project`, { timeout: 35_000 },

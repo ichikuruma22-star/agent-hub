@@ -5,6 +5,7 @@
 // with automatic conflict abort, async worktree removal, and untouched clean worktree auto-pruning.
 
 import crypto from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -39,24 +40,74 @@ const BOOTSTRAP_DEP_DIRS = Object.freeze([
 ]);
 const MONOREPO_PARENTS = Object.freeze(['packages', 'apps']);
 const MAX_NESTED_DEP_DIRS = 24;
+// Below every system's range for outgoing connections, and clear of the usual database ports.
+const WORKTREE_PORT_BASE = 20_000;
+const WORKTREE_PORT_COUNT = 4000;
+const COMPOSE_FILES = Object.freeze(['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']);
 
 const shortHash = (input, len) => crypto.createHash('sha256').update(input).digest('hex').slice(0, len);
 const clipOut = (text) => String(text || '').trim().slice(0, 600);
 
-/** Pure string-only worktree key detector (zero FS access). */
-export function detectWorktreeKey(cwdPath) {
-  if (!cwdPath || typeof cwdPath !== 'string') return 'main';
-  const segments = cwdPath.trim().replace(/\\/g, '/').split('/').filter(Boolean);
+/** Which agent worktree a path is in, and where that worktree starts. Reads only the string (zero FS access). */
+function locateWorktree(cwdPath) {
+  if (!cwdPath || typeof cwdPath !== 'string') return { key: 'main', root: '' };
+  const posix = cwdPath.trim().replace(/\\/g, '/');
+  const segments = posix.split('/').filter(Boolean);
   const validId = (id) => Boolean(id && WORKTREE_ID_RE.test(id) && !id.includes('..'));
+  const rootThrough = (i) => posix.match(/^\/*/)[0] + segments.slice(0, i + 1).join('/');
   for (let i = 0; i < segments.length - 1; i++) {
-    if (segments[i].toLowerCase() === WORKTREE_DIR_NAME && validId(segments[i + 1])) return `hub:${segments[i + 1].toLowerCase()}`;
+    if (segments[i].toLowerCase() === WORKTREE_DIR_NAME && validId(segments[i + 1])) {
+      return { key: `hub:${segments[i + 1].toLowerCase()}`, root: rootThrough(i + 1) };
+    }
   }
   for (let i = 0; i < segments.length - 2; i++) {
     if (segments[i].toLowerCase() === 'runners' && segments[i + 2].toLowerCase() === 'worktree' && validId(segments[i + 1])) {
-      return `runner:${segments[i + 1].toLowerCase()}`;
+      return { key: `runner:${segments[i + 1].toLowerCase()}`, root: rootThrough(i + 2) };
     }
   }
-  return 'main';
+  return { key: 'main', root: '' };
+}
+
+/** Pure string-only worktree key detector (zero FS access). */
+export function detectWorktreeKey(cwdPath) {
+  return locateWorktree(cwdPath).key;
+}
+
+/** A claim names its worktree by key or by path. */
+export function normalizeWorktreeKey(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'main';
+  return s.includes('/') || s.includes('\\') ? detectWorktreeKey(s) : s.toLowerCase();
+}
+
+/**
+ * A port for dev servers started in an agent worktree, or null outside one. It is derived from the
+ * path, so it stays the same without being stored; two worktrees can still land on the same number.
+ */
+function worktreePort(cwd) {
+  const { root } = locateWorktree(cwd);
+  if (!root) return null;
+  let real = root;
+  try { real = realpathSync.native(root); } catch { /* not created yet */ }
+  return WORKTREE_PORT_BASE + (Number.parseInt(shortHash(normPathCompare(real), 8), 16) % WORKTREE_PORT_COUNT);
+}
+
+function projectNamesItselfForCompose(root) {
+  const has = (file, re) => { try { return re.test(readFileSync(path.join(root, file), 'utf8')); } catch { return false; } };
+  return has('.env', /^\s*(?:export\s+)?COMPOSE_PROJECT_NAME\s*=\s*\S/m) || COMPOSE_FILES.some((file) => has(file, /^name:\s*\S/m));
+}
+
+/** Extra environment for a process the hub starts in an agent worktree. Empty anywhere else. */
+export function worktreeEnv(cwd, baseEnv = process.env) {
+  const { key, root } = locateWorktree(cwd);
+  if (!root) return {};
+  const out = { AGENT_HUB_WORKTREE_PORT: String(worktreePort(root)) };
+  // Compose names a project after its folder, and every runner worktree folder is called "worktree",
+  // so two agents would otherwise share one set of containers.
+  if (key.startsWith('runner:') && !baseEnv.COMPOSE_PROJECT_NAME && !projectNamesItselfForCompose(root)) {
+    out.COMPOSE_PROJECT_NAME = `agent-hub-${key.slice('runner:'.length).replace(/[^a-z0-9_-]/g, '-')}`;
+  }
+  return out;
 }
 
 // Linear-time iterative wildcard matcher (no regex backtracking/ReDoS).
@@ -437,7 +488,7 @@ export async function listWorktrees(repoHint, { env = process.env, dataDir = '' 
       return {
         id, path: wtAbs, branch: entry.branch || (entry.detached ? '(detached)' : ''), head: entry.head ? entry.head.slice(0, 12) : '',
         is_main: isMain, managed: isHubManaged || isRunnerManaged, source, prunable: Boolean(entry.prunable),
-        dirty_count: dirtyCount, ahead, behind, agent, slug, base_branch: baseBranch,
+        dirty_count: dirtyCount, ahead, behind, agent, slug, base_branch: baseBranch, port: isMain ? null : worktreePort(wtAbs),
       };
     }),
   );
@@ -488,7 +539,7 @@ export async function createWorktree(repoHint, { agent, slug, base_branch = '', 
   const listing = await listWorktrees(ctx.root, { env, dataDir });
   const created = listing.worktrees.find((w) => w.id === id) || {
     id, path: wtPath, branch: branchName, head: '', is_main: false, managed: true, source: 'hub',
-    prunable: false, dirty_count: 0, ahead: 0, behind: 0, agent: cleanAgent, slug: cleanSlug, base_branch: baseRef,
+    prunable: false, dirty_count: 0, ahead: 0, behind: 0, agent: cleanAgent, slug: cleanSlug, base_branch: baseRef, port: worktreePort(wtPath),
   };
   return { ok: true, worktree: created, base_branch: baseRef, bootstrapped };
 }
@@ -552,6 +603,10 @@ export async function mergeWorktree(
   if (wt.is_main) throw statusError(400, 'Cannot merge the main worktree into itself');
   if (!wt.branch || wt.branch === '(detached)') throw statusError(400, `Worktree '${id}' is on a detached HEAD and has no branch to merge`);
   await assertMainRepoCleanForMerge(listing.repo_root, env);
+  // Git merges commits, not working files. If main already has every commit, the merge would "succeed" and bring in nothing.
+  if (wt.dirty_count > 0 && (await execGit(['merge-base', '--is-ancestor', wt.head, 'HEAD'], listing.repo_root, { env })).ok) {
+    throw statusError(409, `Nothing to merge: worktree '${id}' has ${wt.dirty_count} uncommitted change(s) and no new commits. Commit them in the worktree first.`);
+  }
 
   const conflict = (res, fallback) => ({
     ok: false, status: 409, conflict: true, id: wt.id, branch: wt.branch,
@@ -607,7 +662,7 @@ export async function mergeWorktree(
       removed = Boolean((await removeWorktree(listing.repo_root, wt.id, { force: false, forceBranchDelete: cleanStrategy === 'squash' }, { env, dataDir })).removed);
     } catch { removed = false; }
   }
-  return { ok: true, id: wt.id, branch: wt.branch, base_branch: listing.base_branch, strategy: cleanStrategy, merged: true, removed, output };
+  return { ok: true, id: wt.id, branch: wt.branch, base_branch: listing.base_branch, strategy: cleanStrategy, merged: true, removed, uncommitted: wt.dirty_count, output };
 }
 
 export async function removeWorktree(repoHint, rawId, { force = false, forceBranchDelete = false } = {}, { env = process.env, dataDir = '' } = {}) {

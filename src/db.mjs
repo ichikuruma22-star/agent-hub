@@ -3633,6 +3633,19 @@ export class HubDB {
     `).all(...w.params).map((r) => ({ channel: r.channel, count: Number(r.count), latest_seq: Number(r.latest_seq) }));
   }
 
+  /** How many messages from others came after the reader's position in each room that `readTo` names. */
+  countUnreadByRoom(readTo, reader) {
+    const count = this._stmt('SELECT COUNT(*) AS n FROM messages WHERE channel = ? AND deleted_at IS NULL AND seq > ? AND sender != ?');
+    const me = normalizeAgent(reader, this.aliases);
+    const unread = {};
+    for (const { name, last_seq } of this.listChannels()) {
+      const from = Number(readTo?.[name]);
+      const n = last_seq > from ? count.get(name, from, me).n : 0;
+      if (n > 0) unread[name] = n;
+    }
+    return unread;
+  }
+
   setCursor(agentId, seq) {
     const norm = normalizeAgent(agentId, this.aliases);
     if (!norm) return 0;
@@ -4530,22 +4543,18 @@ export class HubDB {
 
   exportReplayHtml({ channel = null, workspace_id = null, limit = 200, hubName = 'Agent Hub', title = '' } = {}) {
     const messages = this.readExportMessages({ channel, workspace_id, limit });
-    const agents = this.listAgents();
-    const claims = this.listClaims({ status: 'all', workspace_id });
+    // People share this file, so it holds only what it shows: these messages and who took part in them.
+    const present = new Set(messages.flatMap((m) => [m.sender, ...(m.to || []), ...(m.mentions || [])]));
+    const agents = this.listAgents().filter((a) => present.has(a.id));
     const cleanHubName = redactSecrets(String(hubName || 'Agent Hub')).slice(0, 80);
-    const scopeLabel = channel && channel !== 'all' ? `#${normalizeChannel(channel)}` : 'All channels';
-    const docTitle = redactSecrets(String(title || `${cleanHubName} — Session Replay (${scopeLabel})`)).slice(0, 120);
+    const scopeLabel = channel && channel !== 'all' ? `#${normalizeChannel(channel)}` : 'All rooms';
+    const docTitle = redactSecrets(String(title || `${cleanHubName} Replay · ${scopeLabel}`)).slice(0, 120);
 
     const safePayload = {
       exported_at: nowIso(), hub_name: cleanHubName, scope: scopeLabel,
       agents: agents.filter((a) => !a.metadata?.removed_at).map((a) => ({
         id: a.id, display_name: redactSecrets(a.display_name || a.id), role: redactSecrets(a.role || ''),
         color: /^#[0-9a-fA-F]{6}$/.test(a.color || '') ? a.color : deterministicAgentColor(a.id), status: a.status,
-      })),
-      claims: claims.map((c) => ({
-        scope_key: c.scope_key, owner: c.owner, status: c.status,
-        target: redactSecrets(c.target || ''), summary: redactSecrets(c.summary || ''),
-        paths: (c.paths || []).map((p) => redactSecrets(p)), depends_on: c.depends_on || [], priority: c.priority || 'medium',
       })),
       messages: messages.map((m) => ({
         seq: m.seq, channel: m.channel, sender: m.sender, to: m.to || [], mentions: m.mentions || [],
@@ -4561,24 +4570,22 @@ export class HubDB {
     };
 
     const styleBody = [
-      ':root{--bg:#0d1117;--panel:#161b22;--border:#2b313a;--text:#e6edf3;--muted:#8b949e;--accent:#3b9eff;--ok:#2eb886;--warn:#d49b35;--err:#e06c4b;--chip:#21262d;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}',
-      'html.light{--bg:#f5f7fa;--panel:#ffffff;--border:#d0d7de;--text:#1f2328;--muted:#59636e;--accent:#0969da;--ok:#1a7f37;--warn:#9a6700;--err:#cf222e;--chip:#e4e9f0}',
+      ':root{--bg:#0d0e11;--panel:#191c22;--border:#2f333b;--text:#f2f3f5;--muted:#a5acb8;--accent:#d9532f;--btn:#bd4322;--warn:#eab448;--chip:#21252d;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}',
+      'html.light{--bg:#f5f7fa;--panel:#ffffff;--border:#d3d8df;--text:#16181d;--muted:#555d6b;--accent:#c14624;--warn:#805600;--chip:#e4e9f0}',
       '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 var(--sans)}',
       '.wrap{max-width:1040px;margin:0 auto;padding:20px 16px 48px}',
       '.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--panel);border:1px solid var(--border);border-radius:12px;margin-bottom:14px}',
       '.brand-head{display:flex;align-items:center;gap:12px;min-width:0}.brand-mark{width:28px;height:28px;border-radius:6px;flex-shrink:0;display:block}',
       '.title{font-size:17px;font-weight:700;margin:0}.sub{font-size:12px;color:var(--muted);margin-top:2px}',
       '.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:var(--chip);border:1px solid var(--border);color:var(--muted)}',
-      '.badge-ok{color:var(--ok);border-color:var(--ok)}.badge-warn{color:var(--warn);border-color:var(--warn)}.badge-err{color:var(--err);border-color:var(--err)}',
       '.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 16px;background:var(--panel);border:1px solid var(--border);border-radius:12px;margin-bottom:14px;position:sticky;top:10px;z-index:5}',
       '.btn{background:var(--chip);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 11px;font:600 12px var(--sans);cursor:pointer}',
-      '.btn:hover{border-color:var(--accent)}.btn.active{background:var(--accent);border-color:var(--accent);color:#fff}',
+      '.btn:hover{border-color:var(--accent)}.btn.active{background:var(--btn);border-color:var(--btn);color:#fff}',
       '.scrubber{flex:1;min-width:160px;accent-color:var(--accent)}.counter{font:600 12px var(--mono);color:var(--muted);min-width:74px;text-align:right}',
       '.radar-box{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:14px}.radar-svg{width:100%;height:220px;display:block}',
       '.radar-spoke{stroke:var(--border);stroke-width:1;stroke-dasharray:3 4;opacity:.45}',
       '.radar-edge{fill:none;stroke:var(--accent);stroke-width:2.25;stroke-linecap:round;opacity:.9}.radar-edge-old{fill:none;stroke:var(--border);stroke-width:1.25;opacity:.45}',
-      '.radar-hub{fill:var(--chip);stroke:var(--accent);stroke-width:2}.radar-hub-title{fill:var(--text);font:700 11px var(--mono);text-anchor:middle;letter-spacing:.08em}',
-      '.radar-hub-sub{fill:var(--muted);font:600 9.5px var(--sans);text-anchor:middle}',
+      '.radar-hub{fill:var(--chip);stroke:var(--accent);stroke-width:2}.radar-hub-title{fill:var(--text);font:700 11px var(--mono);text-anchor:middle;dominant-baseline:central;letter-spacing:.08em}',
       '.radar-node{fill:var(--chip);stroke:var(--border);stroke-width:2}.radar-node-active{fill:var(--panel);stroke:var(--accent);stroke-width:3}',
       '.radar-glyph{fill:var(--text);font:700 11px var(--mono);text-anchor:middle;dominant-baseline:central}.radar-glyph-active{fill:var(--accent)}',
       '.radar-label{fill:var(--muted);font:600 11px var(--sans);text-anchor:middle}.radar-label-active{fill:var(--text)}',
@@ -4608,7 +4615,10 @@ export class HubDB {
     if (parent) parent.appendChild(n);
     return n;
   };
-  const data = $("replay-data") ? JSON.parse($("replay-data").textContent || "{}") : { messages: [], agents: [], claims: [] };
+  const data = $("replay-data") ? JSON.parse($("replay-data").textContent || "{}") : { messages: [], agents: [] };
+  const when = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }); };
+  const exported = $("exportedAt");
+  exported.textContent = when(exported.dateTime) || exported.textContent;
   const msgs = Array.isArray(data.messages) ? data.messages : [], agents = Array.isArray(data.agents) ? data.agents : [];
   const feed = $("feed"), radarSvg = $("radarSvg"), scrubber = $("scrubber"), counter = $("counter"), playBtn = $("playBtn");
   const speedBtns = Array.from(document.querySelectorAll("[data-speed]"));
@@ -4663,8 +4673,7 @@ export class HubDB {
       }
     }
     svgEl("circle", { cx, cy, r: 30, class: "radar-hub" }, null, radarSvg);
-    svgEl("text", { x: cx, y: cy - 3, class: "radar-hub-title" }, "HUB", radarSvg);
-    svgEl("text", { x: cx, y: cy + 12, class: "radar-hub-sub" }, nodeList.length + " peers", radarSvg);
+    svgEl("text", { x: cx, y: cy, class: "radar-hub-title" }, "HUB", radarSvg);
     for (const a of nodeList) {
       const p = pos.get(a.id), active = latest && (latest.sender === a.id || (latest.mentions || []).includes(a.id) || (latest.to || []).includes(a.id));
       const r = active ? 19 : 16;
@@ -4679,13 +4688,13 @@ export class HubDB {
     renderRadar(visible);
     while (feed.firstChild) feed.removeChild(feed.firstChild);
     if (!visible.length) {
-      el("div", "empty", msgs.length ? "Press Play or drag the scrubber to replay the session." : "No messages in this export.", feed);
+      el("div", "empty", msgs.length ? "Press Play, or drag the slider." : "No messages in this export.", feed);
       return;
     }
     for (const m of visible) {
       const card = el("article", "msg", null, feed), head = el("div", "msg-head", null, card);
       el("span", "sender", "@" + m.sender, head);
-      el("span", "seq", "#" + m.seq + " · #" + m.channel + " · " + (m.created_at || ""), head);
+      el("span", "seq", "#" + m.seq + " · #" + m.channel + " · " + when(m.created_at), head);
       if (m.kind && m.kind !== "chat") el("span", "badge", m.kind.toUpperCase(), head);
       if (m.subject) el("div", "subj", m.subject, card);
       appendInlineMarkdown(el("p", "body", null, card), m.body || "");
@@ -4695,7 +4704,7 @@ export class HubDB {
           + (m.proposal_decision_note ? " — " + m.proposal_decision_note : "");
         el("div", "proposal", txt, card);
       }
-      const chips = [...(m.files || []), ...(m.ack_required ? ["ack_required (" + (m.acks || []).length + " acked)"] : [])];
+      const chips = [...(m.files || []), ...(m.ack_required ? ["Needs an ack (" + (m.acks || []).length + " so far)"] : [])];
       if (chips.length) { const row = el("div", "chips", null, card); for (const c of chips) el("span", "chip", c, row); }
     }
   }
@@ -4743,18 +4752,18 @@ export class HubDB {
   <header class="top">
     <div class="brand-head">${bridgeHMark}<div>
       <h1 class="title">${escapeHtmlText(docTitle)}</h1>
-      <div class="sub">${safePayload.messages.length} messages · ${safePayload.agents.length} agents · ${safePayload.claims.length} scopes · exported ${escapeHtmlText(safePayload.exported_at)}</div>
+      <div class="sub">${messages.length} ${messages.length === 1 ? 'message' : 'messages'} · exported <time id="exportedAt" datetime="${safePayload.exported_at}">${safePayload.exported_at}</time> · known secret formats removed</div>
     </div></div>
-    <div><span class="badge badge-ok">Secret-Redacted Local Replay</span><button type="button" id="themeBtn" class="btn">Theme</button></div>
+    <button type="button" id="themeBtn" class="btn">Theme</button>
   </header>
   <section class="controls" aria-label="Replay playback controls">
     <button type="button" id="playBtn" class="btn">Play</button><button type="button" id="prevBtn" class="btn">Prev</button>
     <button type="button" id="nextBtn" class="btn">Next</button><button type="button" id="resetBtn" class="btn">Reset</button>
     <button type="button" class="btn active" data-speed="1">1x</button><button type="button" class="btn" data-speed="2">2x</button><button type="button" class="btn" data-speed="4">4x</button>
-    <input type="range" id="scrubber" class="scrubber" min="0" max="0" value="0" aria-label="Message timeline scrubber">
+    <input type="range" id="scrubber" class="scrubber" min="0" max="0" value="0" aria-label="Position in the conversation">
     <span id="counter" class="counter">0 / 0</span>
   </section>
-  <section class="radar-box" aria-label="Swarm interaction radar"><svg id="radarSvg" class="radar-svg" viewBox="0 0 880 220" role="img" aria-label="Agent interaction graph"></svg></section>
+  <section class="radar-box" aria-label="Who talks to whom"><svg id="radarSvg" class="radar-svg" viewBox="0 0 880 220" role="img" aria-label="Agent interaction graph"></svg></section>
   <main id="feed" class="feed"></main>
 </div>
 <script id="replay-data" type="application/json">${safeEmbedJson(safePayload)}</script>

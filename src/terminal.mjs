@@ -11,6 +11,7 @@ import { pathExists, readTextSafe, statusError, truncateUtf8Bytes } from './git.
 import { buildChildEnv, killTree as defaultKillTree, resolveCommand as defaultResolveCommand } from './runners/env.mjs';
 import { protectedReason as defaultProtectedReason } from './runners/protected.mjs';
 import { redactSecrets } from './runners/schema.mjs';
+import { worktreeEnv } from './worktrees.mjs';
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const MAX_TIMEOUT_MS = 600_000;
@@ -321,7 +322,7 @@ export function createTerminalManager({
     if (destructive) throw statusError(403, `Command refused: ${destructive}`);
 
     const effectiveTimeout = Math.min(MAX_TIMEOUT_MS, Math.max(100, Number.isFinite(Number(timeoutMs)) ? Math.floor(Number(timeoutMs)) : DEFAULT_TIMEOUT_MS));
-    const childEnv = buildChildEnv({ FORCE_COLOR: '1', CLICOLOR_FORCE: '1' }, baseEnv);
+    const childEnv = buildChildEnv({ FORCE_COLOR: '1', CLICOLOR_FORCE: '1', ...worktreeEnv(resolvedCwd, baseEnv) }, baseEnv);
     const tokens = isArrayCmd ? command.map((c) => String(c ?? '')) : tokenizeArgs(cmdStr, { shellSafe: true });
     const resolved = tokens?.length ? resolveStaticDirectBinary(tokens[0], childEnv, resolveCommand) : null;
     const directExec = resolved ? { file: resolved.file, args: [...resolved.prefixArgs, ...tokens.slice(1)] } : null;

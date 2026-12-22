@@ -37,7 +37,7 @@ const sanitizeAnsiClass = (raw) => String(raw || '').split(/\s+/).filter((c) => 
 
 export function renderAnsiChunks(chunks = []) {
   if (!Array.isArray(chunks) || !chunks.length) {
-    return '<span class="mono-meta term-drawer-empty">Run a preset or type a command below. Output stays scoped to this room’s worktree folder.</span>';
+    return '<span class="mono-meta term-drawer-empty">Nothing has run yet. Pick a command above or type one below.</span>';
   }
   return chunks.slice(-300).map((chunk) => {
     const segs = Array.isArray(chunk.segments) && chunk.segments.length ? chunk.segments : parseAnsiLocal(chunk.text || '');
@@ -102,15 +102,15 @@ export function renderTerminalDrawer({ cwd = '', branch = '', presets = [], runs
         ${runsSelectHtml}
         ${activeRun ? `<button type="button" class="btn-secondary btn-xs" data-term-send-agent="1" title="Insert recent terminal output into composer">${iconSvg('send')}<span>${escHtml(activeAgent ? `Send to @${activeAgent}` : 'Send to chat')}</span></button>` : ''}
         ${isRunning ? `<button type="button" class="btn-danger btn-xs" data-term-stop="${escHtml(activeRun.id)}">${iconSvg('stop')}<span>Stop</span></button>` : ''}
-        <button type="button" class="btn-secondary btn-xs" data-term-clear="1">Clear</button>
+        ${activeRun ? '<button type="button" class="btn-secondary btn-xs" data-term-clear="1">Clear</button>' : ''}
         <button type="button" class="ghost-icon-btn" data-term-close="1" title="Close terminal (Ctrl+J)" aria-label="Close terminal drawer">${iconSvg('close')}</button>
       </div>
     </div>
-    ${presetsHtml ? `<div class="term-preset-row" role="group" aria-label="Workspace command presets">${presetsHtml}</div>` : ''}
+    ${presetsHtml ? `<div class="term-preset-row" role="group" aria-label="Common commands">${presetsHtml}</div>` : ''}
     <pre class="term-drawer-output" id="termDrawerOutput" data-term-output="1" role="log" aria-live="polite">${renderAnsiChunks(chunksForRun(activeRun))}</pre>
     <form class="term-drawer-form" data-term-form="1" autocomplete="off">
       <span class="term-prompt-sigil mono-meta" aria-hidden="true">$</span>
-      <input id="termCmdInput" type="text" class="field-input compact mono-input flex-1" name="command" placeholder="Run a command in this workspace (↑/↓ for history)…" aria-label="Terminal command" />
+      <input id="termCmdInput" type="text" class="field-input compact mono-input flex-1" name="command" placeholder="Type a command (↑/↓ for earlier ones)" aria-label="Terminal command" />
       <button type="submit" class="btn-primary btn-xs">Run</button>
     </form>
   </div>`;
